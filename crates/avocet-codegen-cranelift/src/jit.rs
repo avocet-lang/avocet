@@ -236,8 +236,9 @@ fn collect_local_consts_expr(
 pub(crate) fn const_literals(mir: &MirProgram) -> HashMap<String, avocet_mir::MirOperand> {
     eval_consts(mir)
         .map(|values| {
-            mir.consts
+            mir.imported_consts
                 .iter()
+                .chain(&mir.consts)
                 .filter_map(|c| {
                     let literal = const_val_to_operand(values.get(&c.name)?, &c.ty)?;
                     Some((c.name.clone(), literal))
@@ -245,42 +246,6 @@ pub(crate) fn const_literals(mir: &MirProgram) -> HashMap<String, avocet_mir::Mi
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Replaces each reference in `mir` to a literal constant of another module of `project`
-/// (`module.NAME`) with the literal, as `prepare_program` does for the module's own.
-pub(crate) fn inline_imported_consts(
-    mir: &mut MirProgram,
-    own: &str,
-    project: &[(&str, &MirProgram)],
-) {
-    let literals: HashMap<String, avocet_mir::MirOperand> = project
-        .iter()
-        .filter(|(module, _)| *module != own)
-        .flat_map(|(module, other)| {
-            const_literals(other)
-                .into_iter()
-                .map(move |(name, literal)| (format!("{module}.{name}"), literal))
-        })
-        .collect();
-    if literals.is_empty() {
-        return;
-    }
-    let bodies = mir
-        .functions
-        .iter_mut()
-        .chain(mir.impls.iter_mut().flat_map(|i| i.methods.iter_mut()))
-        .map(|f| &mut f.cfg)
-        .chain(mir.tests.iter_mut().map(|t| &mut t.cfg));
-    for cfg in bodies {
-        jit_ownership::for_each_operand_mut(cfg, &mut |op| {
-            if let avocet_mir::MirOperand::ConstRef { name, .. } = op
-                && let Some(literal) = literals.get(name.as_str())
-            {
-                *op = literal.clone();
-            }
-        });
-    }
 }
 
 /// Monomorphizes generic instances and normalizes CFG integer bindings to 64-bit words.
@@ -314,7 +279,7 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
         collect_local_consts(source_body, &base_env, &mut local_literals);
         jit_py::preserve_buffer_element_kinds(cfg, &structs, &mir.imported_structs);
         jit_ownership::widen_int_types(cfg);
-        jit_ownership::for_each_operand_mut(cfg, &mut |op| {
+        avocet_mir::for_each_operand_mut(cfg, &mut |op| {
             if let avocet_mir::MirOperand::ConstRef { name, decl_span } = op
                 && let Some(literal) = local_literals
                     .iter()
@@ -2073,19 +2038,10 @@ pub(crate) fn compile_and_run_project_tests(
     }
 
     let total_start = Instant::now();
-    let mut mono_mirs: Vec<MirProgram> = modules
+    let mono_mirs: Vec<MirProgram> = modules
         .iter()
         .map(|(_, _, raw)| prepare_program(raw))
         .collect();
-    {
-        let raw: Vec<(&str, &MirProgram)> = modules
-            .iter()
-            .map(|(name, _, mir)| (name.as_str(), *mir))
-            .collect();
-        for ((name, _, _), mir) in modules.iter().zip(mono_mirs.iter_mut()) {
-            inline_imported_consts(mir, name, &raw);
-        }
-    }
 
     let mut flag_builder = settings::builder();
     flag_builder
@@ -2141,7 +2097,7 @@ pub(crate) fn compile_and_run_project_tests(
     // Pass 1: Declare all functions, impl methods, and tests across every module.
     for (m_idx, ((mod_name, _, _), mir)) in modules.iter().zip(mono_mirs.iter()).enumerate() {
         let safe_mod = mod_name.replace(['.', '-'], "_");
-        let const_values = jit_project::project_consts(m_idx, &project)?;
+        let const_values = eval_consts(mir)?;
 
         let mut fn_ids: Vec<Option<FuncId>> = Vec::with_capacity(mir.functions.len());
         for f in &mir.functions {
@@ -6380,17 +6336,8 @@ fn compile_native_cfg_body<M: Module>(
                     builder.append_block_param(join, optional_clif_ty);
                     builder.ins().brif(found, has_value, &[], no_value, &[]);
                     builder.switch_to_block(has_value);
-                    let some = if jit_ffi::is_niche_optional(result_ty) {
-                        builder.ins().stack_load(optional_clif_ty, slot, 0)
-                    } else if stride > 8 {
-                        let payload = builder.ins().stack_load(clif_val_ty(elem_ty), slot, 0);
-                        let box_size =
-                            jit_ownership::tagged_box_size(meta, result_ty).unwrap_or(24);
-                        emit_tagged_box_new(builder, &rt, box_size, 1, payload)
-                    } else {
-                        let payload = builder.ins().stack_load(types::I64, slot, 0);
-                        emit_tagged_box_new(builder, &rt, 16, 1, payload)
-                    };
+                    let payload = load_layout_value(builder, out, 0, elem_ty);
+                    let some = emit_map_make_some(builder, &rt, meta, result_ty, payload);
                     builder.ins().jump(join, &[some]);
                     builder.switch_to_block(no_value);
                     let none = zero_value(builder, optional_clif_ty);
@@ -9967,7 +9914,7 @@ fn collect_old_exprs<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
 
 pub(crate) fn eval_consts(mir: &MirProgram) -> Result<HashMap<String, ConstVal>, String> {
     let mut map = HashMap::new();
-    for c in &mir.consts {
+    for c in mir.imported_consts.iter().chain(&mir.consts) {
         let val = eval_const_expr(&c.value, &|name, _| map.get(name).cloned())
             .map_err(|err| err.to_string())?;
         map.insert(c.name.clone(), val);

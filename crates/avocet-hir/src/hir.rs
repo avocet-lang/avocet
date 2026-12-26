@@ -337,6 +337,11 @@ pub struct HirProgram {
     /// The enums of the modules this program imports, named like `imported_structs`.
     #[serde(default)]
     pub imported_enums: Vec<HirEnum>,
+    /// The public constants of the modules this program imports, named like `imported_structs`
+    /// (`module.NAME`). Each value is the literal the constant evaluates to; a constant with no
+    /// scalar or `str` value is left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_consts: Vec<HirConst>,
     /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
     #[serde(default)]
     pub api_status: crate::attributes::ApiStatusTable,

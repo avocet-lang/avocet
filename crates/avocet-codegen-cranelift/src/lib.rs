@@ -210,19 +210,6 @@ pub fn build_mixed_project(
     linker::build_project_native(modules, entry_module, opts, None, Some(llvm))
 }
 
-/// [`prepare_native_mir`] for one module of a project: it also inlines the constants the module
-/// imports, as its Cranelift object does.
-pub fn prepare_module_mir(
-    module_name: &str,
-    raw: &MirProgram,
-    project: &[(String, &MirProgram)],
-) -> MirProgram {
-    let mut mir = jit::prepare_program(raw);
-    let project: Vec<(&str, &MirProgram)> = project.iter().map(|(n, m)| (n.as_str(), *m)).collect();
-    jit::inline_imported_consts(&mut mir, module_name, &project);
-    mir
-}
-
 /// Builds a multi-module native executable with a shared HAL package in the entry object.
 pub fn build_fat_project_executable(
     modules: &[(String, &MirProgram)],

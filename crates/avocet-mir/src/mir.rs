@@ -39,6 +39,10 @@ pub struct MirProgram {
     pub imported_structs: Vec<HirStruct>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imported_enums: Vec<HirEnum>,
+    /// Public constants of imported modules by their qualified names (`module.NAME`), as in
+    /// `HirProgram`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_consts: Vec<HirConst>,
     /// Imported calls whose owned parameters have been accounted for by Perceus.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub owned_imports: BTreeSet<String>,

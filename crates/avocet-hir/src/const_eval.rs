@@ -1,5 +1,7 @@
 //! Evaluation of scalar constant initializers before backend lowering.
 
+use std::collections::HashMap;
+
 use avocet_diag::{
     ByteSpan, Diagnostic, SourceFile, build_division_by_zero, build_integer_overflow,
     build_invalid_clamp_bounds, build_invalid_shift_count,
@@ -7,7 +9,7 @@ use avocet_diag::{
 use avocet_parser::{BinaryOp, UnaryOp};
 
 use crate::hir::FloatUnaryOp;
-use crate::{HirCallee, HirExpr, HirExprKind, Ty, int_literal_value};
+use crate::{HirCallee, HirConst, HirExpr, HirExprKind, HirStruct, Ty, int_literal_value};
 
 #[derive(Clone, Debug)]
 pub enum ConstVal {
@@ -519,6 +521,76 @@ pub fn eval_const_expr(
         }
         other => Err(format!("unsupported const expression: {other:?}").into()),
     }
+}
+
+/// The value of each constant of `consts`, a list in which every constant follows the ones it
+/// uses. A constant with no scalar or `str` value is left out.
+pub fn eval_consts<'a>(
+    consts: impl IntoIterator<Item = &'a HirConst>,
+) -> HashMap<String, ConstVal> {
+    let mut values = HashMap::new();
+    for c in consts {
+        if let Ok(value) = eval_const_expr(&c.value, &|name, _| values.get(name).cloned()) {
+            values.insert(c.name.clone(), value);
+        }
+    }
+    values
+}
+
+/// Replaces the constants a struct `invariant` names with their values. Another module checks
+/// the invariant too, where the same name can mean a different constant.
+pub fn inline_invariant_consts(def: &mut HirStruct, values: &HashMap<String, ConstVal>) {
+    for invariant in &mut def.invariants {
+        inline_consts(&mut invariant.condition, values);
+    }
+}
+
+/// Replaces the constants a contract condition names with their literals.
+pub fn inline_consts(expr: &mut HirExpr, values: &HashMap<String, ConstVal>) {
+    match &mut expr.kind {
+        HirExprKind::ConstRef { name, .. } => {
+            if let Some(literal) = values.get(name).and_then(|v| const_literal(v, &expr.ty)) {
+                expr.kind = literal.kind;
+            }
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Try(operand)
+        | HirExprKind::Old { inner: operand, .. } => inline_consts(operand, values),
+        HirExprKind::Binary { left, right, .. } => {
+            inline_consts(left, values);
+            inline_consts(right, values);
+        }
+        HirExprKind::Call { callee, args } => {
+            if let HirCallee::Method { receiver, .. } = callee {
+                inline_consts(receiver, values);
+            }
+            args.iter_mut().for_each(|arg| inline_consts(arg, values));
+        }
+        HirExprKind::Field { base, .. } => inline_consts(base, values),
+        HirExprKind::Index { base, index } => {
+            inline_consts(base, values);
+            inline_consts(index, values);
+        }
+        _ => {}
+    }
+}
+
+/// The literal expression of type `ty` that evaluates to `value`; `None` when the two do not
+/// match. It carries no source location, so it can stand for a constant of another module.
+pub(crate) fn const_literal(value: &ConstVal, ty: &Ty) -> Option<HirExpr> {
+    let kind = match (value, ty) {
+        (ConstVal::Int(n), Ty::Bool) => HirExprKind::BoolLit(*n != 0),
+        (ConstVal::Int(_), ty) if ty.is_int() => HirExprKind::IntLit(const_value_text(value, ty)),
+        (ConstVal::F32(n), Ty::F32) => HirExprKind::FloatLit(format!("{n:?}")),
+        (ConstVal::F64(n), Ty::F64) => HirExprKind::FloatLit(format!("{n:?}")),
+        (ConstVal::Str(s), Ty::Str) => HirExprKind::StringLit(s.clone()),
+        _ => return None,
+    };
+    Some(HirExpr {
+        kind,
+        ty: ty.clone(),
+        span: ByteSpan::default(),
+    })
 }
 
 /// The 64-bit word of an integer literal: `i64::MIN..=u64::MAX`, with `u64` values above

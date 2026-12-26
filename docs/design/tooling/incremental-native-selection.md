@@ -37,13 +37,13 @@ MCP와 LSP가 공유하는 가상 파일 Salsa 데이터베이스에서 Cranelif
 
 ## Data Structures
 
-`VirtualFile`과 `VirtualDeps`는 Salsa 입력이다. `prepare_native_module`은 한 모듈의 최신 MIR과 직접 import MIR을 읽어 `prepare_module_mir` 결과를 tracked query로 돌려준다.
+`VirtualFile`과 `VirtualDeps`는 Salsa 입력이다. `prepare_native_module`은 한 모듈의 최신 MIR을 읽어 `prepare_native_mir` 결과를 tracked query로 돌려준다.
 
 `NativeSelectionSummary`는 transitive dependency-first 모듈별 prepared MIR, canonical module name, span 없는 `NativeExport` map을 보유한다. Salsa 출력 동치는 MIR 전체 `Eq`가 아니라 downstream 선택 인터페이스와 export map으로 비교한다. 메서드 인터페이스에는 target type, signature, 소유권 매개변수가 들어간다.
 
 ## Algorithms
 
-1. import closure의 각 모듈에 대해 `prepare_native_module`을 호출한다. Salsa는 각 모듈 및 직접 import MIR query 의존성을 기록한다.
+1. import closure의 각 모듈에 대해 `prepare_native_module`을 호출한다. Salsa는 각 모듈의 MIR query 의존성을 기록한다. 가져온 상수의 값은 그 MIR의 `imported_consts`에 들어 있다.
 2. 각 모듈의 `native_selection_summary`는 직접 의존 summary를 dependency-first 순서로 합치고, 현재 모듈만 선택해 native exports를 계산한다.
 3. summary 출력이 인터페이스와 native export에서 같으면 Salsa early cutoff가 importer 재계산을 멈춘다. export 변경은 해당 역의존 경로에 전파된다.
 4. generic 본문이 없는 검사 루트는 cached dependency exports와 현재 준비 MIR로 한 번 선택한다. generic 본문이 있는 closure는 importer의 concrete implementation이 dependency의 generic specialization을 지원할 수 있도록 전체 export 고정점 경로를 사용한다. 진단을 summary에 넣지 않고 현재 source spans로 생성한다.

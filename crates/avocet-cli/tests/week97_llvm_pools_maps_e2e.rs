@@ -455,7 +455,7 @@ fn unsupported_map_value_reports_its_structural_reason() {
     let source = dir.join("map_unsupported_value.avo");
     fs::write(
         &source,
-        "enum Wrap {\n    One(fn(u64) -> ())\n}\nfn main() {\n    let values: {i64: Wrap} = {:}\n    println(\"{values.len}\")\n}\n",
+        "enum Wrap {\n    One(fn({u8: i64}) -> ())\n}\nfn main() {\n    let values: {i64: Wrap} = {:}\n    println(\"{values.len}\")\n}\n",
     )
     .unwrap();
     for command in ["check", "run", "build"] {
@@ -1054,6 +1054,25 @@ fn list_mutation_matches_debug_and_preserves_cow_ownership() {
         &[],
         Some("true\ntrue\ntrue\ntrue\n2\n4\n6\ntrue\n2\nfirst\nlast\n0\n"),
     );
+}
+
+#[test]
+fn list_mutation_preserves_negative_narrow_values() {
+    let dir = scratch("list_mutation_signed_source");
+    let source = dir.join("signed.avo");
+    fs::write(&source, "fn main() {\n let mut xs: [i16] = [i16(-32000), i16(-1)]\n println(i64(xs.remove(0) ?? 0))\n println(i64(xs.pop() ?? 0))\n}\n").unwrap();
+    let jit = avocet().arg("run").arg(&source).output().unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    assert_eq!(stdout(&jit), "-32000\n-1\n");
+    debug_and_release(
+        "list_mutation_signed",
+        &source,
+        1,
+        1,
+        &[],
+        Some("-32000\n-1\n"),
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// 0.1.4-w10: LANG-1 Map API and iteration, LANG-3 List mutation, LANG-4 shifts and

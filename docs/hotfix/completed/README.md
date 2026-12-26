@@ -4,6 +4,12 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [u64 함수 값](2026-12-26-u64-function-values.md) | `native_callable_value`·`fn_value_words`의 잔여 `u64` 차단 가드 제거 및 단일화, 경계값·트랩·양방향 Cranelift↔LLVM 호출 검증 | 완료 |
+| [WASM 구조체 invariant 검사](2026-12-26-wasm-invariant-unchecked.md) | 레코드 불변식 E3014 검사와 미지원 조건의 E4017 진단 | 완료 |
+| [WASM 다른 모듈 함수 호출](2026-12-26-wasm-cross-module-calls.md) | 도달하는 다른 모듈의 함수·메서드·제네릭 인스턴스를 진입 모듈에 링크, 원래 소스 위치의 `E4017` | 완료 |
+| [네이티브의 상수 리스트 인덱스](2026-12-26-const-list-index.md) | `xs[IDX]`의 읽기·쓰기·복합 대입을 네 백엔드에서 지원 | 완료 |
+| [WASM 다른 모듈 const](2026-12-26-wasm-imported-const.md) | 다른 모듈의 상수 값을 모든 백엔드에 전달, 파생 상수·계약식·`invariant`의 상수, WASM의 `u64` 상수 비교 | 완료 |
+| [WASM 리스트 변경 메서드](2026-12-26-wasm-list-mutations.md) | 리스트 변경의 COW·원소 소유권과 WASM 및 네이티브 좁은 부호 값 일치 | 완료 |
 | [취소된 태스크가 await 없이 호출한 비동기 함수의 빈 결과](2026-12-26-cancelled-task-async-call.md) | 비동기 호출의 `await` 의무화(`E4029`), `\|\| f(x)` 태스크 본문의 접근 위반, `test` 블록과 WASM의 `await` | 완료 |
 | [Duration.div가 변수로 나누는 호출을 거부함](2026-12-26-duration-div-variable.md) | 임의의 `i64` 식으로 나누기, 네 백엔드의 `E3020`·`E3021` 일치와 명세 보충 | 완료 |
 | [표준 라이브러리 API 계약 검증 범위](2026-12-26-stdlib-api-coverage.md) | 공개 API 227개의 정상 결과·`Err`·`none`·트랩 테스트 유무 집계, 증거 목록과 보고서의 자동 검사 | 완료 |

@@ -205,6 +205,40 @@
     (call $unshare (local.get $list))
     (local.get $copy))
 
+  ;; The caller has appended a slot; shift the preceding elements to make a gap.
+  (func $list_insert_gap (param $list i32) (param $index i32)
+    (local $at i32) (local $stride i32)
+    (local.set $stride (i32.load offset=16 (local.get $list)))
+    (local.set $at (i32.add (i32.load offset=12 (local.get $list))
+      (i32.mul (local.get $index) (local.get $stride))))
+    (memory.copy (i32.add (local.get $at) (local.get $stride)) (local.get $at)
+      (i32.mul (i32.sub (i32.sub (i32.load (local.get $list)) (i32.const 1)) (local.get $index)) (local.get $stride))))
+
+  ;; The caller has moved the selected element out before shifting the tail.
+  (func $list_remove_gap (param $list i32) (param $index i32)
+    (local $at i32) (local $stride i32) (local $len i32)
+    (local.set $stride (i32.load offset=16 (local.get $list)))
+    (local.set $len (i32.sub (i32.load (local.get $list)) (i32.const 1)))
+    (local.set $at (i32.add (i32.load offset=12 (local.get $list))
+      (i32.mul (local.get $index) (local.get $stride))))
+    (memory.copy (local.get $at) (i32.add (local.get $at) (local.get $stride))
+      (i32.mul (i32.sub (local.get $len) (local.get $index)) (local.get $stride)))
+    (i64.store (local.get $list) (i64.extend_i32_u (local.get $len))))
+
+  (func $list_clear (param $list i32) (param $desc i32)
+    (local $at i32) (local $n i32) (local $stride i32)
+    (local.set $at (i32.load offset=12 (local.get $list)))
+    (local.set $n (i32.load (local.get $list)))
+    (local.set $stride (i32.load offset=16 (local.get $list)))
+    (if (local.get $desc) (then
+      (block $done (loop $next
+        (br_if $done (i32.eqz (local.get $n)))
+        (call $release (i32.load (local.get $at)) (local.get $desc))
+        (local.set $at (i32.add (local.get $at) (local.get $stride)))
+        (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+        (br $next)))))
+    (i64.store (local.get $list) (i64.const 0)))
+
   ;; The decimal digits of an integer as a new string.
   (func $format_int (param $value i64) (result i32)
     (local $rest i64) (local $len i32) (local $string i32) (local $at i32)
@@ -387,6 +421,7 @@
   ;; Named trap frames keep the Avocet diagnostic in a backtrace without a host import.
   ;; A host may reuse an instance after a trap, so the ones without operands clear the code.
   (func $trap_contract (global.set $trap_code (i32.const 0)) (unreachable))
+  (func $trap_invariant (global.set $trap_code (i32.const 3014)) (unreachable))
   (func $trap_overflow (global.set $trap_code (i32.const 0)) (unreachable))
   (func $trap_div_zero (global.set $trap_code (i32.const 0)) (unreachable))
   (func $trap_shift (global.set $trap_code (i32.const 0)) (unreachable))

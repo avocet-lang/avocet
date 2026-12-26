@@ -1145,7 +1145,8 @@ enum GenType {
     Choice,
     Id,
     FnValid,
-    FnInvalidU64,
+    FnU64,
+    FnInvalidMapKey,
     WrapInvalidEnum,
     Optional(Box<GenType>),
     Result(Box<GenType>, Box<GenType>),
@@ -1168,7 +1169,8 @@ impl GenType {
             Self::Choice => "Choice".into(),
             Self::Id => "Id<Item>".into(),
             Self::FnValid => "fn(i64) -> i64".into(),
-            Self::FnInvalidU64 => "fn(u64) -> ()".into(),
+            Self::FnU64 => "fn(u64) -> u64".into(),
+            Self::FnInvalidMapKey => "fn({u8: i64}) -> ()".into(),
             Self::WrapInvalidEnum => "Wrap".into(),
             Self::Optional(inner) => format!("({})?", inner.render_ty()),
             Self::Result(ok, err) => format!("Result<{}, {}>", ok.render_ty(), err.render_ty()),
@@ -1191,7 +1193,8 @@ impl GenType {
             Self::Choice => "Choice.Txt(\"c\" + \"!\")".into(),
             Self::Id => "id".into(),
             Self::FnValid => "inc".into(),
-            Self::FnInvalidU64 => "bad_fn".into(),
+            Self::FnU64 => "inc_u64".into(),
+            Self::FnInvalidMapKey => "bad_fn".into(),
             Self::WrapInvalidEnum => "Wrap.One(id)".into(),
             Self::Optional(inner) => format!("Some({})", inner.render_expr()),
             Self::Result(ok, _) => format!("Ok({})", ok.render_expr()),
@@ -1215,7 +1218,8 @@ fn gen_leaf_type() -> impl Strategy<Value = GenType> {
         Just(GenType::Choice),
         Just(GenType::Id),
         Just(GenType::FnValid),
-        Just(GenType::FnInvalidU64),
+        Just(GenType::FnU64),
+        Just(GenType::FnInvalidMapKey),
         Just(GenType::WrapInvalidEnum),
     ]
 }
@@ -1251,6 +1255,11 @@ proptest! {
         let source = dir.join("type_prop.avo");
         let ty_str = ty.render_ty();
         let expr_str = ty.render_expr();
+        let bad_fn_decl = if ty_str.contains("{u8: i64}") {
+            "fn bad_fn(x: {u8: i64}) { let _ = x }\n"
+        } else {
+            ""
+        };
         let code = format!(
             "struct Item {{ v: i64 }}\n\
              struct Rec {{ x: i64, name: str }}\n\
@@ -1258,7 +1267,8 @@ proptest! {
              enum Choice {{ Empty, Num(i64), Txt(str) }}\n\
              enum Wrap {{ One(Id<Item>) }}\n\
              fn inc(x: i64) -> i64 {{ return x + 1 }}\n\
-             fn bad_fn(x: u64) {{ let _ = x }}\n\
+             fn inc_u64(x: u64) -> u64 {{ return x + 1 }}\n\
+             {bad_fn_decl}\
              fn exercise() -> i64 {{\n\
                  let mut pool = Pool.new<Item>()\n\
                  let id = pool.insert(Item {{ v: 1 }})\n\
@@ -1928,7 +1938,7 @@ fn main() {
     let diag_src = dir.join("unsupported_diff.avo");
     fs::write(
         &diag_src,
-        "enum Wrap { One(fn(u64) -> ()) }\nfn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
+        "enum Wrap { One(fn({u8: i64}) -> ()) }\nfn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
     )
     .unwrap();
     let check = avocet()

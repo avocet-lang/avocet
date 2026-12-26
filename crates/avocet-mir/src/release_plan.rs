@@ -508,7 +508,9 @@ pub fn native_callable_value(ty: &Ty) -> bool {
             params.iter().all(native_callable_value) && native_callable_value(ret)
         }
         Ty::List(inner) | Ty::Optional(inner) => native_callable_value(inner),
-        Ty::Map { key, value } => native_callable_value(key) && native_callable_value(value),
+        Ty::Map { key, value } => {
+            crate::map_value::is_supported_map_key(key) && native_callable_value(value)
+        }
         Ty::Tuple(fields) => fields.iter().all(native_callable_value),
         Ty::Result { ok, err } => native_callable_value(ok) && native_callable_value(err),
         Ty::Named { args, .. } => {
@@ -521,11 +523,12 @@ pub fn native_callable_value(ty: &Ty) -> bool {
         | Ty::U8
         | Ty::U16
         | Ty::U32
+        | Ty::U64
         | Ty::F32
         | Ty::F64
         | Ty::Bool
         | Ty::Unit
         | Ty::Str => true,
-        Ty::U64 | Ty::Error => false,
+        Ty::Error => false,
     }
 }

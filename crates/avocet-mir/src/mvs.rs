@@ -4,6 +4,7 @@ use avocet_diag::{
     ByteSpan, Diagnostic, ImmutableBindingPatchSite, SourceFile, build_aliasing_violation,
     build_immutability_violation, build_path_aliasing_violation, build_reference_escape_violation,
 };
+use avocet_hir::const_eval::{eval_consts, inline_invariant_consts};
 use avocet_hir::{
     BindingOrigin, FnSig, HirBlock, HirCallee, HirEnumVariantKind, HirExpr, HirExprKind,
     HirIterationSource, HirProgram, HirStmt, HirStringPart, HirStruct, LocalInfo,
@@ -34,7 +35,8 @@ pub(crate) struct MirBuilder<'a> {
 impl<'a> MirBuilder<'a> {
     pub(crate) fn new(source: &'a SourceFile, hir: &'a HirProgram) -> Self {
         let fn_sigs = hir.functions.iter().map(|f| f.sig.clone()).collect();
-        let const_indices = collect_const_index_values(&hir.consts);
+        let const_indices =
+            collect_const_index_values(hir.imported_consts.iter().chain(&hir.consts));
         Self {
             source,
             value_eq_plans: &hir.value_eq_plans,
@@ -123,10 +125,16 @@ impl<'a> MirBuilder<'a> {
             });
         }
 
+        let const_values = eval_consts(hir.imported_consts.iter().chain(&hir.consts));
+        let mut structs = hir.structs.clone();
+        for def in &mut structs {
+            inline_invariant_consts(def, &const_values);
+        }
+
         MirProgram {
             imports: hir.imports.clone(),
             consts: hir.consts.clone(),
-            structs: hir.structs.clone(),
+            structs,
             enums: hir.enums.clone(),
             traits: hir.traits.clone(),
             impls,
@@ -137,6 +145,7 @@ impl<'a> MirBuilder<'a> {
             inlining_stats: crate::inline::InliningStats::default(),
             imported_structs: hir.imported_structs.clone(),
             imported_enums: hir.imported_enums.clone(),
+            imported_consts: hir.imported_consts.clone(),
             owned_imports: Default::default(),
             value_eq_errors: Vec::new(),
         }

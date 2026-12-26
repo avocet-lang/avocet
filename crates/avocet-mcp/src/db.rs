@@ -373,9 +373,9 @@ pub fn check_virtual_file(
     }
 }
 
-/// Incremental Cranelift preparation for one module. Salsa records the module's MIR and direct
-/// imported MIR queries as dependencies, so unrelated modules in the closure are not prepared
-/// again when this module's inputs are unchanged.
+/// Incremental Cranelift preparation for one module. Salsa records the module's MIR query as
+/// the dependency (it holds the values of imported constants), so a module is not prepared
+/// again when its own MIR is unchanged.
 #[salsa::tracked]
 fn prepare_native_module(
     db: &dyn salsa::Database,
@@ -383,21 +383,7 @@ fn prepare_native_module(
     deps: VirtualDeps,
 ) -> Option<Arc<MirProgram>> {
     let raw = check_virtual_file(db, file, deps).mir_program?;
-    let mut imported = Vec::with_capacity(deps.imports(db).len());
-    for import in deps.imports(db) {
-        let dependency_deps = import.deps?;
-        let dependency = check_virtual_file(db, import.file, dependency_deps).mir_program?;
-        imported.push((import.file.module(db).clone(), dependency));
-    }
-    let project: Vec<_> = imported
-        .iter()
-        .map(|(name, mir)| (name.clone(), mir))
-        .collect();
-    Some(Arc::new(avocet_codegen_cranelift::prepare_module_mir(
-        file.module(db),
-        &raw,
-        &project,
-    )))
+    Some(Arc::new(avocet_codegen_cranelift::prepare_native_mir(&raw)))
 }
 
 #[derive(Clone, Debug)]

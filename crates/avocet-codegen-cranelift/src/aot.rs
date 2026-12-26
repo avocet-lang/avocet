@@ -488,8 +488,7 @@ pub(crate) fn compile_module_object(
     let start = Instant::now();
     let raw_project: Vec<(&str, &MirProgram)> =
         project.iter().map(|(n, m)| (n.as_str(), *m)).collect();
-    let mut mir = crate::jit::prepare_program(raw_mir);
-    crate::jit::inline_imported_consts(&mut mir, module_name, &raw_project);
+    let mir = crate::jit::prepare_program(raw_mir);
     let own = raw_project
         .iter()
         .position(|(n, _)| *n == module_name)
@@ -533,7 +532,7 @@ pub(crate) fn compile_module_object(
     );
     let ptr_ty = module.target_config().pointer_type();
     let rt_funcs = declare_runtime_funcs(&mut module, true, fat.is_some(), false)?;
-    let const_values = crate::jit::jit_project::project_consts(own, &view)?;
+    let const_values = eval_consts(&mir)?;
     let string_data_ids = emit_rodata_strings(&mut module, &mir, &project_structs, &const_values)?;
 
     let struct_by_name = crate::jit::index_by_name(project_structs.iter().map(|s| s.name.as_str()));

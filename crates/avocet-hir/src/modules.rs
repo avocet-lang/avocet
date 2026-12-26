@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, Severity};
 
-use crate::hir::{FnSig, HirEnum, HirProgram, HirStruct, HirTrait};
+use crate::const_eval::{const_literal, eval_consts, inline_invariant_consts};
+use crate::hir::{FnSig, HirConst, HirEnum, HirExprKind, HirProgram, HirStruct, HirTrait};
 use crate::ty::Ty;
 
 /// Exported method metadata attached to a type in a module.
@@ -20,7 +21,9 @@ pub struct ExportedMethod {
 pub struct ModuleExport {
     pub module_path: String,
     pub functions: HashMap<String, (bool, FnSig)>,
-    pub consts: HashMap<String, (bool, Ty, ByteSpan)>,
+    /// Constants with their initializers evaluated: each value is a literal, or
+    /// `HirExprKind::Error` when the constant has no scalar or `str` value.
+    pub consts: HashMap<String, HirConst>,
     pub structs: HashMap<String, (bool, HirStruct)>,
     pub enums: HashMap<String, (bool, HirEnum)>,
     pub traits: HashMap<String, (bool, HirTrait)>,
@@ -57,18 +60,31 @@ impl ModuleExport {
                 .functions
                 .insert(f.sig.name.clone(), (f.sig.is_pub, sig));
         }
+        let const_values = eval_consts(hir.imported_consts.iter().chain(&hir.consts));
         for c in &hir.consts {
+            let ty = qualify_ty(&c.ty, &local_types, &module_path);
+            let value = const_values
+                .get(&c.name)
+                .and_then(|value| const_literal(value, &ty))
+                .unwrap_or_else(|| crate::hir::HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: ty.clone(),
+                    span: ByteSpan::default(),
+                });
             export.consts.insert(
                 c.name.clone(),
-                (
-                    c.is_pub,
-                    qualify_ty(&c.ty, &local_types, &module_path),
-                    c.span,
-                ),
+                HirConst {
+                    is_pub: c.is_pub,
+                    name: c.name.clone(),
+                    ty,
+                    value,
+                    span: c.span,
+                },
             );
         }
         for s in &hir.structs {
             let mut qs = s.clone();
+            inline_invariant_consts(&mut qs, &const_values);
             for field in &mut qs.fields {
                 field.ty = qualify_ty(&field.ty, &local_types, &module_path);
             }
@@ -151,8 +167,8 @@ impl ModuleExport {
             normalize_fn_sig_spans(sig, keep_definitions);
         }
         if !keep_definitions {
-            for (_, _, span) in self.consts.values_mut() {
-                *span = z;
+            for c in self.consts.values_mut() {
+                c.span = z;
             }
             for (_, e) in self.enums.values_mut() {
                 e.span = z;

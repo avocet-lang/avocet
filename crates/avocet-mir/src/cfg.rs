@@ -1040,3 +1040,116 @@ fn fmt_assignop(op: AssignOp) -> &'static str {
         AssignOp::ShrAssign => ">>=",
     }
 }
+
+/// Calls `f` on every operand of an instruction or terminator of `cfg`, and on the index
+/// operands inside its places.
+pub fn for_each_operand_mut(cfg: &mut MirCfgBody, f: &mut dyn FnMut(&mut MirOperand)) {
+    fn place(p: &mut MirPlace, f: &mut dyn FnMut(&mut MirOperand)) {
+        match p {
+            MirPlace::Field { base, .. } => place(base, f),
+            MirPlace::Index { base, index, .. } => {
+                place(base, f);
+                operand(index, f);
+            }
+            MirPlace::Local { .. } | MirPlace::Temp(_) | MirPlace::ReturnSlot => {}
+        }
+    }
+    fn operand(op: &mut MirOperand, f: &mut dyn FnMut(&mut MirOperand)) {
+        f(op);
+        if let MirOperand::Place(p) = op {
+            place(p, f);
+        }
+    }
+    fn rvalue(rv: &mut MirRvalue, f: &mut dyn FnMut(&mut MirOperand)) {
+        match rv {
+            MirRvalue::Use(op)
+            | MirRvalue::Unary { operand: op, .. }
+            | MirRvalue::NumericConvert { operand: op, .. }
+            | MirRvalue::FloatUnary { operand: op, .. }
+            | MirRvalue::UnwrapTry(op)
+            | MirRvalue::PropagateTry(op)
+            | MirRvalue::VariantTag(op)
+            | MirRvalue::VariantField { operand: op, .. }
+            | MirRvalue::IterNext(op) => f(op),
+            MirRvalue::Binary { left, right, .. }
+            | MirRvalue::FloatMinMax { left, right, .. }
+            | MirRvalue::Shift { left, right, .. }
+            | MirRvalue::StrAppendOwned { left, right } => {
+                f(left);
+                f(right);
+            }
+            MirRvalue::Call { args, .. } => args.iter_mut().for_each(|a| f(&mut a.operand)),
+            MirRvalue::StructInit { fields, .. } | MirRvalue::StackStructInit { fields, .. } => {
+                fields.iter_mut().for_each(|(_, op)| f(op));
+            }
+            MirRvalue::AllocAt { token, fields, .. } => {
+                token.iter_mut().for_each(&mut *f);
+                fields.iter_mut().for_each(|(_, op)| f(op));
+            }
+            MirRvalue::ListInit(ops)
+            | MirRvalue::StackListInit(ops)
+            | MirRvalue::TupleInit(ops)
+            | MirRvalue::StringInterp { parts: ops, .. } => ops.iter_mut().for_each(f),
+            MirRvalue::MapInit(entries) => entries.iter_mut().for_each(|(k, v)| {
+                f(k);
+                f(v);
+            }),
+            MirRvalue::Lambda { .. }
+            | MirRvalue::OldSnapshot(_)
+            | MirRvalue::AsyncSpawn(_)
+            | MirRvalue::DropReuse { .. } => {}
+        }
+    }
+    let f: &mut dyn FnMut(&mut MirOperand) = &mut |op| operand(op, f);
+    for bb in &mut cfg.blocks {
+        for inst in &mut bb.insts {
+            match inst {
+                MirInst::Assign {
+                    place: p,
+                    rvalue: rv,
+                    ..
+                } => {
+                    place(p, f);
+                    rvalue(rv, f);
+                }
+                MirInst::Eval { rvalue: rv, .. } => rvalue(rv, f),
+                MirInst::CompoundAssign {
+                    place: p, operand, ..
+                } => {
+                    place(p, f);
+                    f(operand);
+                }
+                MirInst::ListMove {
+                    dst,
+                    dst_index,
+                    src,
+                    src_index,
+                    ..
+                } => {
+                    place(dst, f);
+                    f(dst_index);
+                    place(src, f);
+                    f(src_index);
+                }
+                MirInst::Dup { place: p, .. }
+                | MirInst::Drop { place: p, .. }
+                | MirInst::MakeUnique { place: p, .. }
+                | MirInst::PromoteAtomic { place: p, .. }
+                | MirInst::FfiPin { place: p, .. }
+                | MirInst::FfiUnpin { place: p, .. } => place(p, f),
+                MirInst::ContractCheck {
+                    operand: Some(op), ..
+                } => f(op),
+                _ => {}
+            }
+        }
+        match &mut bb.terminator {
+            MirTerminator::SwitchBool { cond: op, .. }
+            | MirTerminator::SwitchTry { scrutinee: op, .. }
+            | MirTerminator::SwitchReuse { token: op, .. }
+            | MirTerminator::SwitchMatch { scrutinee: op, .. }
+            | MirTerminator::Return { value: Some(op) } => f(op),
+            _ => {}
+        }
+    }
+}

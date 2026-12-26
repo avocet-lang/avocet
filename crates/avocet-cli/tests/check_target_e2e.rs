@@ -175,33 +175,14 @@ pub fn main() {
 
 #[test]
 fn span_level_wasm_diagnostics_match_build_in_check_target() {
-    let cases = [
-        (
-            "list_pop",
-            r#"pub fn main() {
-    let mut xs = [1, 2, 3]
-    let _ = xs.pop()
-}
-"#,
-        ),
-        (
-            "list_clear_of_map_value",
-            r#"pub fn main() {
-    let m: {i64: [i64]} = {1: [10]}
-    let mut xs = m[1]
-    xs.clear()
-}
-"#,
-        ),
-        (
-            "closure_value",
-            r#"pub fn main() {
+    let cases = [(
+        "closure_value",
+        r#"pub fn main() {
     let f = |x: i64| x + 1
     println("{f(41)}")
 }
 "#,
-        ),
-    ];
+    )];
 
     for (name, src) in cases {
         let dir = TestTempDir::new(name);

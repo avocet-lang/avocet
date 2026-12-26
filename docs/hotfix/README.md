@@ -20,6 +20,8 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 순서 | 등급 | 계획 | 범위 | 상태 |
 | --- | --- | --- | --- | --- |
 | 11e | P1 | [계약식의 함수·메서드 호출이 빌드에서 실패함](2026-12-26-contract-clause-calls.md) | `check`를 통과한 `requires`·`ensures`의 빌드 실패. 선행 조건: 백로그의 결정 | 초안 |
+| 11g | P1 | [직접 import하지 않은 모듈의 레코드 invariant 검사 누락](2026-12-26-transitive-record-invariant.md) | 위반한 값으로 조용히 계속 실행 | 초안 |
+| 11i | P1 | [같은 이름의 제네릭 메서드가 충돌함](2026-12-26-generic-method-symbols.md) | LLVM Release와 WASM의 `duplicate function` | 초안 |
 | 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 검증 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |
@@ -28,10 +30,8 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 22 | P3 | [LLVM의 계약 old 하강](2026-12-26-llvm-old-contracts.md) | 컴파일러와 백엔드 | 초안 |
 | 23 | P3 | [LLVM의 std.par 하강](2026-12-26-llvm-std-par.md) | 컴파일러와 백엔드 | 초안 |
 | 24 | P3 | [LLVM의 Python FFI 동적 브리지](2026-12-26-llvm-python-ffi-bridge.md) | 컴파일러와 백엔드 | 초안 |
-| 25 | P3 | [WASM 리스트 변경 메서드](2026-12-26-wasm-list-mutations.md) | 컴파일러와 백엔드 | 초안 |
-| 26 | P3 | [WASM 다른 모듈 const](2026-12-26-wasm-imported-const.md) | 컴파일러와 백엔드 | 초안 |
+| 26a | P3 | [WASM 공개 함수가 다른 모듈의 타입을 쓰지 못함](2026-12-26-wit-foreign-types.md) | 컴파일러와 백엔드 | 초안 |
 | 27 | P3 | [WASM 함수 값](2026-12-26-wasm-function-values.md) | 컴파일러와 백엔드 | 초안 |
-| 28 | P3 | [u64 함수 값](2026-12-26-u64-function-values.md) | 컴파일러와 백엔드 | 초안 |
 | 29 | P3 | [네이티브 맵의 미지원 값](2026-12-26-native-map-unsupported-values.md) | 컴파일러와 백엔드 | 초안 |
 | 30 | P3 | [태스크 스코프를 넘는 옵션 캡처](2026-12-26-task-scope-optional-captures.md) | 컴파일러와 백엔드 | 초안 |
 | 31 | P3 | [LLVM 교차 타깃과 오브젝트 방출](2026-12-26-llvm-cross-target-objects.md) | 컴파일러와 백엔드 | 초안 |

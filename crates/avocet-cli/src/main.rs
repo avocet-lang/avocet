@@ -1259,7 +1259,40 @@ struct CompiledWorkspace {
     isolated: Option<test_isolation::Isolated>,
 }
 
+/// A body of another module in a linked WASM program, for diagnostics at its own source.
+struct LinkedBody<'a> {
+    /// Its name in the linked program.
+    name: String,
+    /// Its name in `module`.
+    original: String,
+    module: &'a CompiledModule,
+}
+
 impl CompiledWorkspace {
+    #[cfg(feature = "mlir")]
+    fn programs(&self) -> Vec<(&str, &avocet_mir::MirProgram)> {
+        self.modules
+            .iter()
+            .map(|m| (m.module.name.as_str(), &m.mir))
+            .collect()
+    }
+
+    #[cfg(feature = "mlir")]
+    fn linked_bodies(
+        &self,
+        linked: &avocet_codegen_mlir::wasm_link::WasmLinked,
+    ) -> Vec<LinkedBody<'_>> {
+        linked
+            .imported
+            .iter()
+            .map(|f| LinkedBody {
+                name: f.name.clone(),
+                original: f.original.clone(),
+                module: &self.modules[f.module],
+            })
+            .collect()
+    }
+
     /// The native check: the bodies the host cannot compile and the native exports a Release
     /// build reuses to select its LLVM functions.
     fn native_selection(&self) -> avocet_codegen_cranelift::NativeSelection {
@@ -1696,6 +1729,8 @@ fn run_check_dispatch(
                     .ok()
                     .map(|p| p.module_name.as_str());
                 #[cfg(feature = "mlir")]
+                let programs = compiled.programs();
+                #[cfg(feature = "mlir")]
                 if let Some(m) = compiled
                     .modules
                     .iter()
@@ -1710,19 +1745,47 @@ fn run_check_dispatch(
                         );
                     }
                 }
-                for m in compiled
-                    .modules
-                    .iter()
-                    .filter(|m| m.pkg.is_workspace_member)
-                {
+                for (idx, m) in compiled.modules.iter().enumerate() {
+                    if !m.pkg.is_workspace_member {
+                        continue;
+                    }
                     let export_interface = entry.is_none() || Some(m.module.name.as_str()) == entry;
+                    #[cfg(feature = "mlir")]
+                    let linked =
+                        match avocet_codegen_mlir::wasm_link::link_wasm_modules(idx, &programs) {
+                            Ok(linked) => linked,
+                            Err(err) => {
+                                diagnostics.extend(wasm_lowering_diagnostics(
+                                    &err,
+                                    &m.source,
+                                    &m.mir,
+                                    &[],
+                                ));
+                                continue;
+                            }
+                        };
+                    #[cfg(feature = "mlir")]
+                    let (mir, imported) = (&linked.program, compiled.linked_bodies(&linked));
+                    #[cfg(not(feature = "mlir"))]
+                    let (mir, imported) = {
+                        let _ = idx;
+                        (&m.mir, Vec::new())
+                    };
                     match wasm_check_diagnostics(
                         &m.source,
-                        &m.mir,
+                        mir,
+                        &imported,
                         &m.module.name,
                         export_interface,
                     ) {
-                        Ok(target_diags) => diagnostics.extend(target_diags),
+                        // A body that several modules call is reported once.
+                        Ok(target_diags) => {
+                            for diagnostic in target_diags {
+                                if !diagnostics.contains(&diagnostic) {
+                                    diagnostics.push(diagnostic);
+                                }
+                            }
+                        }
                         Err(code) => return code,
                     }
                 }
@@ -2279,17 +2342,38 @@ fn run_build_dispatch(
                         return report_failure(warnings, diagnostics, error_format);
                     }
                 }
-                let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(
-                    &entry_mod.source,
-                    &entry_mod.mir,
-                );
+                #[cfg(feature = "mlir")]
+                let linked = {
+                    let entry_idx = compiled
+                        .modules
+                        .iter()
+                        .position(|m| std::ptr::eq(m, entry_mod))
+                        .expect("entry module present");
+                    match avocet_codegen_mlir::wasm_link::link_wasm_modules(
+                        entry_idx,
+                        &compiled.programs(),
+                    ) {
+                        Ok(linked) => linked,
+                        Err(err) => {
+                            eprintln!("error: WebAssembly (wasm32-wasip2) linking failed: {err}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                };
+                #[cfg(feature = "mlir")]
+                let (mir, imported) = (&linked.program, compiled.linked_bodies(&linked));
+                #[cfg(not(feature = "mlir"))]
+                let (mir, imported) = (&entry_mod.mir, Vec::new());
+                let target_diagnostics =
+                    linked_target_diagnostics(&entry_mod.source, mir, &imported);
                 if !target_diagnostics.is_empty() {
                     return report_failure(warnings, target_diagnostics, error_format);
                 }
                 print_build_warnings(&warnings, error_format);
                 return emit_wasm_artifacts(
                     &entry_mod.module.path,
-                    &entry_mod.mir,
+                    mir,
+                    &imported,
                     &out_path,
                     emit_llvm_ir,
                     emit_wit,
@@ -2769,20 +2853,12 @@ fn emit_report(report: &AiJsonReport, error_format: ErrorFormat) -> ExitCode {
     }
 }
 
+#[cfg(feature = "mlir")]
 /// Locates the source span of a function or method named in a WASM lowering error line
 /// (`"... (in 'foo') ..."` or `"foo: ..."`), falling back to the start of the file for
 /// module-level errors such as WIT verification.
 fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> avocet_diag::ByteSpan {
-    let fn_name = line
-        .split_once("(in '")
-        .and_then(|(_, rest)| rest.split_once('\''))
-        .map(|(name, _)| name)
-        .or_else(|| {
-            line.split_once(": ")
-                .map(|(head, _)| head.trim())
-                .filter(|head| !head.contains(' '))
-        });
-    if let Some(name) = fn_name {
+    if let Some(name) = wasm_error_function(line) {
         if let Some(f) = mir
             .functions
             .iter()
@@ -2801,6 +2877,19 @@ fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> avocet_diag::Byt
         }
     }
     avocet_diag::ByteSpan::new(0, 0)
+}
+
+/// The function or method a WASM lowering error line names.
+#[cfg(feature = "mlir")]
+fn wasm_error_function(line: &str) -> Option<&str> {
+    line.split_once("(in '")
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .map(|(name, _)| name)
+        .or_else(|| {
+            line.split_once(": ")
+                .map(|(head, _)| head.trim())
+                .filter(|head| !head.contains(' ') || head.starts_with('<'))
+        })
 }
 
 #[cfg(feature = "mlir")]
@@ -2862,11 +2951,87 @@ fn wit_collision_diagnostics(
         .collect()
 }
 
+/// `wasm_target_diagnostics` of a program linked from several modules, each body at its source.
+fn linked_target_diagnostics(
+    source: &SourceFile,
+    mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
+) -> Vec<avocet_diag::Diagnostic> {
+    let only = |mir: &avocet_mir::MirProgram, keep: &dyn Fn(&str) -> bool| {
+        let mut mir = mir.clone();
+        mir.functions.retain(|f| keep(&f.cfg.name));
+        for imp in &mut mir.impls {
+            imp.methods.retain(|m| keep(&m.cfg.name));
+        }
+        mir
+    };
+    if imported.is_empty() {
+        return avocet_mir::codegen_support::wasm_target_diagnostics(source, mir);
+    }
+    let own = only(mir, &|name| imported.iter().all(|body| body.name != name));
+    let mut diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(source, &own);
+    for bodies in imported.chunk_by(|a, b| std::ptr::eq(a.module, b.module)) {
+        let module = bodies[0].module;
+        let mut reached = only(&module.mir, &|name| {
+            bodies.iter().any(|body| body.original == name)
+        });
+        reached.tests.clear();
+        diagnostics.extend(avocet_mir::codegen_support::wasm_target_diagnostics(
+            &module.source,
+            &reached,
+        ));
+    }
+    diagnostics
+}
+
+/// The `E4017`s of a failed WASM lowering, one for each line of `err`, at the body it names.
+#[cfg(feature = "mlir")]
+fn wasm_lowering_diagnostics(
+    err: &str,
+    source: &SourceFile,
+    mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
+) -> Vec<avocet_diag::Diagnostic> {
+    err.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let name = wasm_error_function(line);
+            let (source, mir, line) = match imported.iter().find(|f| Some(f.name.as_str()) == name)
+            {
+                Some(f) => (
+                    &f.module.source,
+                    &f.module.mir,
+                    line.replacen(&f.name, &f.original, 1),
+                ),
+                None => (source, mir, line.to_string()),
+            };
+            avocet_diag::Diagnostic::builder(
+                avocet_diag::ErrorCode::E4017,
+                format!("Target 'wasm32-wasip2' cannot lower this module: {line}"),
+            )
+            .with_span(source.diagnostic_span(
+                wasm_error_span(mir, &line),
+                avocet_diag::SpanRole::Primary,
+                Some("not supported by target 'wasm32-wasip2'".to_string()),
+                true,
+            ))
+            .with_patch(avocet_diag::Patch::review_unsupported_operation(
+                "Use a native target or supported WASM constructs",
+                "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
+            ))
+            .build()
+        })
+        .collect()
+}
+
 /// Validates a lowered MIR module against the `wasm32-wasip2` target, combining span-level
-/// `wasm_target_diagnostics` with the full WASM lowering and WIT check (TOOL-4).
+/// `wasm_target_diagnostics` with the full WASM lowering and WIT check (TOOL-4). `imported` are
+/// the bodies of other modules linked into `mir`.
 fn wasm_check_diagnostics(
     source: &SourceFile,
     mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
     mod_name: &str,
     export_interface: bool,
 ) -> Result<Vec<avocet_diag::Diagnostic>, ExitCode> {
@@ -2881,7 +3046,7 @@ fn wasm_check_diagnostics(
             return Ok(diagnostics);
         }
     }
-    let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(source, mir);
+    let target_diagnostics = linked_target_diagnostics(source, mir, imported);
     if !target_diagnostics.is_empty() {
         return Ok(target_diagnostics);
     }
@@ -2897,30 +3062,7 @@ fn wasm_check_diagnostics(
             avocet_codegen_mlir::check_wasm_module_without_exports(mir, &opts)
         };
         if let Err(err) = result {
-            let diagnostics = err
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(|line| {
-                    let span = wasm_error_span(mir, line);
-                    avocet_diag::Diagnostic::builder(
-                        avocet_diag::ErrorCode::E4017,
-                        format!("Target 'wasm32-wasip2' cannot lower this module: {line}"),
-                    )
-                    .with_span(source.diagnostic_span(
-                        span,
-                        avocet_diag::SpanRole::Primary,
-                        Some("not supported by target 'wasm32-wasip2'".to_string()),
-                        true,
-                    ))
-                    .with_patch(avocet_diag::Patch::review_unsupported_operation(
-                        "Use a native target or supported WASM constructs",
-                        "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
-                    ))
-                    .build()
-                })
-                .collect();
-            return Ok(diagnostics);
+            return Ok(wasm_lowering_diagnostics(&err, source, mir, imported));
         }
         Ok(Vec::new())
     }
@@ -2956,7 +3098,7 @@ fn run_check(path: &Path, wasm: bool, error_format: ErrorFormat, dump_mir: bool)
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("avocet_module");
-                match wasm_check_diagnostics(&source, &mir.program, mod_name, true) {
+                match wasm_check_diagnostics(&source, &mir.program, &[], mod_name, true) {
                     Ok(target_diags) => diagnostics.extend(target_diags),
                     Err(code) => return code,
                 }
@@ -3157,6 +3299,7 @@ fn run_wasm_build(
     emit_wasm_artifacts(
         path,
         &mir,
+        &[],
         &output_path,
         emit_llvm_ir,
         emit_wit,
@@ -3166,9 +3309,11 @@ fn run_wasm_build(
 }
 
 #[cfg(feature = "mlir")]
+#[allow(clippy::too_many_arguments)]
 fn emit_wasm_artifacts(
     path: &Path,
     mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
     output_path: &Path,
     emit_llvm_ir: Option<&Path>,
     emit_wit: Option<&Path>,
@@ -3186,6 +3331,27 @@ fn emit_wasm_artifacts(
     };
     let report = match avocet_codegen_mlir::emit_wasm_component(mir, &opts) {
         Ok(r) => r,
+        Err(err) if err.contains("avocet.unsupported_invariant") => {
+            let source = match load_source(path) {
+                Ok(source) => source,
+                Err(code) => return code,
+            };
+            match wasm_check_diagnostics(&source, mir, imported, &opts.module_name, true) {
+                Ok(diagnostics) if !diagnostics.is_empty() => {
+                    let warnings = if matches!(error_format, ErrorFormat::Human) {
+                        Vec::new() // Already printed by the build caller.
+                    } else {
+                        warnings
+                    };
+                    return report_failure(warnings, diagnostics, error_format);
+                }
+                Err(code) => return code,
+                _ => {
+                    eprintln!("error: WebAssembly (wasm32-wasip2) lowering failed: {err}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
         Err(err) => {
             eprintln!("error: WebAssembly (wasm32-wasip2) lowering failed: {err}");
             return ExitCode::from(2);
@@ -3280,9 +3446,11 @@ fn emit_wasm_artifacts(
 }
 
 #[cfg(not(feature = "mlir"))]
+#[allow(clippy::too_many_arguments)]
 fn emit_wasm_artifacts(
     _path: &Path,
     _mir: &avocet_mir::MirProgram,
+    _imported: &[LinkedBody<'_>],
     _output_path: &Path,
     _emit_llvm_ir: Option<&Path>,
     _emit_wit: Option<&Path>,
@@ -3626,7 +3794,7 @@ fn prepare_workspace_release(
         modules
             .iter()
             .map(|(name, mir)| {
-                let native = avocet_codegen_cranelift::prepare_module_mir(name, mir, modules);
+                let native = avocet_codegen_cranelift::prepare_native_mir(mir);
                 (name.clone(), native)
             })
             .collect()

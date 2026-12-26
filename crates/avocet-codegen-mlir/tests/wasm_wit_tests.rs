@@ -31,6 +31,37 @@ fn compile_mir(name: &str, code: &str) -> avocet_mir::MirProgram {
 }
 
 #[test]
+fn wasm_export_checks_record_invariant_on_entry() {
+    let source = "pub struct A { pub v: i64\n invariant v >= 0\n}\npub fn accept(a: A) -> i64 { return a.v }\n";
+    let mir = compile_mir("invariant_entry.avo", source);
+    let report = emit_wasm_component(
+        &mir,
+        &MlirLowerOptions {
+            module_name: "invariant_entry".into(),
+            include_tests: false,
+        },
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "avocet_invariant_entry_{}.wasm",
+        std::process::id()
+    ));
+    fs::write(&path, &report.binary.core_wasm).unwrap();
+    let run = Command::new("node").args(["-e", r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]));
+const f = new WebAssembly.Instance(mod).exports;
+const wrapper = Object.keys(f).find(name => name.endsWith('#accept'));
+assert.ok(wrapper, Object.keys(f).join(', '));
+assert.equal(f[wrapper](1n), 1n);
+assert.throws(() => f[wrapper](-1n), e => e instanceof WebAssembly.RuntimeError && e.stack.includes('E3014'));
+assert.equal(f['avocet.trap.code'].value, 3014);
+"#]).arg(&path).output().unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(run.status.success(), "{run:?}");
+}
+
+#[test]
 fn wasm_core_checks_requires_and_narrow_integer_results() {
     let src = r#"
 pub fn require_positive(x: i64) -> i64

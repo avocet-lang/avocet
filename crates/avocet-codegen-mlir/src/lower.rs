@@ -152,11 +152,10 @@ enum Displaced {
 }
 
 /// Whether a function value of this signature passes each argument and its result as
-/// Cranelift's closure adapters do: in one machine word, or an `std.arena.Id` as an `i128`
-/// (Week 97); not `u64`.
+/// Cranelift's closure adapters do: in one machine word (including `u64`), or an
+/// `std.arena.Id` as an `i128` (Week 97).
 pub(crate) fn fn_value_words(params: &[Ty], ret: &Ty) -> bool {
-    let word = |ty: &Ty| !matches!(ty, Ty::U64);
-    params.iter().all(word) && word(ret)
+    params.iter().all(avocet_mir::native_callable_value) && avocet_mir::native_callable_value(ret)
 }
 
 /// The tag and payload types of an enum variant, and the type of the enum that holds it.
@@ -270,6 +269,23 @@ fn const_val_to_wasm_operand(
         (ConstVal::Str(s), Ty::Str) => Some(MirOperand::ConstStr(s.clone())),
         _ => None,
     }
+}
+
+/// The value of the constant a `ConstRef` names among `consts`, innermost scope last.
+fn find_const<'a>(
+    consts: &'a [(String, ByteSpan, MirOperand)],
+    name: &str,
+    decl_span: ByteSpan,
+) -> Option<&'a MirOperand> {
+    consts
+        .iter()
+        .rev()
+        .find(|(n, span, _)| {
+            // `module.NAME` is unique, and its declaration is in another file.
+            n == name
+                && (n.contains('.') || span.start <= decl_span.start && decl_span.end <= span.end)
+        })
+        .map(|(_, _, literal)| literal)
 }
 
 fn collect_local_wasm_consts(
@@ -427,6 +443,47 @@ fn collect_local_wasm_consts_expr(
     }
 }
 
+type ConstValues = HashMap<String, avocet_hir::const_eval::ConstVal>;
+
+/// The values of the constants a module names, and their literals in source order.
+fn program_consts(program: &MirProgram) -> (ConstValues, Vec<(String, ByteSpan, MirOperand)>) {
+    let consts = || program.imported_consts.iter().chain(&program.consts);
+    let values = avocet_hir::const_eval::eval_consts(consts());
+    let literals = consts()
+        .filter_map(|c| {
+            let literal = const_val_to_wasm_operand(values.get(&c.name)?, &c.ty)?;
+            Some((c.name.clone(), c.span, literal))
+        })
+        .collect();
+    (values, literals)
+}
+
+fn inline_cfg_consts(cfg: &mut MirCfgBody, consts: &[(String, ByteSpan, MirOperand)]) {
+    avocet_mir::for_each_operand_mut(cfg, &mut |op| {
+        if let MirOperand::ConstRef { name, decl_span } = op
+            && let Some(literal) = find_const(consts, name, *decl_span)
+        {
+            *op = literal.clone();
+        }
+    });
+}
+
+/// Replaces the constants in the function and method bodies of `program` with their literals,
+/// and returns the values of the module's constants.
+pub(crate) fn inline_program_consts(program: &mut MirProgram) -> ConstValues {
+    let (values, literals) = program_consts(program);
+    for f in program
+        .functions
+        .iter_mut()
+        .chain(program.impls.iter_mut().flat_map(|i| &mut i.methods))
+    {
+        let mut scoped = literals.clone();
+        collect_local_wasm_consts(&f.body, &values, &mut scoped);
+        inline_cfg_consts(&mut f.cfg, &scoped);
+    }
+    values
+}
+
 fn lower_mir_with_externs(
     program: &MirProgram,
     options: &MlirLowerOptions,
@@ -434,20 +491,11 @@ fn lower_mir_with_externs(
     native_release: bool,
     externs: &[avocet_mir::MirCfgBody],
 ) -> MlirModule {
-    let mut const_values = HashMap::new();
-    let mut const_literals: Vec<(String, ByteSpan, MirOperand)> = Vec::new();
-    if wasm {
-        for c in &program.consts {
-            if let Ok(value) = avocet_hir::const_eval::eval_const_expr(&c.value, &|name, _| {
-                const_values.get(name).cloned()
-            }) {
-                if let Some(literal) = const_val_to_wasm_operand(&value, &c.ty) {
-                    const_literals.push((c.name.clone(), c.span, literal));
-                }
-                const_values.insert(c.name.clone(), value);
-            }
-        }
-    }
+    let (const_values, const_literals) = if wasm || native_release {
+        program_consts(program)
+    } else {
+        Default::default()
+    };
     let all_structs: Vec<_> = program
         .structs
         .iter()
@@ -1663,6 +1711,16 @@ impl<'a> FnLowerer<'a> {
             .map_or(8, |layout| layout.size.max(1));
         attrs.push(("elem_size".into(), MlirAttr::Int(size as i64)));
         attrs.push(("elem_rc".into(), MlirAttr::Bool(avocet_mir::needs_rc(elem))));
+        attrs.push(("elem_avocet_ty".into(), MlirAttr::Str(elem.to_string())));
+        if let Ok(layout) = self.value_layouts.memory_layout(elem) {
+            attrs.push(("value_size".into(), MlirAttr::Int(layout.size as i64)));
+        }
+        if let Ok(size) = self
+            .value_layouts
+            .tagged_box_size(&Ty::Optional(Box::new(elem.clone())))
+        {
+            attrs.push(("box_size".into(), MlirAttr::Int(size as i64)));
+        }
         attrs.push((
             "elem_ty".into(),
             MlirAttr::Str(ty_to_mlir(elem).to_string()),
@@ -2888,11 +2946,7 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::I64)
             }
             MirOperand::ConstRef { name, decl_span } => {
-                if let Some((_, _, literal)) =
-                    self.const_literals.iter().rev().find(|(n, span, _)| {
-                        n == name && span.start <= decl_span.start && decl_span.end <= span.end
-                    })
-                {
+                if let Some(literal) = find_const(self.const_literals, name, *decl_span) {
                     return self.lower_typed_operand(&literal.clone(), expected, ops);
                 }
                 let res = self.fresh_val();
@@ -5256,9 +5310,8 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (self.emit_default_value(&MlirType::I64, ops), MlirType::I64);
                 }
-                if !self.wasm
-                    && let Some((receiver, method, method_args)) =
-                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                if let Some((receiver, method, method_args)) =
+                    Self::wasm_method(&self.wasm_named_receivers, callee, args)
                     && let Some(Ty::List(elem)) = self.place_avo_ty(&receiver)
                     && matches!(method, "insert" | "__pop" | "__remove" | "clear")
                 {
@@ -5280,6 +5333,9 @@ impl<'a> FnLowerer<'a> {
                             let index = self.lower_operand(&index.operand, ops);
                             let (value, value_ty) = self.lower_operand(&value.operand, ops);
                             let value = self.coerce_none(&ty_to_mlir(&elem), value, value_ty, ops);
+                            let elem_ty = ty_to_mlir(&elem);
+                            let value =
+                                (self.coerce_type(value.0, &value.1, &elem_ty, ops), elem_ty);
                             if avocet_mir::needs_rc(&elem) {
                                 ops.push(MlirOp::AvocetDup {
                                     value: value.0.clone(),
@@ -5634,10 +5690,16 @@ impl<'a> FnLowerer<'a> {
                     let ty = self.place_avo_ty(receiver)?;
                     // Monomorphization names a method of a generic type's instance by itself
                     // (`.get__i64` on `Holder<i64>`), as it names its body (Week 97).
+                    // A body linked from another module has the type in front (`wasm_link`).
                     if matches!(&ty, Ty::Named { name, args } if !args.is_empty() || name.contains('<'))
-                        && self.fn_ret_tys.contains_key(name)
                     {
-                        return Some(name.to_string());
+                        let linked = format!("{ty}.{name}");
+                        if self.fn_ret_tys.contains_key(&linked) {
+                            return Some(linked);
+                        }
+                        if self.fn_ret_tys.contains_key(name) {
+                            return Some(name.to_string());
+                        }
                     }
                     let type_name = ty.named_type_name()?;
                     let qualified = format!("{type_name}.{name}");
@@ -6362,9 +6424,16 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some((res, MlirType::I1))
             }
+            HirExprKind::ConstRef { name, .. } => {
+                let (_, _, literal) = self.const_literals.iter().find(|(n, ..)| n == name)?;
+                Some(self.lower_operand(&literal.clone(), ops))
+            }
             HirExprKind::Local(id) if self.invariant_record.is_some() => {
                 self.invariant_field(id.0, ops)
             }
+            // In an invariant, locals name fields of the checked record, not function locals.
+            // A nested field needs a dedicated projection; never resolve it against this function.
+            HirExprKind::Field { .. } if self.wasm && self.invariant_record.is_some() => None,
             HirExprKind::Local(_) | HirExprKind::ResultRef | HirExprKind::Field { .. } => {
                 let place = self.hir_contract_place(expr)?;
                 if let MirPlace::Field { base, field } = &place {
@@ -6448,6 +6517,14 @@ impl<'a> FnLowerer<'a> {
                 Some((res, ty))
             }
             HirExprKind::Binary { op, left, right } => {
+                // This lowering evaluates both operands. Preserve short-circuit semantics by
+                // rejecting logical invariants until they have control-flow lowering.
+                if self.wasm
+                    && self.invariant_record.is_some()
+                    && matches!(op, BinaryOp::And | BinaryOp::Or)
+                {
+                    return None;
+                }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
                     let left_none = matches!(left.kind, HirExprKind::NoneLit);
                     let right_none = matches!(right.kind, HirExprKind::NoneLit);
@@ -7283,6 +7360,16 @@ fn lower_cfg_body(
     } else {
         const_literals
     };
+    // Constants become literals first, as in the native backends, so that whatever reads an
+    // operand's type or sign sees the literal's.
+    let mut inlined;
+    let cfg = if wasm && !active_consts.is_empty() {
+        inlined = cfg.clone();
+        inline_cfg_consts(&mut inlined, active_consts);
+        &inlined
+    } else {
+        cfg
+    };
     let mut lowerer = FnLowerer::new(
         cfg,
         body,
@@ -7667,7 +7754,9 @@ fn lower_cfg_body(
                     // A struct invariant checks the record `operand` holds after a field
                     // assignment, or the binding `target` names (Week 97).
                     let invariant = match kind {
-                        ContractCheckKind::Invariant { struct_name, .. } if native_release => {
+                        ContractCheckKind::Invariant { struct_name, .. }
+                            if native_release || wasm =>
+                        {
                             let place = match (operand, target) {
                                 (Some(MirOperand::Place(place)), _) => Some(place.clone()),
                                 (None, Some(name)) if name == "_ret" => Some(MirPlace::ReturnSlot),
@@ -7696,6 +7785,15 @@ fn lower_cfg_body(
                     // A `requires` of a built-in function is checked at the call.
                     let at_call = *kind == ContractCheckKind::Requires && operand.is_some();
                     let cond_v = if let Some(value) = invariant {
+                        value
+                    } else if wasm && matches!(kind, ContractCheckKind::Invariant { .. }) {
+                        let value = lowerer.fresh_val();
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.unsupported_invariant".into(),
+                            result: Some((value.clone(), MlirType::I1)),
+                            operands: Vec::new(),
+                            attrs: vec![("expr".into(), MlirAttr::Str(condition.clone()))],
+                        });
                         value
                     } else if (wasm
                         || at_call

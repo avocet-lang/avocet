@@ -147,7 +147,9 @@ impl AccessPath {
 }
 
 /// Builds a map of top-level compile-time constant literal values usable for constant index folding.
-pub fn collect_const_index_values(consts: &[HirConst]) -> HashMap<String, String> {
+pub fn collect_const_index_values<'a>(
+    consts: impl IntoIterator<Item = &'a HirConst>,
+) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for c in consts {
         if let Some(val) = eval_hir_const_index(&c.value, &map) {

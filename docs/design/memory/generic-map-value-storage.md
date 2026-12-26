@@ -156,7 +156,7 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 | D2 | 두 워드 태그 상자 범위 | `0.1.5-w5`에서 RFC-0025 §2 중 `Optional`·`Result` 24B 상자만 승인·구현(16B 1-word 상자 불변). Tuple·Enum·Closure는 `0.1.6-w5`에서 구현 |
 | D3 | PERF-5 성능·메모리 허용 기준 | `0.1.5-w8`(Windows) 및 `0.1.5-w9`(Linux)에서 전 항목 통과 |
 | D4 | 64-bit 엔트리 ≤40B 축소 및 할당 없는 문자열 조회 | `0.1.5-w4`에서 구현(8~32B 엔트리, 1M `i64` 35.65 B/entry, 문자열 조회 0 할당) |
-| D5 | 언어 공통 미지원 타입 처리 | 다중 워드 enum payload, `[{i64: str}]`, `fn(u64) -> ()` 등은 Map 예외 없이 공통 `E4017` 유지(`[{i64: str}]`은 `0.1.6-w3`, 다중 워드 enum payload는 `0.1.6-w5`에서 지원) |
+| D5 | 언어 공통 미지원 타입 처리 | 다중 워드 enum payload, `[{i64: str}]`, `fn(u64) -> ()` 등은 Map 예외 없이 공통 `E4017` 유지(`[{i64: str}]`은 `0.1.6-w3`, 다중 워드 enum payload는 `0.1.6-w5`, `fn(u64) -> ()`는 후속 hotfix에서 지원; 미지원 맵 키를 포함한 함수 시그니처 등 미지원 호출 규약은 공통 `E4017` 유지) |
 
 ## Performance Considerations
 
@@ -187,7 +187,7 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 ## Known Limitations
 
 - 동적 JIT 모듈 해제는 지원하지 않으며 descriptor/callback 수명은 프로그램 또는 JIT 세션 전체다.
-- 다중 워드 enum·튜플·클로저 payload(`Wrap(Id<i64>)` 등), `[{i64: str}]`, `fn(u64) -> ()`는 언어 공통 값 표현/ABI 제한으로 `E4017`을 유지한다.
+- 미지원 맵 키(`{u8: i64}`)나 이를 포함한 함수 시그니처(`fn({u8: i64}) -> ()`) 등 언어 공통 값 표현/ABI 제한 대상은 `E4017`을 유지한다.
 - 상자 없는 `Option`/`Result`(PERF-2), `map[k].field` 빌린 투영, LLVM Map 빌린 순회(RFC-0018), trivial `map_cow_clone` 버퍼 직접 복제는 0.1.5 이후 최적화 항목이다.
 
 ## Related Documents

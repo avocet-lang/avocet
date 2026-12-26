@@ -1545,8 +1545,8 @@ fn check_run_build_parity_matches_matrix_contract() {
             "scope-bound 'TaskHandle<i64>'",
         ),
         (
-            "u64_fn_value",
-            "fn main() {\n    let m: {i64: fn(u64) -> ()} = {:}\n    println(m.len)\n}\n",
+            "unsupported_key_fn_value",
+            "fn main() {\n    let m: {i64: fn({u8: i64}) -> ()} = {:}\n    println(m.len)\n}\n",
             "E4017",
             "callable ABI",
         ),

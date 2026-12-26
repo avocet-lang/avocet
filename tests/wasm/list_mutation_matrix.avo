@@ -1,0 +1,94 @@
+struct Item { value: i64 }
+struct Holder { values: [str] }
+
+pub fn main() {
+    let mut narrow: [i8] = [1, 3]
+    let old_narrow = narrow
+    narrow.insert(1, 2)
+    println(narrow.remove(0) == Some(1))
+    println(i64(narrow[1]))
+    let popped = narrow.pop()
+    println(i64(popped ?? 0))
+    println(popped == Some(3))
+    println(narrow.remove(-1) == none)
+    println(old_narrow[0] == 1)
+    narrow.clear()
+    println(narrow.len == 0)
+    let mut halves: [i16] = [i16(-32000), i16(32000)]
+    halves.insert(1, i16(-1))
+    println(i64(halves.remove(0) ?? 0) == -32000)
+    println(i64(halves.pop() ?? 0) == 32000)
+    println(i64(halves.pop() ?? 0) == -1)
+    halves.clear()
+
+    let mut flags = [true, false]
+    flags.insert(1, true)
+    println(flags.remove(2) == Some(false))
+    println(flags.pop() == Some(true))
+    flags.clear()
+    let mut floats: [f32] = [f32(1.5), f32(3.5)]
+    floats.insert(1, f32(2.5))
+    println(floats.remove(0) == Some(f32(1.5)))
+    println(floats.pop() == Some(f32(3.5)))
+    floats.clear()
+
+    let mut units = [(), ()]
+    units.insert(1, ())
+    println(units.remove(1) == Some(()))
+    println(units.pop() == Some(()))
+    units.clear()
+    units.clear()
+    println(units.pop() == none)
+    println(units.remove(0) == none)
+
+    let n = 42
+    let mut words = ["value {n}", "other {n}"]
+    let old_words = words
+    let last = words.pop()
+    words.insert(0, "new {n}")
+    let first = words.remove(1)
+    words.clear()
+    println(last == Some("other 42"))
+    println(first == Some("value 42"))
+    println(old_words[0] == "value 42")
+    let mut cleared = ["owned {n}", "kept {n}"]
+    let old_cleared = cleared
+    cleared.clear()
+    println(cleared.len == 0)
+    println(old_cleared[1] == "kept 42")
+
+    let mut pool = Pool.new<Item>()
+    let id = pool.insert(Item { value: 42 })
+    let mut ids = [id]
+    let old_ids = ids
+    ids.insert(0, id)
+    println(ids.remove(1) == Some(id))
+    println(ids.pop() == Some(id))
+    println(ids.pop() == none)
+    println(ids.remove(999) == none)
+    println(old_ids[0] == id)
+    let mut optional_ids: [Id<Item>?] = [none, Some(id)]
+    optional_ids.insert(1, Some(id))
+    println(optional_ids.remove(0) == Some(none))
+    println(optional_ids.pop() == Some(Some(id)))
+    optional_ids.clear()
+
+    let mut nested = [["inner {n}"], ["second {n}"]]
+    let old_nested = nested
+    let saved = nested.remove(0)
+    nested.clear()
+    println(saved == Some(["inner 42"]))
+    println(old_nested[1][0] == "second 42")
+
+    let mut holder = Holder { values: ["original {n}"] }
+    let old_holder = holder
+    holder.values.insert(0, "new {n}")
+    println(holder.values.pop() == Some("original 42"))
+    holder.values.clear()
+    println(old_holder.values[0] == "original 42")
+    let map: {i64: [i64]} = {1: [10]}
+    let mut from_map = map[1]
+    from_map.clear()
+    println(from_map.len == 0)
+    println(map[1][0] == 10)
+}

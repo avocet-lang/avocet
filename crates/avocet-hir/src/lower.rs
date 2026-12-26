@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, SourceFile, SpanRole, build_type_mismatch};
 use avocet_parser as ast;
@@ -1000,6 +1000,7 @@ impl<'a> Lowerer<'a> {
         self.diagnostics
             .extend(attributes::api_use_diagnostics(self.source, api_uses));
         HirProgram {
+            imported_consts: self.imported_consts(),
             api_status: self.api_status.clone(),
             imports: self.imports.clone(),
             consts,
@@ -1046,6 +1047,49 @@ impl<'a> Lowerer<'a> {
             }
         }
         (structs, enums)
+    }
+
+    /// The public constants of the modules this program imports, under the names
+    /// `HirExprKind::ConstRef` spells them by, with the values their modules evaluated.
+    fn imported_consts(&self) -> Vec<HirConst> {
+        let Some(reg) = self.registry else {
+            return Vec::new();
+        };
+        let modules: BTreeSet<String> = self
+            .imports
+            .iter()
+            .filter(|u| u.foreign.is_none())
+            .map(|u| u.path.join("."))
+            .collect();
+        let mut consts = Vec::new();
+        for module in modules {
+            let Some(export) = reg.get(&module) else {
+                continue;
+            };
+            let mut exported: Vec<&HirConst> = export
+                .consts
+                .values()
+                .filter(|c| c.is_pub && !matches!(c.value.kind, HirExprKind::Error))
+                .collect();
+            exported.sort_by(|a, b| a.name.cmp(&b.name));
+            consts.extend(exported.into_iter().map(|c| HirConst {
+                name: format!("{module}.{}", c.name),
+                span: ByteSpan::default(),
+                ..c.clone()
+            }));
+        }
+        consts
+    }
+
+    /// The value of the constant a `ConstRef` names: one of this module, found by its
+    /// declaration, or one an imported module exports (`module.NAME`).
+    fn const_value(&self, name: &str, decl_span: ByteSpan) -> Option<ConstVal> {
+        // The declaration span of an imported constant is a position in another file.
+        let Some((module, name)) = name.rsplit_once('.') else {
+            return self.const_values.get(&decl_span).cloned();
+        };
+        let exported = self.registry?.get(module)?.consts.get(name)?;
+        eval_const_expr(&exported.value, &|_, _| None).ok()
     }
 
     fn build_fn_sig(&mut self, id: FnId, f: &ast::FnDecl) -> FnSig {
@@ -2459,13 +2503,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
     fn validate_const_initializer(&mut self, decl_span: ByteSpan, expr: &HirExpr) {
         self.validate_const_expr(expr);
-        match eval_const_expr(expr, &|name, span| {
-            // Imported declarations use another file's byte offsets.
-            if name.contains('.') {
-                return None;
-            }
-            self.lowerer.const_values.get(&span).cloned()
-        }) {
+        match eval_const_expr(expr, &|name, span| self.lowerer.const_value(name, span)) {
             Ok(value) => {
                 self.lowerer.const_values.insert(decl_span, value);
             }
@@ -2844,12 +2882,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         if let HirExprKind::Local(id) = &expr.kind {
             return self.integer_values.get(id).copied();
         }
-        match eval_const_expr(expr, &|name, span| {
-            if name.contains('.') {
-                return None;
-            }
-            self.lowerer.const_values.get(&span).cloned()
-        }) {
+        match eval_const_expr(expr, &|name, span| self.lowerer.const_value(name, span)) {
             Ok(ConstVal::Int(n)) => Some(n),
             _ => None,
         }
@@ -4054,8 +4087,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             if let Some(export) = self.lowerer.registry.and_then(|r| r.get(&mod_path)) {
                 self.lowerer
                     .record_definition(base_id.span, Some(&mod_path), ByteSpan::default());
-                if let Some((is_pub, ty, decl_span)) = export.consts.get(&field.name).cloned() {
-                    if !is_pub {
+                if let Some(exported) = export.consts.get(&field.name) {
+                    let (ty, decl_span) = (exported.ty.clone(), exported.span);
+                    if !exported.is_pub {
                         self.lowerer.emit_error(
                             ErrorCode::E4011,
                             format!(

@@ -4399,7 +4399,14 @@ impl LlvmIrEmitter {
                                         )
                                     }
                                     "i64" => format!("{word} = add i64 {value}, 0"),
-                                    _ => format!("{word} = zext {elem_ty_ir} {value} to i64"),
+                                    _ => {
+                                        let signed = matches!(
+                                            string_attr(attrs, "elem_avocet_ty"),
+                                            Some("i8" | "i16" | "i32")
+                                        );
+                                        let ext = if signed { "sext" } else { "zext" };
+                                        format!("{word} = {ext} {elem_ty_ir} {value} to i64")
+                                    }
                                 };
                                 let _ = writeln!(
                                     out,

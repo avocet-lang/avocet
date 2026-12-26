@@ -850,6 +850,166 @@ fn run_core_wasm(wasm: &Path) -> std::process::Output {
 }
 
 #[test]
+fn wasm_invariant_checks_construction_assignment_and_mut_arguments() {
+    if !wasmtime_cli_available("record invariants") {
+        return;
+    }
+    let temp = TestTempDir::new("wasm_invariant");
+    let header = "struct A { v: i64\n invariant v >= 0\n}\nfn neg() -> i64 { return -1 }\nfn set(x: mut i64) { x = neg() }\n";
+    for (name, body) in [
+        ("construct", "let a = A { v: neg() }\n println(a.v)"),
+        (
+            "assign",
+            "let mut a = A { v: 1 }\n a.v = neg()\n println(a.v)",
+        ),
+        (
+            "mut_argument",
+            "let mut a = A { v: 1 }\n set(a.v)\n println(a.v)",
+        ),
+    ] {
+        let source = temp.join(format!("{name}.avo"));
+        let wasm = temp.join(format!("{name}.wasm"));
+        fs::write(
+            &source,
+            format!("{header}\npub fn main() {{\n {body}\n}}\n"),
+        )
+        .unwrap();
+        let check = Command::new(avocet_bin())
+            .args(["check", "--target=wasm32-wasip2"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(check.status.success(), "{name}: {check:?}");
+        build_wasip2(&source, &wasm);
+        let run = run_core_wasm(&wasm);
+        assert!(!run.status.success(), "{name}: {run:?}");
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("E3014"),
+            "{name}: {run:?}"
+        );
+    }
+}
+
+#[test]
+fn wasm_invariant_rejects_conditions_without_safe_lowering() {
+    let temp = TestTempDir::new("wasm_invariant_unsupported");
+    for (name, condition) in [
+        ("short_circuit", "v != 0 and 10 / v > 0"),
+        ("call", "positive(v)"),
+    ] {
+        let source = temp.join(format!("{name}.avo"));
+        fs::write(&source, format!("fn positive(v: i64) -> bool {{ return v > 0 }}\nstruct A {{ v: i64\n invariant {condition}\n}}\npub fn main() {{ let a = A {{ v: 1 }}\n println(a.v) }}\n")).unwrap();
+        let mut reports = Vec::new();
+        for command in ["check", "build"] {
+            let output = Command::new(avocet_bin())
+                .args([command, "--target=wasm32-wasip2", "--error-format=ai-json"])
+                .arg(&source)
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{name} {command}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("E4017"),
+                "{name} {command}: {output:?}"
+            );
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            reports.push(report["diagnostics"].clone());
+        }
+        assert_eq!(reports[0], reports[1], "{name}");
+        assert!(!source.with_extension("wasm").exists());
+    }
+    let source = temp.join("nested_field.avo");
+    fs::write(&source, "struct Inner { v: i64 }\nstruct A { inner: Inner\n invariant inner.v > 0\n}\npub fn main() { let a = A { inner: Inner { v: 1 } }\n println(a.inner.v) }\n").unwrap();
+    for command in ["check", "build"] {
+        let output = Command::new(avocet_bin())
+            .args([command, "--target=wasm32-wasip2", "--error-format=ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{command}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("E4017"),
+            "{command}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn wasm_invariant_accepts_valid_records_and_checks_cow() {
+    if !wasmtime_cli_available("valid record invariants") {
+        return;
+    }
+    let temp = TestTempDir::new("wasm_invariant_valid");
+    let source = temp.join("valid.avo");
+    let wasm = temp.join("valid.wasm");
+    fs::write(&source, "struct A { v: i64\n invariant v >= 0\n}\nfn bump(a: mut A) { a.v = a.v + 1 }\nfn identity(a: A) -> A { return a }\npub fn main() { let mut a = A { v: 2 }\n let b = a\n bump(a)\n let c = identity(a)\n println(b.v)\n println(c.v)\n}\n").unwrap();
+    let (output, stats) = run_with_heap_stats(&source, &wasm);
+    assert_eq!(output, b"2\n3\n");
+    assert_eq!((stats.allocations - stats.frees, stats.live_bytes), (0, 0));
+}
+
+#[test]
+fn wasm_invariant_checks_generic_and_narrow_records() {
+    if !wasmtime_cli_available("generic record invariants") {
+        return;
+    }
+    let temp = TestTempDir::new("wasm_invariant_generic");
+    for (name, header, body) in [
+        (
+            "generic",
+            "struct Checked<T> { value: T\n count: i64\n invariant count >= 0\n}",
+            "let a = Checked<str> { value: \"x\", count: -1 }\n println(a.count)",
+        ),
+        (
+            "narrow",
+            "struct Checked { value: i8\n invariant value >= 0\n}",
+            "let a = Checked { value: i8(-1) }\n println(i64(a.value))",
+        ),
+    ] {
+        let source = temp.join(format!("{name}.avo"));
+        let wasm = temp.join(format!("{name}.wasm"));
+        fs::write(
+            &source,
+            format!("{header}\npub fn main() {{\n {body}\n}}\n"),
+        )
+        .unwrap();
+        build_wasip2(&source, &wasm);
+        let run = run_core_wasm(&wasm);
+        assert!(!run.status.success(), "{name}: {run:?}");
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("E3014"),
+            "{name}: {run:?}"
+        );
+    }
+}
+
+#[test]
+fn wasm_invariant_checks_directly_imported_record() {
+    if !wasmtime_cli_available("imported record invariants") {
+        return;
+    }
+    let temp = TestTempDir::new("wasm_imported_invariant");
+    fs::write(
+        temp.join("lib.avo"),
+        "pub struct A { pub v: i64\n invariant v >= 0\n}\n",
+    )
+    .unwrap();
+    let source = temp.join("main.avo");
+    let wasm = temp.join("main.wasm");
+    fs::write(
+        &source,
+        "use lib\npub fn main() { let a = lib.A { v: -1 }\n println(a.v) }\n",
+    )
+    .unwrap();
+    build_wasip2(&source, &wasm);
+    let run = run_core_wasm(&wasm);
+    assert!(!run.status.success(), "{run:?}");
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("E3014"),
+        "{run:?}"
+    );
+}
+
+#[test]
 fn defer_and_option_try_match_native() {
     let temp = TestTempDir::new("defer_try");
     let source = workspace_root().join("tests/wasm/defer_try.avo");
@@ -1200,6 +1360,79 @@ mod wasm_fixtures_match_native_and_release_their_heap {
     #[test]
     fn part_8() {
         check_fixtures_and_heap(7);
+    }
+}
+
+#[test]
+fn list_mutation_matches_native_and_releases_heap() {
+    if !wasmtime_cli_available("list mutation") {
+        return;
+    }
+    let temp = TestTempDir::new("list_mutation");
+    let source = workspace_root().join("tests/llvm_values/list_mutation.avo");
+    let (stdout, stats) = run_with_heap_stats(&source, &temp.join("list_mutation.wasm"));
+    let native = Command::new(avocet_bin())
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{native:?}");
+    assert_eq!(stdout, native.stdout);
+    assert_eq!((stats.allocations - stats.frees, stats.live_bytes), (0, 0));
+}
+
+#[test]
+fn list_mutation_matrix_matches_native_and_releases_heap() {
+    if !wasmtime_cli_available("list mutation matrix") {
+        return;
+    }
+    let temp = TestTempDir::new("list_mutation_matrix");
+    let source = workspace_root().join("tests/wasm/list_mutation_matrix.avo");
+    let check = Command::new(avocet_bin())
+        .args(["check", "--target=wasm32-wasip2"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    let (stdout, stats) = run_with_heap_stats(&source, &temp.join("matrix.wasm"));
+    let native = Command::new(avocet_bin())
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{native:?}");
+    assert_eq!(stdout, native.stdout);
+    let mut expected = vec!["true"; 36];
+    expected[1] = "3";
+    expected[2] = "3";
+    assert_eq!(
+        String::from_utf8_lossy(&stdout).lines().collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!((stats.allocations - stats.frees, stats.live_bytes), (0, 0));
+}
+
+#[test]
+fn list_mutation_insert_out_of_bounds_traps() {
+    if !wasmtime_cli_available("list insertion bounds") {
+        return;
+    }
+    let temp = TestTempDir::new("list_insert_bounds");
+    for index in [-1, 2] {
+        let source = temp.join(format!("bounds_{index}.avo"));
+        let wasm = temp.join(format!("bounds_{index}.wasm"));
+        fs::write(
+            &source,
+            format!("fn main() {{ let mut xs = [1]\n xs.insert({index}, 3) }}\n"),
+        )
+        .unwrap();
+        build_wasip2(&source, &wasm);
+        let run = run_core_wasm(&wasm);
+        assert!(!run.status.success(), "{run:?}");
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("E3023"),
+            "{run:?}"
+        );
     }
 }
 
@@ -1855,17 +2088,22 @@ unsupported_numeric_operation_tests! {
     numeric_unsupported_u64_print: ("let x: u64 = 1\n    println(x)", "__fmt"),
 }
 
-/// List mutation is native-only in 0.1.4: a WASM build reports `E4017` at each call before
-/// emission, and `push`, which WASM supports, is not reported.
+/// Both target checking and building accept each list mutation.
 #[test]
-fn wasm_list_mutation_reports_e4017_at_each_call() {
-    let temp = TestTempDir::new("list_mutation_e4017");
+fn wasm_list_mutation_check_and_build_agree() {
+    let temp = TestTempDir::new("list_mutation_target");
     let source = temp.join("mutation.avo");
     fs::write(
         &source,
         "fn main() {\n    let mut xs = [1, 2, 3]\n    xs.push(4)\n    println(xs.pop() ?? 0)\n    xs.insert(0, 9)\n    println(xs.remove(1) ?? 0)\n    xs.clear()\n}\n",
     )
     .unwrap();
+    let check = Command::new(avocet_bin())
+        .args(["check", "--target=wasm32-wasip2", "--error-format=ai-json"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
     let build = Command::new(avocet_bin())
         .args([
             "build",
@@ -1877,24 +2115,5 @@ fn wasm_list_mutation_reports_e4017_at_each_call() {
         .arg(&source)
         .output()
         .unwrap();
-    assert!(!build.status.success(), "{build:?}");
-    let report: serde_json::Value = serde_json::from_slice(&build.stdout).unwrap();
-    let messages: Vec<(String, u64)> = report["diagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| {
-            assert_eq!(d["code"], "E4017", "{report}");
-            (
-                d["message"].as_str().unwrap().to_string(),
-                d["spans"][0]["line"].as_u64().unwrap(),
-            )
-        })
-        .collect();
-    let expected = [("pop", 4), ("insert", 5), ("remove", 6), ("clear", 7)];
-    assert_eq!(messages.len(), expected.len(), "{report}");
-    for ((message, line), (method, expected_line)) in messages.iter().zip(expected) {
-        assert!(message.contains(&format!("List.{method}")), "{report}");
-        assert_eq!(*line, expected_line, "{report}");
-    }
+    assert!(build.status.success(), "{build:?}");
 }

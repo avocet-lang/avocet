@@ -49,13 +49,13 @@ LLVM 픽스처 및 Release 정책의 기존 완료 기록은 [0.1.7-w8~w9](sched
 - [LLVM의 Python FFI 동적 브리지](../hotfix/2026-12-26-llvm-python-ffi-bridge.md)
 - [LLVM 교차 타깃과 오브젝트 방출](../hotfix/2026-12-26-llvm-cross-target-objects.md)
 - [WASM 함수 값](../hotfix/2026-12-26-wasm-function-values.md)
-- [WASM 다른 모듈 const](../hotfix/2026-12-26-wasm-imported-const.md)
-- [u64 함수 값](../hotfix/2026-12-26-u64-function-values.md)
+- [WASM 다른 모듈 const](../hotfix/completed/2026-12-26-wasm-imported-const.md)
+- [u64 함수 값](../hotfix/completed/2026-12-26-u64-function-values.md)
 - [읽기 전용 인라인 호출의 참조 계수](../hotfix/2026-12-26-inline-borrowed-rc.md)
 - [반복문 레코드의 분기 읽기](../hotfix/completed/2026-12-26-loop-record-branch-reads.md)
 - [네이티브 맵의 미지원 값](../hotfix/2026-12-26-native-map-unsupported-values.md)
 - [태스크 스코프를 넘는 옵션 캡처](../hotfix/2026-12-26-task-scope-optional-captures.md)
-- [WASM 리스트 변경 메서드](../hotfix/2026-12-26-wasm-list-mutations.md)
+- [WASM 리스트 변경 메서드](../hotfix/completed/2026-12-26-wasm-list-mutations.md)
 
 ## 성능 최적화
 

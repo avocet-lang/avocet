@@ -25,6 +25,7 @@ pub mod target;
 pub mod verifier;
 mod wasm_canonical;
 pub mod wasm_emit;
+pub mod wasm_link;
 pub mod wasm_lower;
 mod wasm_runtime;
 mod wasm_system;

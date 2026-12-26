@@ -40,9 +40,11 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 - WIT 이름은 기존 `to_wit_ident` 변환과 예약어 이스케이프를 유지하며 자동으로 바꾸지 않는다. 생성 전에 실제로 내보내는 인터페이스의 타입·함수·메서드·생성 payload 레코드, 각 레코드의 필드, 각 enum의 분기, 각 함수의 매개변수에서 변환된 이름의 중복을 검사한다. 튜플 원소에는 이름이 없고 제네릭 명명 타입과 미구체화 템플릿은 내보내지 않으며, 방출되는 구체 특수화는 생성된 이름을 검사한다.
 - 충돌마다 `E4027`로 원래 이름, WIT 이름, 양쪽 선언 위치와 이름 변경 제안을 제공한다. 생성 payload의 위치는 그 분기다. 모든 충돌은 결정적인 순서로 보고한다. WASM `check`와 `build`에만 적용하고 네이티브에는 적용하지 않는다. 충돌 없는 출력은 바이트 단위로 유지한다. [`wit.rs`](../../../crates/avocet-codegen-mlir/src/wit.rs)
-- 워크스페이스에서 선택된 진입 모듈만 컴포넌트 WIT를 방출한다. `check`는 선택된 모듈의 인터페이스만 검사하고 다른 멤버는 공개 WIT 없이 원본 MIR의 WASM 하강을 검사한다. 기본 진입 모듈을 고를 수 없는 워크스페이스에서는 각 멤버를 독립적으로 검사한다. 합성 `std.io.IoError`·`std.url.Url` 충돌은 각각 표준 라이브러리 원본 선언을 가리킨다. [`check_target_e2e.rs`](../../../crates/avocet-cli/tests/check_target_e2e.rs), [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
+- 워크스페이스에서 선택된 진입 모듈만 컴포넌트 WIT를 방출한다. `check`는 선택된 모듈의 인터페이스만 검사하고 다른 멤버는 공개 WIT 없이 WASM 하강을 검사한다. 두 경우 모두 아래의 모듈 링크를 거친다. 기본 진입 모듈을 고를 수 없는 워크스페이스에서는 각 멤버를 독립적으로 검사한다. 합성 `std.io.IoError`·`std.url.Url` 충돌은 각각 표준 라이브러리 원본 선언을 가리킨다. [`check_target_e2e.rs`](../../../crates/avocet-cli/tests/check_target_e2e.rs), [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
 
 - `avocet check --target wasm32-wasip2`는 `wasm_target_diagnostics`와 [`check_wasm_component`](../../../crates/avocet-codegen-mlir/src/lib.rs)(표준 라이브러리 가용성, WIT 생성·검증, MLIR 하강, 코어·컴포넌트 인코딩)를 실행해 `.wasm`·`.wit` 파일을 쓰지 않고 빌드 전에 미지원 기능을 `E4017`(human·AI-JSON)로 진단한다. WIT 이름 충돌에는 위의 `E4027`을 쓴다.
+- 구조체 `invariant`는 검사할 레코드의 필드에서 타입과 배치에 맞게 조건을 계산해 위반 시 `E3014`로 트랩하고 `avocet.trap.code`에 3014를 남긴다. 생성·필드 대입·`mut` 인자와 함수 경계가 MIR에 넣은 검사를 따른다. 함수 호출, 단락 논리 연산과 중첩 필드 접근 등 안전하게 하강하지 못하는 조건은 `check`와 `build`가 `E4017`로 거부한다. [`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs), [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
+- 리스트 변경은 공통 [COW 소유권 규약](../memory/copy-on-write.md#list-mutation-ownership)을 따른다. 삽입은 원소를 좁은 배치에 맞춰 저장하고, 제거는 값을 옵션 결과로 이동한 뒤 겹치는 버퍼를 옮긴다. `clear`는 관리 원소를 타입별로 해제한다. [`list_mutation_matrix.avo`](../../../tests/wasm/list_mutation_matrix.avo)와 [`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)가 네이티브 출력, 경계 트랩과 WASM 힙 회수를 확인한다.
 - `f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 부동소수점 단항 MIR을 거쳐 각각 WASM `f32.sqrt`·`f64.sqrt`로 하강한다. IEEE 특수값과 호출 형태의 일치는 [`std_math_sqrt.avo`](../../../tests/wasm/std_math_sqrt.avo) 및 [`std_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/std_math_sqrt_e2e.rs)에서 검사한다.
 - `async fn`은 동기 함수처럼 하강한다. 컴포넌트에는 태스크가 없으므로 `await` 뒤의 취소 검사와 `task.is_cancelled()`는 상수 `false`다. [실행 검증](../../../crates/avocet-cli/tests/async_call_await_e2e.rs)
 - `defer` 정리 본문과 LIFO 순서는 MIR 제어 흐름에서 생성한다. WASM은 실행 효과가 없는 정리 표시자를 생략하며 옵션 `?`의 실패 경로에서 반환 타입의 `none`을 만든다. 정수·문자열·레코드·`()` 옵션의 정상 반환·연쇄 전파·조기 전파와 반복문·중첩 블록의 정리 순서는 [`defer_try.avo`](../../../tests/wasm/defer_try.avo)·[`defer_try_control_flow.avo`](../../../tests/wasm/defer_try_control_flow.avo)로 검증한다.
@@ -60,6 +62,12 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - `parse_int`는 `__is_int`/`__to_int`로 네이티브 `str::parse::<i64>()`와 같은 규칙(공백 미허용, 선택적 `+`/`-`, 10진 숫자, `i64::MIN..=i64::MAX` 경계)을 구현한다. `parse_float`는 `__is_float`/`__to_float`로 네이티브 `str::parse::<f64>()`와 같은 규칙(10진·지수 표기, 대소문자 무관 `inf`/`infinity`/`nan`, IEEE-754 최근접 짝수 반올림)을 구현하며, [`build.rs`](../../../crates/avocet-codegen-mlir/build.rs)가 생성한 128비트 Eisel-Lemire `5^q` 표(`q = -342..=308`)를 `__to_float`를 쓰는 모듈에만 한 번 포함한다. 검증은 [`string_pad_parse.avo`](../../../tests/wasm/string_pad_parse.avo)에 있다.
 - 제네릭 함수와 `impl`의 미구체화 템플릿은 실행 코드로 방출하지 않는다. MIR에서 생성·분석한 구체 인스턴스만 타깃 검사·하강하며, WIT에 제네릭 타입을 직접 노출하지 않는 규칙은 유지한다. [`generic_trait.avo`](../../../tests/wasm/generic_trait.avo)와 [`traits_advanced.avo`](../../../tests/wasm/traits_advanced.avo)에서 직접·제네릭 트레이트 메서드(`mut self`, 다중 바운드 `<T: A + B>`, 힙·`Option`·`Result` 반환)와 제네릭 `impl`을, [`check_target_e2e.rs`](../../../crates/avocet-cli/tests/check_target_e2e.rs)에서 구체 인스턴스 진단을 검사한다.
 - `trim`·`trim_start`·`trim_end`는 UTF-8 코드 포인트를 읽고 Unicode `White_Space`를 양쪽 또는 지정된 쪽에서 제거해 새 문자열을 만든다. 공백 구간은 [`build.rs`](../../../crates/avocet-codegen-mlir/build.rs)가 네이티브와 같은 Rust `char::is_whitespace`에서 빌드 시 생성한다. 공백만 있거나 빈 입력인 경우에도 네이티브와 같은 빈 문자열이다.
+- 다른 모듈의 공개 `const`는 정의한 모듈이 `ModuleExport`에 계산된 리터럴로 싣고, 가져오는 모듈의 HIR·MIR이 `imported_consts`에 `module.NAME`으로 보관한다. 모든 백엔드가 이 값으로 본문, 파생 상수와 계약식의 참조를 푼다. 구조체 `invariant`가 읽는 상수는 정의한 모듈의 값으로 미리 치환해, 가져온 모듈의 같은 이름 상수와 섞이지 않게 한다. 하강 전에 CFG 피연산자의 상수를 리터럴로 바꾸므로 `u64` 비교도 리터럴의 부호를 따른다. [`modules.rs`](../../../crates/avocet-hir/src/modules.rs), [`imported_const_e2e.rs`](../../../crates/avocet-cli/tests/imported_const_e2e.rs)
+- 여러 모듈은 코어 모듈 하나로 링크한다. 하강 전에 [`wasm_link.rs`](../../../crates/avocet-codegen-mlir/src/wasm_link.rs)가 진입 모듈의 MIR에 다른 모듈의 구체 함수와 메서드를 더한다.
+  - 이름: 함수는 `module.fn`, 메서드는 `module.Type.method`와 `<module.Type as Trait>.method`, 제네릭 메서드 인스턴스는 `module.Type<인자>.method`다. 본문의 타입은 진입 모듈의 표기로 바꾼다. 모듈마다 만든 같은 타입의 동등 비교 함수는 하나만 둔다.
+  - 상수: 본문, 계약식과 `invariant`의 상수는 정의한 모듈의 값으로 먼저 바꾼다.
+  - 범위: 진입 모듈의 함수에서 도달하는 본문만 남긴다. 그래서 쓰지 않는 함수의 미지원 기능은 빌드를 막지 않는다. 도달한 본문의 `E4017`은 그 모듈의 소스 위치를 가리킨다.
+  - 공개 범위: WIT에는 진입 모듈의 공개 선언만 넣고, 링크한 함수는 공개하지 않는다. [`wasm_cross_module_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs)
 - 같은 모듈의 전역·지역 `const`(스칼라·문자열·비유한 `f32`/`f64` 특수값 `inf`·`-inf`·`NaN` 포함)는 HIR 상수 평가기로 어휘 블록 범위와 선언 순서에 따라 계산하고, CFG `ConstRef`에 보존된 `(name, decl_span)`으로 이름 가리기를 구별해 리터럴로 하강한다. 평가하지 못한 참조는 빌드에서 거부한다. [`cfg.rs`](../../../crates/avocet-mir/src/cfg.rs), [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`const_local_and_floats.avo`](../../../tests/wasm/const_local_and_floats.avo)
 - 공개 함수는 스칼라, 문자열, 리스트, 튜플, 레코드, enum, 옵션, `Result`를 주고받을 수 있다. `mut` 매개변수의 변경 결과는 WIT 반환값에 들어간다.
 - 맵, 함수 값, 제네릭 명명 타입, 값으로 쓰는 `()`는 컴포넌트 인터페이스로 내보낼 수 없다.
@@ -136,9 +144,9 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 - [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)의 리스트 읽기·쓰기 실패는 코어 모듈 내부의 `E3023: index_out_of_bounds` 함수에서 종료한다. 호스트는 트랩 직후 `avocet.trap.code` 전역의 3023과 `E3023.index_out_of_bounds.` 뒤에 `index`, `len`, `line`, `col`을 붙인 전역을 읽을 수 있다. 앞의 두 값은 i64, 뒤의 두 값은 i32다. 이는 코어 인스턴스의 마지막 진단 정보로 WIT 공개 API에는 포함하지 않는다. [실행 테스트](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
 - COR-1에서는 `requires`의 가정 앞에 실제 검사 연산을 추가하고, 좁은 정수 산술의 확장된 결과를 저장 전에 검사한다. 트랩은 호스트 입출력 의존성을 추가하지 않는 `E3012`, `E3021`, 정수 나눗셈 `E3020` 이름의 함수로 하강한다. RFC-0022의 `E3024`(`invalid_shift_count`)와 `E3025`(`invalid_clamp_bounds`)도 같은 방식이며, 네이티브 진단의 타입·폭·횟수·경계 필드는 전달하지 않는다. 호스트가 함수 이름을 표시하는 backtrace에서 코드를 확인할 수 있다. 소스 위치 및 AI-JSON 전달과 다른 트랩의 진단 통일은 별도 과제다. Wasmtime CLI와 네이티브의 필수 비교 테스트 전에는 COR-1을 완료로 판정하지 않는다.
-- `old(...)`, `invariant`, 다른 모듈의 `const` 참조는 아직 하강하지 못한다.
+- `old(...)`는 아직 하강하지 못한다.
+- 공개 함수의 시그니처에는 다른 모듈의 타입을 쓸 수 없다([hotfix 계획](../../hotfix/2026-12-26-wit-foreign-types.md)).
 - `f32`·`f64`·`u64` 값의 출력과 보간, `to_fixed`, 실수 `to_str`는 런타임 형식화 함수가 없어 빌드에서 거부한다.
-- 리스트 `pop`, `insert`, `remove`, `clear`는 방출 전에 호출 위치에서 `E4017`로 진단한다.
 - 트랩한 호출이 할당한 메모리는 해제하지 않는다. canonical 래퍼는 프레임 스택을 처음으로 되돌리지만, 코어 모듈의 `main`을 트랩 뒤 다시 부르는 호스트는 새 인스턴스를 써야 한다.
 - 코어 모듈의 export를 직접 부르는 호스트는 결과를 읽은 뒤 `cabi_post_<이름>`을 불러야 메모리가 회수된다.
 - Map 키 부재(`E3099`)와 스택 넘침은 `avocet.trap.code`에 코드를 남기지 않는다. 함수 이름으로만 구별한다.

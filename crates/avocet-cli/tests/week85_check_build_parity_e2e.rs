@@ -73,7 +73,7 @@ fn native_commands_report_the_same_unsupported_map_diagnostic() {
     .unwrap();
     fs::write(
         &source,
-        "enum Wrap {\n    One(fn(u64) -> ())\n}\npub fn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
+        "enum Wrap {\n    One(fn({u8: i64}) -> ())\n}\npub fn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
     )
     .unwrap();
     for args in [

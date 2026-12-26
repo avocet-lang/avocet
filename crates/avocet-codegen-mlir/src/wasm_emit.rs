@@ -481,6 +481,7 @@ pub(crate) fn emit_wasm_module(
     // The frame of a trap function names the diagnostic in a backtrace.
     let trap_names = [
         (FN_TRAP_CONTRACT, "E3012: contract_unmet"),
+        (FN_TRAP_INVARIANT, "E3014: invariant_failed"),
         (FN_TRAP_OVERFLOW, "E3021: integer_overflow"),
         (FN_TRAP_DIV_ZERO, "E3020: division_by_zero"),
         (FN_TRAP_SHIFT, "E3024: invalid_shift_count"),
@@ -1800,6 +1801,7 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(0x40);
                 match contract_kind.as_str() {
                     "requires" => self.call_runtime(FN_TRAP_CONTRACT),
+                    kind if kind.starts_with("invariant:") => self.call_runtime(FN_TRAP_INVARIANT),
                     "integer_overflow" => self.call_runtime(FN_TRAP_OVERFLOW),
                     "division_by_zero" => self.call_runtime(FN_TRAP_DIV_ZERO),
                     _ => {}
@@ -2066,6 +2068,112 @@ impl<'a> WasmFnCompiler<'a> {
                             write_i64_leb(&mut self.code, 0);
                         }
                         self.call_runtime(FN_LIST_PUSH);
+                    }
+                }
+                "avocet.list_insert" => {
+                    if let [(list, _), (index, _), (value, ty)] = operands.as_slice() {
+                        self.emit_get(index, WasmValType::I64);
+                        self.emit_get(list, WasmValType::I32);
+                        self.emit_wasm_load(WasmValType::I64, 0);
+                        self.code.push(0x56); // i64.gt_u (also rejects negative indices)
+                        self.code.extend([0x04, 0x40]);
+                        self.emit_get(index, WasmValType::I64);
+                        self.emit_get(list, WasmValType::I32);
+                        self.emit_wasm_load(WasmValType::I64, 0);
+                        wasm_i32(&mut self.code, 0);
+                        wasm_i32(&mut self.code, 0);
+                        self.call_runtime(FN_TRAP_BOUNDS);
+                        self.code.extend([0x00, 0x0B]);
+                        self.emit_get(list, WasmValType::I32);
+                        if *ty == MlirType::I128 {
+                            self.emit_get_typed(value, ty);
+                        } else {
+                            self.emit_word(value, ty);
+                            self.code.extend([0x42, 0]);
+                        }
+                        self.call_runtime(FN_LIST_PUSH);
+                        self.emit_get(list, WasmValType::I32);
+                        self.emit_get(index, WasmValType::I64);
+                        self.code.push(0xA7);
+                        self.call_runtime(FN_LIST_INSERT_GAP);
+                        if self.layout_attr(op_name, attrs, "value_size") != 0 {
+                            let at = self.temp_value(&MlirType::AvocetPtr);
+                            self.emit_memref_addr(list, std::slice::from_ref(index));
+                            self.emit_set(&at, WasmValType::I32);
+                            self.emit_store_typed(&at, value, ty, 0);
+                        }
+                    }
+                }
+                "avocet.list_pop" | "avocet.list_remove" => {
+                    if let (Some((res, ty)), Some((list, _))) = (result, operands.first()) {
+                        let index = if op_name == "avocet.list_pop" {
+                            let index = self.temp_value(&MlirType::I64);
+                            self.emit_get(list, WasmValType::I32);
+                            self.emit_wasm_load(WasmValType::I64, 0);
+                            self.code.extend([0x42, 1, 0x7D]); // len - 1
+                            self.emit_set(&index, WasmValType::I64);
+                            index
+                        } else if let Some((index, _)) = operands.get(1) {
+                            index.clone()
+                        } else {
+                            return;
+                        };
+                        if *ty == MlirType::I128 {
+                            self.code.extend([0x42, 0, 0x42, 0]);
+                            self.emit_set_typed(res, ty);
+                        } else {
+                            wasm_i32(&mut self.code, 0);
+                            self.emit_set(res, WasmValType::I32);
+                        }
+                        self.emit_get(&index, WasmValType::I64);
+                        self.emit_get(list, WasmValType::I32);
+                        self.emit_wasm_load(WasmValType::I64, 0);
+                        self.code.extend([0x54, 0x04, 0x40]); // i64.lt_u; if present
+                        let at = self.temp_value(&MlirType::AvocetPtr);
+                        self.emit_memref_addr(list, std::slice::from_ref(&index));
+                        self.emit_set(&at, WasmValType::I32);
+                        let size = self.layout_attr(op_name, attrs, "value_size");
+                        if *ty == MlirType::I128 {
+                            self.emit_load_typed(&at, res, ty, 0);
+                        } else {
+                            let box_size = self.layout_attr(op_name, attrs, "box_size");
+                            wasm_i32(&mut self.code, box_size as i32);
+                            self.call_runtime(FN_ALLOC);
+                            self.emit_set(res, WasmValType::I32);
+                            self.emit_get(res, WasmValType::I32);
+                            self.code.extend([0x42, 1]);
+                            self.emit_wasm_store(WasmValType::I64, 0);
+                            self.emit_get(res, WasmValType::I32);
+                            wasm_i32(&mut self.code, 8);
+                            self.code.push(0x6A);
+                            wasm_i32(&mut self.code, 0);
+                            wasm_i32(&mut self.code, box_size.saturating_sub(8) as i32);
+                            self.code.extend([0xFC, 11, 0]); // zero payload padding
+                            self.emit_get(res, WasmValType::I32);
+                            wasm_i32(&mut self.code, 8);
+                            self.code.push(0x6A);
+                            self.emit_get(&at, WasmValType::I32);
+                            wasm_i32(&mut self.code, size as i32);
+                            self.code.extend([0xFC, 10, 0, 0]);
+                        }
+                        self.emit_get(list, WasmValType::I32);
+                        self.emit_get(&index, WasmValType::I64);
+                        self.code.push(0xA7);
+                        self.call_runtime(FN_LIST_REMOVE_GAP);
+                        self.code.push(0x0B);
+                    }
+                }
+                "avocet.list_clear" => {
+                    if let [(list, _)] = operands.as_slice() {
+                        self.emit_get(list, WasmValType::I32);
+                        if attr_true(attrs, "elem_rc") {
+                            self.emit_descriptor(
+                                attr_str(attrs, "elem_avocet_ty").unwrap_or_default(),
+                            );
+                        } else {
+                            wasm_i32(&mut self.code, 0);
+                        }
+                        self.call_runtime(FN_LIST_CLEAR);
                     }
                 }
                 "avocet.index_get" => {
@@ -6263,7 +6371,7 @@ fn register_scalar_slots(func: &MlirFunc) -> HashMap<String, MlirType> {
 }
 
 /// Calls `visit` with each nested operation region of `op`.
-fn for_each_region(op: &MlirOp, mut visit: impl FnMut(&[MlirOp])) {
+pub(crate) fn for_each_region(op: &MlirOp, mut visit: impl FnMut(&[MlirOp])) {
     match op {
         MlirOp::ScfIf {
             then_ops, else_ops, ..
