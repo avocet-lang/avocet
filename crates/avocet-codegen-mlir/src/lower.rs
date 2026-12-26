@@ -5702,7 +5702,16 @@ impl<'a> FnLowerer<'a> {
                 }
 
                 // External / builtin call (`Ok`, `Err`, `Some`, `print`, `std.*`, casts)
-                let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
+                // A conversion whose result is unused checks a range (`t.0 += 1` of a narrow
+                // tuple field) and still yields a number, with every integer in a word.
+                let res_ty =
+                    expected_ty.cloned().unwrap_or_else(|| {
+                        match Ty::from_primitive_name(callee).filter(Ty::is_numeric) {
+                            Some(ty) if ty.is_int() => MlirType::I64,
+                            Some(ty) => ty_to_mlir(&ty),
+                            None => MlirType::AvocetObj,
+                        }
+                    });
                 let res = self.fresh_val();
                 let mut attrs = vec![("callee".to_string(), MlirAttr::Str(callee.clone()))];
                 attrs.extend(box_attrs);

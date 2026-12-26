@@ -85,6 +85,7 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 - `ensures` 계약의 `old(...)` 스냅샷(`avocet.old`)
 - 인라인 람다 기반 `std.par.*` 데이터 병렬 호출(`avocet.closure`)
 - `i32`(`Id.index` 등) 피연산자의 직접 문자열 보간(`avocet.str_interp`) 및 다중 `impl`에서 이름이 겹치는 메서드
+- C 출력 매개변수에 쓰는 `ffi.addr_of`([`sqlite_query.avo`](../../../examples/ffi/sqlite_query.avo))
 - Python FFI(`use py`) 동적 브리지 메서드(`PyValue.as_writable_buffer`·`PyValue.type_name`·`py.eval` 등)
 
 ## Related Documents

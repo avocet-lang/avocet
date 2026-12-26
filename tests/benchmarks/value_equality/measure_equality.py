@@ -5,13 +5,15 @@ Usage:
 
 Each directory must hold an `avocet` executable and the Release runtime it was built with
 (`cargo build --release -p avocet-cli --bin avocet -p avocet-rt`). Every fixture in this folder
-is built in LLVM Release (`build --release --verbose`) and Cranelift Debug (`build`). Outputs
+is built in LLVM Release (`build --release --verbose`) and Cranelift Debug (`build`) before the
+first measurement, so no build runs beside a timed program. Outputs
 and SHA-256 checksums are checked for identity across builds and backends, and runs alternate
-after one warmup execution. Both wall-clock time (ms) and per-process peak RSS (KiB via
-`wait4`/`ru_maxrss` on Linux) are recorded.
+after one warmup execution. Both wall-clock time (ms) and per-process peak memory (KiB) are
+recorded: `wait4`/`ru_maxrss` on Linux, `PeakWorkingSetSize` on Windows.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -85,6 +87,39 @@ def build_wasm(directory: Path, work: Path, fixture: Path):
     return cwasm, "WASM (wasm32-wasip2)"
 
 
+def windows_peak_rss_kib(process):
+    """The peak working set of an exited child, whose handle `Popen` still holds."""
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            *(
+                (name, ctypes.c_size_t)
+                for name in (
+                    "PeakWorkingSetSize",
+                    "WorkingSetSize",
+                    "QuotaPeakPagedPoolUsage",
+                    "QuotaPagedPoolUsage",
+                    "QuotaPeakNonPagedPoolUsage",
+                    "QuotaNonPagedPoolUsage",
+                    "PagefileUsage",
+                    "PeakPagefileUsage",
+                )
+            ),
+        ]
+
+    query = ctypes.WinDLL("kernel32", use_last_error=True).K32GetProcessMemoryInfo
+    query.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD]
+    query.restype = wintypes.BOOL
+    counters = ProcessMemoryCounters(cb=ctypes.sizeof(ProcessMemoryCounters))
+    if not query(int(process._handle), ctypes.byref(counters), counters.cb):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return counters.PeakWorkingSetSize // 1024
+
+
 def run_timed_with_rss(command):
     """Executes `command` and returns (stdout_bytes, elapsed_ms, peak_rss_kib or None)."""
     start = time.perf_counter_ns()
@@ -105,7 +140,7 @@ def run_timed_with_rss(command):
         stdout_data, stderr_data = proc.communicate()
         elapsed_ms = (time.perf_counter_ns() - start) / 1_000_000
         returncode = proc.returncode
-        peak_rss_kib = None
+        peak_rss_kib = windows_peak_rss_kib(proc) if os.name == "nt" else None
     if returncode != 0:
         raise RuntimeError(
             f"{command} exited {returncode}:\n{stderr_data.decode(errors='replace')}"
@@ -216,12 +251,26 @@ def main():
     cases = {}
     with tempfile.TemporaryDirectory(prefix="avocet-value-equality-") as temp:
         work = Path(temp)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            native = {
+                (fixture, mode, side): pool.submit(
+                    build_native, directory, work / side, fixture, mode, args.clang
+                )
+                for fixture in fixtures
+                for mode in MODES
+                for side, directory in sides.items()
+            }
+            wasm = {
+                fixture: pool.submit(build_wasm, sides["candidate"], work / "wasm", fixture)
+                for fixture in fixtures
+                if args.wasm
+            }
         for fixture in fixtures:
             expected_stdout_bytes = None
             for mode in MODES:
                 commands, backends, fallbacks = {}, {}, {}
-                for side, directory in sides.items():
-                    exe, backend, fb = build_native(directory, work / side, fixture, mode, args.clang)
+                for side in sides:
+                    exe, backend, fb = native[fixture, mode, side].result()
                     commands[side] = [str(exe)] if exe else None
                     backends[side] = backend
                     fallbacks[side] = fb
@@ -253,7 +302,7 @@ def main():
                     flush=True,
                 )
             if args.wasm:
-                cwasm, status = build_wasm(sides["candidate"], work / "wasm", fixture)
+                cwasm, status = wasm[fixture].result()
                 key = f"wasm/{fixture.stem}"
                 case = {"backend": {"candidate": status}}
                 if cwasm is not None:

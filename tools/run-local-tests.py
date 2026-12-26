@@ -152,7 +152,8 @@ def target_dir():
 
 def nextest(profile, *args, env=None):
     """Run nextest and summarize its JUnit file."""
-    junit = target_dir() / "nextest" / profile / "junit.xml"
+    # nextest writes here even when CARGO_TARGET_DIR moves the build.
+    junit = ROOT / "target" / "nextest" / profile / "junit.xml"
     junit.unlink(missing_ok=True)
     started = time.monotonic()
     status = run(["cargo", "nextest", "run", "--workspace", "--profile", profile, *args], {**REQUIRED, **(env or {})})

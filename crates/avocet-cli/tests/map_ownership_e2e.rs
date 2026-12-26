@@ -807,7 +807,13 @@ fn main() { println(compare(env.args().len * 100 - 100)) }
         // 3. Actual LLVM Release + Mixed Cranelift<->LLVM boundaries.
         let rel_exe = exe(&dir, "rel");
         let rel_build = avocet()
-            .args(["build", "--release", "--verbose", "-o"])
+            .args([
+                "build",
+                "--release",
+                "--allow-cranelift-fallback",
+                "--verbose",
+                "-o",
+            ])
             .arg(&rel_exe)
             .arg(&source)
             .output()
@@ -841,6 +847,7 @@ fn main() { println(compare(env.args().len * 100 - 100)) }
                     text(&rel_build)
                 );
             }
+            assert!(stderr.contains("'clif_make_str' ("), "{stderr}");
         }
 
         let scenarios = [
@@ -1075,7 +1082,13 @@ pub fn main() {
 
         let rel_exe = exe(&dir, "ws_rel");
         let rel_b = avocet()
-            .args(["build", "--release", "--verbose", "--manifest-path"])
+            .args([
+                "build",
+                "--release",
+                "--allow-cranelift-fallback",
+                "--verbose",
+                "--manifest-path",
+            ])
             .arg(&manifest)
             .arg("-o")
             .arg(&rel_exe)
@@ -1096,6 +1109,7 @@ pub fn main() {
                     text(&rel_b)
                 );
             }
+            assert!(stderr.contains("make_str_map' ("), "{stderr}");
             let (llvm_mods, total_mods) = count(&rel_b, "llvm-modules");
             assert!(llvm_mods >= 2, "{llvm_mods}/{total_mods}\n{}", text(&rel_b));
             let rel_run = Command::new(&rel_exe)

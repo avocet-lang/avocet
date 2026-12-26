@@ -4452,6 +4452,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    // The lint concerns Unix modes; here this only clears the Windows read-only attribute.
+    #[allow(clippy::permissions_set_readonly_false)]
     fn atomic_replace_retries_windows_sharing_conflicts_and_preserves_old_on_failure() {
         use std::os::windows::fs::OpenOptionsExt;
 

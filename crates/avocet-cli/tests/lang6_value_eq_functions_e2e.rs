@@ -885,83 +885,90 @@ test "show" { show() }
 }
 
 /// A trap in an operand stops the comparison: no later operand runs and no result exists.
-#[test]
-fn a_trapping_operand_ends_the_comparison_on_every_backend() {
-    // (comparison, what runs before the trap)
-    let cases = [
-        (r#"xs[i].name == "a{say("right", 1)}""#, "start\n"),
-        (
-            "xs[i] == Rec { id: say(\"right\", 1), name: \"a\" }",
-            "start\n",
+/// `before` is what runs before the trap.
+fn trap_ends_the_comparison(name: &str, comparison: &str, before: &str) {
+    let dir = scratch(&format!("trap_{name}"));
+    let source = dir.join("program.avo");
+    fs::write(
+        &source,
+        format!(
+            "struct Rec {{ id: i64, name: str }}\n\
+             fn say(tag: str, v: i64) -> i64 {{\n    println(tag)\n    return v\n}}\n\
+             pub fn main() {{\n    let xs = [Rec {{ id: 1, name: \"a\" }}]\n    \
+             let ys = [[1]]\n    let i = xs.len + ys.len\n    let z = i - 2\n    \
+             println(\"start\")\n    let same = {comparison}\n    \
+             println(\"compared {{same}}\")\n}}\n"
         ),
-        ("10 / z == say(\"right\", 1)", "start\n"),
-        ("(xs[i].name, say(\"right\", 1)) == (\"a\", 1)", "start\n"),
-        (
-            "Rec { id: say(\"left\", 1), name: \"a\" } == xs[i]",
-            "start\nleft\n",
-        ),
-        ("say(\"left\", 1) == 10 / z", "start\nleft\n"),
-        ("[say(\"left\", 1)] != ys[i]", "start\nleft\n"),
-    ];
-    let dir = scratch("traps");
-    for (comparison, before) in cases {
-        let source = dir.join("program.avo");
-        fs::write(
-            &source,
-            format!(
-                "struct Rec {{ id: i64, name: str }}\n\
-                 fn say(tag: str, v: i64) -> i64 {{\n    println(tag)\n    return v\n}}\n\
-                 pub fn main() {{\n    let xs = [Rec {{ id: 1, name: \"a\" }}]\n    \
-                 let ys = [[1]]\n    let i = xs.len + ys.len\n    let z = i - 2\n    \
-                 println(\"start\")\n    let same = {comparison}\n    \
-                 println(\"compared {{same}}\")\n}}\n"
-            ),
-        )
-        .unwrap();
-        let jit = avocet().args(["run"]).arg(&source).output().unwrap();
-        assert!(!jit.status.success(), "{comparison} (JIT)\n{}", text(&jit));
+    )
+    .unwrap();
+    let jit = avocet().args(["run"]).arg(&source).output().unwrap();
+    assert!(!jit.status.success(), "{comparison} (JIT)\n{}", text(&jit));
+    assert_eq!(
+        String::from_utf8_lossy(&jit.stdout).replace("\r\n", "\n"),
+        before,
+        "{comparison} (JIT)"
+    );
+    for release in [false, true] {
+        let binary = exe(&dir, "trap");
+        let mut build = avocet();
+        build.arg("build");
+        if release {
+            build.args(["--release", "--verbose"]);
+        }
+        let build = build.arg("-o").arg(&binary).arg(&source).output().unwrap();
+        assert!(build.status.success(), "{comparison}\n{}", text(&build));
+        if release {
+            let summary = String::from_utf8_lossy(&build.stdout);
+            let (llvm, total) = summary
+                .split("llvm-fns=")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|counts| counts.split_once('/'))
+                .unwrap_or_else(|| panic!("no LLVM function count\n{}", text(&build)));
+            assert_eq!(llvm, total, "{comparison}\n{}", text(&build));
+        }
+        let run = Command::new(&binary).output().unwrap();
+        assert!(!run.status.success(), "{comparison}\n{}", text(&run));
         assert_eq!(
-            String::from_utf8_lossy(&jit.stdout).replace("\r\n", "\n"),
+            String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
             before,
-            "{comparison} (JIT)"
+            "{comparison} (release {release})"
         );
-        for release in [false, true] {
-            let binary = exe(&dir, "trap");
-            let mut build = avocet();
-            build.arg("build");
-            if release {
-                build.args(["--release", "--verbose"]);
-            }
-            let build = build.arg("-o").arg(&binary).arg(&source).output().unwrap();
-            assert!(build.status.success(), "{comparison}\n{}", text(&build));
-            if release {
-                let summary = String::from_utf8_lossy(&build.stdout);
-                let (llvm, total) = summary
-                    .split("llvm-fns=")
-                    .nth(1)
-                    .and_then(|rest| rest.split_whitespace().next())
-                    .and_then(|counts| counts.split_once('/'))
-                    .unwrap_or_else(|| panic!("no LLVM function count\n{}", text(&build)));
-                assert_eq!(llvm, total, "{comparison}\n{}", text(&build));
-            }
-            let run = Command::new(&binary).output().unwrap();
-            assert!(!run.status.success(), "{comparison}\n{}", text(&run));
-            assert_eq!(
-                String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
-                before,
-                "{comparison} (release {release})"
-            );
-        }
-        if let Some(run) = wasm_run(&source, &dir) {
-            assert!(!run.status.success(), "{comparison}\n{}", text(&run));
-            assert_eq!(
-                String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
-                before,
-                "{comparison} (WASM)"
-            );
-        }
+    }
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(!run.status.success(), "{comparison}\n{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+            before,
+            "{comparison} (WASM)"
+        );
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// Each case links and runs its own executables, so the cases are separate tests that can run
+/// at the same time.
+macro_rules! trapping_operand_tests {
+    ($($name:ident: $comparison:expr, $before:expr;)*) => {
+        mod a_trapping_operand_ends_the_comparison_on_every_backend {
+            $(
+                #[test]
+                fn $name() {
+                    super::trap_ends_the_comparison(stringify!($name), $comparison, $before);
+                }
+            )*
+        }
+    };
+}
+
+trapping_operand_tests! {
+    left_field: r#"xs[i].name == "a{say("right", 1)}""#, "start\n";
+    left_record: r#"xs[i] == Rec { id: say("right", 1), name: "a" }"#, "start\n";
+    left_division: r#"10 / z == say("right", 1)"#, "start\n";
+    left_tuple_item: r#"(xs[i].name, say("right", 1)) == ("a", 1)"#, "start\n";
+    right_record: r#"Rec { id: say("left", 1), name: "a" } == xs[i]"#, "start\nleft\n";
+    right_division: r#"say("left", 1) == 10 / z"#, "start\nleft\n";
+    right_list: r#"[say("left", 1)] != ys[i]"#, "start\nleft\n";
 }
 
 /// RFC-0019 compile-time `E4001` diagnostics for incomparable types (function values, unreachable

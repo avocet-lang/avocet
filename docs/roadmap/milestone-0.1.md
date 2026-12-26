@@ -74,7 +74,7 @@
 
 ### 0.1.7 — WASM과 LLVM 지원
 
-- [x] LANG-6 구조적 동등 비교 (Linux `x86_64-unknown-linux-gnu`): [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 비교를 모든 backend에서 구현하고 소유권 계측, Pool/Id·COW 행렬, Nightly ASAN·LSan과 `0.1.6` 대비 성능·최대 메모리 기준선을 Linux에서 검증했다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)). 0.1.4-w7에서 옮겼다.
+- [x] LANG-6 구조적 동등 비교 (Linux `x86_64-unknown-linux-gnu`): [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 비교를 모든 backend에서 구현하고 소유권 계측, Pool/Id·COW 행렬, Nightly ASAN·LSan과 `0.1.6` 대비 성능·최대 메모리 기준선을 Linux에서 검증했다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)). Windows에서도 회귀와 성능을 검증했다([Windows 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality-windows.md)). 0.1.4-w7에서 옮겼다.
 - [ ] LANG-6 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증을 완료한다.
 - [x] `WASM-1` 1단계(`0.1.7-w10`): WASM의 `?`, `defer`, 같은 모듈의 전역·지역 `const`(비유한 실수·가리기 포함), 트레이트 메서드(`mut self`·다중 바운드·제네릭 `impl`) 및 네이티브 `str` 메서드 전체(`pad_left`/`pad_right`/`parse_int`/`parse_float` 포함)를 구현하고 Wasmtime·네이티브 일치를 검증했다([WASM 설계](../design/codegen/wasm.md), [`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)).
 - [x] `WASM-1` 2단계(`0.1.7-w11`): WASM 공통 메모리 관리(할당·해제·재사용)와 선형 메모리 맵(Map 순회·Map 동등 비교 포함)을 구현하고 Wasmtime에서 네이티브 일치를 검증했다([WASM 설계](../design/codegen/wasm.md#wasm-map), [측정](../reports/benchmarks/0.1.7-w11-wasm-memory-and-map.md)).
