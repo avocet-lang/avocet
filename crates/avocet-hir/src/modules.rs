@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, Severity};
 
@@ -20,6 +20,8 @@ pub struct ExportedMethod {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleExport {
     pub module_path: String,
+    /// Canonical paths of non-foreign modules this module directly imports (`use`), sorted.
+    pub imports: Vec<String>,
     pub functions: HashMap<String, (bool, FnSig)>,
     /// Constants with their initializers evaluated: each value is a literal, or
     /// `HirExprKind::Error` when the constant has no scalar or `str` value.
@@ -48,8 +50,18 @@ impl ModuleExport {
             local_types.insert(t.name.clone());
         }
 
+        let imports: Vec<String> = hir
+            .imports
+            .iter()
+            .filter(|u| u.foreign.is_none())
+            .map(|u| u.path.join("."))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
         let mut export = Self {
             module_path: module_path.clone(),
+            imports,
             api_status: hir.api_status.clone(),
             ..Self::default()
         };

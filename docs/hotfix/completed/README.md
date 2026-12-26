@@ -4,6 +4,8 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [같은 이름의 제네릭 메서드가 충돌함](2026-12-26-generic-method-symbols.md) | 구체 수신 타입으로 본문 심볼을 한정해 LLVM Release와 WASM의 중복 심볼 해결 | 완료 |
+| [직접 import하지 않은 모듈의 레코드 invariant 검사 누락](2026-12-26-transitive-record-invariant.md) | 전이 모듈 타입·메서드·트레이트 구현 전달로 2단계 이상 떨어진 레코드의 `invariant`(E3014)·필드/RC/COW/동등비교/JSON 하강과 MCP·LSP 증분 경로 수정 | 완료 |
 | [u64 함수 값](2026-12-26-u64-function-values.md) | `native_callable_value`·`fn_value_words`의 잔여 `u64` 차단 가드 제거 및 단일화, 경계값·트랩·양방향 Cranelift↔LLVM 호출 검증 | 완료 |
 | [WASM 구조체 invariant 검사](2026-12-26-wasm-invariant-unchecked.md) | 레코드 불변식 E3014 검사와 미지원 조건의 E4017 진단 | 완료 |
 | [WASM 다른 모듈 함수 호출](2026-12-26-wasm-cross-module-calls.md) | 도달하는 다른 모듈의 함수·메서드·제네릭 인스턴스를 진입 모듈에 링크, 원래 소스 위치의 `E4017` | 완료 |

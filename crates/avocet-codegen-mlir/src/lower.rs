@@ -5688,9 +5688,8 @@ impl<'a> FnLowerer<'a> {
                         return None;
                     };
                     let ty = self.place_avo_ty(receiver)?;
-                    // Monomorphization names a method of a generic type's instance by itself
-                    // (`.get__i64` on `Holder<i64>`), as it names its body (Week 97).
-                    // A body linked from another module has the type in front (`wasm_link`).
+                    // Monomorphized method bodies include the concrete receiver type;
+                    // linked bodies use the receiver's spelling in the entry module.
                     if matches!(&ty, Ty::Named { name, args } if !args.is_empty() || name.contains('<'))
                     {
                         let linked = format!("{ty}.{name}");

@@ -663,3 +663,341 @@ fn a_changed_invariant_of_a_dependency_reaches_its_importers() {
     assert_imported_invariant_traps(&dir, &args, "package");
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Helper for transitive record `invariant` checks across JIT, Debug, and actual LLVM Release,
+/// also asserting that JIT's `E3014` spans point to `main.avo` and `base.avo`.
+fn assert_transitive_invariant_traps(case: &str, body: &str, site_line: usize) {
+    let base = r#"// Extra lines so the invariant line differs from main.avo.
+pub struct Acc {
+    pub v: i64
+    invariant v < 42
+}
+"#;
+    let lib = r#"use base
+
+pub struct Boxed {
+    pub acc: base.Acc
+}
+
+pub fn make_boxed() -> Boxed {
+    return Boxed { acc: base.Acc { v: 1 } }
+}
+"#;
+    let mid_three_hop = r#"use lib
+
+pub fn make_wrapped() -> lib.Boxed {
+    return lib.make_boxed()
+}
+"#;
+    let mid_two_hop = r#"use base
+
+pub fn make() -> base.Acc {
+    return base.Acc { v: 1 }
+}
+"#;
+
+    let dir = scratch(&format!("transitive_invariant_{case}"));
+    fs::write(dir.join("base.avo"), base).unwrap();
+    fs::write(dir.join("lib.avo"), lib).unwrap();
+    fs::write(dir.join("mid2.avo"), mid_two_hop).unwrap();
+    fs::write(dir.join("mid3.avo"), mid_three_hop).unwrap();
+    let entry = dir.join("main.avo");
+    fs::write(
+        &entry,
+        format!(
+            "use mid2\nuse mid3\n\nfn bump(x: mut i64) {{ x = 500 }}\n\npub fn main() {{\n    {body}\n}}\n\ntest \"invalid\" {{\n    {body}\n}}\n"
+        ),
+    )
+    .unwrap();
+    assert_imported_invariant_traps(&dir, &[entry.as_os_str()], case);
+
+    let jit = avocet()
+        .args(["test", "--error-format", "ai-json"])
+        .arg(&entry)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
+    let diag = &report["diagnostics"][0];
+    assert_eq!(diag["code"], "E3014", "{case}: {report}");
+    assert_eq!(diag["spans"][0]["role"], "primary", "{case}: {report}");
+    assert!(
+        diag["spans"][0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("main.avo"),
+        "{case}: {report}"
+    );
+    assert_eq!(diag["spans"][0]["line"], site_line, "{case}: {report}");
+    assert_eq!(diag["spans"][1]["role"], "secondary", "{case}: {report}");
+    assert!(
+        diag["spans"][1]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("base.avo"),
+        "{case}: {report}"
+    );
+    assert_eq!(diag["spans"][1]["line"], 4, "{case}: {report}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn transitive_record_field_assign_checks_invariant() {
+    assert_transitive_invariant_traps(
+        "field_assign",
+        "let mut a = mid2.make()\n    a.v = 500\n    println(a.v)",
+        14,
+    );
+}
+
+#[test]
+fn transitive_record_compound_assign_checks_invariant() {
+    assert_transitive_invariant_traps(
+        "compound_assign",
+        "let mut a = mid2.make()\n    a.v += 500\n    println(a.v)",
+        14,
+    );
+}
+
+#[test]
+fn transitive_record_mut_field_arg_checks_invariant() {
+    assert_transitive_invariant_traps(
+        "mut_field_arg",
+        "let mut a = mid2.make()\n    bump(a.v)\n    println(a.v)",
+        14,
+    );
+}
+
+#[test]
+fn three_hop_transitive_nested_field_assign_checks_invariant() {
+    assert_transitive_invariant_traps(
+        "three_hop_nested_field",
+        "let mut w = mid3.make_wrapped()\n    w.acc.v = 500\n    println(w.acc.v)",
+        14,
+    );
+}
+
+#[test]
+fn transitive_record_generic_entry_exit_emits_invariants() {
+    let base = "pub struct Acc {\n    pub v: i64\n    invariant v < 42\n}\n";
+    let mid = "use base\npub fn make() -> base.Acc { return base.Acc { v: 1 } }\n";
+    let dir = scratch("transitive_invariant_entry_exit");
+    fs::write(dir.join("base.avo"), base).unwrap();
+    fs::write(dir.join("mid2.avo"), mid).unwrap();
+    let entry = dir.join("main.avo");
+    fs::write(
+        &entry,
+        "use mid2\n\nfn touch<T>(x: mut T) -> T { return x }\n\npub fn main() {\n    let mut a = mid2.make()\n    let b = touch(a)\n    println(b.v)\n}\n",
+    )
+    .unwrap();
+    let dump = avocet()
+        .args(["check", "--dump-mir"])
+        .arg(&entry)
+        .output()
+        .unwrap();
+    assert!(dump.status.success(), "{}", text(&dump));
+    let mir = text(&dump);
+    assert!(
+        mir.contains("check_invariant[base.Acc@entry]"),
+        "missing entry invariant in MIR:\n{mir}"
+    );
+    assert!(
+        mir.contains("check_invariant[base.Acc@exit]"),
+        "missing exit invariant in MIR:\n{mir}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Other lowerings that depend on `imported_structs`/`imported_enums` and `ModuleRegistry` also
+/// work for transitively reached types: heap fields with COW/Perceus, methods, structural
+/// equality, JSON encoding, and type errors on bad field access — while unimported module paths
+/// remain inaccessible in source syntax.
+#[test]
+fn transitive_record_lowerings_work_without_direct_import() {
+    let lib = r#"pub enum Mode {
+    Idle
+    Active(i64)
+}
+
+pub struct Acc {
+    pub v: i64
+    pub label: str
+    pub items: [i64]
+    pub mode: Mode
+    invariant v < 42
+}
+
+impl Acc {
+    pub fn bump(mut self, delta: i64) {
+        self.v += delta
+    }
+}
+
+pub struct Small {
+    pub v: i64
+    invariant v < 42
+}
+"#;
+    let mid = r#"use lib
+
+pub fn make(v: i64, label: str) -> lib.Acc {
+    return lib.Acc { v: v, label: label, items: [1, 2], mode: lib.Mode.Active(v) }
+}
+
+pub fn make_small(v: i64) -> lib.Small {
+    return lib.Small { v: v }
+}
+"#;
+    let main = r#"use mid
+use std.json
+
+fn exercise() -> str {
+    let mut a = mid.make(10, "orig")
+    let b = a
+    a.bump(5)
+    a.label = "next"
+    a.items[0] = 99
+    let eq_same = b == mid.make(10, "orig")
+    let eq_diff = a == b
+    let encoded = json.encode(mid.make_small(7))
+    return "{a.v}:{b.v}:{a.label}:{b.label}:{a.items[0]}:{b.items[0]}:{eq_same}:{eq_diff}:{encoded}"
+}
+
+pub fn main() {
+    println(exercise())
+}
+
+test "transitive lowerings" {
+    assert exercise() == "15:10:next:orig:99:1:true:false:{{\"v\":7}}"
+}
+"#;
+    let dir = scratch("transitive_lowerings");
+    fs::write(dir.join("lib.avo"), lib).unwrap();
+    fs::write(dir.join("mid.avo"), mid).unwrap();
+    let entry = dir.join("main.avo");
+    fs::write(&entry, main).unwrap();
+
+    let expected = "15:10:next:orig:99:1:true:false:{\"v\":7}";
+    for (profile, run) in run_native(&[entry.as_os_str()], &dir) {
+        assert!(run.status.success(), "{profile}: {}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            expected,
+            "{profile}"
+        );
+    }
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&entry)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    // Unknown fields and wrong field types on transitive records must be diagnosed, not silently
+    // typed as `<error>`, and direct unimported paths (`lib.Small`) stay rejected (`E4002`).
+    let bad_field = dir.join("bad_field.avo");
+    fs::write(
+        &bad_field,
+        "use mid\npub fn main() {\n    let mut a = mid.make(1, \"x\")\n    a.missing = 5\n    a.v = \"bad\"\n}\n",
+    )
+    .unwrap();
+    let check_bad = avocet().arg("check").arg(&bad_field).output().unwrap();
+    assert!(!check_bad.status.success(), "{}", text(&check_bad));
+    assert!(text(&check_bad).contains("E4008"), "{}", text(&check_bad));
+    assert!(text(&check_bad).contains("E4001"), "{}", text(&check_bad));
+
+    let unimported = dir.join("unimported.avo");
+    fs::write(
+        &unimported,
+        "use mid\npub fn main() {\n    let x = lib.Small { v: 1 }\n    println(x.v)\n}\n",
+    )
+    .unwrap();
+    let check_unimported = avocet().arg("check").arg(&unimported).output().unwrap();
+    assert!(
+        !check_unimported.status.success(),
+        "{}",
+        text(&check_unimported)
+    );
+    assert!(
+        text(&check_unimported).contains("E4002"),
+        "{}",
+        text(&check_unimported)
+    );
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Across three workspace packages (`app -> mid -> shared`, with `app` not depending on `shared`),
+/// editing only `shared`'s `invariant` invalidates `app` and triggers `E3014`, while `use shared`
+/// in `app` stays rejected as an undeclared dependency.
+#[test]
+fn transitive_package_invariant_change_reaches_root() {
+    let dir = scratch("transitive_invariant_packages");
+    for args in [
+        &["init", "app"][..],
+        &["init", "--lib", "mid"][..],
+        &["init", "--lib", "shared"][..],
+    ] {
+        let init = avocet()
+            .arg("pkg")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{}", text(&init));
+    }
+    let shared_lib = dir.join("shared/src/lib.avo");
+    let source = "pub struct Acc {\n    pub v: i64\n    invariant v < 1000\n}\n";
+    fs::write(&shared_lib, source).unwrap();
+    fs::write(
+        dir.join("mid/src/lib.avo"),
+        "use shared\npub fn make() -> shared.Acc { return shared.Acc { v: 1 } }\n",
+    )
+    .unwrap();
+    let body = "let mut a = mid.make()\n    a.v = 500\n    println(a.v)";
+    fs::write(
+        dir.join("app/src/main.avo"),
+        format!(
+            "use mid\n\npub fn main() {{\n    {body}\n}}\n\ntest \"invalid\" {{\n    {body}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let add_shared = avocet()
+        .args(["pkg", "add", "shared", "--path", "../shared"])
+        .current_dir(dir.join("mid"))
+        .output()
+        .unwrap();
+    assert!(add_shared.status.success(), "{}", text(&add_shared));
+    let add_mid = avocet()
+        .args(["pkg", "add", "mid", "--path", "../mid"])
+        .current_dir(dir.join("app"))
+        .output()
+        .unwrap();
+    assert!(add_mid.status.success(), "{}", text(&add_mid));
+
+    let manifest = dir.join("app/Avocet.toml");
+    let args = [
+        std::ffi::OsStr::new("--manifest-path"),
+        manifest.as_os_str(),
+    ];
+    for (profile, run) in run_native(&args, &dir) {
+        assert!(run.status.success(), "{profile}: {}", text(&run));
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "500");
+    }
+
+    // Tighten only `shared`'s invariant and rebuild without touching `mid` or `app`.
+    fs::write(&shared_lib, source.replace("1000", "42")).unwrap();
+    assert_imported_invariant_traps(&dir, &args, "transitive_package");
+
+    // `app` still cannot `use shared` directly without declaring it in `app/Avocet.toml`.
+    fs::write(
+        dir.join("app/src/main.avo"),
+        "use mid\nuse shared\npub fn main() {\n    let a = shared.Acc { v: 1 }\n    println(a.v)\n}\n",
+    )
+    .unwrap();
+    let check = avocet().arg("check").args(args).output().unwrap();
+    assert!(!check.status.success(), "{}", text(&check));
+    assert!(text(&check).contains("E4002"), "{}", text(&check));
+
+    fs::remove_dir_all(dir).unwrap();
+}

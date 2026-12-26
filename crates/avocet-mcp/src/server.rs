@@ -837,10 +837,13 @@ impl McpServer {
             if !seen.insert(file) {
                 return;
             }
-            let deps = deps.unwrap_or_else(|| {
-                let key = file.path(&server.db).clone();
-                server.deps_for(&key, file)
-            });
+            let deps = match deps {
+                Some(deps) if seen.len() == 1 => deps,
+                _ => {
+                    let key = file.path(&server.db).clone();
+                    server.deps_for(&key, file)
+                }
+            };
             let imports = deps.imports(&server.db).clone();
             for dep in &imports {
                 visit(server, dep.file, dep.deps, seen, out);
@@ -1338,6 +1341,8 @@ impl McpServer {
             };
 
             let vdeps = self.deps_for(&key, vfile);
+            let closure = self.module_closure(vfile, vdeps);
+            let vdeps = closure.last().map_or(vdeps, |&(_, deps)| deps);
             let checked = check_virtual_file(&self.db, vfile, vdeps);
             if !checked.diagnostics.is_empty() {
                 let report = AiJsonReport::from_diagnostics(checked.diagnostics);
@@ -1360,7 +1365,6 @@ impl McpServer {
                 .mir_program
                 .ok_or_else(|| format!("MIR unavailable for '{key}'"))?;
             let source = SourceFile::new(&key, vfile.text(&self.db).clone());
-            let closure = self.module_closure(vfile, vdeps);
             let run = if closure.len() > 1 {
                 // Only the target file's tests run, even when it imports other modules.
                 let mut programs = Vec::with_capacity(closure.len());

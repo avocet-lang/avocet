@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, SourceFile, SpanRole, build_type_mismatch};
 use avocet_parser as ast;
@@ -15,7 +15,7 @@ use crate::hir::{
     HirStructLitField, HirTest, HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId,
 };
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
-use crate::modules::ModuleRegistry;
+use crate::modules::{ModuleExport, ModuleRegistry};
 use crate::ty::Ty;
 use avocet_parser::attributes::AttrTarget;
 
@@ -615,24 +615,8 @@ impl<'a> Lowerer<'a> {
                             format!("cannot import '{written_path}'"),
                         );
                         self.unresolved_imports.insert(alias.clone());
-                    } else if let Some(export) = reg.get(full_path) {
-                        for (ty_name, trait_name) in &export.trait_impls {
-                            self.trait_impls
-                                .insert((ty_name.clone(), trait_name.clone()));
-                        }
-                        for (ty_name, methods) in &export.methods_by_type {
-                            let entry = self.type_methods.entry(ty_name.clone()).or_default();
-                            for m in methods {
-                                entry.push(MethodMeta {
-                                    is_pub: m.is_pub,
-                                    module: Some(export.module_path.clone()),
-                                    trait_name: m.trait_name.clone(),
-                                    impl_generic_params: m.impl_generic_params.clone(),
-                                    target_type: m.target_type.clone(),
-                                    sig: m.sig.clone(),
-                                });
-                            }
-                        }
+                    } else if reg.get(full_path).is_some() {
+                        // Direct and transitive exports are loaded once below after Pass 0.
                     } else if !full_path.starts_with("std.") && full_path != "std" {
                         let file = segments.join("/");
                         self.emit_error(
@@ -673,6 +657,32 @@ impl<'a> Lowerer<'a> {
                     span: u.span,
                     foreign: None,
                 });
+            }
+        }
+
+        // Load methods and trait impls for directly and transitively imported modules so values
+        // whose types originate in transitive dependencies resolve their methods and trait bounds.
+        let reachable: Vec<ModuleExport> = self
+            .reachable_exports()
+            .into_iter()
+            .map(|(_, export)| export.clone())
+            .collect();
+        for export in reachable {
+            for (ty_name, trait_name) in export.trait_impls {
+                self.trait_impls.insert((ty_name, trait_name));
+            }
+            for (ty_name, methods) in export.methods_by_type {
+                let entry = self.type_methods.entry(ty_name).or_default();
+                for m in methods {
+                    entry.push(MethodMeta {
+                        is_pub: m.is_pub,
+                        module: Some(export.module_path.clone()),
+                        trait_name: m.trait_name,
+                        impl_generic_params: m.impl_generic_params,
+                        target_type: m.target_type,
+                        sig: m.sig,
+                    });
+                }
             }
         }
 
@@ -1017,20 +1027,45 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The structs and enums of the modules this program imports, under the qualified names
-    /// it spells them by (`module.Type`); the registry already qualified their field types.
+    /// Exports of modules directly or transitively imported by this module, following
+    /// `ModuleExport::imports`, in deterministic breadth-first order without duplicates.
+    fn reachable_exports(&self) -> Vec<(&str, &ModuleExport)> {
+        let Some(reg) = self.registry else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        for import in self
+            .imports
+            .iter()
+            .filter(|u| u.foreign.is_none() && !self.unresolved_imports.contains(&u.alias))
+        {
+            let module = import.path.join(".");
+            if seen.insert(module.clone()) {
+                queue.push_back(module);
+            }
+        }
+        while let Some(module) = queue.pop_front() {
+            let Some(export) = reg.get(&module) else {
+                continue;
+            };
+            for dep in &export.imports {
+                if seen.insert(dep.clone()) {
+                    queue.push_back(dep.clone());
+                }
+            }
+            out.push((export.module_path.as_str(), export));
+        }
+        out
+    }
+
+    /// The structs and enums of modules this program directly or transitively imports, under
+    /// their qualified names (`module.Type`); the registry already qualified their field types.
     fn imported_types(&self) -> (Vec<HirStruct>, Vec<HirEnum>) {
         let mut structs = Vec::new();
         let mut enums = Vec::new();
-        let Some(reg) = self.registry else {
-            return (structs, enums);
-        };
-        let mut seen = HashSet::new();
-        for import in self.imports.iter().filter(|u| u.foreign.is_none()) {
-            let module = import.path.join(".");
-            let Some(export) = reg.get(&module).filter(|_| seen.insert(module.clone())) else {
-                continue;
-            };
+        for (module, export) in self.reachable_exports() {
             let mut names: Vec<&String> = export.structs.keys().collect();
             names.sort();
             for name in names {

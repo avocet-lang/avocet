@@ -19,15 +19,28 @@ impl WorkspaceModule<'_> {
     pub fn lower(&self, exports: &mut HashMap<String, ModuleExport>) -> HirResult {
         let mut registry = ModuleRegistry::new();
         registry.c_include_dirs = crate::ffi_include_dirs();
+        let mut pending = Vec::new();
         for (written, resolved) in &self.imports {
             match resolved {
                 Ok(name) => {
                     registry.bind_import(written.clone(), name.clone());
                     if let Some(export) = exports.get(name) {
+                        pending.extend(export.imports.iter().cloned());
                         registry.register(export.clone());
                     }
                 }
                 Err(reason) => registry.reject_import(written.clone(), reason.clone()),
+            }
+        }
+        // Transitive dependencies' exports stay in the registry so values whose types originate
+        // in indirectly imported modules keep their fields, methods, enums, and invariants.
+        while let Some(name) = pending.pop() {
+            if registry.get(&name).is_some() {
+                continue;
+            }
+            if let Some(export) = exports.get(&name) {
+                pending.extend(export.imports.iter().cloned());
+                registry.register(export.clone());
             }
         }
         let hir = avocet_hir::lower_with_registry(&self.source, &self.program, &registry);

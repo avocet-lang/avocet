@@ -379,6 +379,41 @@ fn generic_instances() {
 }
 
 #[test]
+fn same_named_generic_methods_in_entry_module() {
+    let source = format!(
+        "{}\n\
+        struct C {{ v: i64 }}\n\
+        struct D {{ v: i64 }}\n\
+        impl C {{ fn pick<T>(self, x: T) -> i64 {{ return self.v }} }}\n\
+        impl D {{ fn pick<T>(self, x: T) -> i64 {{ return self.v }} }}\n\
+        fn more() -> i64 {{\n\
+            let c = C {{ v: 10 }}\n\
+            let d = D {{ v: 20 }}\n\
+            let a = A {{ v: 2.0 }}\n\
+            if a.get() == 2.0 {{ return c.pick(1) + d.pick(2) }}\n\
+            return 0\n\
+        }}\n\
+        pub fn main() {{ println(go() + more()) }}\n\
+        test \"generic methods\" {{ assert go() + more() == 61 }}\n",
+        SAME_METHOD_LIB
+    );
+    let dir = case("same_method_entry", &[("main.avo", &source)]);
+    let main = dir.join("main.avo");
+    for args in [&["test"][..], &["run"][..], &["run", "--release"][..]] {
+        let (ok, text) = avocet(args, &main);
+        assert!(ok, "{args:?}: {text}");
+        if args[0] == "run" {
+            assert_eq!(text, "61\n", "{args:?}");
+        }
+    }
+    let (wasm, _) = build_wasm(&dir, &main);
+    if let Some((ok, text)) = wasmtime(&wasm) {
+        assert!(ok && text == "61\n", "wasm: {text}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_chain_of_modules() {
     let files = [
         ("lib.avo", CHAIN_LIB),
@@ -437,6 +472,28 @@ fn checks_of_another_module_trap() {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// A record returned from an intermediate module still enforces its `invariant` in WASM even when
+/// the entry module does not `use` the defining module directly.
+#[test]
+fn transitive_record_invariant_traps_in_wasm() {
+    let lib = "pub struct Acc {\n    pub v: i64\n    invariant v < 42\n}\n";
+    let mid = "use lib\npub fn make() -> lib.Acc { return lib.Acc { v: 1 } }\n";
+    let main = "use mid\npub fn main() {\n    let mut a = mid.make()\n    a.v = 500\n    println(a.v)\n}\n";
+    let dir = case(
+        "transitive_invariant",
+        &[("lib.avo", lib), ("mid.avo", mid), ("main.avo", main)],
+    );
+    let main = dir.join("main.avo");
+    let (ok, text) = avocet(&["run"], &main);
+    assert!(!ok && text.contains("E3014"), "{text}");
+    let (wasm, _) = build_wasm(&dir, &main);
+    if let Some((ok, text)) = wasmtime(&wasm) {
+        assert!(!ok && text.contains("E3014"), "{text}");
+        assert!(!text.contains("500"), "{text}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 /// `check` and `build` report an unsupported body that the program reaches, at its own source.

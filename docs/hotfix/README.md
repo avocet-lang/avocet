@@ -19,9 +19,8 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 
 | 순서 | 등급 | 계획 | 범위 | 상태 |
 | --- | --- | --- | --- | --- |
+| 11d | P1 | [계약식의 단축 평가와 부호 없는 비교 오류](2026-12-27-contract-condition-semantics.md) | LLVM Release와 WASM에서 위반을 놓치거나 올바른 계약에서 트랩 | 진행 중 |
 | 11e | P1 | [계약식의 함수·메서드 호출이 빌드에서 실패함](2026-12-26-contract-clause-calls.md) | `check`를 통과한 `requires`·`ensures`의 빌드 실패. 선행 조건: 백로그의 결정 | 초안 |
-| 11g | P1 | [직접 import하지 않은 모듈의 레코드 invariant 검사 누락](2026-12-26-transitive-record-invariant.md) | 위반한 값으로 조용히 계속 실행 | 초안 |
-| 11i | P1 | [같은 이름의 제네릭 메서드가 충돌함](2026-12-26-generic-method-symbols.md) | LLVM Release와 WASM의 `duplicate function` | 초안 |
 | 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 검증 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |

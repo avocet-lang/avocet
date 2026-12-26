@@ -210,8 +210,10 @@ impl Mono<'_> {
         if let Some(name) = name {
             spec.sig.name = name.clone();
             spec.sig.is_pub = true;
-            spec.cfg.name = name.clone();
         }
+        // Method lookup uses the signature name within the receiver's impl, while the CFG
+        // body lives in a module-wide symbol namespace shared by all implementations.
+        spec.cfg.name = format!("{}.{}", subst_ty(&block.target_type, &subst), spec.sig.name);
         let spec_name = spec.sig.name.clone();
         let target = if block.generic_params.is_empty() {
             imp

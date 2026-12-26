@@ -622,13 +622,39 @@ impl LspServer {
         if !seen.insert(file) {
             return;
         }
-        let deps = deps.unwrap_or_else(|| {
-            let key = file.path(&self.db).clone();
-            self.deps_for(&key, file)
-        });
-        for dep in deps.imports(&self.db).clone() {
+        let deps = match deps {
+            Some(deps) if seen.len() == 1 => deps,
+            _ => {
+                let key = file.path(&self.db).clone();
+                self.deps_for(&key, file)
+            }
+        };
+        let imports = deps.imports(&self.db).clone();
+        for dep in &imports {
             self.collect_modules(dep.file, dep.deps, seen, modules);
         }
+        let errors = deps.errors(&self.db).clone();
+        let c_include_dirs = deps.c_include_dirs(&self.db).clone();
+        let imports = imports
+            .into_iter()
+            .map(|mut import| {
+                if import.deps.is_none() {
+                    import.deps = modules
+                        .iter()
+                        .find(|(dependency, _)| *dependency == import.file)
+                        .map(|(_, deps)| *deps);
+                }
+                import
+            })
+            .collect();
+        let deps = update_virtual_deps(
+            &mut self.db,
+            &mut self.file_deps,
+            file,
+            imports,
+            errors,
+            c_include_dirs,
+        );
         modules.push((file, deps));
     }
 

@@ -316,8 +316,7 @@ impl<'a> Scope<'a> {
                         .methods
                         .push((format!("{ty}::{}", m.sig.name), linked.clone()));
                 }
-                // An instance of a generic method has a bare name (`get__i64`), which another type
-                // of the module may have too.
+                // Method body names are qualified by their receiver within the module.
                 scope.names.insert(body_name(imp, m).into_owned(), linked);
             }
         }

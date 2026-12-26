@@ -279,7 +279,7 @@ pub fn analyze_virtual_file(
     let parsed = parse_virtual_file(db, file);
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
     let include_dirs = deps.c_include_dirs(db);
-    let hir = if let Some(mut registry) = import_registry(db, deps, false) {
+    let hir = if let Some(mut registry) = import_registry(db, file, deps, false) {
         registry.c_include_dirs = include_dirs.clone();
         avocet_hir::lower_with_registry(&source, &parsed.program, &registry)
     } else {
@@ -301,7 +301,7 @@ pub fn definition_sites(
 ) -> Arc<Vec<Definition>> {
     let parsed = parse_virtual_file(db, file);
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-    let registry = import_registry(db, deps, true);
+    let registry = import_registry(db, file, deps, true);
     Arc::new(avocet_hir::resolve_definitions(
         &source,
         &parsed.program,
@@ -309,8 +309,30 @@ pub fn definition_sites(
     ))
 }
 
+fn export_for_import(
+    db: &dyn salsa::Database,
+    file: VirtualFile,
+    deps: Option<VirtualDeps>,
+    keep_spans: bool,
+) -> ModuleExport {
+    let mut export = match (deps, keep_spans) {
+        (Some(deps), true) => ModuleExport::from_hir(
+            file.module(db).clone(),
+            &analyze_virtual_file(db, file, deps).hir_program,
+        ),
+        (None, true) => standalone_export(db, file),
+        (Some(deps), false) => (*export_package_module(db, file, deps)).clone(),
+        (None, false) => (*export_virtual_file(db, file)).clone(),
+    };
+    if keep_spans {
+        export.retain_definition_spans();
+    }
+    export
+}
+
 fn import_registry(
     db: &dyn salsa::Database,
+    root: VirtualFile,
     deps: VirtualDeps,
     keep_spans: bool,
 ) -> Option<ModuleRegistry> {
@@ -324,21 +346,30 @@ fn import_registry(
     for (written, reason) in errors {
         registry.reject_import(written.clone(), reason.clone());
     }
+    let mut visited = HashSet::from([root]);
+    let mut transitive = Vec::new();
     for dep in imports {
-        let mut export = match (dep.deps, keep_spans) {
-            (Some(deps), true) => ModuleExport::from_hir(
-                dep.file.module(db).clone(),
-                &analyze_virtual_file(db, dep.file, deps).hir_program,
-            ),
-            (None, true) => standalone_export(db, dep.file),
-            (Some(deps), false) => (*export_package_module(db, dep.file, deps)).clone(),
-            (None, false) => (*export_virtual_file(db, dep.file)).clone(),
-        };
-        if keep_spans {
-            export.retain_definition_spans();
+        registry.bind_import(dep.written.clone(), dep.file.module(db).clone());
+        if visited.insert(dep.file) {
+            let export = export_for_import(db, dep.file, dep.deps, keep_spans);
+            registry.register(export);
+            if let Some(sub_deps) = dep.deps {
+                transitive.push(sub_deps);
+            }
         }
-        registry.bind_import(dep.written.clone(), export.module_path.clone());
-        registry.register(export);
+    }
+    // Walk transitive imports so indirectly reached types keep their fields, methods, enums,
+    // and invariants while Salsa still tracks each upstream export for early cutoff.
+    while let Some(sub_deps) = transitive.pop() {
+        for dep in sub_deps.imports(db) {
+            if visited.insert(dep.file) {
+                let export = export_for_import(db, dep.file, dep.deps, keep_spans);
+                registry.register(export);
+                if let Some(next_deps) = dep.deps {
+                    transitive.push(next_deps);
+                }
+            }
+        }
     }
     Some(registry)
 }

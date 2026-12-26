@@ -138,3 +138,87 @@ fn a_changed_imported_constant_is_checked_again() {
     assert_eq!(zero["diagnostics"][0]["spans"][0]["file"], "main.avo");
     assert_eq!(check(5)["status"], "ok");
 }
+
+/// A transitively imported record (`main -> mid -> lib`) enforces its `invariant` in MCP's
+/// incremental Salsa pipeline, points its secondary span at `lib.avo`, and picks up edits to
+/// `lib.avo`'s invariant without `main.avo` or `mid.avo` changing.
+#[test]
+fn jit_tests_check_invariants_of_transitively_imported_structs() {
+    let lib_strict = "// Offsets differ from main.avo.\npub struct Acc {\n    pub v: i64\n    invariant v < 42\n}\n";
+    let lib_loose = "// Offsets differ from main.avo.\npub struct Acc {\n    pub v: i64\n    invariant v < 1000\n}\n";
+    let mid = "use lib\npub fn make() -> lib.Acc { return lib.Acc { v: 1 } }\n";
+    let main = "use mid\n\ntest \"transitive\" {\n    let mut a = mid.make()\n    a.v = 500\n    assert a.v == 500\n}\n";
+
+    // Pass `main.avo` first to verify sibling closure binding does not depend on file order.
+    let mut server = McpServer::new();
+    let check = server
+        .tool_check(json!({ "files": [
+            { "path": "main.avo", "content": main },
+            { "path": "mid.avo", "content": mid },
+            { "path": "lib.avo", "content": lib_strict },
+        ] }))
+        .unwrap();
+    assert_eq!(check["status"], "ok", "{check:#}");
+
+    let run = server
+        .tool_run_tests(json!({ "target_files": ["main.avo"] }))
+        .unwrap();
+    assert_eq!(run["summary"]["failed"], 1, "{run:#}");
+    let diag = &run["results"][0]["diagnostics"]["diagnostics"][0];
+    assert_eq!(diag["code"], "E3014", "{run:#}");
+    assert_eq!(diag["spans"][0]["file"], "main.avo", "{run:#}");
+    assert_eq!(diag["spans"][0]["line"], 5, "{run:#}");
+    assert_eq!(diag["spans"][1]["file"], "lib.avo", "{run:#}");
+    assert_eq!(diag["spans"][1]["line"], 4, "{run:#}");
+
+    // Edit only `lib.avo` to relax the invariant: incremental re-check + test run must pass.
+    let check_loose = server
+        .tool_check(json!({ "files": [
+            { "path": "lib.avo", "content": lib_loose },
+        ] }))
+        .unwrap();
+    assert_eq!(check_loose["status"], "ok", "{check_loose:#}");
+    let run_loose = server
+        .tool_run_tests(json!({ "target_files": ["main.avo"] }))
+        .unwrap();
+    assert_eq!(run_loose["status"], "ok", "{run_loose:#}");
+    assert_eq!(run_loose["summary"]["passed"], 1, "{run_loose:#}");
+
+    // Tighten only `lib.avo` again: must trap with `E3014` again.
+    let check_strict = server
+        .tool_check(json!({ "files": [
+            { "path": "lib.avo", "content": lib_strict },
+        ] }))
+        .unwrap();
+    assert_eq!(check_strict["status"], "ok", "{check_strict:#}");
+    let run_strict = server
+        .tool_run_tests(json!({ "target_files": ["main.avo"] }))
+        .unwrap();
+    assert_eq!(run_strict["summary"]["failed"], 1, "{run_strict:#}");
+    assert_eq!(
+        run_strict["results"][0]["diagnostics"]["diagnostics"][0]["code"], "E3014",
+        "{run_strict:#}"
+    );
+
+    // Direct `tool_run_tests` from disk (without prior `tool_check`) must also load transitive
+    // siblings and enforce `lib.avo`'s invariant.
+    let dir =
+        std::env::temp_dir().join(format!("avocet_mcp_transitive_inv_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lib.avo"), lib_strict).unwrap();
+    std::fs::write(dir.join("mid.avo"), mid).unwrap();
+    let main_path = dir.join("main.avo");
+    std::fs::write(&main_path, main).unwrap();
+
+    let mut disk_server = McpServer::new();
+    let disk_run = disk_server
+        .tool_run_tests(json!({ "target_files": [main_path.to_string_lossy()] }))
+        .unwrap();
+    assert_eq!(disk_run["summary"]["failed"], 1, "{disk_run:#}");
+    assert_eq!(
+        disk_run["results"][0]["diagnostics"]["diagnostics"][0]["code"], "E3014",
+        "{disk_run:#}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

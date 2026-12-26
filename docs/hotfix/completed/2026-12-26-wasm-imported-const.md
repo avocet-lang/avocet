@@ -37,7 +37,7 @@
 조사하면서 찾은 다음 결함은 따로 등록했다.
 
 - [WASM이 구조체 invariant를 검사하지 않음](2026-12-26-wasm-invariant-unchecked.md)
-- [직접 import하지 않은 모듈의 레코드 invariant 검사 누락](../2026-12-26-transitive-record-invariant.md)
+- [직접 import하지 않은 모듈의 레코드 invariant 검사 누락](2026-12-26-transitive-record-invariant.md)
 - [네이티브가 상수를 리스트 인덱스로 쓰는 코드를 거부함](2026-12-26-const-list-index.md)
 - [WASM 다른 모듈 함수 호출](2026-12-26-wasm-cross-module-calls.md)
 
