@@ -520,22 +520,30 @@ impl ResolvedWorkspace {
             .collect();
         const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
         const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-        // SAFETY: both paths are NUL-terminated UTF-16 and point to live buffers.
-        let ok = unsafe {
-            MoveFileExW(
-                from.as_ptr(),
-                to.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok == 0 {
+        // Windows can report access denied for a destination held without delete sharing.
+        // Retry that and sharing/lock violations without removing the destination.
+        for attempt in 0..=4 {
+            // SAFETY: both paths are NUL-terminated UTF-16 and point to live buffers.
+            let ok = unsafe {
+                MoveFileExW(
+                    from.as_ptr(),
+                    to.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if ok != 0 {
+                return Ok(());
+            }
             let error = std::io::Error::last_os_error();
-            return Err(format!(
-                "failed to atomically replace '{}': {error}",
-                destination.display()
-            ));
+            if attempt == 4 || !matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+                return Err(format!(
+                    "failed to atomically replace '{}': {error}",
+                    destination.display()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        Ok(())
+        unreachable!()
     }
 
     /// Formats a human-readable ASCII dependency tree for `avocet pkg tree`.
@@ -2550,7 +2558,10 @@ fn repository_path(workspace_root: &Path, pkg_name: &str) -> PathBuf {
 fn git_command() -> Command {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
+        let name = key.to_string_lossy();
+        if name.starts_with("GIT_")
+            || cfg!(windows) && name.to_ascii_uppercase().starts_with("GIT_")
+        {
             command.env_remove(key);
         }
     }
@@ -2718,6 +2729,7 @@ fn validate_git_source_relative_path(rel: &str) -> Result<&Path, String> {
     if rel.starts_with('/')
         || rel.contains('\0')
         || rel.as_bytes().get(1) == Some(&b':') && rel.as_bytes()[0].is_ascii_alphabetic()
+        || cfg!(windows) && rel.contains(':')
         || rel.contains('\\')
         || rel.split('/').any(|part| part == "..")
     {
@@ -3838,6 +3850,24 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::git_config_environment_child",
+                    "--nocapture",
+                ])
+                .env("AVOCET_TEST_GIT_CONFIG_ENV", "1")
+                .env("Git_Config_Count", "1")
+                .env("Git_Config_Key_0", "alias.codex-injected")
+                .env("Git_Config_Value_0", "status")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "mixed-case Git environment was inherited");
+        }
         let _ = fs::remove_dir_all(root);
     }
 
@@ -3914,12 +3944,27 @@ mod tests {
                 .unwrap();
             assert!(!child.success(), "child did not crash at {point}");
 
+            let interrupted_lock = fs::read(root.join(LOCKFILE_NAME)).unwrap();
+            if point != "after-lock-replace" {
+                assert_eq!(interrupted_lock, old_lock, "{point}");
+            } else {
+                let parsed =
+                    Lockfile::parse(std::str::from_utf8(&interrupted_lock).unwrap()).unwrap();
+                assert!(parsed.packages.iter().any(|package| package.name == "dep"));
+                assert_eq!(parsed.to_toml_string().as_bytes(), interrupted_lock);
+            }
+            assert!(
+                ensure_transaction_complete(&root.join(MANIFEST_FILE))
+                    .unwrap_err()
+                    .contains("TRANSACTION_INCOMPLETE")
+            );
             recover_transaction(&root.join(MANIFEST_FILE)).unwrap();
             let manifest = fs::read_to_string(root.join(MANIFEST_FILE)).unwrap();
             let lock = fs::read(root.join(LOCKFILE_NAME)).unwrap();
             if point == "after-lock-replace" {
                 assert!(manifest.contains("dep = { path = \"dep\" }"));
                 assert!(String::from_utf8_lossy(&lock).contains("name = \"dep\""));
+                assert_eq!(lock, interrupted_lock);
             } else {
                 assert_eq!(manifest.as_bytes(), old_manifest);
                 assert_eq!(lock, old_lock);
@@ -4281,6 +4326,53 @@ mod tests {
         );
         assert!(validate_git_source_relative_path("src/main.avo").is_ok());
         assert!(validate_git_source_relative_path("lib/numeric/math.avo").is_ok());
+        #[cfg(windows)]
+        for path in ["src/file:stream", "src/file::$DATA", "src/C:escape"] {
+            assert!(validate_git_source_relative_path(path).is_err(), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_tree_alternate_data_stream_is_rejected_before_materialization_or_verification() {
+        use std::process::Stdio;
+
+        let root = std::env::temp_dir().join(format!("avocet_git_ads_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        git_fixture(&repo);
+        fs::write(repo.join("blob"), b"stream content").unwrap();
+        let blob = git_fixture_run(&repo, &["hash-object", "-w", "blob"]);
+        let tree = |input: String| {
+            let mut child = git_command()
+                .arg("-C")
+                .arg(&repo)
+                .arg("mktree")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "git mktree: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let child_tree = tree(format!("100644 blob {blob}\tfile:stream\n"));
+        let root_tree = tree(format!("040000 tree {child_tree}\tsrc\n"));
+        let commit = git_fixture_run(&repo, &["commit-tree", &root_tree, "-m", "ADS fixture"]);
+        let snapshot = root.join("snapshot");
+        let error = materialize_git_snapshot(&repo, &commit, &snapshot).unwrap_err();
+        assert!(error.contains("escapes package root"), "{error}");
+        assert!(!snapshot.join("src/file").exists());
+        let error = compute_git_tree_checksum(&repo, &snapshot, &commit, false).unwrap_err();
+        assert!(error.contains("escapes package root"), "{error}");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -4329,17 +4421,15 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn git_materialization_rejects_symlinks() {
-        use std::os::unix::fs::symlink;
-
         let root = std::env::temp_dir().join(format!("avocet_git_symlink_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         git_fixture(&root);
-        fs::write(root.join("target"), b"target\n").unwrap();
-        symlink("target", root.join("link")).unwrap();
-        git_fixture_run(&root, &["add", "."]);
+        fs::write(root.join("target"), b"target").unwrap();
+        let oid = git_fixture_run(&root, &["hash-object", "-w", "target"]);
+        let entry = format!("120000,{oid},link");
+        git_fixture_run(&root, &["update-index", "--add", "--cacheinfo", &entry]);
         git_fixture_run(&root, &["commit", "--quiet", "-m", "symlink"]);
         let rev = git_fixture_run(&root, &["rev-parse", "HEAD"]);
         let error = materialize_git_snapshot(&root, &rev, &root.join("stage")).unwrap_err();
@@ -4355,6 +4445,54 @@ mod tests {
         let path = dir.join("Avocet.lock");
         fs::write(&path, b"old complete lock").unwrap();
         ResolvedWorkspace::atomic_replace_file(&path, b"new complete lock").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new complete lock");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn atomic_replace_retries_windows_sharing_conflicts_and_preserves_old_on_failure() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("avocet_atomic_sharing_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(LOCKFILE_NAME);
+        fs::write(&path, b"old complete lock").unwrap();
+        let blocker = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let error =
+            ResolvedWorkspace::atomic_replace_file(&path, b"new complete lock").unwrap_err();
+        assert!(error.contains("failed to atomically replace"), "{error}");
+        drop(blocker);
+        assert_eq!(fs::read(&path).unwrap(), b"old complete lock");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        let blocker = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(75));
+            drop(blocker);
+        });
+        ResolvedWorkspace::atomic_replace_file(&path, b"new complete lock").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new complete lock");
+
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        assert!(ResolvedWorkspace::atomic_replace_file(&path, b"another lock").is_err());
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new complete lock");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let _ = fs::remove_dir_all(dir);
