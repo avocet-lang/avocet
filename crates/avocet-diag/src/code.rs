@@ -99,6 +99,9 @@ pub enum ErrorCode {
     /// Use of an `@experimental` declaration.
     W4026,
 
+    /// Conflicting names in a WebAssembly component interface.
+    E4027,
+
     // E5xxx: GPU / Parallel
     E5010,
     /// Repeated GPU readback and upload of the same buffer.
@@ -177,6 +180,7 @@ impl ErrorCode {
             Self::E4022 => "E4022",
             Self::E4023 => "E4023",
             Self::E4024 => "E4024",
+            Self::E4027 => "E4027",
             Self::W4025 => "W4025",
             Self::W4026 => "W4026",
             Self::E5010 => "E5010",
@@ -256,6 +260,7 @@ impl ErrorCode {
             Self::E4022 => "unsupported_attribute_target",
             Self::E4023 => "duplicate_attribute",
             Self::E4024 => "duplicate_attribute_argument",
+            Self::E4027 => "wit_name_collision",
             Self::W4025 => "deprecated_use",
             Self::W4026 => "experimental_use",
             Self::E5010 => "dynamic_rc_in_kernel",

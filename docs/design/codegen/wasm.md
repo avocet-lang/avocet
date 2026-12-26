@@ -38,7 +38,11 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 ## Interfaces and Contracts
 
-- `avocet check --target wasm32-wasip2`는 `wasm_target_diagnostics`와 [`check_wasm_component`](../../../crates/avocet-codegen-mlir/src/lib.rs)(표준 라이브러리 가용성, WIT 생성·검증, MLIR 하강, 코어·컴포넌트 인코딩)를 실행해 `.wasm`·`.wit` 파일을 쓰지 않고 빌드 전에 `E4017`(human·AI-JSON)로 진단한다.
+- WIT 이름은 기존 `to_wit_ident` 변환과 예약어 이스케이프를 유지하며 자동으로 바꾸지 않는다. 생성 전에 실제로 내보내는 인터페이스의 타입·함수·메서드·생성 payload 레코드, 각 레코드의 필드, 각 enum의 분기, 각 함수의 매개변수에서 변환된 이름의 중복을 검사한다. 튜플 원소에는 이름이 없고 제네릭 명명 타입과 미구체화 템플릿은 내보내지 않으며, 방출되는 구체 특수화는 생성된 이름을 검사한다.
+- 충돌마다 `E4027`로 원래 이름, WIT 이름, 양쪽 선언 위치와 이름 변경 제안을 제공한다. 생성 payload의 위치는 그 분기다. 모든 충돌은 결정적인 순서로 보고한다. WASM `check`와 `build`에만 적용하고 네이티브에는 적용하지 않는다. 충돌 없는 출력은 바이트 단위로 유지한다. [`wit.rs`](../../../crates/avocet-codegen-mlir/src/wit.rs)
+- 워크스페이스에서 선택된 진입 모듈만 컴포넌트 WIT를 방출한다. `check`는 선택된 모듈의 인터페이스만 검사하고 다른 멤버는 공개 WIT 없이 원본 MIR의 WASM 하강을 검사한다. 기본 진입 모듈을 고를 수 없는 워크스페이스에서는 각 멤버를 독립적으로 검사한다. 합성 `std.io.IoError`·`std.url.Url` 충돌은 각각 표준 라이브러리 원본 선언을 가리킨다. [`check_target_e2e.rs`](../../../crates/avocet-cli/tests/check_target_e2e.rs), [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
+
+- `avocet check --target wasm32-wasip2`는 `wasm_target_diagnostics`와 [`check_wasm_component`](../../../crates/avocet-codegen-mlir/src/lib.rs)(표준 라이브러리 가용성, WIT 생성·검증, MLIR 하강, 코어·컴포넌트 인코딩)를 실행해 `.wasm`·`.wit` 파일을 쓰지 않고 빌드 전에 미지원 기능을 `E4017`(human·AI-JSON)로 진단한다. WIT 이름 충돌에는 위의 `E4027`을 쓴다.
 - `f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 부동소수점 단항 MIR을 거쳐 각각 WASM `f32.sqrt`·`f64.sqrt`로 하강한다. IEEE 특수값과 호출 형태의 일치는 [`std_math_sqrt.avo`](../../../tests/wasm/std_math_sqrt.avo) 및 [`std_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/std_math_sqrt_e2e.rs)에서 검사한다.
 - `defer` 정리 본문과 LIFO 순서는 MIR 제어 흐름에서 생성한다. WASM은 실행 효과가 없는 정리 표시자를 생략하며 옵션 `?`의 실패 경로에서 반환 타입의 `none`을 만든다. 정수·문자열·레코드·`()` 옵션의 정상 반환·연쇄 전파·조기 전파와 반복문·중첩 블록의 정리 순서는 [`defer_try.avo`](../../../tests/wasm/defer_try.avo)·[`defer_try_control_flow.avo`](../../../tests/wasm/defer_try_control_flow.avo)로 검증한다.
 - `Result`의 `?`는 성공 payload를 꺼내고 오류는 반환 `Result` 상자로 전달한다. 원본과 반환 상자의 크기가 다르면 [`ValueLayouts`](../memory/value-layout.md)의 크기로 오류 payload를 재상자화한다. payload를 옮긴 원본 상자는 자식 없이 해제한다. 상자가 공유된 경우 heap payload를 retain하고 단독 상자에서는 소유권을 옮긴다. 레이아웃을 알 수 없으면 빌드를 거부한다. [`result_try.avo`](../../../tests/wasm/result_try.avo)의 두 상자 크기·공유 payload·COW를 네이티브와 비교한다.

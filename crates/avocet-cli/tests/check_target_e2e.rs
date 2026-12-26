@@ -7,8 +7,8 @@
 //!    values/closures) emit the same `E4017` code and source span as
 //!    `avocet build --target=wasm32-wasip2`.
 //! 3. Lowering-level WASI/WASM gaps (`std.env.args`, `std.process.run`, `std.fs.read_text_async`,
-//!    `std.json.encode`, `f64`/`u64` print, WIT duplicate exported names) are caught
-//!    by `avocet check --target wasm32-wasip2` with `E4017` (human & AI-JSON) anchored to the
+//!    `std.json.encode`, `f64`/`u64` print, WIT name collisions) are caught
+//!    by `avocet check --target wasm32-wasip2` with target-specific diagnostics (human & AI-JSON) anchored to the
 //!    offending function's line, while default native `avocet check` continues to accept them.
 //! 4. Workspaces (clean WASM workspace, multi-member workspace with a WASM-incompatible member,
 //!    and native cross-target `[native.<os>]` selection) and invalid target triples (exit code 2).
@@ -591,7 +591,7 @@ pub fn main() {
     assert_eq!(out.status.code(), Some(1));
     let report = parse_json(&out);
     assert_eq!(report["status"].as_str(), Some("error"));
-    assert!(diag_codes(&report).contains(&"E4017"));
+    assert!(diag_codes(&report).contains(&"E4027"));
     let joined: String = report["diagnostics"]
         .as_array()
         .unwrap()
@@ -600,7 +600,7 @@ pub fn main() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        joined.contains("WIT verify error") && joined.contains("part"),
+        joined.contains("WIT name") && joined.contains("part"),
         "expected WIT duplicate error details, got:\n{joined}"
     );
 }
@@ -876,4 +876,279 @@ pub fn main() {
             "unexpected stderr ({fmt}): {stderr}"
         );
     }
+}
+
+#[test]
+fn wit_collision_reports_both_source_declarations_for_check_and_build() {
+    let dir = TestTempDir::new("wit_collision_policy");
+    let file = dir.write("collision.avo", "pub struct Part { a: i64 }\npub fn part(n: i64) -> Part { return Part { a: n } }\npub fn main() {}\n");
+    let file = file.to_str().unwrap();
+    let mut reports = Vec::new();
+    for cmd in ["check", "build"] {
+        let out = run_avocet(&[
+            cmd,
+            "--target",
+            "wasm32-wasip2",
+            "--error-format",
+            "ai-json",
+            file,
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{cmd}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report = parse_json(&out);
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        let d = &diagnostics[0];
+        assert_eq!(d["code"], "E4027");
+        assert!(d["message"].as_str().unwrap().contains("part"));
+        let spans = d["spans"].as_array().unwrap();
+        assert_eq!(spans.len(), 2);
+        assert!(spans.iter().any(|s| s["line"] == 1));
+        assert!(spans.iter().any(|s| s["line"] == 2));
+        assert!(
+            d["patches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["title"].as_str().unwrap().contains("Rename"))
+        );
+        reports.push(report);
+    }
+    assert_eq!(reports[0], reports[1]);
+}
+
+#[test]
+fn wit_collision_matrix_and_multiple_errors() {
+    let cases = [
+        (
+            "type_function",
+            "pub struct Part { a: i64 }\npub fn part() {}\n",
+            "part",
+        ),
+        (
+            "functions",
+            "pub fn get_part() {}\npub fn getPart() {}\n",
+            "get-part",
+        ),
+        (
+            "types",
+            "pub struct PartA { a: i64 }\npub struct Part_a { a: i64 }\n",
+            "part-a",
+        ),
+        (
+            "payload",
+            "pub enum Step { Turn { by: i64 } }\npub struct StepTurnPayload { a: i64 }\n",
+            "step-turn-payload",
+        ),
+        ("fields", "pub struct Row { ab_c: i64, abC: i64 }\n", "ab-c"),
+        ("variants", "pub enum Step { AbC, Ab_c }\n", "ab-c"),
+        ("parameters", "pub fn f(ab_c: i64, abC: i64) {}\n", "ab-c"),
+        (
+            "payload_fields",
+            "pub enum Choice { Named { ab_c: i64, abC: i64 } }\n",
+            "ab-c",
+        ),
+        (
+            "method_self",
+            "pub struct Widget { n: i64 }\nimpl Widget { pub fn get(self, self_val: i64) -> i64 { return self_val } }\n",
+            "self-val",
+        ),
+        (
+            "method_function",
+            "pub struct Widget { n: i64 }\nimpl Widget { pub fn get(self) -> i64 { return self.n } }\npub fn widget_get() {}\n",
+            "widget-get",
+        ),
+        (
+            "generic_instance",
+            "pub fn item<T>(v: T) -> T { return v }\npub fn item_i64(v: i64) -> i64 { return v }\nfn call() -> i64 { return item(1) }\n",
+            "item-i64",
+        ),
+        (
+            "keyword",
+            "pub fn result() {}\npub fn Result() {}\n",
+            "%result",
+        ),
+    ];
+    for (name, src, wit) in cases {
+        let dir = TestTempDir::new(name);
+        let file = dir.write("case.avo", &format!("{src}pub fn main() {{}}\n"));
+        let file = file.to_str().unwrap();
+        let mut reports = Vec::new();
+        for cmd in ["check", "build"] {
+            let out = run_avocet(&[
+                cmd,
+                "--target=wasm32-wasip2",
+                "--error-format=ai-json",
+                file,
+            ]);
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{name} {cmd}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let report = parse_json(&out);
+            let d = &report["diagnostics"][0];
+            assert_eq!(d["code"], "E4027", "{name}: {report}");
+            assert!(
+                d["message"].as_str().unwrap().contains(wit),
+                "{name}: {report}"
+            );
+            assert_eq!(d["spans"].as_array().unwrap().len(), 2, "{name}: {report}");
+            reports.push(report);
+        }
+        assert_eq!(reports[0], reports[1], "{name}");
+        if name == "generic_instance" {
+            let d = &reports[0]["diagnostics"][0];
+            assert!(d["message"].as_str().unwrap().contains("'item'"), "{d}");
+            assert!(
+                d["spans"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["line"] == 1 && s["label"] == "'item'"),
+                "{d}"
+            );
+        }
+        let human = run_avocet(&["check", "--target=wasm32-wasip2", file]);
+        let printed = String::from_utf8_lossy(&human.stdout);
+        assert!(
+            printed.contains("E4027") && printed.contains(wit) && printed.contains("Rename"),
+            "{name}: {printed}"
+        );
+        assert!(
+            run_avocet(&["check", file]).status.success(),
+            "native {name}"
+        );
+    }
+    let dir = TestTempDir::new("multiple_wit");
+    let file = dir.write("multi.avo", "pub struct Row { ab_c: i64, abC: i64 }\npub fn get_part() {}\npub fn getPart() {}\npub fn main() {}\n");
+    let file = file.to_str().unwrap();
+    let args = [
+        "check",
+        "--target=wasm32-wasip2",
+        "--error-format=ai-json",
+        file,
+    ];
+    let a = parse_json(&run_avocet(&args));
+    let b = parse_json(&run_avocet(&args));
+    assert_eq!(a, b);
+    assert_eq!(diag_codes(&a), vec!["E4027", "E4027"]);
+}
+
+#[test]
+fn wit_builtin_origin_uses_stdlib_file() {
+    let dir = TestTempDir::new("wit_builtin");
+    let file = dir.write("builtin.avo", "use std.io\npub struct StdIoError { a: i64 }\npub fn read() -> Result<str?, io.IoError> { return io.read_line() }\npub fn main() {}\n");
+    let file = file.to_str().unwrap();
+    let args = [
+        "check",
+        "--target=wasm32-wasip2",
+        "--error-format=ai-json",
+        file,
+    ];
+    let report = parse_json(&run_avocet(&args));
+    let d = &report["diagnostics"][0];
+    assert_eq!(d["code"], "E4027", "{report}");
+    let spans = d["spans"].as_array().unwrap();
+    assert!(
+        spans
+            .iter()
+            .any(|s| s["file"].as_str().unwrap().ends_with("stdlib/std/io.avo") && s["line"] == 2),
+        "{report}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|s| s["file"].as_str().unwrap().ends_with("builtin.avo") && s["line"] == 2),
+        "{report}"
+    );
+}
+
+#[test]
+fn wit_collision_does_not_affect_native_run_and_build() {
+    let dir = TestTempDir::new("wit_native");
+    let file = dir.write("native.avo", "pub struct Part { a: i64 }\npub fn part(n: i64) -> Part { return Part { a: n } }\npub fn main() { println(part(1).a) }\n");
+    let file = file.to_str().unwrap();
+    for cmd in ["check", "run", "build"] {
+        let out = run_avocet(&[cmd, file]);
+        assert!(
+            out.status.success(),
+            "{cmd}: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if cmd == "run" {
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+        }
+    }
+}
+
+#[test]
+fn wit_unexported_workspace_module_does_not_report_collisions() {
+    let dir = TestTempDir::new("wit_workspace");
+    let manifest = dir.write("Avocet.toml", "[workspace]\nmembers = [\"app\", \"geo\"]\n");
+    dir.write(
+        "geo/Avocet.toml",
+        "[package]\nname = \"geo\"\nversion = \"0.1.0\"\n",
+    );
+    dir.write(
+        "geo/src/lib.avo",
+        "pub fn get_part() -> i64 { return 1 }\npub fn getPart() -> i64 { return 2 }\n",
+    );
+    dir.write("app/Avocet.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ngeo = { path = \"../geo\" }\n");
+    dir.write("app/src/main.avo", "use geo\npub fn main() {}\n");
+    let manifest = manifest.to_str().unwrap();
+    for cmd in ["check", "build"] {
+        let out = run_avocet(&[
+            cmd,
+            "--manifest-path",
+            manifest,
+            "--target=wasm32-wasip2",
+            "--error-format=ai-json",
+        ]);
+        assert!(
+            out.status.success(),
+            "{cmd}: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!diag_codes(&parse_json(&out)).contains(&"E4027"));
+    }
+    dir.write(
+        "geo/src/lib.avo",
+        "use std.env\npub fn argc() -> i64 { return std.env.args().len }\n",
+    );
+    dir.write("app/src/main.avo", "use std.io\npub struct StdIoError { a: i64 }\npub fn read() -> Result<str?, io.IoError> { return io.read_line() }\npub fn main() {}\n");
+    let mut reports = Vec::new();
+    for cmd in ["check", "build"] {
+        let out = run_avocet(&[
+            cmd,
+            "--manifest-path",
+            manifest,
+            "--target=wasm32-wasip2",
+            "--error-format=ai-json",
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{cmd}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report = parse_json(&out);
+        assert_eq!(diag_codes(&report), vec!["E4027"], "{report}");
+        assert!(
+            report["diagnostics"][0]["spans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["file"].as_str().unwrap().ends_with("stdlib/std/io.avo"))
+        );
+        reports.push(report);
+    }
+    assert_eq!(reports[0], reports[1]);
 }

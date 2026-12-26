@@ -43,6 +43,7 @@ related: [DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-004]
 - 스레드 경계에서 승격되거나 FFI에 고정된다.
 - 리스트나 풀을 바꾸는 내장 메서드(`push`, `insert`, `pop`, `remove`, `clear`, `set`)의 수신자이거나, 수신자가 그 값의 필드나 원소다(`b.items.push(v)`).
 - 제자리 갱신과 공유가 동시에 일어난다.
+- 중첩 필드·원소의 복합 대입을 담는 루트다. COW가 중간 자식을 힙 복사본으로 교체할 수 있으므로 컨테이너가 그 자식을 소유하고 해제해야 한다.
 - CFG 사이클(루프) 안의 할당 지점에서, 해당 할당과 별칭·포함 관계에 있는 값이 그 할당 지점 실행 직전(`live_in`)에 살아 있어 스택 슬롯 재사용 이후까지 이전 반복의 참조가 유지될 수 있다.
 
 탈출하지 않으면 스택 초기화(`StackStructInit` / `StackListInit`)로 바꾸고 그 값의 `dup`과 `drop`을 지운다. 리스트는 기본 16개, Release 설정에서 64개 원소까지 승격한다.
@@ -58,7 +59,7 @@ related: [DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-004]
 
 ## Testing and Verification
 
-[`crates/avocet-mir/tests/escape_analysis_tests.rs`](../../../crates/avocet-mir/tests/escape_analysis_tests.rs)가 승격 여부와 파라미터 탈출·슬롯 재사용·동명 메서드 순서 독립성을, 엄격 할당 감사가 자식 누수를 검사한다. 호출 결과로 반환되는 리스트를 스택에 둔 결함은 0.1.1에서 고치고 회귀로 고정했다.
+[`crates/avocet-mir/tests/escape_analysis_tests.rs`](../../../crates/avocet-mir/tests/escape_analysis_tests.rs)가 승격 여부와 파라미터 탈출·슬롯 재사용·동명 메서드 순서 독립성을, 엄격 할당 감사가 자식 누수를 검사한다. [원소 복합 대입 회귀](../../../crates/avocet-cli/tests/element_compound_e2e.rs)는 공유 리스트와 그 안의 공유 Record를 검사한다. 호출 결과로 반환되는 리스트를 스택에 둔 결함은 0.1.1에서 고치고 회귀로 고정했다.
 
 ## Implementation Status
 

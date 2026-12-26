@@ -222,11 +222,195 @@ fn validate_component_function(f: &MirFn) -> Result<(), String> {
     )
 }
 
+/// A name emitted into one WIT namespace and its originating source declaration.
+#[derive(Clone, Debug)]
+pub struct WitNameOrigin {
+    pub name: String,
+    pub span: avocet_diag::ByteSpan,
+    /// Built-in declarations are synthesized in HIR and have no source byte span.
+    pub builtin: Option<&'static str>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WitNameCollision {
+    pub wit_name: String,
+    pub first: WitNameOrigin,
+    pub second: WitNameOrigin,
+}
+
+fn add_name(scope: &mut BTreeMap<String, Vec<WitNameOrigin>>, wit: String, origin: WitNameOrigin) {
+    scope.entry(wit).or_default().push(origin);
+}
+
+fn collect_collisions(
+    scope: BTreeMap<String, Vec<WitNameOrigin>>,
+    out: &mut Vec<WitNameCollision>,
+) {
+    for (wit_name, names) in scope {
+        for i in 0..names.len() {
+            for j in i + 1..names.len() {
+                out.push(WitNameCollision {
+                    wit_name: wit_name.clone(),
+                    first: names[i].clone(),
+                    second: names[j].clone(),
+                });
+            }
+        }
+    }
+}
+
+fn origin(name: &str, span: avocet_diag::ByteSpan) -> WitNameOrigin {
+    WitNameOrigin {
+        name: name.to_owned(),
+        span,
+        builtin: None,
+    }
+}
+
+/// Collect collisions using exactly the same names and export filters as WIT emission.
+pub fn wit_name_collisions(program: &MirProgram) -> Vec<WitNameCollision> {
+    let mut out = Vec::new();
+    let mut interface = BTreeMap::new();
+    for s in program.structs.iter().chain(
+        program
+            .imported_structs
+            .iter()
+            .filter(|s| matches!(s.name.as_str(), "std.io.IoError" | "std.url.Url")),
+    ) {
+        if !s.is_pub || !s.generic_params.is_empty() {
+            continue;
+        }
+        let builtin = match s.name.as_str() {
+            "std.io.IoError" => Some("std.io.IoError"),
+            "std.url.Url" => Some("std.url.Url"),
+            _ => None,
+        };
+        let mut o = origin(&s.name, s.span);
+        o.builtin = builtin;
+        add_name(&mut interface, to_wit_ident(&s.name), o);
+        let mut fields = BTreeMap::new();
+        for f in &s.fields {
+            let mut o = origin(&f.name, f.span);
+            o.builtin = builtin;
+            add_name(&mut fields, to_wit_ident(&f.name), o);
+        }
+        collect_collisions(fields, &mut out);
+    }
+    for e in &program.enums {
+        if !e.is_pub || !e.generic_params.is_empty() {
+            continue;
+        }
+        let ename = to_wit_ident(&e.name);
+        add_name(&mut interface, ename.clone(), origin(&e.name, e.span));
+        let mut variants = BTreeMap::new();
+        for v in &e.variants {
+            let vname = to_wit_ident(&v.name);
+            add_name(&mut variants, vname.clone(), origin(&v.name, v.span));
+            if let HirEnumVariantKind::Struct(fields) = &v.kind {
+                let payload = format!(
+                    "{}-{}-payload",
+                    ename.trim_start_matches('%'),
+                    vname.trim_start_matches('%')
+                );
+                add_name(
+                    &mut interface,
+                    payload,
+                    origin(&format!("{}.{}", e.name, v.name), v.span),
+                );
+                let mut names = BTreeMap::new();
+                for f in fields {
+                    add_name(&mut names, to_wit_ident(&f.name), origin(&f.name, f.span));
+                }
+                collect_collisions(names, &mut out);
+            }
+        }
+        collect_collisions(variants, &mut out);
+    }
+    let mut add_function = |f: &MirFn, target: Option<&str>| {
+        let name = target.map_or_else(|| f.sig.name.clone(), |t| format!("{t}_{}", f.sig.name));
+        let original = program
+            .functions
+            .iter()
+            .chain(program.impls.iter().flat_map(|imp| imp.methods.iter()))
+            .find(|template| {
+                template.sig.span == f.sig.span && !template.sig.generic_params.is_empty()
+            })
+            .map_or(f.sig.name.as_str(), |template| template.sig.name.as_str());
+        let declaration = target.map_or_else(|| original.to_owned(), |t| format!("{t}.{original}"));
+        add_name(
+            &mut interface,
+            to_wit_ident(&name),
+            origin(&declaration, f.sig.span),
+        );
+        let mut params = BTreeMap::new();
+        for p in &f.sig.params {
+            let wname = if target.is_some() && p.is_self {
+                "self-val".to_string()
+            } else {
+                to_wit_ident(&p.name)
+            };
+            add_name(&mut params, wname, origin(&p.name, p.span));
+        }
+        collect_collisions(params, &mut out);
+    };
+    for f in &program.functions {
+        if f.sig.is_pub
+            && f.sig.generic_params.is_empty()
+            && !f.sig.is_default_thunk()
+            && f.sig.name != "main"
+        {
+            add_function(f, None);
+        }
+    }
+    let public_types: BTreeSet<&str> = program
+        .structs
+        .iter()
+        .filter(|s| s.is_pub && s.generic_params.is_empty())
+        .map(|s| s.name.as_str())
+        .chain(
+            program
+                .enums
+                .iter()
+                .filter(|e| e.is_pub && e.generic_params.is_empty())
+                .map(|e| e.name.as_str()),
+        )
+        .collect();
+    for imp in &program.impls {
+        if !imp.generic_params.is_empty() {
+            continue;
+        }
+        let Ty::Named { name, .. } = &imp.target_type else {
+            continue;
+        };
+        if !public_types.contains(name.as_str()) {
+            continue;
+        }
+        for m in &imp.methods {
+            if m.sig.is_pub && m.sig.generic_params.is_empty() {
+                add_function(m, Some(name));
+            }
+        }
+    }
+    collect_collisions(interface, &mut out);
+    out
+}
+
 /// Generates a complete, verified WASI 0.2 Component Model WIT specification from `program`.
 pub fn generate_wit(
     program: &MirProgram,
     options: &WitOptions,
 ) -> Result<WitGenerationReport, String> {
+    let collisions = wit_name_collisions(program);
+    if !collisions.is_empty() {
+        return Err(format!(
+            "WIT name collision: {}",
+            collisions
+                .iter()
+                .map(|c| c.wit_name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     let pkg_name = to_wit_ident(&options.package_name);
     let iface_name = to_wit_ident(&options.interface_name);
     let world_name = pkg_name.clone();

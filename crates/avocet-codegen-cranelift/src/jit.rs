@@ -4106,7 +4106,7 @@ fn compile_native_cfg_body<M: Module>(
             ..
         }
         | MirInst::CompoundAssign {
-            op: AssignOp::DivAssign,
+            op: AssignOp::DivAssign | AssignOp::ModAssign,
             span,
             ..
         } = inst

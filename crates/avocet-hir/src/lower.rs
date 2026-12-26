@@ -3076,7 +3076,13 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::Stmt::Assign(a) => {
                 let target = self.check_expr(&a.target, None);
-                let mut value = self.check_expr(&a.value, Some(&target.ty));
+                let rhs_hint =
+                    if matches!(a.op, ast::AssignOp::ShlAssign | ast::AssignOp::ShrAssign) {
+                        None
+                    } else {
+                        Some(&target.ty)
+                    };
+                let mut value = self.check_expr(&a.value, rhs_hint);
                 match a.op {
                     ast::AssignOp::Assign => {
                         self.expect_assignable(&target.ty, &value.ty, value.span, "assignment");

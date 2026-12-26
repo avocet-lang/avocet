@@ -4,6 +4,9 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [시프트 복합 대입의 횟수 타입 추론](2026-12-26-compound-shift-count-type.md) | 시프트 횟수 추론과 백엔드 진단 일치 | 완료 |
+| [WIT 공개 이름 충돌](2026-12-26-wit-name-collisions.md) | WASM 공개 인터페이스의 이름 충돌 진단 | 완료 |
+| [원소와 필드 복합 대입의 네이티브 지원 누락](2026-12-26-element-compound-assignment.md) | 좁은 원소·필드·중첩 복합 대입, COW 및 네 백엔드 일치 | 완료 |
 | [MIR 숫자 변환의 명시적 타입 표현](2026-12-26-typed-numeric-conversion.md) | 목적 타입을 가진 MIR 변환과 Cranelift·LLVM·WASM 범위 검사 | 완료 |
 | [깊이가 다른 옵션 비교](2026-12-26-optional-depth-equality.md) | 옵션 깊이가 다른 동등 비교의 공통 타입 진단 | 완료 |
 | [탈출 분석이 호출의 `Borrowed` 인자를 비탈출로 오판해 스택 승격하는 결함](2026-12-26-escape-analysis-borrowed-call-args.md) | `mut` 매개변수·외부 호출 등으로 보관되는 `Borrowed` 인자를 `escape.rs`가 `StackStructInit`/`StackListInit`으로 승격해 Use-After-Return(`0xC0000005`/`0xC0000374`)을 일으키는 결함 (`gui` `examples/m7` `VirtualTable` 포함, 전체 백엔드 공통) | 완료 |

@@ -85,6 +85,7 @@
 | `E4024` | 한 Attribute에 같은 인자를 반복 |
 | `W4025` | `@deprecated` 선언 사용 |
 | `W4026` | `@experimental` 선언 사용 |
+| `E4027` | WASM 컴포넌트에서 변환된 WIT 이름 충돌. 두 선언 중 하나의 이름을 바꾼다. [검사 범위](../design/codegen/wasm.md#interfaces-and-contracts) |
 
 ## E50xx 이후
 

@@ -67,7 +67,7 @@ Map 밖의 값 저장도 같은 방식의 행렬로 검증한다([`storage_matri
 | `std.net`, `std.http`, `std.process`, `std.env` | ● | — |
 | JSON, DB | ● | — |
 
-WASM 열은 0.1.1 이후 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 검증한 결과다. 지원하지 않는 함수 값과 리스트 `pop`/`insert`/`remove`/`clear`는 `build --target=wasm32-wasip2`와 `check --target wasm32-wasip2` 모두 정확한 소스 위치에 `E4017`로 보고한다. 나머지 WASI·WASM 미지원 연산과 WIT 오류는 `build --target=wasm32-wasip2`에서 빌드 오류로, `check --target wasm32-wasip2`에서는 빌드 전에 `E4017`(human·AI-JSON)로 보고한다. `--target`을 생략한 `check`는 호스트 네이티브 타깃을 검사한다.
+WASM 열은 0.1.1 이후 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 검증한 결과다. 지원하지 않는 함수 값과 리스트 `pop`/`insert`/`remove`/`clear`는 `build --target=wasm32-wasip2`와 `check --target wasm32-wasip2` 모두 정확한 소스 위치에 `E4017`로 보고한다. WIT 공개 이름 충돌은 두 명령에서 `E4027`로 진단한다([WASM 설계](../design/codegen/wasm.md#interfaces-and-contracts)). 나머지 WASI·WASM 미지원 연산과 WIT 오류는 `build --target=wasm32-wasip2`에서 빌드 오류로, `check --target wasm32-wasip2`에서는 빌드 전에 `E4017`(human·AI-JSON)로 보고한다. `--target`을 생략한 `check`는 호스트 네이티브 타깃을 검사한다.
 
 WASM의 트랩은 소스 위치와 진단 필드 없이 실행을 중단한다. `requires`·`ensures`·`assert` 위반(`E3012`), 0으로 나누기(`E3020`), 정수 오버플로(`E3021`), 경계 초과(`E3023`), 잘못된 시프트 횟수(`E3024`), 잘못된 `clamp` 경계(`E3025`), 없는 Map 키(`E3099`)는 코드 이름을 가진 함수에서 종료하므로 호스트 backtrace로 코드를 확인할 수 있다. `E3023`만 실패한 값과 위치를 전역에 남긴다. `old(...)`, `invariant`, 실수 조건이 있는 계약은 빌드에 실패한다. [기술 부채](../roadmap/technical-debt.md)
 

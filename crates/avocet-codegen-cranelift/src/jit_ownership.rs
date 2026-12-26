@@ -313,6 +313,66 @@ fn check_narrow_results(cfg: &mut avocet_mir::MirCfgBody) {
             _ => cfg_binding_ty(cfg, place),
         }
     }
+    // Check a packed element's arithmetic result before storing it at its natural width.
+    for bb in &mut cfg.blocks {
+        let mut rewritten = Vec::new();
+        for inst in std::mem::take(&mut bb.insts) {
+            if let MirInst::CompoundAssign {
+                place: place @ MirPlace::Index { .. },
+                op,
+                operand,
+                place_ty,
+                operand_ty,
+                span,
+            } = &inst
+                && place_ty.narrow_int_range().is_some()
+                && matches!(
+                    op,
+                    AssignOp::AddAssign
+                        | AssignOp::SubAssign
+                        | AssignOp::MulAssign
+                        | AssignOp::DivAssign
+                        | AssignOp::ModAssign
+                )
+            {
+                let temp = avocet_mir::TempId(cfg.temps.len());
+                cfg.temps.push(avocet_mir::MirTempInfo {
+                    id: temp,
+                    ty: Ty::I64,
+                    stack_promoted: false,
+                });
+                let tmp = MirPlace::Temp(temp);
+                rewritten.push(MirInst::Assign {
+                    place: tmp.clone(),
+                    rvalue: MirRvalue::Use(MirOperand::Place(place.clone())),
+                    span: *span,
+                });
+                rewritten.push(MirInst::CompoundAssign {
+                    place: tmp.clone(),
+                    op: *op,
+                    operand: operand.clone(),
+                    place_ty: place_ty.clone(),
+                    operand_ty: operand_ty.clone(),
+                    span: *span,
+                });
+                rewritten.push(MirInst::Eval {
+                    rvalue: MirRvalue::NumericConvert {
+                        target: place_ty.clone(),
+                        operand: MirOperand::Place(tmp.clone()),
+                    },
+                    span: *span,
+                });
+                rewritten.push(MirInst::Assign {
+                    place: place.clone(),
+                    rvalue: MirRvalue::Use(MirOperand::Place(tmp)),
+                    span: *span,
+                });
+            } else {
+                rewritten.push(inst);
+            }
+        }
+        bb.insts = rewritten;
+    }
     let mut checks = Vec::new();
     for (b, bb) in cfg.blocks.iter().enumerate() {
         for (i, inst) in bb.insts.iter().enumerate() {
@@ -1505,13 +1565,11 @@ fn cfg_body_supported(
                         || mut_root_ok(root))
                     && matches!(
                         operand_ty(&MirOperand::Place((**base).clone())),
-                        Some(Ty::List(elem)) if matches!(*elem, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32)
+                        Some(Ty::List(elem)) if value(&elem) || narrow_int(&elem)
                     )
-                    && operand_ty(operand) == operand_ty(&MirOperand::Place(place.clone()))
-                    && matches!(
-                        op,
-                        AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign
-                    )
+                    && (matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) && operand_ty(operand).is_some_and(|ty| ty.is_int())
+                        || operand_ty(operand) == operand_ty(&MirOperand::Place(place.clone())))
+                    && matches!(op, AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign | AssignOp::ModAssign | AssignOp::BitAndAssign | AssignOp::BitXorAssign | AssignOp::BitOrAssign | AssignOp::ShlAssign | AssignOp::ShrAssign)
                     && op_supported(operand)
             }
             // Scalar fields of a heap record change in place, as in the tree translator.
@@ -1530,11 +1588,9 @@ fn cfg_body_supported(
                         operand_ty(&MirOperand::Place(place.clone())),
                         Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32)
                     )
-                    && operand_ty(operand) == operand_ty(&MirOperand::Place(place.clone()))
-                    && matches!(
-                        op,
-                        AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign
-                    )
+                    && (matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) && operand_ty(operand).is_some_and(|ty| ty.is_int())
+                        || operand_ty(operand) == operand_ty(&MirOperand::Place(place.clone())))
+                    && matches!(op, AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign | AssignOp::ModAssign | AssignOp::BitAndAssign | AssignOp::BitXorAssign | AssignOp::BitOrAssign | AssignOp::ShlAssign | AssignOp::ShrAssign)
                     && op_supported(operand)
             }
             MirInst::CompoundAssign {

@@ -76,7 +76,7 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w7 — TOOL-4: `check` 타깃 지정 및 빌드 전 WASI 진단
 
-- [x] **CLI·진단 계약:** `avocet check`에 `--target <TRIPLE>`을 추가했다([`main.rs`](../../crates/avocet-cli/src/main.rs), [`check_wasm_component`](../../crates/avocet-codegen-mlir/src/lib.rs)). 미지정 시 기존 호스트 네이티브 검사를 유지하고, `wasm32-wasip2` 지정 시 `wasm_target_diagnostics`와 전체 WASM 하강·WIT 검증(`use c`·미지원 `std.*`·미지원 구문·WIT 충돌)을 빌드 전에 human·AI-JSON `E4017`로 보고하며 산출물(`.wasm`·`.wit`)을 쓰지 않는다. 네이티브 교차 타깃은 유효성 검사(오류 시 종료 코드 2)와 `[native.<platform>]` 선택에 반영했다.
+- [x] **CLI·진단 계약:** `avocet check`에 `--target <TRIPLE>`을 추가했다([`main.rs`](../../crates/avocet-cli/src/main.rs), [`check_wasm_component`](../../crates/avocet-codegen-mlir/src/lib.rs)). 미지정 시 기존 호스트 네이티브 검사를 유지하고, `wasm32-wasip2` 지정 시 `wasm_target_diagnostics`와 전체 WASM 하강·WIT 검증(`use c`·미지원 `std.*`·미지원 구문·WIT 충돌)을 당시 빌드 전에 human·AI-JSON `E4017`로 보고했으며(이후 WIT 이름 충돌은 [E4027](../reference/diagnostics.md#e40xx-이름과-타입)로 변경), 산출물(`.wasm`·`.wit`)을 쓰지 않는다. 네이티브 교차 타깃은 유효성 검사(오류 시 종료 코드 2)와 `[native.<platform>]` 선택에 반영했다.
 - [x] **단일 파일·워크스페이스 일치:** [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)(6/6)에서 단일 파일·다중 패키지 워크스페이스·경고(`W4025`) 보존·span 기반 `E4017`(`build --target=wasm32-wasip2`와 코드·메시지·위치 일치)·하강/WASI/WIT/C FFI 사전 진단·네이티브 교차 타깃 `[native.<os>]` 선택을 검증했다.
 - [x] **문서 동기화:** [CLI 레퍼런스](../reference/cli.md), [타깃 지원표](../reference/target-support.md), [WASM 설계](../design/codegen/wasm.md), 영문·한국어 압축 명세([`avocet-spec.md`](../spec/avocet-spec.md), [`avocet-spec.ko.md`](../spec/avocet-spec.ko.md), [`package-manifest.md`](../spec/package-manifest.md), [`package-manifest.ko.md`](../spec/package-manifest.ko.md))와 [백로그](backlog.md)를 갱신하고 `check-docs.py` 0건을 확인했다.
 

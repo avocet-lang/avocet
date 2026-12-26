@@ -7481,9 +7481,7 @@ fn lower_cfg_body(
                     // result's range (E3021), as Cranelift's native path does (Week 97).
                     if lowerer.native_release
                         && next_ty == MlirType::I64
-                        && let MirPlace::Field { base, field } = place
-                        && let Some(base_ty) = lowerer.place_avo_ty(base)
-                        && let Some(field_ty) = lowerer.field_avo_ty(&base_ty, field)
+                        && let Some(field_ty) = lowerer.place_avo_ty(place)
                         && field_ty.narrow_int_range().is_some()
                     {
                         let checked = lowerer.fresh_val();

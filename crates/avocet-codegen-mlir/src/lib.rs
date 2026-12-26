@@ -239,11 +239,27 @@ struct WasmLoweredArtifacts {
 fn lower_and_emit_wasm_module(
     program: &MirProgram,
     options: &MlirLowerOptions,
+    export_interface: bool,
 ) -> Result<WasmLoweredArtifacts, String> {
     if let Some(what) = wasm_unsupported_std_use(program) {
         return Err(format!("{what} is not available on wasm32-wasip2 yet"));
     }
-    let wit = generate_wit(program, &WitOptions::for_module(&options.module_name))?;
+    let mut no_exports;
+    let interface_program = if export_interface {
+        program
+    } else {
+        no_exports = program.clone();
+        no_exports.structs.clear();
+        no_exports.enums.clear();
+        no_exports.imported_structs.clear();
+        no_exports.impls.clear();
+        no_exports.functions.clear();
+        &no_exports
+    };
+    let wit = generate_wit(
+        interface_program,
+        &WitOptions::for_module(&options.module_name),
+    )?;
     let mut module = lower::lower_mir_for_wasm(program, options);
     verify_mlir_module(&module)?;
     let contract_opt = bounds_flow::eliminate_redundant_checks(&mut module);
@@ -282,7 +298,15 @@ pub fn check_wasm_component(
     program: &MirProgram,
     options: &MlirLowerOptions,
 ) -> Result<(), String> {
-    lower_and_emit_wasm_module(program, options).map(|_| ())
+    lower_and_emit_wasm_module(program, options, true).map(|_| ())
+}
+
+/// Check a workspace module that is not the selected component interface.
+pub fn check_wasm_module_without_exports(
+    program: &MirProgram,
+    options: &MlirLowerOptions,
+) -> Result<(), String> {
+    lower_and_emit_wasm_module(program, options, false).map(|_| ())
 }
 
 /// Full Week 38 WebAssembly (`wasm32-wasip2`) lowering and binary emission pipeline.
@@ -290,7 +314,7 @@ pub fn emit_wasm_component(
     program: &MirProgram,
     options: &MlirLowerOptions,
 ) -> Result<WasmComponentReport, String> {
-    let artifacts = lower_and_emit_wasm_module(program, options)?;
+    let artifacts = lower_and_emit_wasm_module(program, options, true)?;
     let llvm_ir = emit_wasm32_llvm_ir(&artifacts.module, &artifacts.wit)?;
     Ok(WasmComponentReport {
         module: artifacts.module,

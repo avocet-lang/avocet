@@ -661,6 +661,19 @@ fn promote_non_escaping_in_body(
                     check_rvalue_escapes(rvalue, table, param_escapes, body, structs, &mut escaped);
                     mark_mutated_receiver(rvalue, body, structs, &mut escaped);
                 }
+                // Nested copy-on-write can replace a child, which the container must own.
+                MirInst::CompoundAssign {
+                    place: MirPlace::Field { base, .. } | MirPlace::Index { base, .. },
+                    ..
+                } if matches!(
+                    base.as_ref(),
+                    MirPlace::Field { .. } | MirPlace::Index { .. }
+                ) =>
+                {
+                    if let Some(k) = root_key(base) {
+                        escaped.insert(k);
+                    }
+                }
                 // Objects crossing a `task.scope` / `s.spawn` thread boundary MUST stay on the
                 // heap with their 8-byte Perceus `ObjHeader` so `00 -> 01` atomic RC promotion
                 // is sound. Likewise, FFI-pinned buffers need a real header for `flags.pinned`
