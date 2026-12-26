@@ -1323,13 +1323,7 @@ fn cfg_body_supported(
                 Ty::List(elem) => Some(elem.as_ref().clone()),
                 _ => pool_elem(&recv_ty),
             };
-            // `d.div(n)` traps on a zero divisor, which the native path does not lower.
-            let divisor_ok = kind != NativeMethod::Sys(SysOp::DivBy)
-                || matches!(rest, [arg] if matches!(&arg.operand,
-                    MirOperand::ConstInt(raw) if super::parse_int_literal(raw)
-                        .is_ok_and(|d| d != 0 && d != -1)));
             return receiver_ok
-                && divisor_ok
                 && (!discarded || value(&ret))
                 && rest.len() == params.len()
                 && rest.iter().zip(params).all(|(arg, param)| {
@@ -1434,10 +1428,11 @@ fn cfg_body_supported(
             | MirInst::StorageDead { .. }
             | MirInst::ContractCheck {
                 kind: ContractCheckKind::Requires | ContractCheckKind::Ensures,
+                operand: None,
                 ..
             } => true,
             MirInst::ContractCheck {
-                kind: ContractCheckKind::Assert,
+                kind: ContractCheckKind::Assert | ContractCheckKind::Requires,
                 operand: Some(condition),
                 ..
             } => op_supported(condition) && operand_ty(condition) == Some(Ty::Bool),
@@ -2423,6 +2418,8 @@ pub(super) enum NativeMethod {
     CoreShared(&'static str),
     /// A `Duration` / `Instant` method (see [`SysOp`]).
     Sys(SysOp),
+    /// `d.div(n)`: the checked `i64` division, which can trap (`E3020`, `E3021`).
+    DurationDiv,
     /// A `std.arena.Pool` method on a pool that owns its values.
     Arena(ArenaOp),
     MapGet,
@@ -2610,8 +2607,6 @@ pub(super) enum SysOp {
     AsSecsF64,
     /// `d.mul(n)`.
     Mul,
-    /// `d.div(n)` by a constant other than 0 and -1 (see `cfg_body_supported`).
-    DivBy,
     /// `d.abs()`.
     Abs,
     /// `t.elapsed()`: the clock minus `t`.
@@ -2782,7 +2777,7 @@ pub(super) fn native_method(
             (true, "as_secs") => (Sys(SysOp::Div(NANOS_PER_SEC)), &[], Ty::I64),
             (true, "as_secs_f64") => (Sys(SysOp::AsSecsF64), &[], Ty::F64),
             (true, "mul") => (Sys(SysOp::Mul), &[Int], duration()),
-            (true, "div") => (Sys(SysOp::DivBy), &[Int], duration()),
+            (true, "div") => (NativeMethod::DurationDiv, &[Int], duration()),
             (true, "abs") => (Sys(SysOp::Abs), &[], duration()),
             (true, "to_str") => (Core("avocet_duration_fmt"), &[], Ty::Str),
             (false, "elapsed") => (Sys(SysOp::Elapsed), &[], duration()),

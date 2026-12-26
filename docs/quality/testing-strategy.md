@@ -5,7 +5,7 @@ type: quality
 status: active
 implementation: complete
 since: v0.1.0
-last-reviewed: 2026-12-25
+last-reviewed: 2026-12-26
 related: [QUALITY-CONF-001, QUALITY-MEM-001, QUALITY-PARITY-001, QUALITY-REL-001, QUALITY-PERF-001]
 ---
 
@@ -34,6 +34,22 @@ related: [QUALITY-CONF-001, QUALITY-MEM-001, QUALITY-PARITY-001, QUALITY-REL-001
 7. **시간 측정을 기능 검사와 나눈다.** 걸린 시간을 재거나 상한을 검사하는 테스트에는 `#[ignore = "speed test: run tools/run-local-tests.py --speed"]`를 붙인다. 같은 코드의 결과 검사는 시간 조건이 없는 별도 테스트로 남긴다. `#[ignore]`는 이 용도로만 쓴다.
 
 필수 검사 변수는 [환경 변수](../reference/environment-variables.md#테스트)에 있다.
+
+## 표준 라이브러리 API 범위
+
+[`stdlib_api_coverage_e2e.rs`](../../crates/avocet-cli/tests/stdlib_api_coverage_e2e.rs)가 공개 API의 계약마다 테스트가 있는지 센다. 현재 수치와 누락은 [집계 결과](../reports/stdlib-api-coverage.md)에 있다.
+
+- **대상:** `avocet doc --stdlib`이 나열하는 함수, 메서드, 공개 필드, 마커 트레이트와 컴파일러의 내장 메서드. 둘 다에 없는 API는 증거 목록의 `extra_apis`에 적는다. 타입은 그 메서드와 필드로 센다.
+- **계약:** 모든 API는 정상 결과를 확인해야 한다. `Result`를 반환하면 `Err`, `T?`를 반환하면 `none`, `requires`가 있으면 트랩도 확인한다. 시그니처에 나타나지 않는 계약은 명세를 근거로 `extra_contracts`에 적는다.
+- **증거:** 언어로 API를 호출해 그 계약을 확인하는 테스트 하나를 [`stdlib-api-coverage.json`](../../tests/stdlib-api-coverage.json)에 적는다. 런타임 단위 테스트는 증거로 쓰지 않는다.
+
+API나 증거를 바꾸면 결과를 다시 만든다.
+
+```sh
+AVOCET_UPDATE_STDLIB_COVERAGE=1 cargo test -p avocet-cli --test stdlib_api_coverage_e2e
+```
+
+결과가 오래됐거나, 증거로 적은 테스트가 없거나, 호출할 수 없다고 적은 API가 동작하면 테스트가 실패한다. 누락 자체는 실패로 처리하지 않는다.
 
 ## 로컬 테스트
 

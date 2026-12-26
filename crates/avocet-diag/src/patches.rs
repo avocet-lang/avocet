@@ -738,6 +738,27 @@ pub fn build_precondition_violation(
     builder.with_context_symbol(callee_symbol).build()
 }
 
+/// Builds an `E3012` (`contract_unmet`) diagnostic for a `requires` of a built-in function, whose
+/// declaration is not in `source`. `call_span` covers the call.
+pub fn build_builtin_precondition_violation(
+    source: &SourceFile,
+    fn_name: &str,
+    condition: &str,
+    call_span: ByteSpan,
+) -> Diagnostic {
+    Diagnostic::builder(
+        ErrorCode::E3012,
+        format!("Precondition '{condition}' failed for call to '{fn_name}'."),
+    )
+    .with_span(source.diagnostic_span(
+        call_span,
+        SpanRole::Primary,
+        Some(format!("call to '{fn_name}' requires '{condition}'")),
+        true,
+    ))
+    .build()
+}
+
 /// Builds an RFC-0002 `E3013` (`postcondition_failed`) diagnostic for a runtime `ensures` violation.
 pub fn build_postcondition_violation(
     source: &SourceFile,

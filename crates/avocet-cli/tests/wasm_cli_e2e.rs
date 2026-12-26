@@ -607,13 +607,7 @@ fn wasm_contract_and_narrow_integer_diagnostics_match_native() {
         if let Some(code) = error {
             assert!(!native.status.success(), "{body}");
             let stderr = String::from_utf8_lossy(&native.stderr);
-            // The AOT runtime's generic contract-trap message does not carry an E3012 code.
-            // Compare the precise code against the JIT diagnostic as well as AOT termination.
-            assert!(
-                stderr.contains(code)
-                    || (code == "E3012" && stderr.contains("contract or assertion failed")),
-                "{native:?}"
-            );
+            assert!(stderr.contains(code), "{native:?}");
             let jit = Command::new(avocet_bin())
                 .args(["test", "--error-format=ai-json"])
                 .arg(&source)

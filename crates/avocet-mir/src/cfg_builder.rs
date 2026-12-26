@@ -220,6 +220,9 @@ struct CfgFnBuilder<'a> {
     ascii_comparison_bytes: HashMap<LocalId, MirOperand>,
     /// Locals bound directly to a list element they borrow (see [`MirCfgLocal::borrowed`]).
     borrowed_locals: HashSet<LocalId>,
+    /// Lists that have the length of another list: results of `std.par.map` and `zip_map`, and
+    /// immutable variables bound to a list.
+    length_roots: Vec<(MirPlace, MirPlace)>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -257,6 +260,7 @@ impl<'a> CfgFnBuilder<'a> {
             cstr_pin_sources: HashMap::new(),
             ascii_comparison_bytes: HashMap::new(),
             borrowed_locals: HashSet::new(),
+            length_roots: Vec::new(),
         }
     }
 
@@ -484,6 +488,116 @@ impl<'a> CfgFnBuilder<'a> {
         }
     }
 
+    /// Finds the list whose length `place` has, or `None` if the list can change.
+    fn length_root(&self, place: &MirPlace) -> Option<MirPlace> {
+        let fixed = match place {
+            MirPlace::Local { id, .. } => {
+                self.locals.get(id.0).is_some_and(|local| !local.is_mut)
+                    && !self.params.iter().any(|p| p.local == *id && p.is_mut)
+            }
+            MirPlace::Temp(_) => true,
+            _ => false,
+        };
+        fixed.then(|| {
+            self.length_roots
+                .iter()
+                .find(|(list, _)| list == place)
+                .map_or_else(|| place.clone(), |(_, root)| root.clone())
+        })
+    }
+
+    /// Records that `list` has the length of `source`, if neither can change.
+    fn record_length(&mut self, list: &MirPlace, source: &MirOperand) {
+        if let MirOperand::Place(source) = source
+            && let Some(root) = self.length_root(source)
+            && self.length_root(list).is_some()
+        {
+            self.length_roots.push((list.clone(), root));
+        }
+    }
+
+    /// Checks `requires a.len == b.len` of `std.par.zip_map` before the call, unless both
+    /// arguments have the length of one list or the function requires equal lengths itself.
+    fn check_equal_lengths(
+        &mut self,
+        lowered: &[MirCfgArg],
+        args: &[crate::mir::MirCallArg],
+        span: ByteSpan,
+    ) {
+        let ([a, b, ..], [a_arg, b_arg, ..]) = (lowered, args) else {
+            return;
+        };
+        let (MirOperand::Place(a), MirOperand::Place(b)) = (&a.operand, &b.operand) else {
+            return;
+        };
+        if !matches!(a_arg.expr.ty, Ty::List(_))
+            || !matches!(b_arg.expr.ty, Ty::List(_))
+            || a == b
+            || self
+                .length_root(a)
+                .zip(self.length_root(b))
+                .is_some_and(|(a, b)| a == b || self.requires_equal_lengths(&a, &b))
+        {
+            return;
+        }
+        let [left, right] = [a, b].map(|list| {
+            let len = MirPlace::Field {
+                base: Box::new(list.clone()),
+                field: "len".to_string(),
+            };
+            self.assign_temp(Ty::I64, MirRvalue::Use(MirOperand::Place(len)), span)
+        });
+        let equal = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Eq,
+                left,
+                right,
+            },
+            span,
+        );
+        self.push_inst(MirInst::ContractCheck {
+            kind: ContractCheckKind::Requires,
+            condition: "a.len == b.len".to_string(),
+            target: Some("std.par.zip_map".to_string()),
+            operand: Some(equal),
+            message: None,
+            site: None,
+            span,
+        });
+    }
+
+    /// Does a `requires` clause of this function state `a.len == b.len` for two parameters?
+    /// `a` and `b` come from `length_root`, so the function cannot change them.
+    fn requires_equal_lengths(&self, a: &MirPlace, b: &MirPlace) -> bool {
+        fn states(expr: &HirExpr, a: LocalId, b: LocalId) -> bool {
+            let list = |side: &HirExpr| match &side.kind {
+                HirExprKind::Field { base, field, .. } if field == "len" => match base.kind {
+                    HirExprKind::Local(id) => Some(id),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match &expr.kind {
+                HirExprKind::Binary { op, left, right } => match op {
+                    BinaryOp::Eq => {
+                        let sides = (list(left), list(right));
+                        sides == (Some(a), Some(b)) || sides == (Some(b), Some(a))
+                    }
+                    BinaryOp::And => states(left, a, b) || states(right, a, b),
+                    _ => false,
+                },
+                _ => false,
+            }
+        }
+        let (MirPlace::Local { id: a, .. }, MirPlace::Local { id: b, .. }) = (a, b) else {
+            return false;
+        };
+        self.contracts.iter().any(|contract| {
+            contract.kind == ContractKind::Requires && states(&contract.condition, *a, *b)
+        })
+    }
+
     fn emit_exit_invariants(&mut self, check_return_value: bool) {
         // Verify invariants of all `mut` struct parameters (including `mut self`) on every exit
         let mut_param_invariants: Vec<ParamInvariants> = self
@@ -672,11 +786,15 @@ impl<'a> CfgFnBuilder<'a> {
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.locals.push((*local_id, name.clone()));
                 }
+                let place = MirPlace::Local {
+                    id: *local_id,
+                    name,
+                };
+                if matches!(value.ty, Ty::List(_)) {
+                    self.record_length(&place, &val_op);
+                }
                 self.push_inst(MirInst::Assign {
-                    place: MirPlace::Local {
-                        id: *local_id,
-                        name,
-                    },
+                    place,
                     rvalue: MirRvalue::Use(val_op),
                     span: *span,
                 });
@@ -2431,6 +2549,13 @@ impl<'a> CfgFnBuilder<'a> {
                     });
                     return MirOperand::ConstUnit;
                 }
+                if callee_name == "std.par.zip_map" {
+                    self.check_equal_lengths(&lowered_args, args, expr.span);
+                }
+                // `ensures result.len == items.len` of `map`, and of `zip_map` for its first list.
+                let same_length = matches!(callee_name.as_str(), "std.par.map" | "std.par.zip_map")
+                    .then(|| lowered_args.first().map(|arg| arg.operand.clone()))
+                    .flatten();
                 // Keep the concrete JSON type before the native ABI widens small integers.
                 let json_ty = match (callee_name.as_str(), &expr.ty) {
                     ("std.json.encode", _) => Some(&args[0].expr.ty),
@@ -2488,6 +2613,9 @@ impl<'a> CfgFnBuilder<'a> {
                 } else {
                     self.assign_temp(expr.ty.clone(), rvalue, expr.span)
                 };
+                if let (Some(source), MirOperand::Place(list)) = (&same_length, &result) {
+                    self.record_length(list, source);
+                }
 
                 if matches!(
                     callee_name.as_str(),

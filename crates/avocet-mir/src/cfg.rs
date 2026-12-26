@@ -508,8 +508,10 @@ pub enum MirInst {
         kind: ContractCheckKind,
         condition: String,
         target: Option<String>,
-        /// For `assert`: the lowered condition and the literal message, if any. Other contract
-        /// kinds keep only the source text in `condition`.
+        /// For `assert`: the lowered condition and the literal message, if any. A `requires`
+        /// of a built-in function is checked at the call: it has a lowered condition, and
+        /// `target` names the function. Other contract kinds keep only the source text in
+        /// `condition`.
         #[serde(default)]
         operand: Option<MirOperand>,
         #[serde(default)]
@@ -596,7 +598,10 @@ impl fmt::Display for MirInst {
                 target,
                 ..
             } => match kind {
-                ContractCheckKind::Requires => write!(f, "check_requires({condition})"),
+                ContractCheckKind::Requires => match target {
+                    Some(callee) => write!(f, "check_requires[{callee}]({condition})"),
+                    None => write!(f, "check_requires({condition})"),
+                },
                 ContractCheckKind::Ensures => write!(f, "check_ensures({condition})"),
                 ContractCheckKind::Invariant { struct_name, phase } => {
                     if let Some(t) = target {

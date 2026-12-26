@@ -355,7 +355,7 @@ fn llvm_traps_report_the_runtime_errors_cranelift_reports() {
         (
             "requires",
             "fn half(n: i64, label: str) -> i64\n    requires n >= 0 and label.len > 0\n{\n    return n / 2\n}\npub fn main() {\n    println(half(-4, \"b\"))\n}\n",
-            "contract or assertion failed",
+            "E3012: contract precondition failed",
         ),
     ];
     for (name, body, message) in cases {

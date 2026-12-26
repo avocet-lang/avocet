@@ -1,0 +1,752 @@
+{
+  "extra_apis": [
+    "Range.enumerate",
+    "print",
+    "println",
+    "std.task.TaskScope.cancel",
+    "std.task.TaskScope.spawn",
+    "std.task.is_cancelled",
+    "std.task.sleep_ms",
+    "std.task.timeout",
+    "{K: V}.contains",
+    "{K: V}.enumerate",
+    "{K: V}.get",
+    "{K: V}.keys",
+    "{K: V}.remove"
+  ],
+  "excluded": {
+    "str.clone": "The specification does not define it.",
+    "[T].clone": "The specification does not define it."
+  },
+  "extra_contracts": {
+    "err": [
+      "std.task.timeout"
+    ],
+    "none": [
+      "[T].find",
+      "[T].first",
+      "[T].get",
+      "[T].index_of",
+      "[T].last",
+      "[T].max",
+      "[T].min",
+      "[T].pop",
+      "[T].remove",
+      "str.find",
+      "str.parse_float",
+      "str.parse_int",
+      "{K: V}.get",
+      "{K: V}.remove"
+    ],
+    "trap": [
+      "Range.enumerate",
+      "[T].insert",
+      "number.clamp",
+      "std.arena.Pool.insert",
+      "std.arena.Pool.new",
+      "std.arena.Pool.with_capacity",
+      "std.json.decode",
+      "std.time.Duration.div"
+    ]
+  },
+  "not_callable": {
+    "std.arena.ArenaSlot.generation": "let _ = ArenaSlot { generation: u32(1), value: Some(3) }.generation",
+    "std.arena.ArenaSlot.value": "let _ = ArenaSlot { generation: u32(1), value: Some(3) }.value",
+    "std.par.dot_f32": "let _ = par.dot_f32([], [])",
+    "std.par.dot_f64": "let _ = par.dot_f64([], [])",
+    "std.par.scale_add": "let _ = par.scale_add([], [], f32(1.0))",
+    "std.par.scale_add_f64": "let _ = par.scale_add_f64([], [], 1.0)",
+    "std.par.sum_f32": "let _ = par.sum_f32([])",
+    "std.par.sum_f64": "let _ = par.sum_f64([])",
+    "std.par.sum_i64": "let _ = par.sum_i64([])"
+  },
+  "conditional": {
+    "tests/db/postgres.avo": "PostgreSQL",
+    "tests/tensor/torch.avo": "PyTorch"
+  },
+  "evidence": {
+    "Range.enumerate": {
+      "result": "tests/llvm_values/range_iteration.avo::ranges are half-open and follow step direction",
+      "trap": "crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs::dynamic_zero_range_step_traps_in_debug_and_release"
+    },
+    "[T].all": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].any": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].clear": {
+      "result": "tests/llvm_values/list_mutation.avo::list mutation preserves boundary and COW semantics"
+    },
+    "[T].concat": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].contains": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "[T].count": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].enumerate": {
+      "result": "tests/llvm_values/range_iteration.avo::ranges are half-open and follow step direction"
+    },
+    "[T].filter": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].find": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms",
+      "none": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].first": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries",
+      "none": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "[T].fold": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].get": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries",
+      "none": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "[T].index_of": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries",
+      "none": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "[T].insert": {
+      "result": "tests/llvm_values/list_mutation.avo::list mutation preserves boundary and COW semantics",
+      "trap": "crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs::list_insert_out_of_bounds_traps_in_debug_and_release"
+    },
+    "[T].is_empty": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "[T].join": {
+      "result": "tests/ui/pass/std_core_collections.avo::list sorting"
+    },
+    "[T].last": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "[T].len": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "[T].map": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].max": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries",
+      "none": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "[T].min": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "[T].pop": {
+      "result": "tests/llvm_values/list_mutation.avo::list mutation preserves boundary and COW semantics",
+      "none": "tests/llvm_values/list_mutation.avo::list mutation preserves boundary and COW semantics"
+    },
+    "[T].push": {
+      "result": "tests/ui/pass/shared_container_updates_release.avo::every list mutation through a record field"
+    },
+    "[T].remove": {
+      "result": "tests/llvm_values/list_mutation.avo::list mutation preserves boundary and COW semantics",
+      "none": "tests/llvm_values/list_mutation.avo::list mutation preserves boundary and COW semantics"
+    },
+    "[T].reversed": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].slice": {
+      "result": "tests/ui/pass/std_core_collections.avo::list transforms"
+    },
+    "[T].sort_by": {
+      "result": "tests/ui/pass/std_core_collections.avo::list sorting"
+    },
+    "[T].sorted": {
+      "result": "tests/ui/pass/std_core_collections.avo::list sorting"
+    },
+    "[T].sum": {
+      "result": "tests/ui/pass/std_core_collections.avo::list queries"
+    },
+    "number.abs": {
+      "result": "tests/ui/pass/std_core_collections.avo::numbers"
+    },
+    "number.clamp": {
+      "result": "tests/ui/pass/std_core_collections.avo::numbers",
+      "trap": "crates/avocet-cli/tests/numeric_w5_e2e.rs::numeric_w5_clamp_reversed_trap_matches_across_backends"
+    },
+    "number.max": {
+      "result": "tests/ui/pass/std_core_collections.avo::numbers"
+    },
+    "number.min": {
+      "result": "tests/ui/pass/std_core_collections.avo::numbers"
+    },
+    "number.sqrt": {
+      "result": "tests/wasm/std_math_sqrt.avo::sqrt functions"
+    },
+    "number.to_fixed": {
+      "result": "tests/ui/pass/std_core_collections.avo::numbers"
+    },
+    "number.to_str": {
+      "result": "tests/ui/pass/std_core_collections.avo::numbers"
+    },
+    "print": {
+      "result": "tests/llvm_values/range_iteration.avo::main"
+    },
+    "println": {
+      "result": "tests/llvm_values/range_iteration.avo::main"
+    },
+    "std.arena.Id.generation": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
+    },
+    "std.arena.Id.index": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
+    },
+    "std.arena.Pool.clear": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
+    },
+    "std.arena.Pool.contains": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
+    },
+    "std.arena.Pool.get": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse",
+      "none": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
+    },
+    "std.arena.Pool.insert": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse",
+      "trap": "crates/avocet-cli/tests/std_core_arena_e2e.rs::rfc0023_slot_exhaustion_traps_match_across_backends"
+    },
+    "std.arena.Pool.is_empty": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
+    },
+    "std.arena.Pool.len": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
+    },
+    "std.arena.Pool.new": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse",
+      "trap": "crates/avocet-cli/tests/std_core_arena_e2e.rs::rfc0023_pool_exhaustion_in_new_traps_match_across_backends"
+    },
+    "std.arena.Pool.remove": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse",
+      "none": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
+    },
+    "std.arena.Pool.set": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
+    },
+    "std.arena.Pool.with_capacity": {
+      "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse",
+      "trap": "crates/avocet-cli/tests/std_core_arena_e2e.rs::rfc0023_pool_exhaustion_in_with_capacity_traps_match_across_backends"
+    },
+    "std.db.Connection.begin": {
+      "result": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation"
+    },
+    "std.db.Connection.query": {
+      "result": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation"
+    },
+    "std.db.Connection.release": {
+      "result": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation"
+    },
+    "std.db.Pool.acquire": {
+      "result": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation"
+    },
+    "std.db.Transaction.commit": {
+      "result": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation",
+      "err": "tests/db/postgres.avo::PostgreSQL registration, binding and aborted transactions"
+    },
+    "std.db.Transaction.insert": {
+      "result": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation",
+      "err": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation"
+    },
+    "std.db.Transaction.rollback": {
+      "result": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation"
+    },
+    "std.db.postgres": {
+      "result": "tests/db/postgres.avo::PostgreSQL registration, binding and aborted transactions"
+    },
+    "std.db.sqlite": {
+      "result": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation"
+    },
+    "std.env.args": {
+      "result": "tests/ui/pass/std_env_io.avo::a test sees its source file as the program"
+    },
+    "std.env.var": {
+      "none": "tests/ui/pass/std_env_io.avo::unset variables are none",
+      "result": "tests/process/run.avo::process captures both pipes, preserves bytes and reports a nonzero exit"
+    },
+    "std.fs.append_text": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.copy": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.create_dir": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.exists": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.file_size": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.is_dir": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.is_file": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.list_dir": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.modified_ms": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.read_bytes": {
+      "result": "examples/recipes/16-image-roundtrip.avo::main",
+      "err": "tests/wasm/week75-binary.avo::copy_bytes"
+    },
+    "std.fs.read_lines": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.read_text": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files",
+      "err": "tests/ui/pass/std_fs_path_time.avo::io errors carry a stable kind"
+    },
+    "std.fs.read_text_async": {
+      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+    },
+    "std.fs.remove_dir": {
+      "err": "tests/ui/pass/std_fs_path_time.avo::io errors carry a stable kind"
+    },
+    "std.fs.remove_dir_all": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.remove_file": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.rename": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.rename_new": {
+      "result": "tests/ui/pass/std_fs_no_replace.avo::write_new and rename_new keep existing files",
+      "err": "tests/ui/pass/std_fs_no_replace.avo::write_new and rename_new keep existing files"
+    },
+    "std.fs.temp_dir": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.fs.write_bytes": {
+      "result": "examples/recipes/16-image-roundtrip.avo::main"
+    },
+    "std.fs.write_new": {
+      "result": "tests/ui/pass/std_fs_no_replace.avo::write_new and rename_new keep existing files",
+      "err": "tests/ui/pass/std_fs_no_replace.avo::write_new and rename_new keep existing files"
+    },
+    "std.fs.write_text": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
+    },
+    "std.fs.write_text_async": {
+      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+    },
+    "std.http.accept": {
+      "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status"
+    },
+    "std.http.address": {
+      "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status"
+    },
+    "std.http.body": {
+      "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status",
+      "err": "tests/net/plain.avo::binary HTTP text decoding reports errors and keeps failed response attempts retryable"
+    },
+    "std.http.body_bytes": {
+      "result": "tests/net/plain.avo::binary HTTP text decoding reports errors and keeps failed response attempts retryable"
+    },
+    "std.http.get_json": {
+      "result": "examples/recipes/13-fetch-dashboard.avo::dashboard API calls overlap and decode JSON"
+    },
+    "std.http.get_text": {
+      "err": "tests/net/plain.avo::HTTP rejects relative URLs"
+    },
+    "std.http.headers": {
+      "result": "examples/recipes/16-image-roundtrip.avo::main"
+    },
+    "std.http.listen": {
+      "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status"
+    },
+    "std.http.listen_tls": {
+      "result": "tests/net/tls.avo::HTTPS verifies the issuer and name and negotiates HTTP/2"
+    },
+    "std.http.method": {
+      "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status"
+    },
+    "std.http.protocol": {
+      "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status"
+    },
+    "std.http.request": {
+      "err": "tests/net/tls.avo::HTTPS verifies the issuer and name and negotiates HTTP/2"
+    },
+    "std.http.request_bytes": {
+      "result": "tests/net/plain.avo::binary HTTP text decoding reports errors and keeps failed response attempts retryable",
+      "err": "examples/recipes/16-image-roundtrip.avo::HTTP rejects invalid headers before opening a connection"
+    },
+    "std.http.request_bytes_with_options": {
+      "result": "examples/recipes/16-image-roundtrip.avo::main"
+    },
+    "std.http.request_with_options": {
+      "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status",
+      "err": "tests/net/tls.avo::HTTPS verifies the issuer and name and negotiates HTTP/2"
+    },
+    "std.http.respond": {
+      "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status",
+      "err": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status"
+    },
+    "std.http.respond_bytes": {
+      "result": "tests/net/plain.avo::binary HTTP text decoding reports errors and keeps failed response attempts retryable",
+      "err": "tests/net/plain.avo::binary HTTP text decoding reports errors and keeps failed response attempts retryable"
+    },
+    "std.http.target": {
+      "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status"
+    },
+    "std.io.IoError.message": {
+      "result": "tests/wasm/week73_stdin.avo::reads from the process stdin in JIT mode"
+    },
+    "std.io.eprint": {
+      "result": "crates/avocet-cli/tests/std_process_e2e.rs::arguments_stderr_and_exit_status_reach_the_process"
+    },
+    "std.io.eprintln": {
+      "result": "crates/avocet-cli/tests/std_process_e2e.rs::arguments_stderr_and_exit_status_reach_the_process"
+    },
+    "std.io.read_line": {
+      "result": "tests/wasm/week73_stdin.avo::reads from the process stdin in JIT mode",
+      "err": "tests/wasm/week73_stdin.avo::reads from the process stdin in JIT mode",
+      "none": "tests/wasm/week73_stdin.avo::reads from the process stdin in JIT mode"
+    },
+    "std.json.Deserialize": {
+      "result": "tests/ui/pass/std_json.avo::JSON round-trips a record using serialization traits"
+    },
+    "std.json.JsonError.column": {
+      "result": "tests/ui/pass/std_json.avo::JSON errors report their position and release partial values"
+    },
+    "std.json.JsonError.line": {
+      "result": "tests/ui/pass/std_json.avo::JSON errors report their position and release partial values"
+    },
+    "std.json.JsonError.msg": {
+      "result": "tests/ui/pass/std_json.avo::JSON errors report their position and release partial values"
+    },
+    "std.json.Serialize": {
+      "result": "tests/ui/pass/std_json.avo::JSON round-trips a record using serialization traits"
+    },
+    "std.json.decode": {
+      "result": "tests/ui/pass/std_json.avo::JSON round-trips a record using serialization traits",
+      "err": "tests/ui/pass/std_json.avo::JSON errors report their position and release partial values",
+      "trap": "crates/avocet-cli/tests/std_json_e2e.rs::native_decode_checks_imported_nested_record_invariants"
+    },
+    "std.json.encode": {
+      "result": "tests/ui/pass/std_json.avo::JSON round-trips a record using serialization traits"
+    },
+    "std.math.sqrt": {
+      "result": "tests/wasm/std_math_sqrt.avo::sqrt functions"
+    },
+    "std.mime.from_extension": {
+      "result": "examples/recipes/16-image-roundtrip.avo::MIME lookup handles uppercase and unknown extensions",
+      "none": "examples/recipes/16-image-roundtrip.avo::MIME lookup handles uppercase and unknown extensions"
+    },
+    "std.net.accept": {
+      "result": "tests/net/plain.avo::TCP reads and writes binary bytes"
+    },
+    "std.net.address": {
+      "result": "tests/net/plain.avo::TCP reads and writes binary bytes"
+    },
+    "std.net.connect": {
+      "result": "tests/net/plain.avo::TCP reads and writes binary bytes"
+    },
+    "std.net.connect_tls": {
+      "result": "tests/net/tls.avo::TCP over verified TLS"
+    },
+    "std.net.listen": {
+      "result": "tests/net/plain.avo::TCP reads and writes binary bytes"
+    },
+    "std.net.listen_tls": {
+      "result": "tests/net/tls.avo::TCP over verified TLS"
+    },
+    "std.net.read": {
+      "result": "tests/net/plain.avo::TCP reads and writes binary bytes"
+    },
+    "std.net.write": {
+      "result": "tests/net/plain.avo::TCP reads and writes binary bytes"
+    },
+    "std.par.map": {
+      "result": "crates/avocet-cli/tests/simd_benchmarks_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
+    },
+    "std.par.reduce": {
+      "result": "crates/avocet-cli/tests/simd_benchmarks_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
+    },
+    "std.par.zip_map": {
+      "result": "crates/avocet-cli/tests/simd_benchmarks_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately",
+      "trap": "crates/avocet-cli/tests/zip_map_lengths_e2e.rs::different_lengths_raise_e3012_in_the_jit"
+    },
+    "std.path.components": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.path.extension": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths",
+      "none": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.path.file_name": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.path.is_absolute": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.path.join": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.path.normalize": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.path.parent": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths",
+      "none": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.path.separator": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.path.stem": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.path.with_extension": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
+    },
+    "std.process.ProcessOutput.exit_code": {
+      "result": "tests/process/run.avo::process captures both pipes, preserves bytes and reports a nonzero exit"
+    },
+    "std.process.ProcessOutput.signal": {
+      "result": "tests/process/run.avo::process captures both pipes, preserves bytes and reports a nonzero exit"
+    },
+    "std.process.ProcessOutput.stderr": {
+      "result": "tests/process/run.avo::process captures both pipes, preserves bytes and reports a nonzero exit"
+    },
+    "std.process.ProcessOutput.stdout": {
+      "result": "tests/process/run.avo::process captures both pipes, preserves bytes and reports a nonzero exit"
+    },
+    "std.process.exit": {
+      "result": "crates/avocet-cli/tests/std_process_e2e.rs::arguments_stderr_and_exit_status_reach_the_process"
+    },
+    "std.process.run": {
+      "result": "tests/process/run.avo::process captures both pipes, preserves bytes and reports a nonzero exit",
+      "err": "tests/process/run.avo::process reports start failure, invalid limits, output limit and timeout"
+    },
+    "std.task.TaskScope.cancel": {
+      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+    },
+    "std.task.TaskScope.spawn": {
+      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+    },
+    "std.task.is_cancelled": {
+      "result": "crates/avocet-cli/tests/remediation_r3_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion"
+    },
+    "std.task.scope": {
+      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+    },
+    "std.task.sleep_ms": {
+      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+    },
+    "std.task.timeout": {
+      "result": "crates/avocet-cli/tests/remediation_r3_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion",
+      "err": "crates/avocet-cli/tests/remediation_r3_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion"
+    },
+    "std.tensor.Tensor.add": {
+      "result": "tests/tensor/matmul.avo::elementwise add broadcasts numeric tensors without changing input shape"
+    },
+    "std.tensor.Tensor.device_type": {
+      "result": "tests/tensor/torch.avo::CPU PyTorch can consume a list and share a tensor on a CUDA host"
+    },
+    "std.tensor.Tensor.matmul": {
+      "result": "tests/tensor/matmul.avo::matmul promotes vectors and removes temporary axes",
+      "err": "tests/tensor/matmul.avo::matmul rejects invalid rank inner dimensions and batch dimensions"
+    },
+    "std.tensor.Tensor.shape": {
+      "result": "tests/tensor/matmul.avo::matmul promotes vectors and removes temporary axes"
+    },
+    "std.tensor.Tensor.to_dlpack": {
+      "result": "tests/tensor/torch.avo::CPU PyTorch can consume a list and share a tensor on a CUDA host"
+    },
+    "std.tensor.Tensor.to_list": {
+      "result": "tests/tensor/matmul.avo::matmul promotes vectors and removes temporary axes"
+    },
+    "std.tensor.from_dlpack": {
+      "result": "tests/tensor/torch.avo::CPU PyTorch can consume a list and share a tensor on a CUDA host"
+    },
+    "std.tensor.from_list": {
+      "result": "tests/tensor/matmul.avo::matmul promotes vectors and removes temporary axes",
+      "err": "tests/tensor/matmul.avo::matmul rejects invalid rank inner dimensions and batch dimensions"
+    },
+    "std.time.Duration.abs": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.time.Duration.as_micros": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.time.Duration.as_millis": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.time.Duration.as_nanos": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.time.Duration.as_secs": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.time.Duration.as_secs_f64": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.time.Duration.div": {
+      "result": "tests/ui/pass/duration_div.avo::a duration is divided by any integer expression",
+      "trap": "crates/avocet-cli/tests/duration_div_e2e.rs::duration_division_in_the_jit"
+    },
+    "std.time.Duration.mul": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.time.Duration.to_str": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.time.Instant.elapsed": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::monotonic clock and sleep"
+    },
+    "std.time.Instant.plus": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::monotonic clock and sleep"
+    },
+    "std.time.Instant.since": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::monotonic clock and sleep"
+    },
+    "std.time.ms": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::monotonic clock and sleep"
+    },
+    "std.time.now": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::monotonic clock and sleep"
+    },
+    "std.time.ns": {
+      "result": "tests/llvm_values/map_projections_contracts.avo::map contracts, borrowed projections, and direct std.time run in LLVM"
+    },
+    "std.time.sec": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::monotonic clock and sleep"
+    },
+    "std.time.secs_f64": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.time.sleep": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::monotonic clock and sleep"
+    },
+    "std.time.unix_ms": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::monotonic clock and sleep"
+    },
+    "std.time.us": {
+      "result": "tests/ui/pass/std_fs_path_time.avo::durations"
+    },
+    "std.url.Url.fragment": {
+      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
+      "none": "tests/wasm/week75-binary.avo::verify_url_mime"
+    },
+    "std.url.Url.host": {
+      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
+      "none": "tests/wasm/week75-binary.avo::verify_url_mime"
+    },
+    "std.url.Url.path": {
+      "result": "tests/wasm/week75-binary.avo::verify_url_mime"
+    },
+    "std.url.Url.port": {
+      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
+      "none": "tests/wasm/week75-binary.avo::verify_url_mime"
+    },
+    "std.url.Url.query": {
+      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
+      "none": "tests/wasm/week75-binary.avo::verify_url_mime"
+    },
+    "std.url.Url.scheme": {
+      "result": "tests/wasm/week75-binary.avo::verify_url_mime"
+    },
+    "std.url.parse": {
+      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
+      "err": "tests/wasm/week75-binary.avo::verify_url_mime"
+    },
+    "str.chars": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.compare": {
+      "result": "tests/ui/pass/std_core_collections.avo::string ordering and parsing"
+    },
+    "str.contains": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.ends_with": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.find": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods",
+      "none": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.is_empty": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.len": {
+      "result": "tests/ui/pass/std_core_collections.avo::list sorting"
+    },
+    "str.lines": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.pad_left": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.pad_right": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.parse_float": {
+      "result": "tests/ui/pass/std_core_collections.avo::string ordering and parsing",
+      "none": "tests/ui/pass/std_core_collections.avo::string ordering and parsing"
+    },
+    "str.parse_int": {
+      "result": "tests/ui/pass/std_core_collections.avo::string ordering and parsing",
+      "none": "tests/ui/pass/std_core_collections.avo::string ordering and parsing"
+    },
+    "str.repeat": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.replace": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.slice": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.split": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.starts_with": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.to_lower": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.to_upper": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.trim": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.trim_end": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "str.trim_start": {
+      "result": "tests/ui/pass/std_core_collections.avo::string methods"
+    },
+    "{K: V}.contains": {
+      "result": "tests/llvm_values/map_reads.avo::map contains checks keys without reading values"
+    },
+    "{K: V}.enumerate": {
+      "result": "tests/llvm_values/range_iteration.avo::ranges are half-open and follow step direction"
+    },
+    "{K: V}.get": {
+      "result": "tests/llvm_values/map_reads.avo::map get returns owned Some or none without trapping",
+      "none": "tests/llvm_values/map_reads.avo::map get returns owned Some or none without trapping"
+    },
+    "{K: V}.keys": {
+      "result": "tests/llvm_values/map_reads.avo::map keys returns an owned unordered list of keys"
+    },
+    "{K: V}.remove": {
+      "result": "tests/llvm_values/map_reads.avo::map remove moves an entry and leaves absent entries alone",
+      "none": "crates/avocet-cli/tests/map_matrix_e2e.rs::cranelift_map_slot_canary_and_poisoning_guard_all_value_widths"
+    }
+  }
+}

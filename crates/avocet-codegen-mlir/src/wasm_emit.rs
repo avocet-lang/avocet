@@ -3453,16 +3453,12 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(0x7D);
                 return Some(WasmValType::I64);
             }
-            "std.time.Duration.mul"
-            | "std.time.Duration.div"
-            | "std.time.Instant.since"
-            | "std.time.Instant.plus" => {
+            "std.time.Duration.mul" | "std.time.Instant.since" | "std.time.Instant.plus" => {
                 let (second, _) = args.get(1)?;
                 self.emit_get(first, WasmValType::I64);
                 self.emit_get(second, WasmValType::I64);
                 self.code.push(match callee {
                     "std.time.Duration.mul" => 0x7E,
-                    "std.time.Duration.div" => 0x7F,
                     "std.time.Instant.since" => 0x7D,
                     _ => 0x7C,
                 });

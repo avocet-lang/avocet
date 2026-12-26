@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-26
 related: [QUALITY-CONF-001]
 ---
 
@@ -56,6 +56,7 @@ related: [QUALITY-CONF-001]
 
 - 선언과 생성 문서의 일치: [`week69_docs_registry_e2e.rs`](../../../crates/avocet-cli/tests/week69_docs_registry_e2e.rs)
 - 네트워크, JSON, 프로세스, 파일: `crates/avocet-cli/tests/std_*_e2e.rs`, [`week74_process_e2e.rs`](../../../crates/avocet-cli/tests/week74_process_e2e.rs)
+- API별 계약의 테스트 유무: [`stdlib_api_coverage_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_api_coverage_e2e.rs), [집계 결과](../../reports/stdlib-api-coverage.md)
 - 공개 예제: [`verify_freeze_examples.py`](../../../tests/verify_freeze_examples.py)
 
 ## Implementation Status

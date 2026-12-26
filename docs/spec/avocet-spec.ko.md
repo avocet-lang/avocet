@@ -87,7 +87,9 @@ Attribute는 `@name` 또는 `@name(key: value, ...)` 형식으로 선언과 그 
 /// Parses a value.
 @deprecated(since: "0.2.0", replacement: "parse_fast", note: "Use the faster parser")
 @inline
-pub fn parse(input: str) -> Value { ... }
+pub fn parse(input: str) -> i64? {
+    return input.trim().parse_int()
+}
 ```
 
 ### 첫 줄 shebang
@@ -113,7 +115,7 @@ exports = ["amounts"]
 
 공개 시그니처에는 비공개 타입을 쓸 수 없다(`E4028`). `pub fn`, `pub` 메서드, `pub trait`의 모든 메서드에서 매개변수와 반환 타입을 검사하며, 리스트·맵·튜플·옵션·`Result`·함수 타입·타입 인자 안에 있는 타입도 포함한다. 대상 타입이 비공개이거나 비공개 타입 인자를 가진 `impl`의 메서드는 다른 모듈이 호출할 수 없으므로 제외한다. 타입 매개변수는 비공개 타입이 아니며, `pub extern fn` 메타데이터는 검사하지 않는다. 이 규칙은 모든 타깃에서 같다. 타입을 `pub`으로 공개하거나 함수에서 `pub`을 뺀다.
 
-```avocet
+```avocet error=E4028
 struct Row { id: i64 }
 
 pub fn first(rows: [Row]) -> i64 {   // E4028: `Row`가 비공개
@@ -166,9 +168,6 @@ pub enum Maybe<T> {              // 제네릭 enum: `Maybe.Just(5)`의 타입은
 pub struct Box<T> {
     value: T
 }
-let b = Box<str> { value: "a" } // 구조체 리터럴의 명시적 타입 인자
-let mut t = (1, "one")
-t.0 = 2                          // 튜플 원소 대입(공유 중이면 copy-on-write)
 
 pub trait Display {
     fn show(self) -> str
@@ -179,16 +178,22 @@ impl Display for User {
         return "{self.name} (#{self.id})"
     }
 }
+```
+
+```avocet fragment=statements
+let b = Box<str> { value: "a" } // 구조체 리터럴의 명시적 타입 인자
+let mut t = (1, "one")
+t.0 = 2                          // 튜플 원소 대입(공유 중이면 copy-on-write)
 
 // if와 match는 값을 반환하는 표현식
-let label = match status {
+let msg = match status {
     Status.Active       => "ok"
     Status.Suspended(r) => "blocked: {r}"
 }
 
-for item in items { ... }
-for i in start..end by step { ... } // 끝을 포함하지 않는 정수 범위
-while cond { ... }
+for item in items { println(item) }
+for i in start..end by step { println(i) } // 끝을 포함하지 않는 정수 범위
+while n > 0 { n -= 1 }
 ```
 
 정수 범위는 반열림 범위이며 `step` 방향에서 `end`에 도달하기 전의 값을 포함한다. `start`, `end`, 명시적 `step`은 같은 구체 정수 타입이어야 하고 기본 step은 `1`이다. 리터럴 0 step은 타입 검사 오류이며 동적 0 step은 반복 시작 시 트랩한다. 음수 step은 부호 있는 정수에서만 허용한다. 방향이 맞지 않거나 양 끝이 같으면 빈 범위다. `enumerate()`는 인덱스 0부터 시작하는 `(i64, item)` 쌍의 소유 목록을 즉시 만든다. 리스트와 범위는 각 원소를, Map은 순서가 보장되지 않는 방문 순서의 `(key, value)`를 `item`으로 사용한다.
@@ -266,7 +271,7 @@ Pool identity 공간이 소진되면 `Pool.new` 또는 `Pool.with_capacity`는 `
 
 코어 WebAssembly의 `print`와 `println`은 WASI Preview 1 `fd_write`로 출력한다. WASI Preview 2 컴포넌트는 그 출력을 Preview 2 표준 출력 스트림에 연결하며, 공개 함수를 canonical ABI로 내보낸다. 두 함수는 WebAssembly에서 문자열, `u64`를 제외한 정수, 불리언을 지원한다. 게스트는 리스트·문자열·열거형 페이로드·풀·맵을 확장 가능한 선형 메모리에 저장하고, 마지막 참조가 사라지면 해제해 재사용한다. 부동소수점과 `u64` 출력, 명시적 보간 포맷, WASM `std.par` 커널은 후속 작업이다.
 
-```avocet
+```avocet fragment=collections
 let names = scores.filter(|s| s.points > 5).sort_by(|a, b| a.points > b.points).map(|s| s.name)
 let line = names.join(", ")
 println("{line} | {total:>6} | {ratio:.2} | {code:04x}")
@@ -315,8 +320,8 @@ Avocet은 **가변 값 의미론(Mutable Value Semantics)** 과 컴파일러 자
 - **`??` 기본값 연산자:** `let port = opt_port ?? 8080`
 - **완전성 검사:** `match`는 모든 `enum` 분기(또는 `_`)를 빠짐없이 처리해야 한다. `E4012`는 빠진 경우를 중첩 패턴까지 적는다(예: `Some(Ev.Key(_))`).
 
-```avocet
-pub fn read_port(path: str) -> Result<i32, AppError> {
+```avocet fragment=read_port
+pub fn read_port(path: str) -> Result<i64, AppError> {
     let raw = std.fs.read_text(path).map_err(|_| AppError.Io)?
     let cfg = std.json.decode<Config>(raw).map_err(|e| AppError.Parse(e.msg))?
     return Ok(cfg.port)
@@ -338,7 +343,7 @@ pub fn read_port(path: str) -> Result<i32, AppError> {
 - 필드나 원소에 대한 대입과 수신자를 갱신하는 호출은 그 부분만 바꾼다. `m["a"].n = f(m)`, `m["a"].n += f(m)`, `m["a"].xs.push(f(m))`는 리스트 원소에서와 같이 `f`가 그 항목에서 바꾼 나머지를 유지한다. 경계와 키는 우변이나 인자를 실행한 뒤 저장할 때 검사하며, 복합 대입은 기존 값을 읽을 때도 검사한다. 우변이 키를 없앴으면 저장할 때 `E3099`로 트랩한다.
 - 리스트 인덱스 읽기와 쓰기는 모두 수신자와 인덱스를 순서대로 한 번씩 평가하고 `0 <= i < xs.len()`을 요구한다. 쓰기는 그 뒤 RHS를 한 번 평가한다. 프런트엔드에서 위반을 확정하면 컴파일 오류로 보고하며, 동적 위반은 원소 접근 전에 `E3023`(`index_out_of_bounds`)으로 트랩한다. 읽기와 쓰기는 같은 진단 코드, 인덱스, 길이, 원본 대괄호 위치를 제공한다. 안전성이 증명된 검사만 제거할 수 있다. `xs.get(i)`는 유효하면 `Some(value)`, 음수를 포함한 범위 밖에서는 `none`을 반환한다. 슬라이스와 맵 조회에는 이 규칙을 적용하지 않는다.
 - `invariant <expr>`: 네이티브 실행 시 구조체 생성과 직접 필드 대입에서 검사한다. 메서드 내부의 대입도 검사 대상이다. 필드를 `mut` 인자로 넘기면 호출이 끝난 뒤 검사한다. 위반 시 `E3014`가 발생한다.
-- 모든 부호 있는·없는 정수 타입에서 `+`, `-`, `*`, `/`, `%`, 대응 복합 대입과 부호 있는 정수의 단항 부호 반전은 수학적 결과가 타입 범위를 벗어나면 `E3021`(`integer_overflow`)이다. 모든 정수 간 변환(부호 있는 정수에서 `u64(x)`로, `u64`에서 `i64(x)` 또는 좁은 정수로 변환 포함)은 원본 값이 목적 타입 범위에 들지 않으면 `E3021`이다. `f32(u64)`와 `f64(u64)`는 부호 없는 64비트 IEEE 754 최근접 짝수 반올림 변환을 수행한다(예: `f64(18446744073709551615)`는 `18446744073709551616.0`). `u64(f32)`와 `u64(f64)`는 NaN, 음수(`< 0.0`), `2^64`(`18446744073709551616.0`) 이상 입력에서 `E3021`을 발생시키며 `[0.0, 2^64)` 범위의 유한 실수는 0 방향으로 절삭해 변환한다(`-0.0` → `0` 포함). 부호 있는 최솟값을 `-1`로 나누면 `E3021`이고 나머지는 `0`이다. `/`와 `%`에 0을 사용하면 `E3020`이다.
+- 모든 부호 있는·없는 정수 타입에서 `+`, `-`, `*`, `/`, `%`, 대응 복합 대입과 부호 있는 정수의 단항 부호 반전은 수학적 결과가 타입 범위를 벗어나면 `E3021`(`integer_overflow`)이다. 모든 정수 간 변환(부호 있는 정수에서 `u64(x)`로, `u64`에서 `i64(x)` 또는 좁은 정수로 변환 포함)은 원본 값이 목적 타입 범위에 들지 않으면 `E3021`이다. `f32(u64)`와 `f64(u64)`는 부호 없는 64비트 IEEE 754 최근접 짝수 반올림 변환을 수행한다(예: `f64(18446744073709551615)`는 `18446744073709551616.0`). `u64(f32)`와 `u64(f64)`는 NaN, 음수(`< 0.0`), `2^64`(`18446744073709551616.0`) 이상 입력에서 `E3021`을 발생시키며 `[0.0, 2^64)` 범위의 유한 실수는 0 방향으로 절삭해 변환한다(`-0.0` → `0` 포함). 부호 있는 최솟값을 `-1`로 나누면 `E3021`이고 나머지는 `0`이다. `/`와 `%`에 0을 사용하면 `E3020`이다. `Duration.div(k)`는 같은 부호 있는 64비트 규칙으로 나노초를 임의의 `i64` 값으로 나눈다. 몫은 0 방향으로 자르고, `k = 0`이면 `E3020`, 최소 `Duration`을 `-1`로 나누면 `E3021`이다.
 - 정수 비트 연산 `~`, `&`, `^`, `|`, `<<`, `>>`는 왼쪽 피연산자의 선언된 폭으로 동작한다. `>>`는 부호 있는 값에서 산술 시프트, 부호 없는 값에서 논리 시프트다. 시프트 횟수는 모든 정수 타입을 허용하며 한 번 평가한다. 음수이거나 왼쪽 피연산자 폭 이상이면 시프트 전에 `E3024`(`invalid_shift_count`)로 트랩한다. 진단에는 피연산자 타입, 폭, 횟수 타입과 값이 포함되며 시프트 연산자를 가리킨다. 복합 대입도 같은 검사를 적용한다. 이항 연산자는 왼쪽 결합이다. 시프트는 덧셈보다 우선하고, 비트 `&`, `^`, `|`는 시프트보다 차례로 낮은 우선순위이며 세 연산 모두 비교보다 우선한다. 단항 `~`는 단항 `-`, `not`과 같은 우선순위다.
 - 수치 메서드는 `to_str`, `abs`, `min`, `max`, `clamp`이며 `to_fixed`와 `sqrt`는 `f32`, `f64`에만 제공한다. `std.math.sqrt(x)`와 `x.sqrt()`는 피연산자를 한 번 평가하고 같은 타입의 제곱근을 IEEE 754 최근접 짝수 반올림으로 반환한다. 음의 유한값과 음의 무한대는 NaN이고 양의 무한대와 부호 있는 0은 그대로이며 NaN은 NaN이다. NaN의 payload와 부호는 정하지 않는다. 부동소수점 `abs`는 어느 부호의 0이든 양의 0을 반환한다. 부동소수점 `min`, `max`는 NaN을 전파하며 두 피연산자가 0이면 순서와 무관하게 `min`은 음의 0, `max`는 양의 0을 반환한다. `clamp(lo, hi)`는 수신자, `lo`, `hi`를 이 순서로 한 번씩 평가한다. 경계는 NaN이 아니고 `lo <= hi`여야 하며, 아니면 `E3025`(`invalid_clamp_bounds`)로 트랩한다. 경계 검사를 통과하면 NaN 수신자는 그대로 반환한다.
 - 모듈과 지역의 `const` 초기화식을 평가할 때 잘못된 시프트 횟수를 포함해 같은 정수 검사를 적용한다. 상수 초기화식의 잘못된 `clamp` 경계는 컴파일 타임 `E3025`로 보고하며, 유효한 경계에서는 런타임과 같은 clamp 및 NaN 수신자 규칙을 적용한다. 실패한 연산자 또는 호출 위치를 진단한다.
@@ -358,7 +363,7 @@ pub fn withdraw(balance: mut i64, amount: i64) -> i64
     return balance
 }
 
-test "출금 검증" {
+test "withdraw updates balance" {
     let mut b = 1000
     assert withdraw(b, 400) == 600
     assert b == 600
@@ -382,10 +387,10 @@ test "출금 검증" {
 - 네이티브 `std.net`은 TCP/TLS `connect`, `connect_tls`, `accept`, `read`, `write`와 `listen`, `listen_tls`, `address`를 제공하며 실패 가능한 호출은 `Result<_, str>`이다. 네이티브 `std.http`는 HTTP/1.1·HTTP/2 클라이언트와 서버 API를 제공한다: `get_text`, `request(method, url, body)`, `request_with_options`, 바이너리 `request_bytes` 및 옵션 변형, 서버의 `listen`, `listen_tls`, `accept`, `address`, 요청 접근용 `method`, `target`, `protocol`, `headers`, `body`, `body_bytes`, `respond` 변형이 있다. 텍스트 요청은 (상태 코드, 본문)을, 바이너리 요청은 `Result<(i64, [(str, str)], [u8]), str>`를 반환한다. 옵션 형식은 CA 파일과 HTTP/2 prior-knowledge 선택을 받는다. `body`의 잘못된 UTF-8은 오류이고 `body_bytes`는 원본 바이트를 유지한다. 소켓 대기는 태스크 취소에 반응한다. 이 네트워킹 API는 WASM 타겟에서 제공되지 않는다.
 
 ```avocet
-pub async fn fetch_pair(url_a: str, url_b: str) -> Result<(str, str), str> {
+pub async fn fetch_pair(u1: str, u2: str) -> Result<(str, str), str> {
     return await task.scope(|s| async {
-        let t1 = s.spawn(|| std.http.get_text(url_a))
-        let t2 = s.spawn(|| std.http.get_text(url_b))
+        let t1 = s.spawn(|| std.http.get_text(u1))
+        let t2 = s.spawn(|| std.http.get_text(u2))
         return Ok((await t1?, await t2?))
     })
 }
@@ -477,6 +482,20 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
   비트필드, 공용체 멤버, 고정 길이 배열, 함수 포인터 필드가 있는 구조체나 불투명한 구조체는 만들 수 없고(`E4002`) 값으로 전달할 수도 없다(`E4001`). 진단은 해당 필드를 밝힌다. Week 95부터 Release 빌드는 C 스칼라와 리스트를 C에 넘기는 함수를 LLVM으로 컴파일한다. Week 96부터는 구조체를 값으로 넘기거나 돌려받는 함수와 `ffi.Ptr` 값을 가진 함수도 LLVM으로 컴파일한다. 두 백엔드는 위 표의 규칙을 하나의 공통 구현(`avocet-abi`)에서 가져오므로 Debug와 Release 빌드가 구조체를 같은 방식으로 넘긴다. Week 97부터는 `ffi.View`·`ffi.PinGuard` 값을 가진 함수도 LLVM으로 컴파일한다.
 - **MCP:** `avocet_query_symbol("c:sqlite3.h:sqlite3_open")`은 C 원형, 투영된 Avocet 시그니처(리스트·구조체·콜백 포함, 숨은 사용자 데이터 매개변수 제외), null 가능 여부, 짝을 이루는 `defer` 해제 함수를 반환한다. 가변 인자 함수에는 `unsupported` 사유가 붙고, C++ 선언은 사유와 함께 `cpp_function`으로 답한다. `c::sqlite3.h::sqlite3_open`(`py::numpy::mean`도)도 같은 조회로 받는다.
 
+```avocet fragment=sqlite
+use c "sqlite3.h" as sqlite
+
+pub fn sqlite_ver(path: str) -> Result<str, DbError> {
+    let mut db: ffi.Ptr<sqlite.sqlite3>? = none
+    let rc = ffi { sqlite.sqlite3_open(path.as_c_str(), ffi.addr_of(db)) }
+    let handle = db ?? return Err(DbError.OpenFailed(rc))
+    defer ffi { sqlite.sqlite3_close(handle) }
+
+    let raw = ffi { sqlite.sqlite3_libversion() } ?? return Err(DbError.Unknown)
+    return Ok(ffi.c_str_view(raw).to_owned())
+}
+```
+
 ### 7.2. Python FFI (`use py`)
 
 CPython을 프로세스 내 C-API로 직접 호출하며, 모든 Python 예외는 `Result<T, PyError>`로 매핑된다.
@@ -488,6 +507,28 @@ CPython을 프로세스 내 C-API로 직접 호출하며, 모든 Python 예외�
 - **값 변환:** 인자는 정적 Avocet 타입에 따라 변환된다. 숫자, `bool`, `str`, 이들의 리스트(Python 리스트로 복사), `py.Object`를 전달할 수 있다. `py.Object` 메서드: `attr(name)`, `to_f64()`, `to_f32()`, `to_i64()`, `to_bool()`, `to_str()`, `to_f64_list()`, `to_i64_list()`, `len()`이며 모두 `Result<_, PyError>`를 반환한다. `PyError`는 `type_name()`, `message()`를 제공한다. 내장 함수: `py.as_buffer(xs)`, `py.eval(src)`, `py.available()`, `py.free_threaded()`, `py.version()`.
 - **런타임.** CPython은 실행 시 `AVOCET_PYTHON_LIB` 또는 `AVOCET_PYTHON` / `python3` / `python`으로 찾아 로드한다. 호출과 네이티브 객체 해제는 CPython에 스레드를 연결하고, GIL이 켜진 빌드에서는 GIL을 획득한다. `memoryview`는 열려 있는 동안 버퍼의 리스트를 고정한다. 네이티브 CFG로 하강할 수 있는 본문에는 `py.Object`와 `PyError`의 Perceus 해제를 삽입한다. 키워드 인수와 `py.Object`의 메서드 호출은 아직 지원하지 않는다.
 - **MCP:** `avocet_query_symbol("py:numpy:mean")`은 스텁 오버로드와 투영된 Avocet 호출 시그니처를 반환한다.
+
+```avocet
+use py "numpy" as np
+use py "torch" as torch
+
+pub fn z_score(data: [f32]) -> Result<[f32], PyError>
+    requires data.len > 0
+{
+    let arr = py.as_buffer(data)?
+    let mean: f32 = np.mean(arr)?
+    let sd: f32 = np.std(arr)?
+    if sd == 0.0 { return Ok(data) }
+    return Ok(std.par.map(data, |x| (x - mean) / sd))
+}
+
+pub fn torch_gelu(data: [f32]) -> Result<py.Object, PyError> {
+    let input = py.to_dlpack(data)?
+    let tensor: py.Object = torch.from_dlpack(input)?
+    let output: py.Object = torch.nn.functional.gelu(tensor)?
+    return py.from_dlpack(output)
+}
+```
 
 ---
 

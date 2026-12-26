@@ -50,6 +50,7 @@ fn contracted_fbip_body(f: &MirFn, mir: &MirProgram) -> Option<MirFn> {
                 inst,
                 MirInst::ContractCheck {
                     kind: avocet_mir::cfg::ContractCheckKind::Requires,
+                    target: None,
                     ..
                 }
             )

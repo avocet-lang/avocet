@@ -256,8 +256,7 @@ pub fn main() {
         text(&jit)
     );
     assert!(
-        String::from_utf8_lossy(&jit.stderr).contains("E3012")
-            || String::from_utf8_lossy(&jit.stderr).contains("contract or assertion failed"),
+        String::from_utf8_lossy(&jit.stderr).contains("E3012"),
         "{}",
         text(&jit)
     );
@@ -294,7 +293,7 @@ pub fn main() {
             text(&run)
         );
         assert!(
-            String::from_utf8_lossy(&run.stderr).contains("contract or assertion failed"),
+            String::from_utf8_lossy(&run.stderr).contains("E3012: contract precondition failed"),
             "{}",
             text(&run)
         );

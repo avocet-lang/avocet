@@ -19,7 +19,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Algorithms
 
-- **소유권 CFG 단일 경로.** 모든 사용자 함수·메서드·`test` 본문을 소유권 분석이 끝난 CFG MIR로만 하강한다. `requires`/`ensures`/`old(...)` 계약은 독립 네이티브 계약 래퍼(`jit_contracts.rs`)가 감싸고, `std.par`의 SIMD·GPU·스칼라 커널은 CFG 안에서 직접 하강한다(`jit_par.rs`). 레거시 트리 방출기는 제거했다.
+- **소유권 CFG 단일 경로.** 모든 사용자 함수·메서드·`test` 본문을 소유권 분석이 끝난 CFG MIR로만 하강한다. `requires`/`ensures`/`old(...)` 계약은 독립 네이티브 계약 래퍼(`jit_contracts.rs`)가 감싸고, `std.par`의 SIMD·GPU·스칼라 커널은 CFG 안에서 직접 하강한다(`jit_par.rs`). 레거시 트리 방출기는 제거했다. 내장 함수 `std.par.zip_map`의 `requires`는 래퍼 없이 호출 앞의 MIR `check_requires`로 검사한다.
 - **JIT.** `test` 블록을 실행한다. 런타임 함수는 프로세스 안의 심볼로 등록하고, C 라이브러리는 실행할 때 연다. JIT 코드 할당은 서로 가까운 주소를 보장하지 않으므로 함수 참조를 근접 배치로 취급하지 않는다. x86-64에서는 주소 크기 재배치를 사용해 32비트 상대 호출의 거리 제한을 피한다. [재배치 회귀 테스트](../../../crates/avocet-codegen-cranelift/src/jit.rs)
 - **AOT.** 재배치 가능한 오브젝트와 문자열 구역을 만들고 시스템 링커로 런타임과 묶는다.
 - **작업 공간 오브젝트.** 빌드 전 네이티브 검사가 구한 내보내기(`native_codegen_selection`)를 `BuildOptions::native_exports`로 받으면, 모든 모듈이 수렴한 내보내기를 보므로 모듈을 한 번씩 CPU 수만큼 병렬로 컴파일한다. 받지 않으면(명시한 네이티브 타깃 등) 의존 순서대로 컴파일하고, 뒤 모듈의 내보내기를 부르는 모듈을 수렴할 때까지 다시 컴파일한다. 두 방식의 오브젝트는 미정의 심볼의 선언 순서만 다르다.

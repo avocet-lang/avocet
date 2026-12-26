@@ -5552,6 +5552,18 @@ impl<'a> FnLowerer<'a> {
                                 .iter()
                                 .map(|arg| self.lower_operand(&arg.operand, ops)),
                         );
+                        // The checked `i64` division, as in the native backends.
+                        if system == "std.time.Duration.div"
+                            && let [value, divisor] = operands.as_slice()
+                        {
+                            return self.lower_binop(
+                                BinaryOp::Div,
+                                value.clone(),
+                                divisor.clone(),
+                                [Some(true), Some(true)],
+                                ops,
+                            );
+                        }
                         let res = self.fresh_val();
                         let ty = expected_ty.cloned().unwrap_or(MlirType::I64);
                         ops.push(MlirOp::AvocetGeneric {
@@ -7677,9 +7689,12 @@ fn lower_cfg_body(
                         }
                         _ => None,
                     };
+                    // A `requires` of a built-in function is checked at the call.
+                    let at_call = *kind == ContractCheckKind::Requires && operand.is_some();
                     let cond_v = if let Some(value) = invariant {
                         value
                     } else if (wasm
+                        || at_call
                         || native_release && !matches!(kind, ContractCheckKind::Invariant { .. }))
                         && let Some(operand) = operand
                     {
@@ -7702,18 +7717,23 @@ fn lower_cfg_body(
                     };
                     match kind {
                         ContractCheckKind::Requires => {
-                            if wasm {
+                            if wasm || at_call {
                                 ops.push(MlirOp::AvocetAssert {
                                     cond: cond_v.clone(),
                                     contract_kind: "requires".to_string(),
                                     expr_text: condition.clone(),
                                 });
                             }
-                            ops.push(MlirOp::AvocetAssume {
-                                cond: cond_v,
-                                contract_kind: "requires".to_string(),
-                                expr_text: condition.clone(),
-                            });
+                            // `contract_opt` reads an assumption as a fact about the whole
+                            // block and the parameters of this function. A check at a call is
+                            // neither: it names the callee's parameters.
+                            if !at_call {
+                                ops.push(MlirOp::AvocetAssume {
+                                    cond: cond_v,
+                                    contract_kind: "requires".to_string(),
+                                    expr_text: condition.clone(),
+                                });
+                            }
                         }
                         ContractCheckKind::Ensures => {
                             ops.push(MlirOp::AvocetAssert {

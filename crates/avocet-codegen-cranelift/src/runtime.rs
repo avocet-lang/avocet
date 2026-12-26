@@ -2,9 +2,10 @@ use std::cell::Cell;
 
 use avocet_diag::{
     ByteSpan, ContextSymbol, Diagnostic, SourceFile, build_assertion_violation,
-    build_callback_released, build_division_by_zero, build_integer_overflow,
-    build_invalid_clamp_bounds, build_invalid_shift_count, build_invariant_violation,
-    build_pool_identity_exhausted, build_postcondition_violation, build_precondition_violation,
+    build_builtin_precondition_violation, build_callback_released, build_division_by_zero,
+    build_integer_overflow, build_invalid_clamp_bounds, build_invalid_shift_count,
+    build_invariant_violation, build_pool_identity_exhausted, build_postcondition_violation,
+    build_precondition_violation,
 };
 
 thread_local! {
@@ -86,6 +87,12 @@ pub(crate) enum TrapEntry {
         contract_text: String,
         contract_span: ByteSpan,
         callee_symbol: ContextSymbol,
+    },
+    /// A `requires` of a built-in function, checked at the call; `span` covers the call.
+    BuiltinPrecondition {
+        fn_name: String,
+        condition: String,
+        span: ByteSpan,
     },
     Postcondition {
         fn_name: String,
@@ -183,6 +190,9 @@ impl TrapTable {
                 AotTrapKind::PoolIdentityExhausted.with_id(id)
             }
             TrapEntry::Invariant { .. } => AotTrapKind::Invariant.with_id(id),
+            TrapEntry::Precondition { .. } | TrapEntry::BuiltinPrecondition { .. } => {
+                AotTrapKind::Precondition.with_id(id)
+            }
             TrapEntry::CallbackReleased { .. } => AotTrapKind::CallbackReleased.with_id(id),
             _ => i64::from(id),
         }
@@ -229,6 +239,22 @@ impl TrapTable {
             contract_text,
             contract_span,
             callee_symbol,
+        });
+        self.trap_modules.push(self.current_module);
+        id
+    }
+
+    pub(crate) fn register_builtin_precondition(
+        &mut self,
+        fn_name: String,
+        condition: String,
+        span: ByteSpan,
+    ) -> u32 {
+        let id = self.traps.len() as u32;
+        self.traps.push(TrapEntry::BuiltinPrecondition {
+            fn_name,
+            condition,
+            span,
         });
         self.trap_modules.push(self.current_module);
         id
@@ -402,6 +428,11 @@ impl TrapTable {
                     callee_symbol.clone(),
                 )
             }
+            TrapEntry::BuiltinPrecondition {
+                fn_name,
+                condition,
+                span,
+            } => build_builtin_precondition_violation(source, fn_name, condition, *span),
             TrapEntry::Postcondition {
                 fn_name,
                 contract_text,

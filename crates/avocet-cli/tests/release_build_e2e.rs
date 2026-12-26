@@ -253,7 +253,7 @@ pub fn main() {
         assert_eq!(failure.status.code(), Some(101), "{failure:?}");
         let stderr = String::from_utf8_lossy(&failure.stderr);
         assert!(
-            stderr.contains("contract or assertion failed"),
+            stderr.contains("E3012: contract precondition failed"),
             "{failure:?}"
         );
         assert!(!stderr.contains("falling back to Cranelift"), "{failure:?}");

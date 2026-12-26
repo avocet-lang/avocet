@@ -187,6 +187,10 @@ fn variables_demo() {
 const MAX_RETRY: u32 = 3
 const TIMEOUT_MS: u32 = MAX_RETRY * 1000 // 상수 식 계산 가능
 
+fn get_port_from_env() -> i64 {
+    return 8080
+}
+
 fn connect(host: str) {
     // let: 실행 시점에 값이 정해지지만, 한 번 정해지면 재할당 불가
     let port = get_port_from_env()       // 타입 자동 추론
@@ -286,12 +290,12 @@ use std.json
 pub enum ConfigError {
     NotFound(str)
     ParseFailed(str)
-    InvalidPort(i32)
+    InvalidPort(i64)
 }
 
 pub struct AppConfig {
     pub host: str
-    pub port: i32
+    pub port: i64
 }
 
 pub fn load_config(path: str) -> Result<AppConfig, ConfigError> {
@@ -321,23 +325,30 @@ fn startup() {
 
 ```avocet
 use std.http
-use std.task
-use std.time
+
+pub struct UserProfile {
+    pub name: str
+}
+
+pub struct OrderSummary {
+    pub count: i64
+}
 
 pub struct Dashboard {
     pub profile: UserProfile
-    pub orders: [Order]
+    pub orders: OrderSummary
 }
 
-pub async fn fetch_dashboard(user_id: u64) -> Result<Dashboard, HttpError> {
+pub async fn fetch_dashboard(base: str) -> Result<Dashboard, str> {
     // 구조적 동시성: 두 API 요청을 병렬 실행하고 모두 끝날 때까지 대기
     return await task.scope(|s| async {
-        let profile_task = s.spawn(|| http.get_json<UserProfile>("/users/{user_id}"))
-        let orders_task  = s.spawn(|| http.get_json<[Order]>("/users/{user_id}/orders"))
+        // 각 요청은 3초(3,000ms)가 지나면 취소된다
+        let profile_task = s.spawn(|| task.timeout(3_000, || http.get_json<UserProfile>("{base}/profile")))
+        let orders_task  = s.spawn(|| task.timeout(3_000, || http.get_json<OrderSummary>("{base}/orders")))
 
-        // 3초 타임아웃 적용 및 결과 언래핑
-        let profile = await profile_task.timeout(time.sec(3))?
-        let orders  = await orders_task.timeout(time.sec(3))?
+        // 실패하면 에러를 상위 호출자로 전파 (?)
+        let profile = await profile_task?
+        let orders  = await orders_task?
 
         return Ok(Dashboard { profile: profile, orders: orders })
     })

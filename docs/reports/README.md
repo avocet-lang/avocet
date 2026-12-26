@@ -6,6 +6,10 @@
 
 [local-tests/](local-tests/README.md)에는 현재 소스의 로컬 테스트 결과가 있다. 다른 보고서와 달리 실행할 때마다 덮어쓴다.
 
+## 표준 라이브러리
+
+[stdlib-api-coverage.md](stdlib-api-coverage.md)에는 공개 API의 계약마다 테스트가 있는지 센 결과가 있다. 테스트가 현재 소스와 비교하므로 바뀔 때마다 덮어쓴다.
+
 ## 릴리스 검증
 
 | 보고서 | 대상 |

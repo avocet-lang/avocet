@@ -64,6 +64,15 @@ fn object_counts(file: &str, test: &str) -> (u64, u64, u64) {
     )
 }
 
+/// A dot product written with `zip_map` and `reduce` runs without the list of products.
+#[test]
+fn a_fused_dot_product_allocates_only_its_input() {
+    for test in ["inputs from a caller", "inputs that end with the product"] {
+        let counts = object_counts("tests/ui/pass/fused_dot_allocations.avo", test);
+        assert_eq!(counts, (1, 1, 0), "{test}");
+    }
+}
+
 /// RFC-0019: comparing values without several recursive fields allocates, frees and copies
 /// nothing, so the counts do not depend on the number of comparisons.
 #[test]

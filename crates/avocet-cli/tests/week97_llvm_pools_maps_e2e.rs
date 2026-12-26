@@ -2315,7 +2315,7 @@ pub fn main() {
         assert!(!run.status.success(), "violated map contract must trap");
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(
-            stderr.contains("contract or assertion failed"),
+            stderr.contains("E3012: contract precondition failed"),
             "expected contract trap: {stderr}"
         );
     }

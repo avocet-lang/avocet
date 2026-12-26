@@ -1,0 +1,133 @@
+// `par.reduce(par.zip_map(a, b, |x, y| x * y), init, |s, v| s + v)` on `[f64]` runs without the
+// list of products. It reads both inputs in the reduce, after their last use in the source.
+use std.par
+
+fn local_literal() -> f64 {
+    let a: [f64] = [3.0, 2.0]
+    return par.reduce(par.zip_map(a, a, |x, y| x * y), 0.0, |s, v| s + v)
+}
+
+fn twos(n: i64) -> [f64] {
+    let mut xs: [f64] = []
+    for i in 0.. n {
+        xs.push(2.0)
+    }
+    return xs
+}
+
+fn built_in_a_loop(n: i64) -> f64 {
+    let mut a: [f64] = []
+    let mut b: [f64] = []
+    for i in 0.. n {
+        a.push(2.0)
+        b.push(f64(i))
+    }
+    return par.reduce(par.zip_map(a, b, |x, y| y * x), 0.0, |s, v| v + s)
+}
+
+fn temporaries(n: i64) -> f64 {
+    return par.reduce(par.zip_map(twos(n), twos(n).concat([]), |x, y| x * y), 0.0, |s, v| s + v)
+}
+
+fn parameters(a: [f64], b: [f64]) -> f64 {
+    return par.reduce(par.zip_map(a, b, |x, y| x * y), 0.0, |s, v| s + v)
+}
+
+fn used_again(n: i64) -> f64 {
+    let a = twos(n)
+    let dot = par.reduce(par.zip_map(a, a, |x, y| x * y), 0.0, |s, v| s + v)
+    return dot + a[0]
+}
+
+fn computed_start(n: i64) -> f64 {
+    let a = twos(n)
+    return par.reduce(par.zip_map(a, a, |x, y| x * y), f64(n) * 0.5, |s, v| s + v)
+}
+
+fn in_a_loop(rounds: i64) -> f64 {
+    let mut total = 0.0
+    for i in 0.. rounds {
+        let a = twos(i)
+        total = par.reduce(par.zip_map(a, a, |x, y| x * y), total, |s, v| s + v)
+    }
+    return total
+}
+
+fn two_products(n: i64) -> f64 {
+    let a = twos(n)
+    let b = twos(n)
+    return par.reduce(par.zip_map(a, b, |x, y| x * y), 0.0, |s, v| s + v) - par.reduce(par.zip_map(b, b, |x, y| x * y), 1.0, |s, v| s + v)
+}
+
+// The start value runs after `zip_map`, so its changes to the list do not reach the products.
+fn overwrite(xs: mut [f64]) -> f64 {
+    xs[0] = 100.0
+    xs.push(100.0)
+    return 1.0
+}
+
+fn start_changes_the_input(n: i64) -> f64 {
+    let mut a = twos(n)
+    return par.reduce(par.zip_map(a, a, |x, y| x * y), overwrite(a), |s, v| s + v)
+}
+
+fn start(ok: bool) -> Result<f64, str> {
+    if ok {
+        return Ok(1.0)
+    }
+    return Err("no " + "start")
+}
+
+fn start_returns_early(ok: bool) -> Result<f64, str> {
+    let a = twos(4)
+    return Ok(par.reduce(par.zip_map(a, a, |x, y| x * y), start(ok)?, |s, v| s + v))
+}
+
+async fn later() -> f64 {
+    await task.sleep_ms(1)
+    return 1.0
+}
+
+async fn start_suspends(n: i64) -> f64 {
+    let a = twos(n)
+    return par.reduce(par.zip_map(a, a, |x, y| x * y), await later(), |s, v| s + v)
+}
+
+async fn in_tasks() -> f64 {
+    return await task.scope(|s| async {
+        let first = s.spawn(|| start_suspends(4))
+        let second = s.spawn(|| start_suspends(8))
+        return await first + await second
+    })
+}
+
+test "a fused dot product reads lists that end with it" {
+    assert local_literal() == 13.0
+    assert built_in_a_loop(1000) == 999000.0
+    assert temporaries(5) == 20.0
+    assert temporaries(0) == 0.0
+    assert computed_start(4) == 18.0
+    assert in_a_loop(5) == 40.0
+    assert two_products(3) == -1.0
+}
+
+test "a fused dot product leaves other owners alone" {
+    let a = twos(3)
+    let b = a
+    assert parameters(a, b) == 12.0
+    assert a.len == 3 and b[2] == 2.0
+    assert used_again(4) == 18.0
+}
+
+test "the start value of a dot product can change, leave or suspend" {
+    assert start_changes_the_input(4) == 17.0
+    assert start_returns_early(true) == Ok(17.0)
+    assert start_returns_early(false) == Err("no start")
+    assert in_tasks() == 50.0
+}
+
+pub fn main() {
+    println("{local_literal()} {built_in_a_loop(1000)} {temporaries(5)} {computed_start(4)}")
+    println("{in_a_loop(5)} {two_products(3)} {used_again(4)} {start_changes_the_input(4)}")
+    println("{start_returns_early(true) ?? -1.0} {start_returns_early(false) ?? -1.0} {in_tasks()}")
+}

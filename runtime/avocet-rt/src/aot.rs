@@ -105,6 +105,7 @@ pub fn take_pool_exhaustion_context() -> Option<(i64, i64)> {
 /// A source-level check identified in the high bits of an AOT trap operand.
 #[repr(u32)]
 pub enum AotTrapKind {
+    Precondition = 3012,
     Invariant = 3014,
     DivisionByZero = 3020,
     IntegerOverflow = 3021,
@@ -139,6 +140,7 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
     let cs = LAST_CALL_SITE.with(Cell::get);
     let trap_id = trap as u32;
     let cause = match (trap >> 32) as u32 {
+        code if code == AotTrapKind::Precondition as u32 => "E3012: contract precondition failed",
         code if code == AotTrapKind::Invariant as u32 => "E3014: struct invariant failed",
         code if code == AotTrapKind::DivisionByZero as u32 => "E3020: integer division by zero",
         code if code == AotTrapKind::IntegerOverflow as u32 => "E3021: integer overflow",

@@ -1,0 +1,63 @@
+// `Duration.div` divides its nanoseconds as signed 64-bit integers, by any `i64` expression.
+use std.time
+
+struct Run {
+    total: time.Duration
+    count: i64
+}
+
+fn parts(n: i64) -> i64 {
+    return n
+}
+
+fn mean(run: Run) -> time.Duration {
+    return run.total.div(run.count)
+}
+
+fn next(n: mut i64) -> i64 {
+    n += 1
+    return n
+}
+
+fn by_steps(d: time.Duration) -> i64 {
+    let mut sum = 0
+    for k in 1.. 4 {
+        sum += d.div(k).as_nanos()
+    }
+    return sum
+}
+
+test "a duration is divided by any integer expression" {
+    let n = 4
+    assert time.ms(10).div(parts(2)) == time.ms(5)
+    assert time.ms(10).div(n) == time.us(2500)
+    assert mean(Run { total: time.sec(3), count: 2 }) == time.ms(1500)
+    assert by_steps(time.ns(12)) == 22
+    let mut k = 1
+    assert time.ns(12).div(next(k)).div(next(k)) == time.ns(2)
+    assert k == 3
+}
+
+test "the quotient is cut toward zero" {
+    assert time.ns(7).div(parts(2)) == time.ns(3)
+    assert time.ns(-7).div(parts(2)) == time.ns(-3)
+    assert time.ns(7).div(parts(-2)) == time.ns(-3)
+    assert time.ns(7).div(-1) == time.ns(-7)
+    assert time.ns(0).div(parts(-5)) == time.ns(0)
+}
+
+test "the ends of the range are divided" {
+    let least = -9223372036854775807 - 1
+    assert time.ns(least).div(parts(1)).as_nanos() == least
+    assert time.ns(least).div(parts(2)).as_nanos() == -4611686018427387904
+    assert time.ns(-9223372036854775807).div(parts(-1)).as_nanos() == 9223372036854775807
+    assert time.ns(least).div(least) == time.ns(1)
+}
+
+pub fn main() {
+    let least = -9223372036854775807 - 1
+    let average = mean(Run { total: time.sec(3), count: 2 })
+    println("{time.ms(10).div(parts(2)).as_millis()} {average.as_millis()} {by_steps(time.ns(12))}")
+    println("{time.ns(-7).div(parts(2)).as_nanos()} {time.ns(7).div(parts(-2)).as_nanos()} {time.ns(7).div(-1).as_nanos()}")
+    println("{time.ns(least).div(parts(2)).as_nanos()} {time.ns(-9223372036854775807).div(parts(-1)).as_nanos()}")
+}

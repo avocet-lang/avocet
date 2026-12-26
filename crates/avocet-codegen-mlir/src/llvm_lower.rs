@@ -1035,6 +1035,9 @@ const INTEGER_OVERFLOW_TRAP: i64 = 3021 << 32;
 /// `AotTrapKind::Invariant`: `E3014`, a struct invariant that does not hold.
 const INVARIANT_TRAP: i64 = 3014 << 32;
 
+/// Runtime trap code of an unmet `requires` (`E3012`), as `AotTrapKind::Precondition`.
+const PRECONDITION_TRAP: i64 = 3012 << 32;
+
 pub(crate) fn numeric_cast_target(attrs: &[(String, MlirAttr)]) -> Option<avocet_hir::Ty> {
     use avocet_hir::Ty;
     let unsigned = attrs
@@ -2632,7 +2635,7 @@ impl LlvmIrEmitter {
                 }
                 MlirOp::AvocetAssume { cond, .. } => {
                     if self.executable {
-                        self.emit_runtime_check(out, cond, 1, cur_label, remap);
+                        self.emit_runtime_check(out, cond, PRECONDITION_TRAP | 1, cur_label, remap);
                     }
                     self.decls
                         .insert("declare void @llvm.assume(i1)".to_string());
@@ -2649,6 +2652,7 @@ impl LlvmIrEmitter {
                     let trap = match contract_kind.as_str() {
                         "integer_overflow" => INTEGER_OVERFLOW_TRAP,
                         "division_by_zero" => DIVISION_BY_ZERO_TRAP,
+                        "requires" => PRECONDITION_TRAP | 1,
                         kind if kind.starts_with("invariant:") => INVARIANT_TRAP | 1,
                         _ => 1,
                     };

@@ -88,7 +88,9 @@ An attribute is written as `@name` or `@name(key: value, ...)` on its own line b
 /// Parses a value.
 @deprecated(since: "0.2.0", replacement: "parse_fast", note: "Use the faster parser")
 @inline
-pub fn parse(input: str) -> Value { ... }
+pub fn parse(input: str) -> i64? {
+    return input.trim().parse_int()
+}
 ```
 
 ### First-Line Shebang
@@ -114,7 +116,7 @@ If the first segment of a `use` path matches a dependency package name available
 
 A public signature cannot name a private type (`E4028`). The rule covers the parameters and the return type of a `pub fn`, of a `pub` method, and of every method of a `pub trait`, including types nested in lists, maps, tuples, optionals, `Result`, function types and type arguments. Methods in an `impl` whose target type is private or has a private type argument are exempt, because no other module can call them. Type parameters are not private types, and `pub extern fn` metadata is not checked. The rule is the same on every target. Make the type `pub`, or remove `pub` from the function.
 
-```avocet
+```avocet error=E4028
 struct Row { id: i64 }
 
 pub fn first(rows: [Row]) -> i64 {   // E4028: `Row` is private
@@ -167,9 +169,6 @@ pub enum Maybe<T> {              // Generic enums: `Maybe.Just(5)` is `Maybe<i64
 pub struct Box<T> {
     value: T
 }
-let b = Box<str> { value: "a" } // Explicit type arguments on a struct literal
-let mut t = (1, "one")
-t.0 = 2                          // Tuple element assignment (copy-on-write when shared)
 
 pub trait Display {
     fn show(self) -> str
@@ -180,6 +179,12 @@ impl Display for User {
         return "{self.name} (#{self.id})"
     }
 }
+```
+
+```avocet fragment=statements
+let b = Box<str> { value: "a" } // Explicit type arguments on a struct literal
+let mut t = (1, "one")
+t.0 = 2                          // Tuple element assignment (copy-on-write when shared)
 
 // `if` and `match` are expressions
 let msg = match status {
@@ -187,9 +192,9 @@ let msg = match status {
     Status.Suspended(r) => "blocked: {r}"
 }
 
-for item in items { ... }
-for i in start..end by step { ... } // half-open integer range
-while cond { ... }
+for item in items { println(item) }
+for i in start..end by step { println(i) } // half-open integer range
+while n > 0 { n -= 1 }
 ```
 
 An integer range is half-open: it includes values before `end` in the direction of `step`. `start`, `end` and an explicit `step` have the same concrete integer type; the default step is `1`. A zero literal is a type error and a dynamically zero step traps when iteration starts. Negative steps require a signed integer. A range in the opposite direction, or with equal endpoints, is empty. `enumerate()` eagerly returns owned `(i64, item)` pairs with indices starting at zero. Lists and ranges return a list of their items; Maps return `(index, (key, value))` pairs in the Map's unspecified traversal order.
@@ -267,7 +272,7 @@ Record fields encode in declaration order, and map keys encode in bytewise order
 
 Core WebAssembly sends `print` and `println` output to WASI Preview 1 `fd_write`. The WASI Preview 2 component adapts that output to the Preview 2 stdout stream and exposes public functions through the canonical ABI. Both functions support strings, integers other than `u64`, and booleans on WebAssembly. The guest uses growable linear memory for lists, strings, enum payloads, pools, and maps, and frees an object for reuse when its last reference goes away. Floating-point and `u64` output, explicit interpolation formats, and WASM `std.par` kernels remain future work.
 
-```avocet
+```avocet fragment=collections
 let names = scores.filter(|s| s.points > 5).sort_by(|a, b| a.points > b.points).map(|s| s.name)
 let line = names.join(", ")
 println("{line} | {total:>6} | {ratio:.2} | {code:04x}")
@@ -316,8 +321,8 @@ Maps accept `i64`, `bool`, and `str` keys. Duplicate literal keys keep their las
 - **`??` coalescing:** `let port = opt_port ?? 8080`
 - **Exhaustive `match`:** All enum variants (or `_`) must be handled. `E4012` names each missing case down to nested patterns, e.g. `Some(Ev.Key(_))`.
 
-```avocet
-pub fn read_port(path: str) -> Result<i32, AppError> {
+```avocet fragment=read_port
+pub fn read_port(path: str) -> Result<i64, AppError> {
     let raw = std.fs.read_text(path).map_err(|_| AppError.Io)?
     let cfg = std.json.decode<Config>(raw).map_err(|e| AppError.Parse(e.msg))?
     return Ok(cfg.port)
@@ -339,7 +344,7 @@ The rules in this section are the language contract for checked integer arithmet
 - An assignment to a field or element, and a call that updates its receiver, change only that part. `m["a"].n = f(m)`, `m["a"].n += f(m)` and `m["a"].xs.push(f(m))` keep whatever else `f` changed in the entry, as they do for a list element. Bounds and keys are checked when the part is stored, after the right side or the arguments have run, and a compound assignment also checks them when it reads the old value. If the right side removed the key, the store traps with `E3099`.
 - List reads and writes evaluate the receiver and index once in order and require `0 <= i < xs.len()`. A write then evaluates its RHS once. A violation established by the front end is a compile error; otherwise the access traps with `E3023` (`index_out_of_bounds`) before loading or storing an element. Reads and writes provide the same diagnostic code, index, length, and original bracket location. Only proven safe checks may be eliminated. `xs.get(i)` returns `Some(value)` in range and `none` otherwise, including for negative indices. This rule does not change slices or map lookups.
 - `invariant <expr>`: Checked when a native program constructs the struct or assigns directly to one of its fields, including assignments inside methods. A field passed as a `mut` argument is checked after the call. A violation raises `E3014`.
-- Integer `+`, `-`, `*`, `/`, `%` and corresponding compound assignments, plus unary negation for signed integers, raise `E3021` (`integer_overflow`) when the mathematical result is outside the declared type's range, for every supported signed and unsigned width. Any integer-to-integer conversion (including `u64(x)` from a signed integer and `i64(x)` or narrower integer conversions from `u64`) raises `E3021` when the source value does not fit the destination type's range. Converting `u64` to `f32` or `f64` performs unsigned 64-bit IEEE 754 round-to-nearest-even conversion (so `f64(18446744073709551615)` is `18446744073709551616.0`). Converting `f32` or `f64` to `u64` raises `E3021` for NaN, negative values (`< 0.0`), and values `>= 2^64` (`18446744073709551616.0`), and truncates finite values in `[0.0, 2^64)` toward zero (including `-0.0` → `0`). Dividing the signed minimum by `-1` raises `E3021`; its remainder with `-1` is `0`. Division and remainder by zero raise `E3020`.
+- Integer `+`, `-`, `*`, `/`, `%` and corresponding compound assignments, plus unary negation for signed integers, raise `E3021` (`integer_overflow`) when the mathematical result is outside the declared type's range, for every supported signed and unsigned width. Any integer-to-integer conversion (including `u64(x)` from a signed integer and `i64(x)` or narrower integer conversions from `u64`) raises `E3021` when the source value does not fit the destination type's range. Converting `u64` to `f32` or `f64` performs unsigned 64-bit IEEE 754 round-to-nearest-even conversion (so `f64(18446744073709551615)` is `18446744073709551616.0`). Converting `f32` or `f64` to `u64` raises `E3021` for NaN, negative values (`< 0.0`), and values `>= 2^64` (`18446744073709551616.0`), and truncates finite values in `[0.0, 2^64)` toward zero (including `-0.0` → `0`). Dividing the signed minimum by `-1` raises `E3021`; its remainder with `-1` is `0`. Division and remainder by zero raise `E3020`. `Duration.div(k)` divides the nanoseconds by any `i64` value under the same signed 64-bit rules: the quotient truncates toward zero, `k = 0` raises `E3020`, and the least duration divided by `-1` raises `E3021`.
 - Integer bitwise `~`, `&`, `^`, `|`, `<<`, and `>>` operate at the left operand's declared width. `>>` is arithmetic for signed values and logical for unsigned values. Shift counts accept any integer type and are evaluated once; a negative count or one greater than or equal to the left operand's width traps with `E3024` (`invalid_shift_count`) before shifting. The diagnostic includes operand type, width, count type and value, and points to the shift operator. Their compound assignments follow the same checks. Binary operators are left associative; shifts bind tighter than addition, bitwise `&`, `^`, and `|` bind successively less tightly than shifts, and all three bind tighter than comparisons. Unary `~` binds with unary `-` and `not`.
 - Numeric methods are `to_str`, `abs`, `min`, `max`, and `clamp`; only `f32` and `f64` support `to_fixed` and `sqrt`. `std.math.sqrt(x)` and `x.sqrt()` accept `f32` or `f64`, evaluate the operand once, and return the square root in the same type using IEEE 754 round-to-nearest ties-to-even. Negative finite values and negative infinity produce NaN; positive infinity and either signed zero are preserved, and NaN produces NaN. NaN payload and sign are not specified. Floating `abs` maps either zero to positive zero. Floating `min` and `max` propagate NaN; when both operands are zero, `min` returns negative zero and `max` returns positive zero regardless of operand order. `clamp(lo, hi)` evaluates receiver, `lo`, and `hi` once in that order; its bounds must be non-NaN and satisfy `lo <= hi`, otherwise it traps with `E3025` (`invalid_clamp_bounds`). A NaN receiver is returned after valid bounds are checked.
 - The same integer checks apply when evaluating module and local `const` initializers, including invalid shift counts. Invalid `clamp` bounds in a constant initializer are reported as `E3025` at compile time; valid bounds use the same clamping and NaN receiver rules as runtime evaluation. The compiler reports the failing operator or call location.
@@ -478,7 +483,7 @@ Import C headers directly—no manual `extern "C"` wrappers required.
   A struct with a bitfield, a union member, a fixed-length array or a function pointer field, or an opaque struct, cannot be constructed (`E4002`) or passed by value (`E4001`), and the diagnostic names the field. Since Week 95, a Release build compiles the functions that pass C scalars and lists to C with LLVM. Since Week 96, it also compiles the functions that pass or return structs by value or hold `ffi.Ptr` values with LLVM. Both backends apply the rules in the table above from one shared implementation (`avocet-abi`), so Debug and Release builds pass a struct the same way. Since Week 97, so are the functions that hold `ffi.View` or `ffi.PinGuard` values.
 - **MCP:** `avocet_query_symbol("c:sqlite3.h:sqlite3_open")` returns the C prototype, the projected Avocet signature (lists, structs and callbacks included, without the hidden user-data parameter), nullability, and the paired `defer` release. A variadic function carries an `unsupported` reason, and a C++ declaration answers as `cpp_function` with its reason. `c::sqlite3.h::sqlite3_open` (and `py::numpy::mean`) is accepted as the same query.
 
-```avocet
+```avocet fragment=sqlite
 use c "sqlite3.h" as sqlite
 
 pub fn sqlite_ver(path: str) -> Result<str, DbError> {

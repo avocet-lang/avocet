@@ -20,10 +20,9 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 순서 | 등급 | 계획 | 범위 | 상태 |
 | --- | --- | --- | --- | --- |
 | 11 | P0 | [취소된 태스크가 await 없이 호출한 비동기 함수의 빈 결과](2026-12-26-cancelled-task-async-call.md) | 취소된 호출의 의미 결정과 널 결과 접근 제거. 선행 조건: 백로그의 결정 | 초안 |
+| 11e | P1 | [계약식의 함수·메서드 호출이 빌드에서 실패함](2026-12-26-contract-clause-calls.md) | `check`를 통과한 `requires`·`ensures`의 빌드 실패. 선행 조건: 백로그의 결정 | 초안 |
 | 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 검증 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
-| 17 | P2 | [명세 코드 블록 컴파일 검사](2026-12-26-spec-code-block-check.md) | 검증 | 초안 |
-| 18 | P2 | [표준 라이브러리 API 계약 검증 범위](2026-12-26-stdlib-api-coverage.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |
 | 20 | P3 | [LLVM의 i32 직접 보간](2026-12-26-llvm-i32-interpolation.md) | 컴파일러와 백엔드 | 초안 |
 | 21 | P3 | [LLVM의 동명 impl 메서드](2026-12-26-llvm-impl-method-names.md) | 컴파일러와 백엔드 | 초안 |

@@ -1,0 +1,24 @@
+// The JIT tests count the lists that these tests allocate.
+use std.par
+
+fn dot(a: [f64], b: [f64]) -> f64 {
+    return par.reduce(par.zip_map(a, b, |x, y| x * y), 0.0, |s, v| s + v)
+}
+
+fn local_dot() -> f64 {
+    let a: [f64] = [3.0, 2.0]
+    return par.reduce(par.zip_map(a, a, |x, y| x * y), 0.0, |s, v| s + v)
+}
+
+test "inputs from a caller" {
+    let a: [f64] = [3.0, 2.0]
+    assert dot(a, a) == 13.0
+}
+
+test "inputs that end with the product" {
+    assert local_dot() == 13.0
+}
+
+pub fn main() {
+    println("{local_dot()}")
+}

@@ -3407,6 +3407,7 @@ pub(crate) fn contracted_fbip_general(f: &MirFn) -> Option<MirFn> {
                 inst,
                 MirInst::ContractCheck {
                     kind: avocet_mir::ContractCheckKind::Requires,
+                    target: None,
                     ..
                 }
             )
@@ -4317,6 +4318,23 @@ fn compile_native_cfg_body<M: Module>(
             };
             assert_traps.insert(inst as *const MirInst, operand);
         }
+        if let MirInst::ContractCheck {
+            kind: avocet_mir::ContractCheckKind::Requires,
+            condition,
+            target: Some(callee),
+            span,
+            ..
+        } = inst
+        {
+            let trap_id =
+                traps.register_builtin_precondition(callee.clone(), condition.clone(), *span);
+            let operand = if is_aot_src {
+                traps.aot_operand(trap_id)
+            } else {
+                i64::from(trap_id)
+            };
+            assert_traps.insert(inst as *const MirInst, operand);
+        }
         // Any checked integer conversion (`u8(n)`, `u64(x)`, `i64(u)`, also inserted after
         // narrow arithmetic by `check_narrow_results`) and compound assignment to a narrow
         // struct field raise `E3021` for a value outside the type's range.
@@ -4369,6 +4387,8 @@ fn compile_native_cfg_body<M: Module>(
         HashMap::new();
     // Fused `std.par.reduce(std.par.zip_map(a, b, |x, y| x * y), init, |acc, v| acc + v)` on `[f64]`:
     // skip materializing the intermediate product list when its sole non-drop use is the sum reduce.
+    // The reduce reads the inputs of the `zip_map`, so nothing in between may change them, suspend
+    // or leave the function. The drops in between wait until the reduce has read the inputs.
     let fused_dot_temps: HashSet<usize> = {
         let mut lam_by_temp: HashMap<usize, ByteSpan> = HashMap::new();
         let mut mul_zips: HashSet<usize> = HashSet::new();
@@ -4403,7 +4423,7 @@ fn compile_native_cfg_body<M: Module>(
         let mut use_counts: HashMap<usize, usize> = HashMap::new();
         let mut reduce_candidates: HashSet<usize> = HashSet::new();
         for bb in &cfg.blocks {
-            for inst in &bb.insts {
+            for (index, inst) in bb.insts.iter().enumerate() {
                 if let MirInst::Assign {
                     place,
                     rvalue: MirRvalue::Call { callee, args },
@@ -4414,6 +4434,14 @@ fn compile_native_cfg_body<M: Module>(
                     && jit_ownership::cfg_place_ty(cfg, meta, place) == Some(Ty::F64)
                     && let MirOperand::Place(MirPlace::Temp(z_tid)) = &args[0].operand
                     && mul_zips.contains(&z_tid.0)
+                    && bb.insts[..index]
+                        .iter()
+                        .rev()
+                        .take_while(|inst| !assigns_temp(inst, z_tid.0))
+                        .all(can_run_inside_fused_dot)
+                    && bb.insts[..index]
+                        .iter()
+                        .any(|inst| assigns_temp(inst, z_tid.0))
                     && let MirOperand::Place(MirPlace::Temp(lam_tid)) = &args[2].operand
                     && let Some(span) = lam_by_temp.get(&lam_tid.0)
                     && let Some(&(params, body)) = par_lambdas_by_span.get(span)
@@ -4471,7 +4499,9 @@ fn compile_native_cfg_body<M: Module>(
             .filter(|id| use_counts.get(id).copied() == Some(1))
             .collect()
     };
-    let mut fused_dot_inputs: HashMap<usize, (Value, Value)> = HashMap::new();
+    // The inputs of the `zip_map` being fused, and the drops that wait for its reduce.
+    let mut fused_dot_inputs: Option<(Value, Value)> = None;
+    let mut fused_dot_drops: Vec<(Value, Ty)> = Vec::new();
     let is_aot = matches!(string_src, StringSource::Aot(_));
     let mut local_strings = string_src.bind_in_func(module, &mut ctx.func);
     // Heap fields and list elements overwritten in place, plus heap fields released when
@@ -6047,6 +6077,32 @@ fn compile_native_cfg_body<M: Module>(
                     let values: Vec<Value> = args.iter().map(|(value, _)| *value).collect();
                     return jit_sys::emit_sys_op(builder, op, &values, sys_ref(op)?);
                 }
+                if kind == NativeMethod::DurationDiv {
+                    let [(value, ty), (divisor, _)] = args else {
+                        return Err("Duration.div expects one argument".into());
+                    };
+                    let operand = |traps: &TrapTable, id: u32| {
+                        if is_aot {
+                            traps.aot_operand(id)
+                        } else {
+                            i64::from(id)
+                        }
+                    };
+                    let overflow = traps.register_integer_overflow(span, ty.to_string());
+                    let zero = traps.register_division_by_zero(span);
+                    return Ok(emit_checked_integer_binop(
+                        builder,
+                        rt.trap,
+                        rt.riscv64,
+                        ret_clif_ty,
+                        BinaryOp::Div,
+                        *value,
+                        *divisor,
+                        false,
+                        Some(operand(traps, overflow)),
+                        Some(operand(traps, zero)),
+                    ));
+                }
                 if let NativeMethod::Arena(op) = kind {
                     use jit_ownership::ArenaOp;
                     let elem = jit_ownership::pool_elem(&args[0].1)
@@ -6430,6 +6486,7 @@ fn compile_native_cfg_body<M: Module>(
                         .get(symbol)
                         .ok_or_else(|| format!("runtime symbol '{symbol}' was not imported"))?,
                     NativeMethod::Sys(_)
+                    | NativeMethod::DurationDiv
                     | NativeMethod::Arena(_)
                     | NativeMethod::MapGet
                     | NativeMethod::MapRemove
@@ -6605,7 +6662,9 @@ fn compile_native_cfg_body<M: Module>(
             for inst in &bb.insts[..inst_limit] {
                 match inst {
                     MirInst::ContractCheck {
-                        kind: avocet_mir::ContractCheckKind::Assert,
+                        kind:
+                            avocet_mir::ContractCheckKind::Assert
+                            | avocet_mir::ContractCheckKind::Requires,
                         operand: Some(condition),
                         ..
                     } => {
@@ -6717,7 +6776,11 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        emit_value_drop(&mut builder, val, ty);
+                        if fused_dot_inputs.is_some() {
+                            fused_dot_drops.push((val, ty.clone()));
+                        } else {
+                            emit_value_drop(&mut builder, val, ty);
+                        }
                     }
                     MirInst::MakeUnique { place, .. } => {
                         emit_make_unique(
@@ -7709,17 +7772,24 @@ fn compile_native_cfg_body<M: Module>(
                                     && let MirPlace::Temp(dst_tid) = place
                                     && fused_dot_temps.contains(&dst_tid.0)
                                 {
-                                    fused_dot_inputs.insert(dst_tid.0, (values[0].0, values[1].0));
+                                    fused_dot_inputs = Some((values[0].0, values[1].0));
                                     builder.ins().iconst(types::I64, 0)
                                 } else if par_name == "reduce"
                                     && let MirOperand::Place(MirPlace::Temp(z_tid)) =
                                         &args[0].operand
-                                    && let Some(&(a_ptr, b_ptr)) = fused_dot_inputs.get(&z_tid.0)
+                                    && fused_dot_temps.contains(&z_tid.0)
                                 {
+                                    let (a_ptr, b_ptr) = fused_dot_inputs
+                                        .take()
+                                        .ok_or("fused std.par.reduce without its zip_map")?;
                                     let call = builder
                                         .ins()
                                         .call(rt.par_dot_f64, &[a_ptr, b_ptr, values[1].0]);
-                                    builder.inst_results(call)[0]
+                                    let dot = builder.inst_results(call)[0];
+                                    for (value, ty) in fused_dot_drops.drain(..) {
+                                        emit_value_drop(&mut builder, value, &ty);
+                                    }
+                                    dot
                                 } else {
                                     let result_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
                                         .unwrap_or(Ty::Unit);
@@ -9990,6 +10060,32 @@ fn match_scale_add_expr<'a>(
             None
         };
     check_mul_and_other(left, right).or_else(|| check_mul_and_other(right, left))
+}
+
+fn assigns_temp(inst: &MirInst, temp: usize) -> bool {
+    matches!(inst, MirInst::Assign { place: MirPlace::Temp(id), .. } if id.0 == temp)
+}
+
+/// Can `inst` run between the `zip_map` and the reduce of a fused dot product? It may only
+/// release values or compute a new temporary: calls and writes could change the inputs, and a
+/// call could also suspend the task.
+fn can_run_inside_fused_dot(inst: &MirInst) -> bool {
+    match inst {
+        MirInst::Drop { .. } | MirInst::StorageLive { .. } | MirInst::StorageDead { .. } => true,
+        MirInst::Assign {
+            place: MirPlace::Temp(_),
+            rvalue,
+            ..
+        } => matches!(
+            rvalue,
+            MirRvalue::Lambda { .. }
+                | MirRvalue::Use(_)
+                | MirRvalue::Unary { .. }
+                | MirRvalue::Binary { .. }
+                | MirRvalue::NumericConvert { .. }
+        ),
+        _ => false,
+    }
 }
 
 /// Matches `x <op> y` returning `0:add, 1:sub, 2:mul, 3:div`.
