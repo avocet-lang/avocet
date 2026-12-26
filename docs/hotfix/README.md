@@ -19,7 +19,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 
 | 순서 | 등급 | 계획 | 범위 | 상태 |
 | --- | --- | --- | --- | --- |
-| 6 | P1 | [LLVM의 ffi.addr_of 하강](2026-12-26-llvm-ffi-addr-of.md) | C 출력 매개변수의 Release 빌드 | 초안 |
 | 7 | P1 | [반복문 레코드의 분기 읽기](2026-12-26-loop-record-branch-reads.md) | 컴파일러와 백엔드 | 초안 |
 | 8 | P1 | [복합 대입의 왼쪽 값 평가 시점](2026-12-26-compound-assignment-evaluation.md) | 언어 | 초안 |
 | 9 | P1 | [필드와 원소를 가변 인자로 전달](2026-12-26-mutable-place-arguments.md) | 비지역 `mut` 인자의 계약 확정, 코드 생성과 배타성·COW·백엔드 검증 | 초안 |

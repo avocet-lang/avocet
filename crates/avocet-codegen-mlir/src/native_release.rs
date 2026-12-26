@@ -740,6 +740,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 | "avocet.const_none"
                 | "avocet.token_is_valid"
                 | "avocet.async_exit_none" => true,
+                "avocet.ffi_addr_of" => matches!(
+                    (operands.as_slice(), result),
+                    ([(_, MlirType::AvocetPtr)], Some((_, MlirType::AvocetObj)))
+                ),
                 "avocet.task_sleep_ms" => matches!(operands.as_slice(), [(_, MlirType::I64)]),
                 "avocet.task_await" => matches!(
                     operands.as_slice(),

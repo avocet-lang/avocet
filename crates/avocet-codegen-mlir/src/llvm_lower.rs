@@ -4591,6 +4591,16 @@ impl LlvmIrEmitter {
                         // Frame slot pointer is already emitted in `async_entry` so it dominates
                         // every coroutine resume point.
                     }
+                    "avocet.ffi_addr_of" if self.executable => {
+                        if let (Some((res, _)), [(slot, _)]) = (result, operands.as_slice()) {
+                            let ptr = self.resolve_val(slot, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = getelementptr i8, ptr {ptr}, i64 0",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
                     // An `Id<T>` slot holds its 16-byte `i128`, `none` (0) until assigned
                     // (Week 97).
                     "avocet.alloca" if string_attr(attrs, "ty") == Some("i128") => {

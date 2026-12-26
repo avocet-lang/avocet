@@ -988,6 +988,8 @@ struct FnLowerer<'a> {
     return_avo_ty: Ty,
     /// See [`lower_mir_for_native_release`].
     native_release: bool,
+    /// Address-exposed locals must remain in memory across foreign calls.
+    addr_of_locals: HashSet<usize>,
     /// `mut` parameters whose values are reference-counted; overwriting one in `MirInst::Assign`
     /// or `MirInst::CompoundAssign` displaces the caller's previous value, which must be dropped
     /// after the store (matching Cranelift's `mut_heap_param_ids`).
@@ -1044,9 +1046,57 @@ impl<'a> FnLowerer<'a> {
         let mut used_blocks: HashMap<SlotKey, HashSet<usize>> = HashMap::new();
         let mut def_block: HashMap<SlotKey, usize> = HashMap::new();
         let mut reuse_token_temps: HashSet<usize> = HashSet::new();
+        let mut addr_of_locals = HashSet::new();
 
         for (bb_idx, bb) in cfg.blocks.iter().enumerate() {
             for inst in &bb.insts {
+                if native_release
+                    && !is_async
+                    && let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
+                    && let MirRvalue::Call { callee, args } = rvalue
+                    && (callee == "ffi.addr_of" || callee.starts_with("ffi.addr_of$"))
+                    && let [arg] = args.as_slice()
+                    && let MirOperand::Place(MirPlace::Local { id, .. }) = &arg.operand
+                    && let Some(ty) = callee
+                        .strip_prefix("ffi.addr_of$")
+                        .and_then(Ty::from_primitive_name)
+                        .or_else(|| avo_tys.get(&SlotKey::Local(id.0)).cloned())
+                    && (matches!(
+                        ty,
+                        Ty::I8
+                            | Ty::I16
+                            | Ty::I32
+                            | Ty::U8
+                            | Ty::U16
+                            | Ty::U32
+                            | Ty::I64
+                            | Ty::U64
+                            | Ty::Bool
+                            | Ty::Unit
+                            | Ty::F32
+                            | Ty::F64
+                    ) || matches!(&ty, Ty::Optional(inner) if inner.named_type_name() == Some(avocet_ffi::FFI_PTR))
+                        || matches!(
+                            ty.named_type_name(),
+                            Some(
+                                avocet_ffi::FFI_PTR
+                                    | avocet_ffi::FFI_CALLBACK
+                                    | avocet_ffi::FFI_VIEW
+                                    | avocet_ffi::FFI_PIN_GUARD
+                                    | "std.time.Duration"
+                                    | "std.time.Instant"
+                                    | "TaskScope"
+                                    | "TaskHandle"
+                            )
+                        ))
+                {
+                    addr_of_locals.insert(id.0);
+                    avo_tys.insert(SlotKey::Local(id.0), ty.clone());
+                    *write_counts.entry(SlotKey::Local(id.0)).or_insert(0) += 2;
+                    if matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::U8 | Ty::U16 | Ty::U32) {
+                        local_tys.insert(id.0, MlirType::I64);
+                    }
+                }
                 if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
                     && let MirRvalue::Call { callee, args } = rvalue
                     && let Some((receiver, method, _)) =
@@ -1241,6 +1291,7 @@ impl<'a> FnLowerer<'a> {
             invariant_record: None,
             return_avo_ty: cfg.return_type.clone(),
             native_release,
+            addr_of_locals,
             mut_heap_params,
             direct_lists,
             foreign: ForeignSigs::new(),
@@ -1278,6 +1329,7 @@ impl<'a> FnLowerer<'a> {
             MirOperand::ConstFloat(_) => Some(Ty::F64),
             MirOperand::ConstFloat32(_) => Some(Ty::F32),
             MirOperand::ConstBool(_) => Some(Ty::Bool),
+            MirOperand::ConstStr(_) => Some(Ty::Str),
             _ => None,
         };
         let is_callback = |ty: &Option<Ty>| matches!(ty, Some(Ty::Named { name, .. }) if name == avocet_ffi::FFI_CALLBACK);
@@ -1296,6 +1348,23 @@ impl<'a> FnLowerer<'a> {
                 }
             };
         match callee {
+            c if c == "ffi.addr_of" || c.starts_with("ffi.addr_of$") => {
+                let [arg] = args else { return None };
+                let MirOperand::Place(MirPlace::Local { id, .. }) = &arg.operand else {
+                    return None;
+                };
+                if !self.addr_of_locals.contains(&id.0) {
+                    return None;
+                }
+                let (slot, _) = self.slotted.get(&SlotKey::Local(id.0))?.clone();
+                return Some(generic(
+                    self,
+                    "avocet.ffi_addr_of",
+                    vec![(slot, MlirType::AvocetPtr)],
+                    Some(MlirType::AvocetObj),
+                    ops,
+                ));
+            }
             // `ffi.callback(f, user_data: N)` binds the user data in the HIR; the call is the same.
             "ffi.callback"
                 if matches!(
@@ -2306,6 +2375,22 @@ impl<'a> FnLowerer<'a> {
                 operands: vec![(slot_ptr, MlirType::AvocetPtr)],
                 attrs: Vec::new(),
             });
+            if let SlotKey::Local(id) = key
+                && self.addr_of_locals.contains(&id)
+                && let Some(original @ (Ty::I8 | Ty::I16 | Ty::I32 | Ty::U8 | Ty::U16 | Ty::U32)) =
+                    self.avo_tys.get(&key).cloned()
+            {
+                let narrow_ty = ty_to_mlir(&original);
+                let narrow = self.coerce_type(res, &MlirType::I64, &narrow_ty, ops);
+                let word = self.coerce_int(
+                    narrow,
+                    &narrow_ty,
+                    &MlirType::I64,
+                    int_signed(&original),
+                    ops,
+                );
+                return (word, MlirType::I64);
+            }
             if self.wasm
                 && matches!(ty, MlirType::I8 | MlirType::I16)
                 && match key {
@@ -7301,6 +7386,9 @@ fn lower_cfg_body(
             ("name".to_string(), MlirAttr::Str(name)),
             ("ty".to_string(), MlirAttr::Str(ty.to_string())),
         ];
+        if matches!(k, SlotKey::Local(id) if lowerer.addr_of_locals.contains(&id)) {
+            attrs.push(("address_exposed".into(), MlirAttr::Bool(true)));
+        }
         if let Some(avo_ty) = lowerer.avo_tys.get(&k)
             && let Ok(layout) = lowerer.value_layouts.memory_layout(avo_ty)
         {

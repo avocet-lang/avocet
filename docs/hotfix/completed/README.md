@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [LLVM의 ffi.addr_of 하강](2026-12-26-llvm-ffi-addr-of.md) | C 출력 매개변수와 문자열 리터럴의 LLVM Release 하강 | 완료 |
 | [시프트 복합 대입의 횟수 타입 추론](2026-12-26-compound-shift-count-type.md) | 시프트 횟수 추론과 백엔드 진단 일치 | 완료 |
 | [WIT 공개 이름 충돌](2026-12-26-wit-name-collisions.md) | WASM 공개 인터페이스의 이름 충돌 진단 | 완료 |
 | [원소와 필드 복합 대입의 네이티브 지원 누락](2026-12-26-element-compound-assignment.md) | 좁은 원소·필드·중첩 복합 대입, COW 및 네 백엔드 일치 | 완료 |

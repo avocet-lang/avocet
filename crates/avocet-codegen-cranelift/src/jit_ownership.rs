@@ -241,6 +241,31 @@ fn widen_part(ty: &mut Ty) {
 /// and as `()` wherever they hold an empty tuple (see `prepare_program`).
 pub(super) fn widen_int_types(cfg: &mut avocet_mir::MirCfgBody) {
     check_narrow_results(cfg);
+    // Preserve declared widths before widening CFG locals to words: foreign output writes may
+    // change only the low bytes, which must be extended on subsequent local reads.
+    let mut addr_widths = Vec::new();
+    for (b, bb) in cfg.blocks.iter().enumerate() {
+        for (i, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
+                && let MirRvalue::Call { callee, args } = rvalue
+                && callee == "ffi.addr_of"
+                && let [arg] = args.as_slice()
+                && let MirOperand::Place(place @ MirPlace::Local { .. }) = &arg.operand
+                && let Some(ty) = cfg_binding_ty(cfg, place)
+                && narrow_int(&ty)
+            {
+                addr_widths.push((b, i, format!("ffi.addr_of${ty}")));
+            }
+        }
+    }
+    for (b, i, tagged) in addr_widths {
+        if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } =
+            &mut cfg.blocks[b].insts[i]
+            && let MirRvalue::Call { callee, .. } = rvalue
+        {
+            *callee = tagged;
+        }
+    }
     // Preserve narrow C field widths on `ffi.read_field` before widening bindings to `i64`.
     let mut read_field_widths: Vec<(usize, usize, String)> = Vec::new();
     for (b, bb) in cfg.blocks.iter().enumerate() {
@@ -1089,7 +1114,7 @@ fn cfg_body_supported(
             })
             .collect();
         if let Some(ok) = super::jit_ffi::native_ffi_call(&meta.foreign_fns, callee, &ffi_args) {
-            if callee == "ffi.addr_of" {
+            if callee == "ffi.addr_of" || callee.starts_with("ffi.addr_of$") {
                 return ok
                     && matches!(args, [arg]
                         if matches!(arg.operand, MirOperand::Place(MirPlace::Local { .. }))

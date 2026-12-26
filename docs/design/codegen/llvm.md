@@ -46,6 +46,8 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 `mut` 매개변수는 호출자 변수의 주소를 받는다. 호출된 함수가 대입이나 COW로 힙 객체를 교체해도 호출자가 새 객체를 보아야 하기 때문이다. 예외는 [`direct_list_params`](../../../crates/avocet-codegen-mlir/src/lower.rs)가 교체하지 않음을 증명한 `mut [i64]`다. MIR에는 교체할 수 있는 명령(대입, `make_unique`, 내장 변경 메서드, 교체하는 함수로의 `mut` 전달)이 모두 드러나므로, 프로그램 전체에서 이런 명령이 없는 매개변수만 리스트 포인터를 받는다. 원소 쓰기는 호출자가 단독 소유로 만든 리스트에 남는다. 이 예외가 없으면 `sort_bench`가 0.046초에서 0.062초로 느려지고 경계 검사 제거가 4건에서 0건이 된다(Linux x86-64).
 
+동기 함수에서 `ffi.addr_of`로 주소를 넘기는 지원된 지역 변수는 진입 블록의 8바이트 정렬 슬롯에 두고, 모든 읽기와 쓰기가 그 슬롯을 통한다. 외부 호출이 슬롯을 바꿀 수 있으므로 주소와 슬롯 접근에 `noalias`, `readonly`, `nocapture`, TBAA 또는 invariant 약속을 붙이지 않는다. 좁은 정수는 Cranelift와 같이 한 워드에 저장하며 읽을 때 선언된 폭으로 잘라 부호 또는 0 확장한다. C가 더 좁은 폭으로 쓰면 나머지 바이트는 유지된다. 문자열 리터럴을 C 문자열로 넘길 때 정적 객체의 고정과 해제는 런타임에서 아무 작업도 하지 않는다. 포인터 출력, 반복·분기, 중복 별칭, `defer`와 방출 IR은 [`llvm_ffi_addr_of_e2e.rs`](../../../crates/avocet-cli/tests/llvm_ffi_addr_of_e2e.rs)가 검사한다. 비동기 함수의 `ffi.addr_of`는 아직 명시적으로 거부한다.
+
 네이티브 맵 읽기 `m[key]`는 MIR의 `value.__map_get`을 `avocet.map_get`으로 하강한다. 맵 생성과 동일하게 `i64`·`bool`·`str` 키와 공통 `MapValuePlan`이 기술하는 모든 구체 값 타입을 허용한다. [런타임 조회](../../../runtime/avocet-rt/src/values.rs)는 맵과 키를 빌리고 성공 시 소유한 값 하나를 출력 슬롯에 쓴다. 함수 진입 블록에 슬롯을 확보해 반복문에서 재사용한다. 성공 경로만 값을 읽으며 추가 복제 없이 MIR의 해제 규칙을 따른다. 실패하면 `E3099`(`map key not found`)로 중단한다. `m[key].field`, `m[key].0`, `m[key].len`, `m[key].name.len()`, `m[key][i]` 같은 투영(`MirPlace::Index` on `Ty::Map`)은 `avocet.map_lookup_borrowed`로 하강해 [`avocet_map_lookup_borrowed_v1`](../../../runtime/avocet-rt/src/values.rs)을 호출하므로 중간 값을 복제·해제하지 않고 바로 빌려 읽으며, 없는 키는 동일하게 `E3099`로 중단한다. `requires`·`ensures`·`assert` 계약식의 `m.len`도 `avocet.map_len`으로 하강한다([`map_projections_contracts.avo`](../../../tests/llvm_values/map_projections_contracts.avo)). `Map.keys()`는 같은 키·값 조건에서 `avocet.map_keys`로 하강해 [`avocet_map_keys_v1`](../../../runtime/avocet-rt/src/values.rs)을 호출하고, Cranelift와 같은 원소 간격(`bool` 1바이트, 그 밖 한 워드)의 소유 리스트를 받는다. 문자열 키는 새 문자열로 복사된다. Map 순회는 이 키 스냅샷과 `value.__map_get` 읽기로 하강하므로 LLVM에서도 Cranelift 폴백 없이 생성된다. [실행 검증](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) · [범용 맵 저장으로의 확장](../../roadmap/schedule-0.1.4.md)
 
 [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)에 따라 리스트 읽기·쓰기 검사는 원본 위치를 보존하고 실패하면 인덱스와 실제 길이를 공통 헬퍼로 전달한다. 인덱스 쓰기는 범위 검사 성공 뒤에만 원소 저장소와 참조 카운트를 변경한다. 같은 리스트와 인덱스의 이전 검사 증명은 LLVM 하강에서도 공통 BCE 결과를 따른다.
@@ -85,7 +87,7 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 - `ensures` 계약의 `old(...)` 스냅샷(`avocet.old`)
 - 인라인 람다 기반 `std.par.*` 데이터 병렬 호출(`avocet.closure`)
 - `i32`(`Id.index` 등) 피연산자의 직접 문자열 보간(`avocet.str_interp`) 및 다중 `impl`에서 이름이 겹치는 메서드
-- C 출력 매개변수에 쓰는 `ffi.addr_of`([`sqlite_query.avo`](../../../examples/ffi/sqlite_query.avo))
+- 비동기 함수의 `ffi.addr_of`
 - Python FFI(`use py`) 동적 브리지 메서드(`PyValue.as_writable_buffer`·`PyValue.type_name`·`py.eval` 등)
 
 ## Related Documents

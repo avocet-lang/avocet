@@ -146,6 +146,9 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
                 ..
             } = op
                 && op_name == "avocet.alloca"
+                && !attrs.iter().any(|(name, value)| {
+                    name == "address_exposed" && matches!(value, MlirAttr::Bool(true))
+                })
                 && let Some(ty_str) = attr_str(attrs, "ty")
                 && let Some(elem_ty) = parse_scalar_mlir_ty(ty_str)
                 && elem_ty.is_valid_memref_elem()

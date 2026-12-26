@@ -4726,6 +4726,8 @@ fn compile_native_cfg_body<M: Module>(
         // Locals whose address C takes via `ffi.addr_of(mut x)` live in stack slots so foreign
         // writes through the pointer are observed by every subsequent read.
         let mut addr_of_slots: HashMap<usize, StackSlot> = HashMap::new();
+        // Widened narrow locals retain their original signedness in the address operation.
+        let mut addr_of_narrow: HashMap<usize, Ty> = HashMap::new();
         for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
             if let MirInst::Assign {
                 rvalue: MirRvalue::Call { callee, args },
@@ -4735,7 +4737,7 @@ fn compile_native_cfg_body<M: Module>(
                 rvalue: MirRvalue::Call { callee, args },
                 ..
             } = inst
-                && callee == "ffi.addr_of"
+                && (callee == "ffi.addr_of" || callee.starts_with("ffi.addr_of$"))
                 && let Some(MirOperand::Place(MirPlace::Local { id, .. })) =
                     args.first().map(|a| &a.operand)
                 && !addr_of_slots.contains_key(&id.0)
@@ -4746,6 +4748,12 @@ fn compile_native_cfg_body<M: Module>(
                     3,
                 ));
                 addr_of_slots.insert(id.0, slot);
+                if let Some(ty) = callee
+                    .strip_prefix("ffi.addr_of$")
+                    .and_then(Ty::from_primitive_name)
+                {
+                    addr_of_narrow.insert(id.0, ty);
+                }
             }
         }
         let read_local = |builder: &mut FunctionBuilder<'_>,
@@ -4754,7 +4762,23 @@ fn compile_native_cfg_body<M: Module>(
          -> Value {
             let (v, ct, _) = local_vars[&id];
             if let Some(&slot) = addr_of_slots.get(&id) {
-                builder.ins().stack_load(ct, slot, 0)
+                let value = builder.ins().stack_load(ct, slot, 0);
+                if let Some(ty) = addr_of_narrow.get(&id) {
+                    let narrow = match ty {
+                        Ty::I8 | Ty::U8 => types::I8,
+                        Ty::I16 | Ty::U16 => types::I16,
+                        Ty::I32 | Ty::U32 => types::I32,
+                        _ => unreachable!(),
+                    };
+                    let value = builder.ins().ireduce(narrow, value);
+                    if matches!(ty, Ty::I8 | Ty::I16 | Ty::I32) {
+                        builder.ins().sextend(types::I64, value)
+                    } else {
+                        builder.ins().uextend(types::I64, value)
+                    }
+                } else {
+                    value
+                }
             } else {
                 builder.use_var(v)
             }
@@ -7603,7 +7627,10 @@ fn compile_native_cfg_body<M: Module>(
                                     )?
                                 }
                             }
-                            MirRvalue::Call { callee, args } if callee == "ffi.addr_of" => {
+                            MirRvalue::Call { callee, args }
+                                if callee == "ffi.addr_of"
+                                    || callee.starts_with("ffi.addr_of$") =>
+                            {
                                 let Some(MirOperand::Place(MirPlace::Local { id, .. })) =
                                     args.first().map(|a| &a.operand)
                                 else {

@@ -57,7 +57,7 @@ fn assert_success(output: &Output, what: &str) {
 
 /// Runs `avocet test`, `avocet run`, and `avocet run --release` on one example and returns the
 /// two `run` outputs, which must agree.
-fn run_all_modes(example: &str, extra: &[&str], env: &[(&str, &str)]) -> String {
+fn run_all_modes(example: &str, extra: &[&str], env: &[(&str, &str)], fallback: bool) -> String {
     let invoke = |args: &[&str]| {
         let mut command = avocet();
         command.args(args).arg(example).args(extra);
@@ -76,8 +76,11 @@ fn run_all_modes(example: &str, extra: &[&str], env: &[(&str, &str)]) -> String 
 
     let debug = invoke(&["run"]);
     assert_success(&debug, &format!("avocet run {example}"));
-    // The FFI examples keep functions that LLVM does not lower, such as `ffi.addr_of` users.
-    let release = invoke(&["run", "--release", "--allow-cranelift-fallback"]);
+    let release = if fallback {
+        invoke(&["run", "--release", "--allow-cranelift-fallback"])
+    } else {
+        invoke(&["run", "--release"])
+    };
     assert_success(&release, &format!("avocet run --release {example}"));
     assert_eq!(
         stdout_of(&debug),
@@ -319,6 +322,7 @@ fn c_ffi_sqlite_runs_without_wrappers_in_every_build_mode() {
         "examples/ffi/sqlite_query.avo",
         &["-I", &include_arg, "-l", &lib],
         &[],
+        false,
     );
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(lines[0].starts_with("sqlite 3."), "{stdout}");
@@ -347,6 +351,7 @@ fn python_ffi_numpy_zero_copy_runs_in_every_build_mode() {
         "examples/ffi/numpy_normalize.avo",
         &[],
         &[("AVOCET_PYTHON", &python)],
+        true,
     );
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(lines[0].starts_with("python 3."), "{stdout}");
@@ -365,6 +370,7 @@ fn python_ffi_writable_snapshot_runs_in_every_build_mode() {
         "examples/ffi/writable_buffer.avo",
         &[],
         &[("AVOCET_PYTHON", &python)],
+        true,
     );
     assert_eq!(stdout.trim(), "writable snapshot passed");
 }
@@ -378,6 +384,7 @@ fn python_ffi_torch_dlpack_round_trips_on_the_cpu_backend() {
         "examples/ffi/torch_dlpack.avo",
         &[],
         &[("AVOCET_PYTHON", &python), ("AVOCET_BACKEND", "cpu")],
+        true,
     );
     assert_eq!(stdout.trim(), "DLPack GELU round-trip passed");
 }
