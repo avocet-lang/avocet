@@ -36,7 +36,7 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 ## Interfaces and Contracts
 
-`f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 단항 MIR로 하강하며 LLVM은 해당 정밀도의 `llvm.sqrt`를 사용한다. Cranelift와 WASM을 포함한 실행 일치는 [`std_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/std_math_sqrt_e2e.rs)에서 검증한다. `std.par` CPU 커널도 같은 연산을 사용한다. GPU 커널은 아직 이 연산을 `E5010`으로 거부한다.
+`f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 단항 MIR로 하강하며 LLVM은 해당 정밀도의 `llvm.sqrt`를 사용한다. Cranelift와 WASM을 포함한 실행 일치는 [`stdlib_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_math_sqrt_e2e.rs)에서 검증한다. `std.par` CPU 커널도 같은 연산을 사용한다. GPU 커널은 아직 이 연산을 `E5010`으로 거부한다.
 
 | 항목 | 내용 |
 | --- | --- |
@@ -44,13 +44,13 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 | 도구 탐색 | `AVOCET_LLVM_CLANG`, `PATH`, Windows 기본 설치 경로 순서 |
 | `--emit-llvm-ir` | LLVM이 컴파일한 IR을 저장한다. 전체가 Cranelift로 빌드되면 분석용 IR을 저장한다. |
 
-이름이 같은 `impl` 메서드는 수신 타입으로 한정한 CFG 본문과 각각의 네이티브 심볼로 컴파일한다. 호출이 참조를 빌리는지 넘기는지는 [Perceus](../memory/perceus.md#algorithms)가 해당 메서드의 매개변수 방식으로 정한다. [실행 검증](../../../crates/avocet-cli/tests/impl_method_ownership_e2e.rs)
+이름이 같은 `impl` 메서드는 수신 타입으로 한정한 CFG 본문과 각각의 네이티브 심볼로 컴파일한다. 호출이 참조를 빌리는지 넘기는지는 [Perceus](../memory/perceus.md#algorithms)가 해당 메서드의 매개변수 방식으로 정한다. [실행 검증](../../../crates/avocet-cli/tests/memory_impl_method_ownership_e2e.rs)
 
 `mut` 매개변수는 호출자 변수의 주소를 받는다. 호출된 함수가 대입이나 COW로 힙 객체를 교체해도 호출자가 새 객체를 보아야 하기 때문이다. 예외는 [`direct_list_params`](../../../crates/avocet-codegen-mlir/src/lower.rs)가 교체하지 않음을 증명한 `mut [i64]`다. MIR에는 교체할 수 있는 명령(대입, `make_unique`, 내장 변경 메서드, 교체하는 함수로의 `mut` 전달)이 모두 드러나므로, 프로그램 전체에서 이런 명령이 없는 매개변수만 리스트 포인터를 받는다. 원소 쓰기는 호출자가 단독 소유로 만든 리스트에 남는다. 이 예외가 없으면 `sort_bench`가 0.046초에서 0.062초로 느려지고 경계 검사 제거가 4건에서 0건이 된다(Linux x86-64).
 
-동기 함수에서 `ffi.addr_of`로 주소를 넘기는 지원된 지역 변수는 진입 블록의 8바이트 정렬 슬롯에 두고, 모든 읽기와 쓰기가 그 슬롯을 통한다. 외부 호출이 슬롯을 바꿀 수 있으므로 주소와 슬롯 접근에 `noalias`, `readonly`, `nocapture`, TBAA 또는 invariant 약속을 붙이지 않는다. 좁은 정수는 Cranelift와 같이 한 워드에 저장하며 읽을 때 선언된 폭으로 잘라 부호 또는 0 확장한다. C가 더 좁은 폭으로 쓰면 나머지 바이트는 유지된다. 문자열 리터럴을 C 문자열로 넘길 때 정적 객체의 고정과 해제는 런타임에서 아무 작업도 하지 않는다. 포인터 출력, 반복·분기, 중복 별칭, `defer`와 방출 IR은 [`llvm_ffi_addr_of_e2e.rs`](../../../crates/avocet-cli/tests/llvm_ffi_addr_of_e2e.rs)가 검사한다. 비동기 함수의 `ffi.addr_of`는 아직 명시적으로 거부한다.
+동기 함수에서 `ffi.addr_of`로 주소를 넘기는 지원된 지역 변수는 진입 블록의 8바이트 정렬 슬롯에 두고, 모든 읽기와 쓰기가 그 슬롯을 통한다. 외부 호출이 슬롯을 바꿀 수 있으므로 주소와 슬롯 접근에 `noalias`, `readonly`, `nocapture`, TBAA 또는 invariant 약속을 붙이지 않는다. 좁은 정수는 Cranelift와 같이 한 워드에 저장하며 읽을 때 선언된 폭으로 잘라 부호 또는 0 확장한다. C가 더 좁은 폭으로 쓰면 나머지 바이트는 유지된다. 문자열 리터럴을 C 문자열로 넘길 때 정적 객체의 고정과 해제는 런타임에서 아무 작업도 하지 않는다. 포인터 출력, 반복·분기, 중복 별칭, `defer`와 방출 IR은 [`ffi_llvm_addr_of_e2e.rs`](../../../crates/avocet-cli/tests/ffi_llvm_addr_of_e2e.rs)가 검사한다. 비동기 함수의 `ffi.addr_of`는 아직 명시적으로 거부한다.
 
-네이티브 맵 읽기 `m[key]`는 MIR의 `value.__map_get`을 `avocet.map_get`으로 하강한다. 맵 생성과 동일하게 `i64`·`bool`·`str` 키와 공통 `MapValuePlan`이 기술하는 모든 구체 값 타입을 허용한다. [런타임 조회](../../../runtime/avocet-rt/src/values.rs)는 맵과 키를 빌리고 성공 시 소유한 값 하나를 출력 슬롯에 쓴다. 함수 진입 블록에 슬롯을 확보해 반복문에서 재사용한다. 성공 경로만 값을 읽으며 추가 복제 없이 MIR의 해제 규칙을 따른다. 실패하면 `E3099`(`map key not found`)로 중단한다. `m[key].field`, `m[key].0`, `m[key].len`, `m[key].name.len()`, `m[key][i]` 같은 투영(`MirPlace::Index` on `Ty::Map`)은 `avocet.map_lookup_borrowed`로 하강해 [`avocet_map_lookup_borrowed_v1`](../../../runtime/avocet-rt/src/values.rs)을 호출하므로 중간 값을 복제·해제하지 않고 바로 빌려 읽으며, 없는 키는 동일하게 `E3099`로 중단한다. `requires`·`ensures`·`assert` 계약식의 `m.len`도 `avocet.map_len`으로 하강한다([`map_projections_contracts.avo`](../../../tests/llvm_values/map_projections_contracts.avo)). `Map.keys()`는 같은 키·값 조건에서 `avocet.map_keys`로 하강해 [`avocet_map_keys_v1`](../../../runtime/avocet-rt/src/values.rs)을 호출하고, Cranelift와 같은 원소 간격(`bool` 1바이트, 그 밖 한 워드)의 소유 리스트를 받는다. 문자열 키는 새 문자열로 복사된다. 직접 Map 순회와 Map의 eager `enumerate()`는 [스냅샷을 빌리는 커서](../mir/iteration-plan.md#native-llvm-map-cursor)를 사용한다. 커서는 동기 함수의 스택 또는 코루틴 프레임에 배치한다. [실행 검증](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) · [범용 맵 저장으로의 확장](../../roadmap/schedule-0.1.4.md)
+네이티브 맵 읽기 `m[key]`는 MIR의 `value.__map_get`을 `avocet.map_get`으로 하강한다. 맵 생성과 동일하게 `i64`·`bool`·`str` 키와 공통 `MapValuePlan`이 기술하는 모든 구체 값 타입을 허용한다. [런타임 조회](../../../runtime/avocet-rt/src/values.rs)는 맵과 키를 빌리고 성공 시 소유한 값 하나를 출력 슬롯에 쓴다. 함수 진입 블록에 슬롯을 확보해 반복문에서 재사용한다. 성공 경로만 값을 읽으며 추가 복제 없이 MIR의 해제 규칙을 따른다. 실패하면 `E3099`(`map key not found`)로 중단한다. `m[key].field`, `m[key].0`, `m[key].len`, `m[key].name.len()`, `m[key][i]` 같은 투영(`MirPlace::Index` on `Ty::Map`)은 `avocet.map_lookup_borrowed`로 하강해 [`avocet_map_lookup_borrowed_v1`](../../../runtime/avocet-rt/src/values.rs)을 호출하므로 중간 값을 복제·해제하지 않고 바로 빌려 읽으며, 없는 키는 동일하게 `E3099`로 중단한다. `requires`·`ensures`·`assert` 계약식의 `m.len`도 `avocet.map_len`으로 하강한다([`map_projections_contracts.avo`](../../../tests/llvm_values/map_projections_contracts.avo)). `Map.keys()`는 같은 키·값 조건에서 `avocet.map_keys`로 하강해 [`avocet_map_keys_v1`](../../../runtime/avocet-rt/src/values.rs)을 호출하고, Cranelift와 같은 원소 간격(`bool` 1바이트, 그 밖 한 워드)의 소유 리스트를 받는다. 문자열 키는 새 문자열로 복사된다. 직접 Map 순회와 Map의 eager `enumerate()`는 [스냅샷을 빌리는 커서](../mir/iteration-plan.md#native-llvm-map-cursor)를 사용한다. 커서는 동기 함수의 스택 또는 코루틴 프레임에 배치한다. [실행 검증](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs) · [범용 맵 저장으로의 확장](../../roadmap/schedule-0.1.4.md)
 
 [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)에 따라 리스트 읽기·쓰기 검사는 원본 위치를 보존하고 실패하면 인덱스와 실제 길이를 공통 헬퍼로 전달한다. 인덱스 쓰기는 범위 검사 성공 뒤에만 원소 저장소와 참조 카운트를 변경한다. 같은 리스트와 인덱스의 이전 검사 증명은 LLVM 하강에서도 공통 BCE 결과를 따른다.
 
@@ -78,17 +78,17 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)는 `requires` 검사 뒤에 `old(expr)`의 타입이 있는 피연산자를 평가하고, 각 발생 위치에 대응하는 임시 값에 보관한다. 비동기 함수는 이 값을 poll 프레임에 보관한다. `ensures`는 정상 반환과 `?` 전파에서 진입 스냅샷을 읽는다. 참조 카운트 값은 스냅샷에 참조 하나를 더 두고 반환 또는 취소 경로에서 공통 해제를 사용한다. [MIR의 유일성 분석](../../../crates/avocet-mir/src/uniqueness.rs)은 관리형 스냅샷이 값을 공유할 수 있음을 반영해 뒤따르는 리스트 쓰기에 필요한 COW 검사를 유지한다.
 
-스냅샷의 정수 연산과 변환은 계약식의 단축 평가와 부호성을 따른다. 네이티브 사후 조건 위반은 `E3013`으로 종료한다. 계약식 범위와 WASM 제한은 [hotfix 기록](../../hotfix/2026-12-26-llvm-old-contracts.md)에 있다. [계약 명세](../../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트) · [백엔드 회귀](../../../crates/avocet-cli/tests/old_contracts_e2e.rs)
+스냅샷의 정수 연산과 변환은 계약식의 단축 평가와 부호성을 따른다. 네이티브 사후 조건 위반은 `E3013`으로 종료한다. 계약식 범위와 WASM 제한은 [hotfix 기록](../../hotfix/2026-12-26-llvm-old-contracts.md)에 있다. [계약 명세](../../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트) · [백엔드 회귀](../../../crates/avocet-cli/tests/language_contract_old_values_e2e.rs)
 
 ### `std.par` CPU 커널
 
 [`native_par.rs`](../../../crates/avocet-codegen-mlir/src/native_par.rs)는 `map`, `zip_map`, `reduce`의 인라인 스칼라 람다를 실행용 MLIR로 하강한다. 지역 값은 호출 시 읽고 람다 객체를 할당하지 않는다. 반복 범위는 첫 리스트의 길이로 한정한다. `zip_map`의 공통 MIR 길이 검사 또는 길이 증명이 두 번째 입력의 경계를 보장한다. 결과 리스트는 원소의 저장 폭으로 한 번 할당하며, 입력과 결과의 수명은 공통 MIR 해제를 따른다. 산술, 변환, 분기는 네이티브 검사와 단축 평가를 사용한다.
 
-양쪽 네이티브 백엔드는 공통 패턴 검사로 affine map, scale-add, 부동소수점 합과 `f64` 내적의 SIMD 런타임을 선택한다. LLVM은 추가로 인접한 map 계열 호출과 `map` 또는 `reduce`가 트랩 없는 부동소수점 커널이고 중간 리스트를 한 번만 쓸 때 융합한다. 제자리에서 계산 순서를 바꿔도 되는 경우에만 중간 리스트를 생략한다. 실행용 모듈의 지원 검사 결과가 호스트 Release 빌드 여부를 결정한다. [언어 명세](../../spec/avocet-spec.ko.md#62-mlir-데이터-병렬화-stdpar--cpu-simd--gpu-오프로드) · [백엔드 회귀](../../../crates/avocet-cli/tests/llvm_std_par_e2e.rs) · [검증 기록](../../hotfix/2026-12-26-llvm-std-par.md)
+양쪽 네이티브 백엔드는 공통 패턴 검사로 affine map, scale-add, 부동소수점 합과 `f64` 내적의 SIMD 런타임을 선택한다. LLVM은 추가로 인접한 map 계열 호출과 `map` 또는 `reduce`가 트랩 없는 부동소수점 커널이고 중간 리스트를 한 번만 쓸 때 융합한다. 제자리에서 계산 순서를 바꿔도 되는 경우에만 중간 리스트를 생략한다. 실행용 모듈의 지원 검사 결과가 호스트 Release 빌드 여부를 결정한다. [언어 명세](../../spec/avocet-spec.ko.md#62-mlir-데이터-병렬화-stdpar--cpu-simd--gpu-오프로드) · [백엔드 회귀](../../../crates/avocet-cli/tests/compute_llvm_std_par_e2e.rs) · [검증 기록](../../hotfix/2026-12-26-llvm-std-par.md)
 
 ### Python FFI 동적 브리지
 
-[`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)는 `use py` 모듈 호출·속성 읽기와 `py.eval`을 `avocet.py_call`로, `py.available`·`py.free_threaded`·`py.version`·`py.as_buffer`·`py.as_writable_buffer`·`py.to_dlpack`·`py.from_dlpack`·`py.dlpack_to_list`와 `py.Object`·`PyError` 메서드를 `avocet.py_runtime`으로 하강한다. 지역 변수 `py`가 내장 이름 공간을 가리는 경우는 일반 메서드 호출을 유지한다. [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)는 Cranelift와 같은 `avocet_py_*` 런타임 ABI(`avocet_py_arg`, `avocet_py_call`, `avocet_py_as_buffer`, `avocet_py_as_writable_buffer`, `avocet_py_getattr`, `avocet_py_convert`, `avocet_py_len`, `avocet_py_*dlpack*`, `avocet_py_err_*`)를 직접 호출하며, `py.Object`와 `PyError`는 공통 `ReleasePlan`의 `avocet_py_object_drop`·`avocet_py_error_drop`으로 해제한다. 좁은 정수와 `u64` 인자·반환은 두 네이티브 백엔드가 같은 `PY_KIND_*` 규칙을 따르며 범위 초과는 `OverflowError`로 전달한다. [FFI 설계](../runtime/ffi.md#python) · [백엔드 회귀](../../../crates/avocet-cli/tests/llvm_python_ffi_e2e.rs) · [검증 기록](../../hotfix/2026-12-26-llvm-python-ffi-bridge.md)
+[`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)는 `use py` 모듈 호출·속성 읽기와 `py.eval`을 `avocet.py_call`로, `py.available`·`py.free_threaded`·`py.version`·`py.as_buffer`·`py.as_writable_buffer`·`py.to_dlpack`·`py.from_dlpack`·`py.dlpack_to_list`와 `py.Object`·`PyError` 메서드를 `avocet.py_runtime`으로 하강한다. 지역 변수 `py`가 내장 이름 공간을 가리는 경우는 일반 메서드 호출을 유지한다. [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)는 Cranelift와 같은 `avocet_py_*` 런타임 ABI(`avocet_py_arg`, `avocet_py_call`, `avocet_py_as_buffer`, `avocet_py_as_writable_buffer`, `avocet_py_getattr`, `avocet_py_convert`, `avocet_py_len`, `avocet_py_*dlpack*`, `avocet_py_err_*`)를 직접 호출하며, `py.Object`와 `PyError`는 공통 `ReleasePlan`의 `avocet_py_object_drop`·`avocet_py_error_drop`으로 해제한다. 좁은 정수와 `u64` 인자·반환은 두 네이티브 백엔드가 같은 `PY_KIND_*` 규칙을 따르며 범위 초과는 `OverflowError`로 전달한다. [FFI 설계](../runtime/ffi.md#python) · [백엔드 회귀](../../../crates/avocet-cli/tests/ffi_llvm_python_e2e.rs) · [검증 기록](../../hotfix/2026-12-26-llvm-python-ffi-bridge.md)
 
 ## Testing and Verification
 
@@ -100,7 +100,7 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 
 ## Known Limitations
 
-`tests/ui/pass` 실행 픽스처의 LLVM 폴백은 0건이다([`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 이를 고정한다). 아래 특수 구문이 포함된 함수는 기본 `--release`에서 실패(종료 코드 2)하며 `--allow-cranelift-fallback` 지정 시 Cranelift로 컴파일된다.
+`tests/ui/pass` 실행 픽스처의 LLVM 폴백은 0건이다([`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs)가 이를 고정한다). 아래 특수 구문이 포함된 함수는 기본 `--release`에서 실패(종료 코드 2)하며 `--allow-cranelift-fallback` 지정 시 Cranelift로 컴파일된다.
 
 - 비동기 함수의 `ffi.addr_of`
 

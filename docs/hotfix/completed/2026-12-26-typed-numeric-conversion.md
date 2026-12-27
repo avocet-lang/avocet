@@ -67,7 +67,7 @@ pub fn main() {
 
 - 명세: [영문](../../spec/avocet-spec.md)·[한국어](../../spec/avocet-spec.ko.md)의 정수 산술과 변환 규칙(`E3021`).
 - 설계: [값 표현](../../design/codegen/value-representation.md), [LLVM](../../design/codegen/llvm.md), [ADR-0007](../../adr/0007-checked-integer-arithmetic.md). MIR 연산이 바뀌므로 구현 전에 값 표현 설계를 검토하고 고친다.
-- 기존 회귀 테스트: [`remediation_r3_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r3_e2e.rs), [`cor6_integer_e2e.rs`](../../../crates/avocet-cli/tests/cor6_integer_e2e.rs).
+- 기존 회귀 테스트: [`numerics_sized_integer_overflow_e2e.rs`](../../../crates/avocet-cli/tests/numerics_sized_integer_overflow_e2e.rs), [`numerics_integer_boundary_matrix_e2e.rs`](../../../crates/avocet-cli/tests/numerics_integer_boundary_matrix_e2e.rs).
 
 ## 수정 계획
 
@@ -83,7 +83,7 @@ pub fn main() {
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | [`typed_numeric_conversion_e2e.rs`](../../../crates/avocet-cli/tests/typed_numeric_conversion_e2e.rs), JIT·Debug·실제 LLVM Release·Wasmtime | 결과와 정수 `E3021` 일치 | 10개 타입 × 7개 대상 정상, 8개 정수 타입 × 7개 대상 오버플로 통과. 실수 오버플로는 각 대상에서 무한대 확인. JIT 진단의 타입·행·열 확인 |
+| 재현 사례 | [`numerics_typed_numeric_conversion_e2e.rs`](../../../crates/avocet-cli/tests/numerics_typed_numeric_conversion_e2e.rs), JIT·Debug·실제 LLVM Release·Wasmtime | 결과와 정수 `E3021` 일치 | 10개 타입 × 7개 대상 정상, 8개 정수 타입 × 7개 대상 오버플로 통과. 실수 오버플로는 각 대상에서 무한대 확인. JIT 진단의 타입·행·열 확인 |
 | 이름 기반 판별 제거 | 두 코드 생성 크레이트에서 `from_primitive_name` 검색 | MIR 변환을 이름으로 판별하는 코드 0건 | 통과. 남은 해석은 별도 `$numeric_clamp` 연산 |
 | 관련 회귀 | `cargo nextest run -p avocet-mir -p avocet-codegen-cranelift -p avocet-codegen-mlir` 및 CLI 선택 테스트 | 새 실패 0건 | 181개 통과(기존 속도 측정 2개 기본 제외). LLVM·Wasmtime 필수 CLI 148개와 추가 행렬·캐시 5개 통과 |
 | 포맷·문서 검사 | `cargo fmt --check`, `.venv\Scripts\python.exe tools/check-docs.py` | 문제 0건 | 통과 |

@@ -80,6 +80,6 @@ pub fn main() {
 
 - Cranelift는 `Duration.div`를 `i64` 나눗셈과 같은 `emit_checked_integer_binop`으로 하강한다([`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)). 리터럴만 허용하던 제한과 전용 하강은 제거했다.
 - WASM은 LLVM Release가 이미 쓰던 정수 나눗셈 하강을 함께 쓴다([`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)). [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)의 직접 방출은 제거했다.
-- 회귀 테스트: [`duration_div_e2e.rs`](../../../crates/avocet-cli/tests/duration_div_e2e.rs), [`duration_div.avo`](../../../tests/ui/pass/duration_div.avo).
+- 회귀 테스트: [`stdlib_duration_div_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_duration_div_e2e.rs), [`duration_div.avo`](../../../tests/ui/pass/duration_div.avo).
 - 테스트를 쓰다가 [계약식에서 함수나 메서드를 호출하면 빌드가 실패하는 결함](../2026-12-26-contract-clause-calls.md)을 찾아 따로 등록했다.
 - [표준 라이브러리 API 범위 집계](2026-12-26-stdlib-api-coverage.md) 중에 발견했다.

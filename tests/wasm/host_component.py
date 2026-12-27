@@ -94,7 +94,7 @@ def command(path):
 def stdin(path):
     from pathlib import Path
 
-    interface = "avocet:week73-stdin/exports@0.1.0"
+    interface = "avocet:stdin/exports@0.1.0"
     with TemporaryDirectory() as root:
         script_input = Path(root) / "input"
         script_input.write_bytes("한글\r\n\n".encode() + b"\xff\nlast\r")
@@ -137,7 +137,7 @@ def system(path):
 def binary(path):
     from pathlib import Path
 
-    interface = "avocet:week75-binary/exports@0.1.0"
+    interface = "avocet:binary-files-and-urls/exports@0.1.0"
     with TemporaryDirectory() as directory:
         root = Path(directory)
         original = root / "source.bin"

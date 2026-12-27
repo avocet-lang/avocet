@@ -51,7 +51,7 @@ error: AOT build failed: LLVM Release cannot lower 4 of 9 functions:
 
 - 명세: [영문](../../spec/avocet-spec.md)·[한국어](../../spec/avocet-spec.ko.md)의 C FFI 절.
 - 설계: [FFI](../../design/runtime/ffi.md), [LLVM](../../design/codegen/llvm.md), [RFC-0004](../../rfcs/0004-zero-cost-ffi.md), [ADR-0026](../../adr/0026-strict-llvm-release-policy-and-async-lowering.md).
-- 기존 회귀 테스트: [`beta3_release_qa_e2e.rs`](../../../crates/avocet-cli/tests/beta3_release_qa_e2e.rs).
+- 기존 회귀 테스트: [`release_ffi_and_gpu_e2e.rs`](../../../crates/avocet-cli/tests/release_ffi_and_gpu_e2e.rs).
 
 ## 수정 계획
 

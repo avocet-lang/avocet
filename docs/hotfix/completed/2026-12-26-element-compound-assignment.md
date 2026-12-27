@@ -102,5 +102,5 @@ error[E4017]: Native code for 'x86_64-pc-windows-msvc' does not support this sta
 
 - [Cranelift 지원 판정과 범위 검사](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs), [나머지 트랩 등록](../../../crates/avocet-codegen-cranelift/src/jit.rs), [LLVM 하강](../../../crates/avocet-codegen-mlir/src/lower.rs)을 수정했다.
 - [탈출 분석](../../../crates/avocet-mir/src/escape.rs)과 [스택 승격 설계](../../design/memory/stack-promotion.md)를 갱신했다.
-- [회귀 테스트](../../../crates/avocet-cli/tests/element_compound_e2e.rs)는 정수 8종과 실수, 필드·원소·중첩, COW, 단일 평가, 범위 오류를 검사한다.
+- [회귀 테스트](../../../crates/avocet-cli/tests/language_element_compound_assignment_e2e.rs)는 정수 8종과 실수, 필드·원소·중첩, COW, 단일 평가, 범위 오류를 검사한다.
 - Windows x86_64에서 검증했다. Linux·macOS 및 다른 CPU에서 실행하지 않았고, 지시에 따라 전체 워크스페이스 회귀도 실행하지 않았다.

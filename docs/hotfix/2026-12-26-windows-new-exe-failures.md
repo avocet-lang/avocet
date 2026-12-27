@@ -8,7 +8,7 @@
 
 다음은 기존 백로그에서 옮긴 기록이다. 과거 결과와 제안이며 이번에 재현하거나 승인한 결과는 아니다. 묶인 원본 항목은 관련 이슈의 맥락을 보존하기 위해 그대로 둔다.
 
-- **갓 만든 실행 파일을 실행하지 못하는 Windows 테스트:** 빌드에 성공한 직후 그 실행 파일을 실행하면 Windows 오류 2(파일 없음), 32(다른 프로세스가 사용 중), 1392(파일 손상)로 실패할 때가 있다. [`week95_llvm_closures_ffi_e2e.rs`](../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs)의 `c_calls_and_callbacks_compile_with_llvm_and_pin_the_fallback_list`와 `remediation_r3_e2e.rs`의 취소 테스트에서 나왔다.
+- **갓 만든 실행 파일을 실행하지 못하는 Windows 테스트:** 빌드에 성공한 직후 그 실행 파일을 실행하면 Windows 오류 2(파일 없음), 32(다른 프로세스가 사용 중), 1392(파일 손상)로 실패할 때가 있다. [`llvm_closures_and_c_calls_e2e.rs`](../../crates/avocet-cli/tests/llvm_closures_and_c_calls_e2e.rs)의 `c_calls_and_callbacks_compile_with_llvm_and_pin_the_fallback_list`와 `async_frames_and_timeouts_e2e.rs`의 취소 테스트에서 나왔다.
   - 한 개발 PC에서 번갈아 16회씩 실행한 결과, 같은 `0.1.6-w5` 소스가 저장소의 `target`에서는 13회, 다른 `CARGO_TARGET_DIR`에서는 0회 실패했다. `0.1.6-w4` 소스도 다른 폴더에서 0회였다. 따라서 소스의 차이가 아니라 빌드 폴더나 PC 환경에 달린 문제다.
   - 의심하는 원인(미확인): 새 실행 파일을 검사하는 백신이다. 그 PC에는 AhnLab V3가 실행 중이었다.
   - 완료 기준: 파일을 붙잡는 프로세스를 확인한다. 외부 프로그램이면 피하는 방법을 문서에 적고, 컴파일러의 링크 단계가 원인이면 고친다.

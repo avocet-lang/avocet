@@ -340,6 +340,6 @@ Windows MSVC와 Linux GNU에서 다음을 자동 테스트로 확인한다.
 | `cpp`, `static` | 지원하지 않는다는 오류 |
 | `check`, `doc`, LSP, MCP, `--emit-obj` | 컴파일러를 실행하지 않음 |
 | 실행 파일과 공유 라이브러리를 다른 디렉터리로 이동 | 실행 성공 |
-| 기존 `[native]` 패키지 | [`week90_native_deps_e2e.rs`](../../crates/avocet-cli/tests/week90_native_deps_e2e.rs) 통과 |
+| 기존 `[native]` 패키지 | [`ffi_native_dependencies_e2e.rs`](../../crates/avocet-cli/tests/ffi_native_dependencies_e2e.rs) 통과 |
 
 마지막으로 `terminal`을 실제 Git 의존성으로 쓰는 `todo` 앱을 두 플랫폼에서 빌드하고 실행한다.

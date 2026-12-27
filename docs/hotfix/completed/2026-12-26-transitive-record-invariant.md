@@ -98,4 +98,4 @@ pub fn main() {
 ### 조사 및 테스트 요약
 
 - `imported_structs`·`imported_enums`와 `ModuleRegistry`를 공유하는 다른 하강(필드 타입 검사, 힙 필드 Perceus RC·COW `MakeUnique`·탈출 분석, 메서드 호출, 구조적 동등 비교 `==`/`!=`, `std.json.encode`, 열거형 패턴 매치)도 전이 타입 정의 누락의 영향을 받았고 같은 수정으로 해소되었다.
-- 회귀 테스트를 [`remediation_r3_modules_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r3_modules_e2e.rs)(7개: 필드 대입·복합 대입·`mut` 인자·3단계 중첩 필드·제네릭 진입/종료 MIR·전이 하강 종합 및 미임포트 `E4002` 격리·3단계 패키지 증분 변경), [`wasm_cross_module_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs)(1개), [`mcp_sibling_modules_tests.rs`](../../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)(1개: 파일 순서 무관, `lib.avo` 단독 편집 증분 재검증, 디스크 직접 실행)에 추가했다.
+- 회귀 테스트를 [`packages_modules_and_imported_invariants_e2e.rs`](../../../crates/avocet-cli/tests/packages_modules_and_imported_invariants_e2e.rs)(7개: 필드 대입·복합 대입·`mut` 인자·3단계 중첩 필드·제네릭 진입/종료 MIR·전이 하강 종합 및 미임포트 `E4002` 격리·3단계 패키지 증분 변경), [`wasm_cross_module_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs)(1개), [`mcp_sibling_modules_tests.rs`](../../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)(1개: 파일 순서 무관, `lib.avo` 단독 편집 증분 재검증, 디스크 직접 실행)에 추가했다.

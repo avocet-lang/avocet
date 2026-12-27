@@ -92,7 +92,7 @@ MCP tool 입력·응답 형식은 바뀌지 않는다. `project_index`는 기존
 
 RFC-0016과 ADR-0016은 승인되었다. workspace resolution, 모듈별 `VirtualDeps`, import 요약 캐시와 파일 집합 무효화를 구현했다. Debug와 Release `avocet-mcp` 전체 테스트가 통과했다. Windows Release 10k fixture의 증분 check p50은 2.11ms, 증분 slice p50은 1.74ms로 두 기준을 통과했다.
 
-전체 workspace 테스트에서는 변경된 MCP/LSP 범위 밖의 `avocet-cli/tests/remediation_r3_e2e.rs::check_reports_operations_unavailable_in_an_async_frame`가 기대 진단 수와 실제 진단 수가 달라 실패했다. 이를 단독 재실행해도 같은 실패가 났으며, workspace 전체는 통과 처리하지 않았다.
+전체 workspace 테스트에서는 변경된 MCP/LSP 범위 밖의 `avocet-cli/tests/async_frames_and_timeouts_e2e.rs::check_reports_operations_unavailable_in_an_async_frame`가 기대 진단 수와 실제 진단 수가 달라 실패했다. 이를 단독 재실행해도 같은 실패가 났으며, workspace 전체는 통과 처리하지 않았다.
 
 ## Related Documents
 

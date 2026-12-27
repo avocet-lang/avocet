@@ -15,7 +15,7 @@
 ### 재현
 
 ```sh
-cargo test --release -p avocet-cli --test beta2_release_qa_e2e -- --ignored --nocapture beta2_mcp_and_lsp_latency_regression_10k
+cargo test --release -p avocet-cli --test release_editor_servers_and_vsix_e2e -- --ignored --nocapture beta2_mcp_and_lsp_latency_regression_10k
 ```
 
 2026-12-27에 Windows x86-64(Intel Core i7-9700KF)에서 커밋별로 세 번씩 측정한 중앙값의 범위다. 마지막 행은 두 번 측정했다.
@@ -49,7 +49,7 @@ cargo test --release -p avocet-cli --test beta2_release_qa_e2e -- --ignored --no
 ## 관련 계약과 설계
 
 - 기준: [성능 목표](../quality/performance-targets.md)
-- 기존 회귀 테스트·사례: [`beta2_release_qa_e2e.rs`](../../crates/avocet-cli/tests/beta2_release_qa_e2e.rs), [`lsp_protocol_tests.rs`](../../crates/avocet-lsp/tests/lsp_protocol_tests.rs)의 전이 불변식 검사
+- 기존 회귀 테스트·사례: [`release_editor_servers_and_vsix_e2e.rs`](../../crates/avocet-cli/tests/release_editor_servers_and_vsix_e2e.rs), [`lsp_protocol_tests.rs`](../../crates/avocet-lsp/tests/lsp_protocol_tests.rs)의 전이 불변식 검사
 
 ## 수정 계획
 

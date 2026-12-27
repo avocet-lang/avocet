@@ -48,7 +48,7 @@ related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 
 ## Testing and Verification
 
-[`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release와 WASM의 결과를 확인한다.
+[`language_mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/language_mvs_value_semantics_e2e.rs)가 JIT, Debug, Release와 WASM의 결과를 확인한다.
 
 ## Implementation Status
 

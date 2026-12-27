@@ -88,11 +88,11 @@ Windows x86_64의 Avocet 0.1.6 개발 빌드에서 수정 전 두 명령 모두 
 - [한국어 명세의 리스트 인덱스 규칙](../../spec/avocet-spec.ko.md): 수신자·인덱스와 RHS의 단일 평가 및 범위 오류.
 - [ADR-0014](../../adr/0014-list-index-write-bounds.md)와 [MIR 최적화 파이프라인](../../design/mir/optimization-pipeline.md): 수신자·인덱스, RHS, 범위 검사, 저장의 순서와 실패 시 원소 교체·해제 금지.
 - [Perceus](../../design/memory/perceus.md), [copy-on-write](../../design/memory/copy-on-write.md), [백엔드 일치 기준](../../quality/backend-parity.md).
-- [기존 읽기 회귀](../../../crates/avocet-cli/tests/restore_revision_indexed_assignment_e2e.rs)와 [이전 hotfix](2026-12-22-restore-revision-native-codegen.md).
+- [기존 읽기 회귀](../../../crates/avocet-cli/tests/language_indexed_record_assignment_e2e.rs)와 [이전 hotfix](2026-12-22-restore-revision-native-codegen.md).
 
 ## 수정 계획
 
-1. [x] 위 독립 재현과 List·Map·중첩 변경 대상을 바탕으로 회귀 픽스처([field_index_list_write.avo](../../../tests/ui/pass/field_index_list_write.avo))와 E2E 테스트([field_index_list_write_e2e.rs](../../../crates/avocet-cli/tests/field_index_list_write_e2e.rs))를 추가하고 수정 전 E4017 실패를 확인했다.
+1. [x] 위 독립 재현과 List·Map·중첩 변경 대상을 바탕으로 회귀 픽스처([field_index_list_write.avo](../../../tests/ui/pass/field_index_list_write.avo))와 E2E 테스트([language_field_index_list_write_e2e.rs](../../../crates/avocet-cli/tests/language_field_index_list_write_e2e.rs))를 추가하고 수정 전 E4017 실패를 확인했다.
 2. [x] 최초 거부 명령(`MirInst::Assign`의 `MirPlace::Index`에서 `place_supported` 실패), Cranelift `index_list` 제약, 읽기 hotfix와의 차이 및 Map 비대칭을 특정했다.
 3. [x] `cfg_builder.rs`, `uniqueness.rs`, `jit_ownership.rs`, `jit.rs`, `lower.rs`에 공통 인덱스 정규화와 일반 중첩 변경 대상 체계(Map read-modify-write 포함)를 구현했다.
 4. [x] 정상 값, 공유·COW, 원소 교체, 동적 경계(`E3023`), 단일 평가·평가 순서, `AVOCET_STRICT_ALLOC_AUDIT=1`, Cranelift JIT·Debug AOT·실제 LLVM Release(`llvm-fns=2/2`, `llvm-fns=20/20`, 폴백 0건)를 검증했다.
@@ -126,7 +126,7 @@ Windows x86_64의 Avocet 0.1.6 개발 빌드에서 수정 전 두 명령 모두 
   - [crates/avocet-codegen-cranelift/src/jit_ownership.rs](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs): Map 전용 예외와 `Local` 제한 제거, 공통 중첩 변경 대상 판정(`mut_root_ok`, `has_map_step`) 및 일반 `receiver_path`·`native_call_parts` 통합.
   - [crates/avocet-codegen-cranelift/src/jit.rs](../../../crates/avocet-codegen-cranelift/src/jit.rs): `MapRemove`의 불필요한 슬롯 역참조 제거 및 `MirPlace::Temp` 복합 대입 지원.
   - [crates/avocet-codegen-mlir/src/lower.rs](../../../crates/avocet-codegen-mlir/src/lower.rs): `wasm_method`의 `_tN` 인덱스 해석 및 변경 메서드 수신자 슬로팅 일반화.
-  - [tests/ui/pass/field_index_list_write.avo](../../../tests/ui/pass/field_index_list_write.avo), [crates/avocet-cli/tests/field_index_list_write_e2e.rs](../../../crates/avocet-cli/tests/field_index_list_write_e2e.rs): List·Map·중첩 변경 대상 E2E 및 동적 경계 회귀 추가.
+  - [tests/ui/pass/field_index_list_write.avo](../../../tests/ui/pass/field_index_list_write.avo), [crates/avocet-cli/tests/field_index_list_write_e2e.rs](../../../crates/avocet-cli/tests/language_field_index_list_write_e2e.rs): List·Map·중첩 변경 대상 E2E 및 동적 경계 회귀 추가.
   - [docs/hotfix/completed/2026-12-25-field-index-list-write.md](2026-12-25-field-index-list-write.md), [docs/hotfix/README.md](../README.md): 원인과 검증 결과 기록.
 - **미검증 타깃:** Linux/macOS 네이티브 호스트 실행과 Wasmtime 컴포넌트 런타임 실행(이번 환경은 `x86_64-pc-windows-msvc` 호스트이며 `wasm32-wasip2`는 빌드까지 확인).
 - **별도 발견 사항:** MIR 점검 중 `mut` 인자와 함께 전달된 `Borrowed` 인자가 호출자에서 반환으로 탈출할 때 [escape.rs](../../../crates/avocet-mir/src/escape.rs)가 해당 `Borrowed` 인자를 스택 승격하는 기존 결함을 확인했다(리스트 인덱싱과 무관한 기존 버그이므로 이번 변경에는 포함하지 않고 별도 추적한다).

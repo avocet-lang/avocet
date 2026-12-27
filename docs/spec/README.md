@@ -13,7 +13,7 @@ Avocet 프로그램과 도구가 지켜야 하는 공개 계약이다. 구현 �
 
 ## 코드 블록
 
-[`spec_code_blocks_e2e.rs`](../../crates/avocet-cli/tests/spec_code_blocks_e2e.rs)가 두 압축 명세와 문법 문서의 모든 `avocet` 블록을 컴파일한다. 블록의 종류는 코드 펜스의 `avocet` 뒤에 적는다.
+[`language_spec_code_blocks_e2e.rs`](../../crates/avocet-cli/tests/language_spec_code_blocks_e2e.rs)가 두 압축 명세와 문법 문서의 모든 `avocet` 블록을 컴파일한다. 블록의 종류는 코드 펜스의 `avocet` 뒤에 적는다.
 
 | 표기 | 용도 | 검사 |
 | --- | --- | --- |

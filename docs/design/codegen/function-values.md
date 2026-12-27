@@ -46,7 +46,7 @@ Cranelift와 LLVM이 같은 객체와 호출 규약을 쓰므로 서로 만든 �
 
 ## Testing and Verification
 
-[`week87_function_values_e2e.rs`](../../../crates/avocet-cli/tests/week87_function_values_e2e.rs), [`week88_function_storage_e2e.rs`](../../../crates/avocet-cli/tests/week88_function_storage_e2e.rs), [`week95_llvm_closures_ffi_e2e.rs`](../../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs), [`multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs)가 JIT, Debug, Release와 엄격 할당 감사를 검사한다. `week87_function_values_e2e.rs`는 `u64` 함수 값의 경계값·트랩(`E3020`/`E3021`)·양방향 Cranelift↔LLVM 호출을 포함하며, 마지막 테스트는 모든 폭의 캡처와 LLVM이 만든 환경을 Cranelift가 읽는 경우를 포함한다. [Elm 구조 예제](../../../examples/elm)는 여러 패키지에서 함께 사용하는 형태를 검사한다.
+[`language_function_values_e2e.rs`](../../../crates/avocet-cli/tests/language_function_values_e2e.rs), [`language_function_value_storage_e2e.rs`](../../../crates/avocet-cli/tests/language_function_value_storage_e2e.rs), [`llvm_closures_and_c_calls_e2e.rs`](../../../crates/avocet-cli/tests/llvm_closures_and_c_calls_e2e.rs), [`memory_multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/memory_multiword_boxes_closures_e2e.rs)가 JIT, Debug, Release와 엄격 할당 감사를 검사한다. `language_function_values_e2e.rs`는 `u64` 함수 값의 경계값·트랩(`E3020`/`E3021`)·양방향 Cranelift↔LLVM 호출을 포함하며, 마지막 테스트는 모든 폭의 캡처와 LLVM이 만든 환경을 Cranelift가 읽는 경우를 포함한다. [Elm 구조 예제](../../../examples/elm)는 여러 패키지에서 함께 사용하는 형태를 검사한다.
 
 ## Implementation Status
 

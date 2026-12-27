@@ -4,7 +4,7 @@
 
 ## CPU
 
-[CPU E2E](../../../crates/avocet-cli/tests/cpu_benchmarks_e2e.rs)는 워크로드별 실행 파일을 다섯 번 실행하고 벽시계 시간의 중앙값을 취한다. 순 실행 시간은 빌드 경로별 빈 프로그램의 시작 시간 중앙값을 뺀 값이다. 시작 시간은 LLVM 13.26 ms, Cranelift 13.42 ms, C 12.34 ms, Rust 13.40 ms였다. 상대 성능은 C 순 실행 시간을 Avocet 순 실행 시간으로 나눈 비율이며 합격 기준은 90%다.
+[CPU E2E](../../../crates/avocet-cli/tests/benchmark_cpu_e2e.rs)는 워크로드별 실행 파일을 다섯 번 실행하고 벽시계 시간의 중앙값을 취한다. 순 실행 시간은 빌드 경로별 빈 프로그램의 시작 시간 중앙값을 뺀 값이다. 시작 시간은 LLVM 13.26 ms, Cranelift 13.42 ms, C 12.34 ms, Rust 13.40 ms였다. 상대 성능은 C 순 실행 시간을 Avocet 순 실행 시간으로 나눈 비율이며 합격 기준은 90%다.
 
 | 워크로드 | Avocet 백엔드 | Avocet 원시 ms | C 원시 ms | Avocet 순 ms | C 순 ms | Rust 순 ms | C 대비 | 판정 | 체크섬 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
@@ -32,7 +32,7 @@ Avocet, C, Rust의 체크섬이 네 워크로드 모두 일치했다. LLVM 경�
 
 ## SIMD
 
-[SIMD E2E](../../../crates/avocet-cli/tests/simd_benchmarks_e2e.rs)는 오브젝트 재배치로 `scale_add`의 `avocet_par_scale_add_f64`와 `dot_reduce`의 `avocet_par_dot_f64` 참조를 확인한다. 측정된 실행 파일은 Cranelift로 생성했고, 두 함수는 직접 작성한 Rust 런타임 SIMD 커널이다. 별도의 MLIR 테스트는 AVX-512, AVX2, NEON, RVV 벡터 IR을 검사한다.
+[SIMD E2E](../../../crates/avocet-cli/tests/benchmark_simd_e2e.rs)는 오브젝트 재배치로 `scale_add`의 `avocet_par_scale_add_f64`와 `dot_reduce`의 `avocet_par_dot_f64` 참조를 확인한다. 측정된 실행 파일은 Cranelift로 생성했고, 두 함수는 직접 작성한 Rust 런타임 SIMD 커널이다. 별도의 MLIR 테스트는 AVX-512, AVX2, NEON, RVV 벡터 IR을 검사한다.
 
 C `scale_add`는 `-O3 -mavx2 -ffp-contract=off`로 컴파일해 런타임처럼 곱셈과 덧셈을 각각 반올림했다. C `dot_reduce`는 `-O3 -mavx2 -mfma`로 컴파일했다. 시작 시간은 Avocet 12.87 ms, C 12.49 ms였다. 처리량은 명목 데이터 크기를 순 실행 시간으로 나눈 값이며 초기화와 할당 비용을 포함한다.
 

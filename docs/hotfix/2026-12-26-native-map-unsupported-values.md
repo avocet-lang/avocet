@@ -65,7 +65,7 @@ Windows x64에서 `cargo build -p avocet-cli --offline`로 현재 작업 트리�
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
 | 수정 전후 재현 | `cargo build -p avocet-cli --offline` 후 `avocet check`, `avocet run`, `avocet build -o <exe>`, `avocet build --release --verbose -o <exe>`, `avocet check/build --target=wasm32-wasip2`, 빌드 산출물 실행 | 위 지원표와 소스 진단 확인 | 정상 프로그램은 `42`. 네이티브가 받아들이던 레코드·enum 속 미지원 키는 이제 `E4017`. WASM의 `check`·`build`도 위치와 사유 일치 |
-| 신규 종단 간 테스트 | `cargo test --offline -p avocet-cli --test native_map_values_e2e -- --nocapture` | 정상·경계·진단과 소유권 | Windows x64에서 6/6 통과, 전체 테스트 실행 10.93초 |
+| 신규 종단 간 테스트 | `cargo test --offline -p avocet-cli --test collections_native_map_values_e2e -- --nocapture` | 정상·경계·진단과 소유권 | Windows x64에서 6/6 통과, 전체 테스트 실행 10.93초 |
 | 엄격 LLVM과 WASM 직접 실행 | `avocet build --release --verbose`, `AVOCET_WASM_HEAP_STATS=1`로 WASM 빌드 후 `wasmtime run -C cache=n <core.wasm>` | 출력 일치, LLVM 전체 하강, WASM 잔류 할당 0 | LLVM 일반 16/16 함수, Python 4/4 함수. 네 경로 일반 출력 `182`. WASM 할당 1230, 해제 1230, 재사용 129, 잔류 0바이트 |
 | 정적 검사 | `cargo fmt --all --check`, `cargo clippy --offline -p avocet-cli -p avocet-codegen-mlir -p avocet-mir --all-targets -- -D warnings` | 두 명령 성공 | 통과 |
 | 문서 검사 | `python tools/check-docs.py` | 문제 0건 | Markdown 385개 검사, 문제 0건 |
@@ -88,6 +88,6 @@ pub fn main() {
 
 - [MIR 저장 계획](../../crates/avocet-mir/src/release_plan.rs)은 함수 시그니처를 구체화한 뒤 레코드, enum, 중첩 컬렉션까지 검증한다. 함수 값은 기존 클로저 해제 함수를 사용한다.
 - [WASM 소스 진단](../../crates/avocet-mir/src/codegen_support.rs)은 저장 지점을 확인한다. [WASM 해제 테이블](../../crates/avocet-codegen-mlir/src/wasm_runtime.rs)은 계획에 이미 있는 Pool 원소 노드를 재사용한다.
-- [새 종단 간 테스트](../../crates/avocet-cli/tests/native_map_values_e2e.rs)는 빈 맵, 삽입·교체·찾기·삭제, COW 중 순회, 인자·반환, 없는 키의 `E3099`, 중첩 저장 금지와 타깃 진단을 비교한다. JIT 엄격 감사에서 누수·이중 해제가 없고 WASM 코어 실행에서 할당과 해제 수가 일치한다. Python 객체 3개의 소멸자는 JIT·Debug·LLVM Release에서 각각 정확히 한 번 호출됐다.
+- [새 종단 간 테스트](../../crates/avocet-cli/tests/collections_native_map_values_e2e.rs)는 빈 맵, 삽입·교체·찾기·삭제, COW 중 순회, 인자·반환, 없는 키의 `E3099`, 중첩 저장 금지와 타깃 진단을 비교한다. JIT 엄격 감사에서 누수·이중 해제가 없고 WASM 코어 실행에서 할당과 해제 수가 일치한다. Python 객체 3개의 소멸자는 JIT·Debug·LLVM Release에서 각각 정확히 한 번 호출됐다.
 - 검증한 타입에서 같은 원인의 미수정 네이티브 경로는 발견하지 못했다. 스코프에 묶인 타입, 미지원 키를 포함한 호출 규약, WASM 런타임 자원 및 WIT 제한은 적용되는 위치에서 거부된다. 다른 네이티브 플랫폼과 네이티브 AOT의 전체 ASan·LSan 검증은 미실행이다.
 - `values()`는 네 경로에서 `E4008`이다. 새 메서드로 추가하려면 반환 형태, 소유권 및 순회 순서 계약을 먼저 결정해야 한다. 외부 비널 C 포인터, DB 연결·트랜잭션 및 TCP 스트림의 실제 자원 수명은 이번에 따로 실행 검증하지 않았다.

@@ -68,7 +68,7 @@ pub fn main() { println(1) }
 | --- | --- | --- | --- |
 | 재현 사례 | `avocet check --target wasm32-wasip2`, `avocet build --target wasm32-wasip2`, Wasmtime 컴포넌트 호출(`give(99)`) | 성공, `record lib-out` 생성, `give(99) == 99` | 통과 (Windows x86-64) |
 | 단위 테스트 | `cargo test --offline -p avocet-codegen-mlir --lib wit::tests::` | 통과 | 1개 통과 |
-| 신규 E2E·백엔드 일치 | `AVOCET_TEST_REQUIRE_LLVM=1 AVOCET_REQUIRE_WASMTIME=1 CARGO_BUILD_JOBS=6 cargo test --offline -p avocet-cli --test wit_foreign_types_e2e` | JIT·Debug·엄격 Release·WASM 출력·소유권·Wasmtime 컴포넌트·오류·충돌 통과 | 5개 통과 |
+| 신규 E2E·백엔드 일치 | `AVOCET_TEST_REQUIRE_LLVM=1 AVOCET_REQUIRE_WASMTIME=1 CARGO_BUILD_JOBS=6 cargo test --offline -p avocet-cli --test wasm_wit_foreign_types_e2e` | JIT·Debug·엄격 Release·WASM 출력·소유권·Wasmtime 컴포넌트·오류·충돌 통과 | 5개 통과 |
 | 형식·정적 검사 | `cargo fmt --all --check`, `cargo clippy --offline -p avocet-codegen-mlir -p avocet-cli --all-targets -- -D warnings`, `cargo check --offline -p avocet-cli --no-default-features` | 경고·차이 0건 | 모두 통과 (0건) |
 | 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 문제 0건 (385개 파일) |
 | 기존 회귀 스위트 | 전체 워크스페이스 `nextest`, `tools/run-local-tests.py` | 모두 통과 | 미실행 (회귀 대기) |
@@ -82,10 +82,10 @@ pub fn main() { println(1) }
 
 구현과 신규 테스트를 마쳤으며 기존 전체 회귀는 지시에 따라 미실행 상태다(Windows x86-64).
 
-- **변경 파일:** [`wit.rs`](../../crates/avocet-codegen-mlir/src/wit.rs), [`wasm_canonical.rs`](../../crates/avocet-codegen-mlir/src/wasm_canonical.rs), [`wasm_emit.rs`](../../crates/avocet-codegen-mlir/src/wasm_emit.rs), [`lib.rs`](../../crates/avocet-codegen-mlir/src/lib.rs), [`main.rs`](../../crates/avocet-cli/src/main.rs), [`wit_foreign_types_e2e.rs`](../../crates/avocet-cli/tests/wit_foreign_types_e2e.rs), [`wasm.md`](../design/codegen/wasm.md), [`target-support.md`](../reference/target-support.md), [`CHANGELOG.md`](../../CHANGELOG.md), [`docs/hotfix/README.md`](README.md).
+- **변경 파일:** [`wit.rs`](../../crates/avocet-codegen-mlir/src/wit.rs), [`wasm_canonical.rs`](../../crates/avocet-codegen-mlir/src/wasm_canonical.rs), [`wasm_emit.rs`](../../crates/avocet-codegen-mlir/src/wasm_emit.rs), [`lib.rs`](../../crates/avocet-codegen-mlir/src/lib.rs), [`main.rs`](../../crates/avocet-cli/src/main.rs), [`wasm_wit_foreign_types_e2e.rs`](../../crates/avocet-cli/tests/wasm_wit_foreign_types_e2e.rs), [`wasm.md`](../design/codegen/wasm.md), [`target-support.md`](../reference/target-support.md), [`CHANGELOG.md`](../../CHANGELOG.md), [`docs/hotfix/README.md`](README.md).
 - **검토 중 수정:** 필드가 같은 타입을 공유하면 검증이 경로 수만큼 반복돼 깊이에 대해 지수 시간이 걸렸다. 통과한 타입을 기억해 타입마다 한 번만 확인한다.
 - **남은 제한:**
   - 공유 필드가 깊게 겹친 레코드(예: 26단계)의 `check`·`build`는 canonical ABI 평탄화 때문에 끝나지 않을 수 있다. 이 수정 이전에도 같다.
   - `avocet emit-mlir --emit-wit`은 단일 파일 MIR만 처리하므로 형제 모듈·워크스페이스 링크를 거치지 않는다.
   - 컴포넌트 ABI 자체의 제한(맵, 함수 값, 제네릭 명명 타입, 재귀 타입, 불투명 런타임 타입, 빈 레코드/enum, 값 위치의 `()`)은 진입 모듈 선언 위치에 `E4017` 한 건으로 거부한다.
-  - 기존 회귀 스위트(`wasm_wit_tests`, `check_target_e2e`, `wasm_cross_module_e2e`, `wasm_cli_e2e` 등 전체 워크스페이스)와 Linux/macOS 환경은 미실행 상태다.
+  - 기존 회귀 스위트(`wasm_wit_tests`, `cli_check_target_e2e`, `wasm_cross_module_e2e`, `wasm_cli_e2e` 등 전체 워크스페이스)와 Linux/macOS 환경은 미실행 상태다.

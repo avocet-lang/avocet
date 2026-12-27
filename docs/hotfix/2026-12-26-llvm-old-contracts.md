@@ -54,8 +54,8 @@ Windows x86-64, Clang 23.1.7, Wasmtime 51.0.2에서 실행했다. 빌드는 `CAR
 | `target/debug/avocet.exe run <재현.avo>`, `build <재현.avo> -o <exe>`, `build --release --verbose --emit-llvm-ir <ll> <재현.avo> -o <exe>` 및 실행 | `target/old-repro/scalar.avo`는 세 경로에서 `42`, `43`을, `heap.avo`는 `9`를 출력했다. 두 재현 모두 세 경로에서 종료 코드 0이고 엄격 LLVM Release는 각각 `3/3` 함수를 컴파일했다. |
 | 같은 JIT·Debug·엄격 Release 명령으로 `target/old-repro/cancel.avo` 실행 | 문자열을 변경한 비동기 함수가 정지 중 타임아웃으로 취소됐다. 세 경로 모두 `defer`에서 `ab!`를, 호출부에서 `42`를 출력하고 종료 코드 0을 반환했다. LLVM은 `4/4` 함수를 컴파일했다. |
 | `cargo build --offline -p avocet-cli -p avocet-rt --features avocet-cli/map-counters` | 성공. AOT 실행에 사용할 계측 런타임을 빌드했다. |
-| `cargo test --offline -p avocet-cli --features map-counters --test old_contracts_e2e` | 3개 통과, 0개 실패, 20.59초. 정규화 출력과 종료 코드, 선행 조건 `E3012`, 사후 조건 `E3013`, 0으로 나누기 `E3020`, 산술·변환 범위 오류 `E3021`이 일치했다. 스칼라·문자열·리스트·레코드, 여러 `old`와 반환, `?`, 비동기 재개·트랩을 비교했다. 정상 종료에서 JIT·Debug·Release의 살아 있는 객체와 바이트가 0이었고 할당·해제 수가 같았다. WASM 거부와 대조 프로그램의 Wasmtime 출력 `42`도 확인했다. |
-| `cargo test --offline -p avocet-cli --features map-counters --test contract_conditions_e2e` | 4개 통과, 0개 실패. `old` 없는 `ensures`를 `?`로 위반하는 사례가 JIT, Debug, LLVM Release, WASM에서 모두 트랩한다. |
+| `cargo test --offline -p avocet-cli --features map-counters --test language_contract_old_values_e2e` | 3개 통과, 0개 실패, 20.59초. 정규화 출력과 종료 코드, 선행 조건 `E3012`, 사후 조건 `E3013`, 0으로 나누기 `E3020`, 산술·변환 범위 오류 `E3021`이 일치했다. 스칼라·문자열·리스트·레코드, 여러 `old`와 반환, `?`, 비동기 재개·트랩을 비교했다. 정상 종료에서 JIT·Debug·Release의 살아 있는 객체와 바이트가 0이었고 할당·해제 수가 같았다. WASM 거부와 대조 프로그램의 Wasmtime 출력 `42`도 확인했다. |
+| `cargo test --offline -p avocet-cli --features map-counters --test language_contract_conditions_e2e` | 4개 통과, 0개 실패. `old` 없는 `ensures`를 `?`로 위반하는 사례가 JIT, Debug, LLVM Release, WASM에서 모두 트랩한다. |
 | 검토용 프로그램: `Option`, 튜플, 열거형, 맵, 중첩 리스트, 제네릭, `mut self` 메서드, 좁은 정수와 `f32`의 스냅샷 및 타임아웃 취소 | JIT, Debug, LLVM Release의 출력이 같고, Debug와 Release의 살아 있는 객체와 바이트는 0이었다. 회귀 테스트에는 넣지 않았다. |
 | `cargo fmt --all --check` 및 `git diff --check` | 통과. |
 | `cargo clippy --offline -p avocet-codegen-mlir -p avocet-codegen-cranelift -p avocet-mir -p avocet-rt -p avocet-cli --all-targets -- -D warnings` | 5개 변경 크레이트에서 경고·오류 0건. |
@@ -64,4 +64,4 @@ Windows x86-64, Clang 23.1.7, Wasmtime 51.0.2에서 실행했다. 빌드는 `CAR
 
 새 테스트의 첫 실행에서는 WASM `check`의 진단 스트림을 잘못 선택했고, 좁은 정수의 `~`에 대한 HIR 정규화가 Cranelift의 기존 계약식 지원 범위를 벗어났다. 진단 스트림을 고치고 지원되는 단항 반전과 좁은 변환을 각각 검사해 재실행했다.
 
-[새 회귀 테스트](../../crates/avocet-cli/tests/old_contracts_e2e.rs) · [백엔드 일치 기준](../quality/backend-parity.md) · [LLVM 설계](../design/codegen/llvm.md#계약의-진입-스냅샷)
+[새 회귀 테스트](../../crates/avocet-cli/tests/language_contract_old_values_e2e.rs) · [백엔드 일치 기준](../quality/backend-parity.md) · [LLVM 설계](../design/codegen/llvm.md#계약의-진입-스냅샷)

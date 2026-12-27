@@ -76,7 +76,7 @@
 ### 0.1.6-w5 — 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처 (`RFC-0025` 4단계)
 
 - [x] **다중 워드 payload 상자 확장 (`Tuple`·`Enum`):** 상자의 크기와 payload 오프셋을 [`ValueLayouts::enum_box_layout`](../design/memory/value-layout.md)이 정하게 해, `Id<T>`·`Id<T>?`를 담은 튜플·enum·제네릭 enum·struct variant를 Cranelift, 실제 LLVM Release, WASM에서 지원한다. `Optional`/`Result`의 24바이트 상자 규칙은 그대로다.
-  - 검증: [`multiword_boxes_closures_e2e.rs`](../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs)(JIT, 슬롯 canary, Debug, LLVM Release fallback 0, Cranelift↔LLVM 혼합, WASM)
+  - 검증: [`memory_multiword_boxes_closures_e2e.rs`](../../crates/avocet-cli/tests/memory_multiword_boxes_closures_e2e.rs)(JIT, 슬롯 canary, Debug, LLVM Release fallback 0, Cranelift↔LLVM 혼합, WASM)
 - [x] **중복된 오프셋 계산 제거:** 배치를 얻지 못할 때 필드 순번이나 이름으로 오프셋을 추정하던 Cranelift와 WASM의 경로를 없앴다. 이제 배치가 없으면 코드 생성 오류다. 추정이 틀려 잘못된 값을 내던 WASM 결함 두 가지(컴포넌트 경계의 좁은 필드, 이름이 같고 오프셋이 다른 필드)도 함께 고쳤다.
   - 검증: [`narrow_boundary.avo`](../../tests/wasm/narrow_boundary.avo)와 `wasm_emit.rs`의 단위 테스트
 - [x] **`0.1.7` 선행 LLVM 미지원 해소:** LLVM Release가 `[Id<T>?]`의 모든 리스트 연산을 fallback 없이 하강한다([`schedule-0.1.7`](schedule-0.1.7.md#017-w1--lang-6-구조적-동등-비교)).
@@ -97,8 +97,8 @@
 
 ### 0.1.6-w7 — 타입×위치 검증 행렬 확장, 메모리 안전성 감사 및 성능 측정
 
-- [x] **타입×위치 검증 행렬 확장([RFC-0025 Verification](../rfcs/0025-unified-value-storage-and-release.md#verification)):** `0.1.5-w6`에서 이미 구축한 Map 검증 행렬([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs))을 재사용·확장해 나머지 9개 비-Map 위치(지역·매개변수·반환·필드·튜플·enum·리스트·풀·클로저 캡처) × 대표 타입의 행렬을 자동 검증하고, 모든 칸이 JIT·Debug·실제 LLVM Release에서 일치하거나 문서화된 사유로 `check`에서 거부됨을 확인한다.
-  - [`storage_matrix_e2e.rs`](../../crates/avocet-cli/tests/storage_matrix_e2e.rs)가 54개 타입(18개 대표 타입과 그 옵션·`Result`) × 9개 위치 = 486칸을 생성한다. 모든 칸이 JIT(엄격 할당 감사)·Debug·LLVM Release에서 일치하고 거부되는 칸은 없다. LLVM Release는 모든 칸 함수를 직접 만든다.
+- [x] **타입×위치 검증 행렬 확장([RFC-0025 Verification](../rfcs/0025-unified-value-storage-and-release.md#verification)):** `0.1.5-w6`에서 이미 구축한 Map 검증 행렬([`collections_map_matrix_e2e.rs`](../../crates/avocet-cli/tests/collections_map_matrix_e2e.rs))을 재사용·확장해 나머지 9개 비-Map 위치(지역·매개변수·반환·필드·튜플·enum·리스트·풀·클로저 캡처) × 대표 타입의 행렬을 자동 검증하고, 모든 칸이 JIT·Debug·실제 LLVM Release에서 일치하거나 문서화된 사유로 `check`에서 거부됨을 확인한다.
+  - [`memory_storage_matrix_e2e.rs`](../../crates/avocet-cli/tests/memory_storage_matrix_e2e.rs)가 54개 타입(18개 대표 타입과 그 옵션·`Result`) × 9개 위치 = 486칸을 생성한다. 모든 칸이 JIT(엄격 할당 감사)·Debug·LLVM Release에서 일치하고 거부되는 칸은 없다. LLVM Release는 모든 칸 함수를 직접 만든다.
   - 행렬이 찾은 결함: 열린 바인딩(`let out = none`)의 타입 추론([명세](../spec/avocet-spec.ko.md), [설계](../design/frontend/generics-and-type-inference.md)), LLVM `[()]` 원소 간격, `[bool]` `push` 폴백, `let m = {:}`의 `E4017`. 모두 고치고 회귀 픽스처로 고정했다.
 - [x] **메모리 안전성 감사:** `0.1.5-w9`의 [`verify-map-asan.py`](../../tools/verify-map-asan.py) 인프라를 확장해 `Pool<Msg>` 100만 회 생성·해제 최대 메모리 무증가, `AVOCET_STRICT_ALLOC_AUDIT=1` 전체 회귀, Linux Nightly ASAN + LSan(`detect_leaks=1`) 및 LLVM `sanitize_address` 계측을 실행하고 감사 보고서를 작성한다.
   - 감사가 찾은 결함: `()` 타입 레코드·튜플 필드를 LLVM Release와 WASM이 한 워드로 저장해 이웃 필드를 덮거나 할당 끝을 넘었다(heap-buffer-overflow). 크기 0 필드는 저장하지 않도록 고쳤다([값 배치](../design/memory/value-layout.md), [LLVM 설계](../design/codegen/llvm.md)).

@@ -42,7 +42,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 3. **삽입.** 소유가 필요한 위치(`return`, `let`, 구조체·리스트·튜플·맵 초기화, `Ok`/`Err`/`Some`)에 값을 넘길 때, 이후에 쓰지 않으면 옮기고 쓰면 `dup`한다. 참조 카운팅 대상이 아닌 타입의 변수에 옮길 때는 `dup`하지 않는다(비교 함수의 `ffi.Ptr<T>` work stack, [DESIGN-FE-003](../frontend/structural-equality-lowering.md#재귀-record)). 마지막 사용 직후에 `drop`한다.
 4. **상쇄.** 사이에 값을 고치거나 소비하는 명령이 없는 같은 블록의 `dup(x)`…`drop(x)`를 지운다.
 
-참조 계수 삽입과 상쇄는 `.method(receiver, ...)`의 첫 인자에서 구체 수신 타입을 얻어 `Type.method`의 매개변수 방식을 찾는다. 호출이 외부 모듈 메서드의 이름을 이미 알고 있으면 가져온 매개변수 방식을 사용한다. 트레이트 디스패치의 읽기 전용 매개변수는 빌림 규약을 따른다. [공통 조회](../../../crates/avocet-mir/src/perceus.rs) · [실행 검증](../../../crates/avocet-cli/tests/impl_method_ownership_e2e.rs)
+참조 계수 삽입과 상쇄는 `.method(receiver, ...)`의 첫 인자에서 구체 수신 타입을 얻어 `Type.method`의 매개변수 방식을 찾는다. 호출이 외부 모듈 메서드의 이름을 이미 알고 있으면 가져온 매개변수 방식을 사용한다. 트레이트 디스패치의 읽기 전용 매개변수는 빌림 규약을 따른다. [공통 조회](../../../crates/avocet-mir/src/perceus.rs) · [실행 검증](../../../crates/avocet-cli/tests/memory_impl_method_ownership_e2e.rs)
 
 ### 인라인 호출의 인자
 
@@ -60,12 +60,12 @@ Perceus는 후보가 지역 변수 또는 그 필드·원소를 읽어 묶이고
 
 | 대상 | 테스트 |
 | --- | --- |
-| 실행 프로그램의 회수와 최대 메모리 | [`remediation_r2_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r2_e2e.rs), CI의 ASAN·LSAN과 10 MiB 상한 |
-| 엄격 할당 감사 | [`remediation_r1_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r1_e2e.rs)가 `tests/ui/pass` 전체에 적용 |
-| 상자와 payload의 소유권 구분 | [`atomic_promotion_tests.rs`](../../../crates/avocet-mir/tests/atomic_promotion_tests.rs)의 `boxes_are_counted_apart_from_their_payload`, [`optional_time_values_e2e.rs`](../../../crates/avocet-cli/tests/optional_time_values_e2e.rs) |
+| 실행 프로그램의 회수와 최대 메모리 | [`memory_heap_value_release_e2e.rs`](../../../crates/avocet-cli/tests/memory_heap_value_release_e2e.rs), CI의 ASAN·LSAN과 10 MiB 상한 |
+| 엄격 할당 감사 | [`language_ui_fixtures_and_native_values_e2e.rs`](../../../crates/avocet-cli/tests/language_ui_fixtures_and_native_values_e2e.rs)가 `tests/ui/pass` 전체에 적용 |
+| 상자와 payload의 소유권 구분 | [`atomic_promotion_tests.rs`](../../../crates/avocet-mir/tests/atomic_promotion_tests.rs)의 `boxes_are_counted_apart_from_their_payload`, [`memory_optional_time_values_e2e.rs`](../../../crates/avocet-cli/tests/memory_optional_time_values_e2e.rs) |
 | 원자적 승격 | CI의 TSAN 작업 |
-| 빌린 비교자 매개변수 | [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs)의 MIR 검사, [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 JIT·Debug·LLVM Release 실행 |
-| 인라인 인자의 소유권 | [`inline_borrowed_rc_e2e.rs`](../../../crates/avocet-cli/tests/inline_borrowed_rc_e2e.rs)의 MIR 검사, JIT·Debug·엄격 LLVM Release·WASM 실행, JIT 할당 감사와 WASM 힙 계측 |
+| 빌린 비교자 매개변수 | [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs)의 MIR 검사, [`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs)의 JIT·Debug·LLVM Release 실행 |
+| 인라인 인자의 소유권 | [`memory_inline_borrowed_rc_e2e.rs`](../../../crates/avocet-cli/tests/memory_inline_borrowed_rc_e2e.rs)의 MIR 검사, JIT·Debug·엄격 LLVM Release·WASM 실행, JIT 할당 감사와 WASM 힙 계측 |
 | 비동기 프레임과 취소 | [`async_frame_values_e2e.rs`](../../../crates/avocet-cli/tests/async_frame_values_e2e.rs)의 세 네이티브 경로 실행과 엄격 할당 감사 |
 
 ## Implementation Status

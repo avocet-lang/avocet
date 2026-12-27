@@ -23,7 +23,7 @@ pub fn main() {
 - 구현 전에 [WASM 함수 값 설계](../design/codegen/wasm.md#wasm-함수-값)를 정했다. 하나의 참조 카운트 객체가 테이블 슬롯과 캡처 설명자, 튜플 배치의 환경을 보관한다. 타입이 지정된 `call_indirect` 어댑터가 기존 WASM 인자 타입과 워드 수를 유지한다. 공통 워드 배열로 인자를 상자화하면 추가 변환과 저장이 필요하고, 네이티브의 실제 함수 주소는 WASM에서 사용할 수 없어 두 방식을 채택하지 않았다.
 - [하강](../../crates/avocet-codegen-mlir/src/lower.rs), [코어 인코더](../../crates/avocet-codegen-mlir/src/wasm_emit.rs), [모듈 링크](../../crates/avocet-codegen-mlir/src/wasm_link.rs)에 생성·호출·이름 해석을 연결했다. 생성 시 관리 캡처를 retain하고, 간접 호출은 인자와 환경을 빌린다. 대상이 관리 인자를 소유할 때 어댑터가 참조를 추가한다. [WASM 해제 설명자](../../crates/avocet-codegen-mlir/src/wasm_runtime.rs)와 [런타임 작업 목록](../../crates/avocet-codegen-mlir/src/wasm_runtime.wat)이 마지막 클로저 참조에서 캡처를 해제한다. 구현 도중 빈 환경에서 해제 설명자의 필드 개수를 잘못 읽어 힙 검사 빌드가 트랩했다. 빈 설명자의 kind를 확인하고 필드 순회를 종료하도록 고쳤다.
 - [MIR 진단](../../crates/avocet-mir/src/codegen_support.rs)은 지원하는 함수 값을 통과시키고 호출 ABI 미지원 시 생성·호출 위치를 표시한다. [CLI](../../crates/avocet-cli/src/main.rs)는 클로저 하강 오류도 `check`와 같은 `E4017` 경로로 보고한다. 공개 WIT 진단과 캡처 금지는 기존 규칙을 따른다.
-- [새 종단 간 테스트](../../crates/avocet-cli/tests/wasm_function_values_e2e.rs)는 이름 있는 함수, 캡처 유무, 문자열과 리스트의 소유권, 함수 값의 인자·반환·지역 변수·필드·리스트·맵·풀·옵션 저장, 튜플 variant 생성자, 제네릭, 모듈 간 함수와 그 모듈의 비공개 클로저 대상, `i8`·`i16`·`u8`·`u64`·`f32`, `Id<T>`와 `Id<T>?`, `()` 반환, 클로저 내부 트랩을 검사한다. 함수 값 미지원에 의존하던 [타깃 진단](../../crates/avocet-cli/tests/check_target_e2e.rs), [Week 87](../../crates/avocet-cli/tests/week87_function_values_e2e.rs), [Week 88](../../crates/avocet-cli/tests/week88_function_storage_e2e.rs), [Map 행렬](../../crates/avocet-cli/tests/map_matrix_e2e.rs)도 갱신했다.
+- [새 종단 간 테스트](../../crates/avocet-cli/tests/wasm_function_values_e2e.rs)는 이름 있는 함수, 캡처 유무, 문자열과 리스트의 소유권, 함수 값의 인자·반환·지역 변수·필드·리스트·맵·풀·옵션 저장, 튜플 variant 생성자, 제네릭, 모듈 간 함수와 그 모듈의 비공개 클로저 대상, `i8`·`i16`·`u8`·`u64`·`f32`, `Id<T>`와 `Id<T>?`, `()` 반환, 클로저 내부 트랩을 검사한다. 함수 값 미지원에 의존하던 [타깃 진단](../../crates/avocet-cli/tests/cli_check_target_e2e.rs), [Week 87](../../crates/avocet-cli/tests/language_function_values_e2e.rs), [Week 88](../../crates/avocet-cli/tests/language_function_value_storage_e2e.rs), [Map 행렬](../../crates/avocet-cli/tests/collections_map_matrix_e2e.rs)도 갱신했다.
 - [함수 값 설계](../design/codegen/function-values.md), [Map 설계](../design/memory/generic-map-value-storage.md), [타깃 지원표](../reference/target-support.md), 영문·한국어 명세의 백엔드 제한 및 [CHANGELOG](../../CHANGELOG.md)를 갱신했다. 언어 의미론은 기존 명세를 따른다.
 
 ## 실행 결과
@@ -39,7 +39,7 @@ Windows에서 Wasmtime 51.0.2와 clang 23.1.7을 사용했다. `CARGO_BUILD_JOBS
 | `cargo fmt --all --check` | 통과. |
 | `cargo clippy --offline -p avocet-cli -p avocet-codegen-mlir -p avocet-mir --all-targets -- -D warnings` | 통과(경고 0건). |
 | `python tools/check-docs.py` | 문제 0건. |
-| 내용을 고친 기존 테스트만 실행: `check_target_e2e span_level`, `week87_function_values_e2e`, `week88_function_storage_e2e wasi_`, `map_matrix_e2e wasm` | 각각 1개, 5개, 1개, 1개 통과. |
+| 내용을 고친 기존 테스트만 실행: `cli_check_target_e2e span_level`, `language_function_values_e2e`, `language_function_value_storage_e2e wasi_`, `collections_map_matrix_e2e wasm` | 각각 1개, 5개, 1개, 1개 통과. |
 | 검토용 비교 프로그램(JIT·Debug·엄격 Release·WASM) | 함수 밖으로 나가는 레코드·리스트·튜플·enum·옵션·Result·맵·모든 폭의 스칼라 캡처, 중첩 클로저, 비동기 함수 인자, 제네릭 고차 함수, 캡처한 리스트의 `E3023`이 일치. 두 프로그램의 WASM 힙은 할당과 해제 횟수가 같고 잔존 0바이트. |
 
 확장 테스트의 첫 실행에서 `Pool.new<fn(...)>()`가 공통 파서에서 `E1023`을 냈다. 선언 타입 `Pool<fn(...)>`에서 인자를 추론하는 기존 문법으로 픽스처를 고쳐 네 백엔드에서 풀 저장·호출을 확인했다.

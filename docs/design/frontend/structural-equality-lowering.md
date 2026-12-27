@@ -217,13 +217,13 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
 ## Testing and Verification
 
 - **기존 회귀 유지:**
-  - [`lang6_llvm_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)
+  - [`language_structural_equality_llvm_e2e.rs`](../../../crates/avocet-cli/tests/language_structural_equality_llvm_e2e.rs)
   - [`value_eq_plan_tests.rs`](../../../crates/avocet-hir/tests/value_eq_plan_tests.rs)
   - [`value_eq_mir_tests.rs`](../../../crates/avocet-mir/tests/value_eq_mir_tests.rs)
   - [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
-  - [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)
-  - [`optional_time_values_e2e.rs`](../../../crates/avocet-cli/tests/optional_time_values_e2e.rs)
-- **[`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs):**
+  - [`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs)
+  - [`memory_optional_time_values_e2e.rs`](../../../crates/avocet-cli/tests/memory_optional_time_values_e2e.rs)
+- **[`language_generated_equality_functions_e2e.rs`](../../../crates/avocet-cli/tests/language_generated_equality_functions_e2e.rs):**
   - [`value_eq_functions.avo`](../../../tests/llvm_values/value_eq_functions.avo): 도입 전 진단의 주소 비교 사례, `[S?]`, `S??`, List field Record 등을 Cranelift JIT(Strict Allocation Audit), Debug, 실제 LLVM Release(비교 함수 fallback 0, `define internal` + `inlinehint`/`alwaysinline`)와 WASM에서 실행한다.
   - 실패한 구조 `requires`가 모든 backend에서 trap한다.
   - [`value_eq_recursive.avo`](../../../tests/llvm_values/value_eq_recursive.avo): 200,000 깊이 재귀 값을 Debug·Release·WASM에서 비교하고, JIT에서는 얕은 값을 Strict Allocation Audit로 비교한다.
@@ -238,13 +238,13 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
   - 다중 모듈 워크스페이스(`model` + `app`)의 구조적 동등 비교와 제네릭 동등 비교가 JIT 엄격 할당 감사, Debug AOT, LLVM Release(폴백 0)에서 일치한다.
   - Linux Nightly ASAN·LSan([`verify-map-asan.py`](../../../tools/verify-map-asan.py))이 7개 `value_eq_*.avo` 픽스처를 LLVM `sanitize_address`와 Cranelift canary에서 오류·누수 0건으로 검증한다.
   - [`tests/benchmarks/value_equality/measure_equality.py`](../../../tests/benchmarks/value_equality/measure_equality.py)가 24개 워크로드의 실행 시간과 최대 메모리를 교대 측정한다.
-- **[`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs):**
+- **[`language_scalar_and_variant_equality_e2e.rs`](../../../crates/avocet-cli/tests/language_scalar_and_variant_equality_e2e.rs):**
   - 17개 payload 타입을 15개 형태(단독, Optional, Result, Enum, List, Record field와 그 중첩)에 넣은 비교 행렬을 JIT(Strict Allocation Audit), Debug, 실제 LLVM Release와 WASM에서 실행한다. 같은 payload를 7개 Map 형태에 넣은 행렬도 같은 네 경로에서 실행한다.
   - Cranelift 객체의 relocation과 LLVM IR에서, 비교 함수가 다른 비교 함수, 문자열 비교, 길이 읽기, Map의 borrowed 순회·lookup과 trap 외의 함수를 호출하지 않는지 확인한다.
   - [`value_eq_payload_reads.avo`](../../../tests/llvm_values/value_eq_payload_reads.avo): 좁은 음수, 생성자가 저장한 payload, generic Record field, 같은 객체의 NaN, `requires`를 비교한다.
 - **소유권 계측:**
   - [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs): 비교 1회와 1,000회의 할당·해제·COW 횟수가 같다. 여러 재귀 field의 비교는 값의 크기와 무관하게 객체 하나를 할당하고 COW 복사가 없다. 비교한 원소마다 객체 하나를 할당하는 `[Tree]`로, 길이가 다르면 원소를 비교하지 않고 첫 불일치에서 끝나는 것을 센다. Map도 크기가 다르거나 공통 key가 없으면 value를 비교하지 않고, 첫 value 불일치에서 끝난다.
-  - [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs)(`--features map-counters`): Map 비교 횟수를 늘리면 `borrowed_lookups`만 늘고 clone, drop, RC 해제, COW와 할당 횟수는 그대로다.
+  - [`collections_map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/collections_map_ownership_e2e.rs)(`--features map-counters`): Map 비교 횟수를 늘리면 `borrowed_lookups`만 늘고 clone, drop, RC 해제, COW와 할당 횟수는 그대로다.
   - [`rt_map_storage_tests.rs`](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs): 10,000개 항목의 순회와 lookup이 모든 저장 정책에서 전역 할당·해제 0회, 사용 메모리 증가 0바이트다.
   - [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs): WASM 비교 함수에 RC·할당 op가 없다.
 - **구조 검사** (`value_eq_mir_tests.rs`):

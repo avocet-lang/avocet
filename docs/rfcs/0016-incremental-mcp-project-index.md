@@ -76,4 +76,4 @@ MCP tool schema, 응답, 진단 및 slice 결과는 바뀌지 않는다. workspa
 4. 동일한 서버 인스턴스의 반복 MCP 요청과 순차 LSP 변경에서 일관성을 검사하고 프로세스 재시작 뒤 상태가 이어지지 않는지 확인한다.
 5. W7 10k slice-context Debug 100ms·Release 10ms assertion을 통과하고 p50을 기록한다. 전체 workspace 테스트와 문서 검사를 실행한다.
 
-구현 검증: Debug 및 Release `avocet-mcp` 전체 테스트와 W7 gate는 통과했다. Windows Release p50은 incremental check 2.11ms, incremental slice 1.74ms였다. 전체 workspace 테스트는 MCP/LSP 변경 범위 밖의 `avocet-cli/tests/remediation_r3_e2e.rs::check_reports_operations_unavailable_in_an_async_frame` 진단 수 assertion에서 실패했고, 단독 재실행에서도 재현되었다.
+구현 검증: Debug 및 Release `avocet-mcp` 전체 테스트와 W7 gate는 통과했다. Windows Release p50은 incremental check 2.11ms, incremental slice 1.74ms였다. 전체 workspace 테스트는 MCP/LSP 변경 범위 밖의 `avocet-cli/tests/async_frames_and_timeouts_e2e.rs::check_reports_operations_unavailable_in_an_async_frame` 진단 수 assertion에서 실패했고, 단독 재실행에서도 재현되었다.

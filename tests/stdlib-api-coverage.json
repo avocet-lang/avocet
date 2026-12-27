@@ -67,7 +67,7 @@
   "evidence": {
     "Range.enumerate": {
       "result": "tests/llvm_values/range_iteration.avo::ranges are half-open and follow step direction",
-      "trap": "crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs::dynamic_zero_range_step_traps_in_debug_and_release"
+      "trap": "crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs::dynamic_zero_range_step_traps_in_debug_and_release"
     },
     "[T].all": {
       "result": "tests/ui/pass/std_core_collections.avo::list transforms"
@@ -114,7 +114,7 @@
     },
     "[T].insert": {
       "result": "tests/llvm_values/list_mutation.avo::list mutation preserves boundary and COW semantics",
-      "trap": "crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs::list_insert_out_of_bounds_traps_in_debug_and_release"
+      "trap": "crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs::list_insert_out_of_bounds_traps_in_debug_and_release"
     },
     "[T].is_empty": {
       "result": "tests/ui/pass/std_core_collections.avo::list queries"
@@ -169,7 +169,7 @@
     },
     "number.clamp": {
       "result": "tests/ui/pass/std_core_collections.avo::numbers",
-      "trap": "crates/avocet-cli/tests/numeric_w5_e2e.rs::numeric_w5_clamp_reversed_trap_matches_across_backends"
+      "trap": "crates/avocet-cli/tests/numerics_shift_and_clamp_traps_e2e.rs::numeric_w5_clamp_reversed_trap_matches_across_backends"
     },
     "number.max": {
       "result": "tests/ui/pass/std_core_collections.avo::numbers"
@@ -210,7 +210,7 @@
     },
     "std.arena.Pool.insert": {
       "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse",
-      "trap": "crates/avocet-cli/tests/std_core_arena_e2e.rs::rfc0023_slot_exhaustion_traps_match_across_backends"
+      "trap": "crates/avocet-cli/tests/stdlib_core_arena_e2e.rs::rfc0023_slot_exhaustion_traps_match_across_backends"
     },
     "std.arena.Pool.is_empty": {
       "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse"
@@ -220,7 +220,7 @@
     },
     "std.arena.Pool.new": {
       "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse",
-      "trap": "crates/avocet-cli/tests/std_core_arena_e2e.rs::rfc0023_pool_exhaustion_in_new_traps_match_across_backends"
+      "trap": "crates/avocet-cli/tests/stdlib_core_arena_e2e.rs::rfc0023_pool_exhaustion_in_new_traps_match_across_backends"
     },
     "std.arena.Pool.remove": {
       "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse",
@@ -231,7 +231,7 @@
     },
     "std.arena.Pool.with_capacity": {
       "result": "tests/ui/pass/std_arena_graph.avo::pool basics and generation reuse",
-      "trap": "crates/avocet-cli/tests/std_core_arena_e2e.rs::rfc0023_pool_exhaustion_in_with_capacity_traps_match_across_backends"
+      "trap": "crates/avocet-cli/tests/stdlib_core_arena_e2e.rs::rfc0023_pool_exhaustion_in_with_capacity_traps_match_across_backends"
     },
     "std.db.Connection.begin": {
       "result": "examples/recipes/14-register-user.avo::SQLite registration, binding, rollback and pool cancellation"
@@ -298,7 +298,7 @@
     },
     "std.fs.read_bytes": {
       "result": "examples/recipes/16-image-roundtrip.avo::main",
-      "err": "tests/wasm/week75-binary.avo::copy_bytes"
+      "err": "tests/wasm/binary_files_and_urls.avo::copy_bytes"
     },
     "std.fs.read_lines": {
       "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
@@ -308,7 +308,7 @@
       "err": "tests/ui/pass/std_fs_path_time.avo::io errors carry a stable kind"
     },
     "std.fs.read_text_async": {
-      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+      "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
     "std.fs.remove_dir": {
       "err": "tests/ui/pass/std_fs_path_time.avo::io errors carry a stable kind"
@@ -340,7 +340,7 @@
       "result": "tests/ui/pass/std_fs_path_time.avo::write, read, append and list files"
     },
     "std.fs.write_text_async": {
-      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+      "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
     "std.http.accept": {
       "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status"
@@ -402,18 +402,18 @@
       "result": "tests/net/plain.avo::HTTP/2 prior knowledge exchanges a request body and status"
     },
     "std.io.IoError.message": {
-      "result": "tests/wasm/week73_stdin.avo::reads from the process stdin in JIT mode"
+      "result": "tests/wasm/stdin.avo::reads from the process stdin in JIT mode"
     },
     "std.io.eprint": {
-      "result": "crates/avocet-cli/tests/std_process_e2e.rs::arguments_stderr_and_exit_status_reach_the_process"
+      "result": "crates/avocet-cli/tests/stdlib_process_e2e.rs::arguments_stderr_and_exit_status_reach_the_process"
     },
     "std.io.eprintln": {
-      "result": "crates/avocet-cli/tests/std_process_e2e.rs::arguments_stderr_and_exit_status_reach_the_process"
+      "result": "crates/avocet-cli/tests/stdlib_process_e2e.rs::arguments_stderr_and_exit_status_reach_the_process"
     },
     "std.io.read_line": {
-      "result": "tests/wasm/week73_stdin.avo::reads from the process stdin in JIT mode",
-      "err": "tests/wasm/week73_stdin.avo::reads from the process stdin in JIT mode",
-      "none": "tests/wasm/week73_stdin.avo::reads from the process stdin in JIT mode"
+      "result": "tests/wasm/stdin.avo::reads from the process stdin in JIT mode",
+      "err": "tests/wasm/stdin.avo::reads from the process stdin in JIT mode",
+      "none": "tests/wasm/stdin.avo::reads from the process stdin in JIT mode"
     },
     "std.json.Deserialize": {
       "result": "tests/ui/pass/std_json.avo::JSON round-trips a record using serialization traits"
@@ -433,7 +433,7 @@
     "std.json.decode": {
       "result": "tests/ui/pass/std_json.avo::JSON round-trips a record using serialization traits",
       "err": "tests/ui/pass/std_json.avo::JSON errors report their position and release partial values",
-      "trap": "crates/avocet-cli/tests/std_json_e2e.rs::native_decode_checks_imported_nested_record_invariants"
+      "trap": "crates/avocet-cli/tests/stdlib_json_e2e.rs::native_decode_checks_imported_nested_record_invariants"
     },
     "std.json.encode": {
       "result": "tests/ui/pass/std_json.avo::JSON round-trips a record using serialization traits"
@@ -470,14 +470,14 @@
       "result": "tests/net/plain.avo::TCP reads and writes binary bytes"
     },
     "std.par.map": {
-      "result": "crates/avocet-cli/tests/simd_benchmarks_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
+      "result": "crates/avocet-cli/tests/benchmark_simd_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
     },
     "std.par.reduce": {
-      "result": "crates/avocet-cli/tests/simd_benchmarks_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
+      "result": "crates/avocet-cli/tests/benchmark_simd_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
     },
     "std.par.zip_map": {
-      "result": "crates/avocet-cli/tests/simd_benchmarks_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately",
-      "trap": "crates/avocet-cli/tests/zip_map_lengths_e2e.rs::different_lengths_raise_e3012_in_the_jit"
+      "result": "crates/avocet-cli/tests/benchmark_simd_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately",
+      "trap": "crates/avocet-cli/tests/compute_zip_map_lengths_e2e.rs::different_lengths_raise_e3012_in_the_jit"
     },
     "std.path.components": {
       "result": "tests/ui/pass/std_fs_path_time.avo::lexical paths"
@@ -524,30 +524,30 @@
       "result": "tests/process/run.avo::process captures both pipes, preserves bytes and reports a nonzero exit"
     },
     "std.process.exit": {
-      "result": "crates/avocet-cli/tests/std_process_e2e.rs::arguments_stderr_and_exit_status_reach_the_process"
+      "result": "crates/avocet-cli/tests/stdlib_process_e2e.rs::arguments_stderr_and_exit_status_reach_the_process"
     },
     "std.process.run": {
       "result": "tests/process/run.avo::process captures both pipes, preserves bytes and reports a nonzero exit",
       "err": "tests/process/run.avo::process reports start failure, invalid limits, output limit and timeout"
     },
     "std.task.TaskScope.cancel": {
-      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+      "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
     "std.task.TaskScope.spawn": {
-      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+      "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
     "std.task.is_cancelled": {
-      "result": "crates/avocet-cli/tests/remediation_r3_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion"
+      "result": "crates/avocet-cli/tests/async_frames_and_timeouts_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion"
     },
     "std.task.scope": {
-      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+      "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
     "std.task.sleep_ms": {
-      "result": "crates/avocet-cli/tests/remediation_r4_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
+      "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
     "std.task.timeout": {
-      "result": "crates/avocet-cli/tests/remediation_r3_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion",
-      "err": "crates/avocet-cli/tests/remediation_r3_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion"
+      "result": "crates/avocet-cli/tests/async_frames_and_timeouts_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion",
+      "err": "crates/avocet-cli/tests/async_frames_and_timeouts_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion"
     },
     "std.tensor.Tensor.add": {
       "result": "tests/tensor/matmul.avo::elementwise add broadcasts numeric tensors without changing input shape"
@@ -595,7 +595,7 @@
     },
     "std.time.Duration.div": {
       "result": "tests/ui/pass/duration_div.avo::a duration is divided by any integer expression",
-      "trap": "crates/avocet-cli/tests/duration_div_e2e.rs::duration_division_in_the_jit"
+      "trap": "crates/avocet-cli/tests/stdlib_duration_div_e2e.rs::duration_division_in_the_jit"
     },
     "std.time.Duration.mul": {
       "result": "tests/ui/pass/std_fs_path_time.avo::durations"
@@ -637,30 +637,30 @@
       "result": "tests/ui/pass/std_fs_path_time.avo::durations"
     },
     "std.url.Url.fragment": {
-      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
-      "none": "tests/wasm/week75-binary.avo::verify_url_mime"
+      "result": "tests/wasm/binary_files_and_urls.avo::verify_url_mime",
+      "none": "tests/wasm/binary_files_and_urls.avo::verify_url_mime"
     },
     "std.url.Url.host": {
-      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
-      "none": "tests/wasm/week75-binary.avo::verify_url_mime"
+      "result": "tests/wasm/binary_files_and_urls.avo::verify_url_mime",
+      "none": "tests/wasm/binary_files_and_urls.avo::verify_url_mime"
     },
     "std.url.Url.path": {
-      "result": "tests/wasm/week75-binary.avo::verify_url_mime"
+      "result": "tests/wasm/binary_files_and_urls.avo::verify_url_mime"
     },
     "std.url.Url.port": {
-      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
-      "none": "tests/wasm/week75-binary.avo::verify_url_mime"
+      "result": "tests/wasm/binary_files_and_urls.avo::verify_url_mime",
+      "none": "tests/wasm/binary_files_and_urls.avo::verify_url_mime"
     },
     "std.url.Url.query": {
-      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
-      "none": "tests/wasm/week75-binary.avo::verify_url_mime"
+      "result": "tests/wasm/binary_files_and_urls.avo::verify_url_mime",
+      "none": "tests/wasm/binary_files_and_urls.avo::verify_url_mime"
     },
     "std.url.Url.scheme": {
-      "result": "tests/wasm/week75-binary.avo::verify_url_mime"
+      "result": "tests/wasm/binary_files_and_urls.avo::verify_url_mime"
     },
     "std.url.parse": {
-      "result": "tests/wasm/week75-binary.avo::verify_url_mime",
-      "err": "tests/wasm/week75-binary.avo::verify_url_mime"
+      "result": "tests/wasm/binary_files_and_urls.avo::verify_url_mime",
+      "err": "tests/wasm/binary_files_and_urls.avo::verify_url_mime"
     },
     "str.chars": {
       "result": "tests/ui/pass/std_core_collections.avo::string methods"
@@ -746,7 +746,7 @@
     },
     "{K: V}.remove": {
       "result": "tests/llvm_values/map_reads.avo::map remove moves an entry and leaves absent entries alone",
-      "none": "crates/avocet-cli/tests/map_matrix_e2e.rs::cranelift_map_slot_canary_and_poisoning_guard_all_value_widths"
+      "none": "crates/avocet-cli/tests/collections_map_matrix_e2e.rs::cranelift_map_slot_canary_and_poisoning_guard_all_value_widths"
     }
   }
 }

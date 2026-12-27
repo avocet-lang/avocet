@@ -27,7 +27,7 @@ WASM의 `$map_unique`는 수정 전부터 전체 테이블을 `memory.copy`해 �
 | --- | --- |
 | 네이티브 Map 및 할당 | [`values.rs`](../../runtime/avocet-rt/src/values.rs), [`alloc.rs`](../../runtime/avocet-rt/src/alloc.rs), [`Cargo.toml`](../../runtime/avocet-rt/Cargo.toml), [`Cargo.lock`](../../Cargo.lock) |
 | WASM | [`wasm_runtime.wat`](../../crates/avocet-codegen-mlir/src/wasm_runtime.wat) |
-| 추가 검증 | `values.rs`의 `cow_trivial_tests`, [`rt_map_storage_tests.rs`](../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)의 `cow_allocation_failures_leave_original_and_release_copied_state`, [`map_cow_trivial_e2e.rs`](../../crates/avocet-cli/tests/map_cow_trivial_e2e.rs) |
+| 추가 검증 | `values.rs`의 `cow_trivial_tests`, [`rt_map_storage_tests.rs`](../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)의 `cow_allocation_failures_leave_original_and_release_copied_state`, [`collections_map_cow_trivial_e2e.rs`](../../crates/avocet-cli/tests/collections_map_cow_trivial_e2e.rs) |
 | 설계와 참조 | [범용 Map 값 저장](../design/memory/generic-map-value-storage.md), [WASM 설계](../design/codegen/wasm.md), [타깃 지원표](../reference/target-support.md), [hotfix 목록](README.md), [CHANGELOG](../../CHANGELOG.md) |
 
 ## 수정 전후 교대 측정
@@ -56,7 +56,7 @@ Windows x86-64, Intel Core i7-9700KF, `rustc 1.100.1`, `clang 23.1.7`. 수정 �
 | `cargo build --locked --offline -p avocet-rt --features map-counters` | 성공. Debug AOT와 엄격 LLVM Release가 계측된 네이티브 런타임을 링크했다. |
 | `cargo test --locked --offline -p avocet-rt --features map-counters --lib cow_trivial` | 새 테스트 2/2 통과. 빈 테이블·원소 1개·성장 경계·전부 삭제·대량 삭제 후 버킷 수와 순서, 시드, 무해싱 복제, 키 참조 계수, 크기 넘침을 확인했다. |
 | `cargo test --locked --offline -p avocet-rt --features map-counters --test rt_map_storage_tests cow_allocation_failures` | 새 테스트 1/1 통과. 두 키 형태와 0·8·16·32바이트 슬롯의 테이블·키·슬롯·Map 객체 할당 실패를 해당 경로별로 주입했다. 출력과 원본 보존, COW 입력 참조 소비, 별도 해제와 글로벌 할당 바이트 균형을 확인했다. |
-| `cargo test --locked --offline -p avocet-cli --features map-counters --test map_cow_trivial_e2e -- --nocapture` | 새 테스트 4/4 통과, 실행 전체 6.82초. JIT 엄격 할당 감사, Debug 및 fallback 없는 LLVM Release의 할당·해제 수 일치와 live 0, WASM 게스트 힙 할당·해제 수 일치와 live 0을 확인했다. 모든 타깃의 정상 출력 `42`, `E3099`, 양쪽 수정과 스냅샷 순회를 확인했다. 첫 실행에서 JIT·Debug에 LLVM 공유 COW 전용 카운터를 단정한 테스트를 고쳤다. Cranelift가 공유를 아는 경우 명시적 Map 복사를 사용하므로 공통 `map_copies`를 검사한다. |
+| `cargo test --locked --offline -p avocet-cli --features map-counters --test collections_map_cow_trivial_e2e -- --nocapture` | 새 테스트 4/4 통과, 실행 전체 6.82초. JIT 엄격 할당 감사, Debug 및 fallback 없는 LLVM Release의 할당·해제 수 일치와 live 0, WASM 게스트 힙 할당·해제 수 일치와 live 0을 확인했다. 모든 타깃의 정상 출력 `42`, `E3099`, 양쪽 수정과 스냅샷 순회를 확인했다. 첫 실행에서 JIT·Debug에 LLVM 공유 COW 전용 카운터를 단정한 테스트를 고쳤다. Cranelift가 공유를 아는 경우 명시적 Map 복사를 사용하므로 공통 `map_copies`를 검사한다. |
 | `cargo test --offline -p avocet-rt --features map-counters --test rt_map_storage_tests` | 수정한 테스트 파일 전체: 7개 통과, 2개 무시(`ignored`). |
 | 검토 중 임시 프로그램 대조 | 여섯 가지 키·값 형태의 맵 네 개를 무작위로 복사·수정·삭제·순회하는 프로그램 32개를 만들었다. JIT·Debug·엄격 LLVM Release·WASM의 출력이 모두 Python 모델의 정답과 같았고 JIT 할당 감사와 WASM 잔여량에 누수가 없었다. 레코드·문자열·리스트를 300만 번 만드는 프로그램의 Release 중앙값은 수정 전 1,078.6 ms, 수정 후 1,074.2 ms(15회 교대)로, 공통 할당 함수의 변경에 따른 저하는 없었다. 이 프로그램들은 저장소에 넣지 않았다. |
 | `cargo fmt --all --check` | 성공. |

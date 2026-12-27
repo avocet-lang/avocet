@@ -69,10 +69,10 @@ MIR에서 구체 타입이 정해진 호출을 모아 인스턴스를 만들고,
 
 | 대상 | 테스트 |
 | --- | --- |
-| 모듈 간 인스턴스, `check`와 실행의 일치 | [week85_check_build_parity_e2e.rs](../../../crates/avocet-cli/tests/week85_check_build_parity_e2e.rs) |
-| 선언 기본값 | [week86_declaration_defaults_e2e.rs](../../../crates/avocet-cli/tests/week86_declaration_defaults_e2e.rs) |
-| 기대 타입 추론 | [week89_generic_inference_e2e.rs](../../../crates/avocet-cli/tests/week89_generic_inference_e2e.rs) |
-| 열린 바인딩 | [open_binding_tests.rs](../../../crates/avocet-hir/tests/open_binding_tests.rs), [storage_matrix_e2e.rs](../../../crates/avocet-cli/tests/storage_matrix_e2e.rs)의 `open_bindings_take_the_type_of_their_use_in_every_backend` |
+| 모듈 간 인스턴스, `check`와 실행의 일치 | [cli_check_build_parity_e2e.rs](../../../crates/avocet-cli/tests/cli_check_build_parity_e2e.rs) |
+| 선언 기본값 | [language_declaration_defaults_e2e.rs](../../../crates/avocet-cli/tests/language_declaration_defaults_e2e.rs) |
+| 기대 타입 추론 | [language_generic_inference_e2e.rs](../../../crates/avocet-cli/tests/language_generic_inference_e2e.rs) |
+| 열린 바인딩 | [open_binding_tests.rs](../../../crates/avocet-hir/tests/open_binding_tests.rs), [memory_storage_matrix_e2e.rs](../../../crates/avocet-cli/tests/memory_storage_matrix_e2e.rs)의 `open_bindings_take_the_type_of_their_use_in_every_backend` |
 
 ## Implementation Status
 

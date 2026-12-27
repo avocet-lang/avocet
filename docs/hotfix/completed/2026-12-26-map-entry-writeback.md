@@ -42,7 +42,7 @@ pub fn main() {
 
 - [`cfg_builder.rs`](../../../crates/avocet-mir/src/cfg_builder.rs)의 맵 원소 스테이징 시점 분리(`lower_update_place` / `stage_map_entries`).
 - 영문·한국어 명세 및 [최적화 파이프라인 설계](../../design/mir/optimization-pipeline.md#피연산자의-값) 갱신.
-- [`map_entry_update_order_e2e.rs`](../../../crates/avocet-cli/tests/map_entry_update_order_e2e.rs) 회귀 테스트 추가.
+- [`collections_map_entry_update_order_e2e.rs`](../../../crates/avocet-cli/tests/collections_map_entry_update_order_e2e.rs) 회귀 테스트 추가.
 
 ### 제외
 
@@ -76,6 +76,6 @@ pub fn main() {
 
 ## 결과
 
-[`remediation_r1_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r1_e2e.rs)의 픽스처 목록 실패는 이 변경이 아니라 앞선 [비동기 프레임 지원](2026-12-26-native-async-frame-support.md)에서 생겼다. 이제 통과하는 픽스처 3개가 `E4017`을 기대하는 목록에 남아 있어 목록에서 뺐다.
+[`language_ui_fixtures_and_native_values_e2e.rs`](../../../crates/avocet-cli/tests/language_ui_fixtures_and_native_values_e2e.rs)의 픽스처 목록 실패는 이 변경이 아니라 앞선 [비동기 프레임 지원](2026-12-26-native-async-frame-support.md)에서 생겼다. 이제 통과하는 픽스처 3개가 `E4017`을 기대하는 목록에 남아 있어 목록에서 뺐다.
 
 맵 원소의 필드·원소 부분 대입, 부분 복합 대입, `.push` 및 `mut self` 메서드 호출이 우변·인자의 다른 변경을 보존하며, JIT·Debug·LLVM Release·WASM에서 결과가 일치한다. Windows x86-64에서 검증했으며 Linux·macOS 및 전체 워크스페이스 회귀는 모든 hotfix 완료 후 일괄 확인한다.

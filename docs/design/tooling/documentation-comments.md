@@ -73,8 +73,8 @@ related: [RFC-0010, ADR-0010]
 ## Testing and Verification
 
 - [`fmt_tests.rs`](../../../crates/avocet-parser/tests/fmt_tests.rs)는 문서 주석 표식과 본문 보존, 함수·필드 선언 직전 배치, 멱등성을 검사한다.
-- [`fmt_cli_e2e.rs`](../../../crates/avocet-cli/tests/fmt_cli_e2e.rs)는 `avocet fmt --stdout` 및 파일 수정 경로를 검사한다.
-- [`week69_docs_registry_e2e.rs`](../../../crates/avocet-cli/tests/week69_docs_registry_e2e.rs)는 함수·타입·필드·variant·트레이트 메서드·`extern fn` 설명, 연결 중단, HTML/`llms.txt` 출력, 비공개 심볼 제외, Markdown 서식, 원시 HTML 이스케이프 및 위험한 링크 스킴 제거를 종단 간 확인한다.
+- [`cli_fmt_e2e.rs`](../../../crates/avocet-cli/tests/cli_fmt_e2e.rs)는 `avocet fmt --stdout` 및 파일 수정 경로를 검사한다.
+- [`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs)는 함수·타입·필드·variant·트레이트 메서드·`extern fn` 설명, 연결 중단, HTML/`llms.txt` 출력, 비공개 심볼 제외, Markdown 서식, 원시 HTML 이스케이프 및 위험한 링크 스킴 제거를 종단 간 확인한다.
 
 ## Implementation Status
 

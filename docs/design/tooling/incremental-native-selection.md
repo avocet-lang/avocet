@@ -71,7 +71,7 @@ LSP의 `deps_for`는 가져온 파일의 `VirtualDeps`를 먼저 준비하고, �
 - [`avocet-lsp`의 `server.rs`](../../../crates/avocet-lsp/src/server.rs)와 [`avocet-mcp`의 `server.rs`](../../../crates/avocet-mcp/src/server.rs)의 단위 테스트는 Salsa revision으로 편집 한 번에 바뀌는 입력이 하나인지 검사한다. LSP는 순환 가져오기의 저장 형태도 검사한다.
 - [`mcp_sibling_modules_tests.rs`](../../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)는 imported unsupported body, dependency native export 변경 전파, 편집 후 진단 span 갱신을 검사한다.
 - [`mcp_symbol_and_slice_tests.rs`](../../../crates/avocet-mcp/tests/mcp_symbol_and_slice_tests.rs)는 10k fixture에서 incremental `avocet_check` 지연 게이트를 측정한다.
-- [`week89_generic_inference_e2e.rs`](../../../crates/avocet-cli/tests/week89_generic_inference_e2e.rs)는 라이브러리 generic trait bound가 앱의 구현을 호출하는 경우를 `check`, JIT, Debug 및 Release에서 검사한다.
+- [`language_generic_inference_e2e.rs`](../../../crates/avocet-cli/tests/language_generic_inference_e2e.rs)는 라이브러리 generic trait bound가 앱의 구현을 호출하는 경우를 `check`, JIT, Debug 및 Release에서 검사한다.
 - [`ffi_c_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ffi_c_tests.rs)는 strict allocation audit 경로를 검사한다.
 
 ## Implementation Status

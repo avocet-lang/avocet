@@ -110,13 +110,12 @@ fn a_cancelled_task_stops_at_the_awaited_call() {
 
 /// The call is the whole body of the task. Cancelling it while `slow` sleeps leaves no result,
 /// so awaiting the handle traps instead of reading a null `Result`.
-#[test]
-fn a_task_awaits_the_call_that_is_its_body() {
-    for (name, ms) in [("suspended", 30), ("not_started", 0)] {
-        let (dir, file) = case(
-            name,
-            &format!(
-                r#"async fn slow(n: i64) -> Result<i64, str> {{
+/// Cancels a task `ms` milliseconds after it starts: awaiting it traps.
+fn assert_cancelled_call_traps(name: &str, ms: i64) {
+    let (dir, file) = case(
+        name,
+        &format!(
+            r#"async fn slow(n: i64) -> Result<i64, str> {{
     task.sleep_ms(3000)
     return Ok(n)
 }}
@@ -135,25 +134,34 @@ async fn main() {{
     println(v)
 }}
 "#
-            ),
-        );
-        for args in [&["run"][..], &["run", "--release"]] {
-            let (ok, text) = avocet(args, &file);
-            if llvm_missing(&text) {
-                continue;
-            }
-            assert!(!ok, "{name} {args:?}: {text}");
-            assert!(
-                text.contains("avocet runtime error"),
-                "{name} {args:?}: {text}"
-            );
-            assert!(
-                !text.contains("terminated abnormally"),
-                "{name} {args:?}: {text}"
-            );
+        ),
+    );
+    for args in [&["run"][..], &["run", "--release"]] {
+        let (ok, text) = avocet(args, &file);
+        if llvm_missing(&text) {
+            continue;
         }
-        fs::remove_dir_all(dir).unwrap();
+        assert!(!ok, "{name} {args:?}: {text}");
+        assert!(
+            text.contains("avocet runtime error"),
+            "{name} {args:?}: {text}"
+        );
+        assert!(
+            !text.contains("terminated abnormally"),
+            "{name} {args:?}: {text}"
+        );
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_task_awaits_the_call_that_is_its_body() {
+    assert_cancelled_call_traps("suspended", 30);
+}
+
+#[test]
+fn a_task_awaits_the_call_that_is_its_body_when_cancelled_before_it_starts() {
+    assert_cancelled_call_traps("not_started", 0);
 }
 
 #[test]

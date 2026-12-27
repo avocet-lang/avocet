@@ -192,7 +192,7 @@ error: program terminated abnormally with Windows NTSTATUS 0xC0000374 (STATUS_HE
 - 기존 회귀 테스트·사례:
   - [`escape_analysis_tests.rs`](../../../crates/avocet-mir/tests/escape_analysis_tests.rs)와 [`escape_analysis_stack_promotion.avo`](../../../tests/ui/pass/escape_analysis_stack_promotion.avo).
   - [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs).
-  - [`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs).
+  - [`language_mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/language_mvs_value_semantics_e2e.rs).
 
 ## 수정 계획
 
@@ -237,7 +237,7 @@ error: program terminated abnormally with Windows NTSTATUS 0xC0000374 (STATUS_HE
 
 - [`crates/avocet-mir/src/escape.rs`](../../../crates/avocet-mir/src/escape.rs): `CalleeTable`(수신자 타입 기반 순서 독립 메서드 해소), 고정점 함수 간 파라미터 탈출 요약(`compute_param_escape_summaries`·`param_may_escape_in_body`), 루프 내 스택 슬롯 재사용 검사(`keep_loop_slot_reused_values_on_heap`), `imported_structs`를 포함한 필드 타입 조회 구현.
 - [`crates/avocet-mir/tests/escape_analysis_tests.rs`](../../../crates/avocet-mir/tests/escape_analysis_tests.rs): `mut` 매개변수(`StructInit`/`ListInit`), `Eval`+스칼라 반환, 다단계·재귀·상호 재귀, 반환 참조, 클로저·비동기, 루프 스택 슬롯 재사용, 동명 메서드 순서 독립성 회귀 테스트 6종 추가.
-- [`tests/ui/pass/escape_borrowed_call_args.avo`](../../../tests/ui/pass/escape_borrowed_call_args.avo) 및 [`crates/avocet-cli/tests/mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs): JIT 엄격 할당 감사(`AVOCET_STRICT_ALLOC_AUDIT=1`), Debug AOT, LLVM Release, WebAssembly(`wasm32-wasip2`, Node.js v24.22.3) 4개 경로의 E2E 회귀 테스트 추가.
+- [`tests/ui/pass/escape_borrowed_call_args.avo`](../../../tests/ui/pass/escape_borrowed_call_args.avo) 및 [`crates/avocet-cli/tests/mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/language_mvs_value_semantics_e2e.rs): JIT 엄격 할당 감사(`AVOCET_STRICT_ALLOC_AUDIT=1`), Debug AOT, LLVM Release, WebAssembly(`wasm32-wasip2`, Node.js v24.22.3) 4개 경로의 E2E 회귀 테스트 추가.
 - [`tests/ui/snapshots/gpu_scale_add_mlir.snap`](../../../tests/ui/snapshots/gpu_scale_add_mlir.snap): `scale_add`가 `std.par.zip_map` GPU/병렬 경계로 넘기는 입력 리스트가 `avocet.stack_list` 대신 `avocet.alloc_list` + `avocet.drop`으로 내려가도록 스냅샷 갱신(생성된 GPU 커널 PTX/NVVM/SPIR-V/MSL은 변경 없음).
 - [`docs/design/memory/stack-promotion.md`](../../design/memory/stack-promotion.md): 강화된 스택 슬롯 유효 수명 불변 조건과 본문 기반 고정점 파라미터 탈출 요약 반영.
 

@@ -34,7 +34,7 @@ related: [ADR-0003, ADR-0025, DESIGN-CG-004, RFC-0003]
 
 - **탈출구 없이 완전 제거:** 구현은 단순하지만, 혼합 백엔드 ABI 경계·ASAN 검증(`map_mixed`, `storage_matrix_ret` 등)과 LLVM 미설치 환경의 임시 우회 경로가 모두 사라진다.
 - **LLVM 미설치·0함수 하강일 때만 실패하고 부분 폴백은 경고 유지:** 핫 함수 하나가 조용히 Cranelift로 떨어져도 성공으로 끝나므로 Release 성능 보장이 약하다.
-- **`--emit-obj --release`까지 즉시 LLVM 전환:** 현재 `simd_benchmarks_e2e` 등 기존 `--emit-obj` 경로의 계약을 함께 변경해야 하므로 범위가 커진다. 호스트 실행 파일 Release에 집중하고 별도 단계로 분리한다.
+- **`--emit-obj --release`까지 즉시 LLVM 전환:** 현재 `benchmark_simd_e2e` 등 기존 `--emit-obj` 경로의 계약을 함께 변경해야 하므로 범위가 커진다. 호스트 실행 파일 Release에 집중하고 별도 단계로 분리한다.
 
 ## Consequences
 

@@ -26,10 +26,10 @@ C ABI를 통한 **리스트(FFI-5)** 및 **값 전달·반환 구조체(FFI-6)**
 
 ```bash
 # JIT(test), run, Debug/Release build 및 diagnostics.avo 검증
-cargo test -p avocet-cli --test week91_ffi_data_e2e
+cargo test -p avocet-cli --test ffi_lists_and_structs_e2e
 
 # LLVM 백엔드의 C 구조체 ABI 일치 검증
-cargo test -p avocet-cli --test week96_llvm_c_structs_e2e
+cargo test -p avocet-cli --test llvm_c_structs_e2e
 
 # 헤더 스캐너 레이아웃과 호스트 C 컴파일러의 sizeof/_Alignof/offsetof 일치 검증
 cargo test -p avocet-ffi --test c_layout_probe

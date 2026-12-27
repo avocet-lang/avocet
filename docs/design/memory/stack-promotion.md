@@ -68,7 +68,7 @@ Perceus가 빌림으로 결정한 인라인 인자는 같은 CFG에 원본이 �
 
 ## Testing and Verification
 
-[`crates/avocet-mir/tests/escape_analysis_tests.rs`](../../../crates/avocet-mir/tests/escape_analysis_tests.rs)가 승격 여부와 파라미터 탈출·슬롯 재사용·동명 메서드 순서 독립성을, 엄격 할당 감사가 자식 누수를 검사한다. [반복문 분기 읽기 회귀](../../../crates/avocet-cli/tests/loop_stack_branch_reads_e2e.rs)는 같은 반복의 여러 블록에서 읽는 값과 다음 반복에 남는 값을 네 실행 경로에서 비교한다. [비동기 스택 값 회귀](../../../crates/avocet-cli/tests/async_stack_values_e2e.rs)는 중단 뒤의 읽기·쓰기, 반복문, 태스크 본문과 취소를 네이티브 세 경로와 할당 감사로 확인한다. [원소 복합 대입 회귀](../../../crates/avocet-cli/tests/element_compound_e2e.rs)는 공유 리스트와 그 안의 공유 Record를 검사한다. 호출 결과로 반환되는 리스트를 스택에 둔 결함은 0.1.1에서 고치고 회귀로 고정했다.
+[`crates/avocet-mir/tests/escape_analysis_tests.rs`](../../../crates/avocet-mir/tests/escape_analysis_tests.rs)가 승격 여부와 파라미터 탈출·슬롯 재사용·동명 메서드 순서 독립성을, 엄격 할당 감사가 자식 누수를 검사한다. [반복문 분기 읽기 회귀](../../../crates/avocet-cli/tests/memory_loop_stack_branch_reads_e2e.rs)는 같은 반복의 여러 블록에서 읽는 값과 다음 반복에 남는 값을 네 실행 경로에서 비교한다. [비동기 스택 값 회귀](../../../crates/avocet-cli/tests/async_stack_values_e2e.rs)는 중단 뒤의 읽기·쓰기, 반복문, 태스크 본문과 취소를 네이티브 세 경로와 할당 감사로 확인한다. [원소 복합 대입 회귀](../../../crates/avocet-cli/tests/language_element_compound_assignment_e2e.rs)는 공유 리스트와 그 안의 공유 Record를 검사한다. 호출 결과로 반환되는 리스트를 스택에 둔 결함은 0.1.1에서 고치고 회귀로 고정했다.
 
 ## Implementation Status
 

@@ -8,7 +8,7 @@
 
 다음은 기존 백로그에서 옮긴 기록이다. 과거 결과와 제안이며 이번에 재현하거나 승인한 결과는 아니다. 묶인 원본 항목은 관련 이슈의 맥락을 보존하기 위해 그대로 둔다.
 
-- **비동기 취소 테스트의 실패율 증가:** [`remediation_r3_e2e.rs`](../../crates/avocet-cli/tests/remediation_r3_e2e.rs)의 `cancelled_task_pre_poll_and_post_defer_state_transitions`가 간헐적으로 실패한다. `post_log`가 `cleaned,after_post`가 아니라 `resumed,cleaned,after_post`가 된다.
+- **비동기 취소 테스트의 실패율 증가:** [`async_frames_and_timeouts_e2e.rs`](../../crates/avocet-cli/tests/async_frames_and_timeouts_e2e.rs)의 `cancelled_task_pre_poll_and_post_defer_state_transitions`가 간헐적으로 실패한다. `post_log`가 `cleaned,after_post`가 아니라 `resumed,cleaned,after_post`가 된다.
   - 32개 병렬 실행의 실패율은 `0.1.6-w3`(`2f62b0d`)에서 약 8%, `0.1.6-w4` 작업 중의 빌드에서 약 13~15%였다. 부하가 없을 때는 120회 중 각각 5회와 7회로, 차이를 판단하기에는 표본이 적다.
   - 실패 경로: 자식이 `ready` 파일을 쓴 뒤 `task.is_cancelled()`를 검사하기 전에 부모가 취소하면, 자식은 대기에 들어가지 않고 `resumed,`를 기록한다. 실패율이 늘어난 원인은 확인하지 않았다.
   - 완료 기준: 이 경우의 `resumed,`가 명세에 맞는지 먼저 정하고, 아니면 런타임 결함으로 고친다. 실패율이 늘어난 원인을 밝히고, 테스트가 시간에 의존하지 않게 한다. 32개 병렬로 1,000회 이상 실행해 실패가 없어야 한다.

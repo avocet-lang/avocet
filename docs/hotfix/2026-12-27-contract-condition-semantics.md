@@ -76,7 +76,7 @@ Windows x86-64에서 확인한 결과다.
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 계약식 의미 | `cargo nextest run -p avocet-cli --test contract_conditions_e2e` | 네 백엔드에서 통과 | 4개 통과. 트랩 12가지. 수정 전 컴파일러에서는 픽스처가 Release에서 `E3020`, WASM에서 빌드 오류로 실패 |
+| 계약식 의미 | `cargo nextest run -p avocet-cli --test language_contract_conditions_e2e` | 네 백엔드에서 통과 | 4개 통과. 트랩 12가지. 수정 전 컴파일러에서는 픽스처가 Release에서 `E3020`, WASM에서 빌드 오류로 실패 |
 | MLIR 크레이트 | `cargo nextest run -p avocet-codegen-mlir` | 모두 통과 | 미실행. 전체 회귀에서 확인 |
 | 관련 E2E | 계약, LLVM, WASM 테스트 | 모두 통과 | 일부 실행. 233개 통과, 실패 0건에서 중단. `wasm_*`, `week93`, `week97`, `zip_map_lengths`, `ui_jit_tests` 등은 미실행 |
 | 정적 검사 | `cargo clippy -p avocet-codegen-mlir -p avocet-cli --all-targets -- -D warnings`, `cargo fmt --all --check` | 경고 0건 | 0건 |
@@ -94,4 +94,4 @@ Windows x86-64에서 확인한 결과다.
 - 계약식에서 지원하는 식은 트랩 말고는 부작용이 없다. 그래서 두 피연산자를 계속 한 줄로 하강하고, 건너뛴 쪽의 정수 연산에는 트랩하지 않는 입력(`0 op 0`, 나눗셈은 `0 / 1`)을 넣는다. 실제로 평가하는 피연산자는 원래 코드로 트랩한다.
 - WASM에서 좁은 정수와 리터럴의 비교를 `i64`로 넓힌다. `n > 0 and n < 100`(`i32`)처럼 WASM이 거부하던 계약식도 빌드된다.
 - LLVM Release의 지원 검사가 `bool`을 0이나 1로 넓히는 변환을 허용한다.
-- 회귀 테스트: [`contract_conditions_e2e.rs`](../../crates/avocet-cli/tests/contract_conditions_e2e.rs), [`contract_condition_semantics.avo`](../../tests/ui/pass/contract_condition_semantics.avo)
+- 회귀 테스트: [`language_contract_conditions_e2e.rs`](../../crates/avocet-cli/tests/language_contract_conditions_e2e.rs), [`contract_condition_semantics.avo`](../../tests/ui/pass/contract_condition_semantics.avo)

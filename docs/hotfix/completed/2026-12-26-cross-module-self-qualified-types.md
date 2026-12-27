@@ -137,7 +137,7 @@ pub fn main() {
 
 - 명세: [압축 명세](../../spec/avocet-spec.ko.md)의 모듈·제네릭·트레이트 규칙.
 - 설계: [값 배치](../../design/memory/value-layout.md), [범용 Map 값 저장 및 ReleasePlan](../../design/memory/generic-map-value-storage.md), [MIR 최적화 파이프라인](../../design/mir/optimization-pipeline.md), [백엔드 일치 기준](../../quality/backend-parity.md).
-- 기존 관련 코드·회귀: [crates/avocet-mir/src/cross_module.rs](../../../crates/avocet-mir/src/cross_module.rs), [crates/avocet-mir/src/project_types.rs](../../../crates/avocet-mir/src/project_types.rs), [crates/avocet-cli/tests/map_matrix_e2e.rs](../../../crates/avocet-cli/tests/map_matrix_e2e.rs)의 멀티 패키지 테스트.
+- 기존 관련 코드·회귀: [crates/avocet-mir/src/cross_module.rs](../../../crates/avocet-mir/src/cross_module.rs), [crates/avocet-mir/src/project_types.rs](../../../crates/avocet-mir/src/project_types.rs), [crates/avocet-cli/tests/map_matrix_e2e.rs](../../../crates/avocet-cli/tests/collections_map_matrix_e2e.rs)의 멀티 패키지 테스트.
 
 ## 수정 계획
 
@@ -174,7 +174,7 @@ pub fn main() {
 - [`crates/avocet-mir/src/cross_module.rs`](../../../crates/avocet-mir/src/cross_module.rs): `CrossModuleGenerics::collect_foreign_types`에서 수집한 외래 구조체·열거형 필드와 페이로드에 `to_module_view`를 적용해 MIR 패스(`perceus`, `uniqueness`, `escape`, `monomorph`, `value_eq_glue`)와 백엔드 타입 뷰를 단일화.
 - [`crates/avocet-codegen-cranelift/src/jit_project.rs`](../../../crates/avocet-codegen-cranelift/src/jit_project.rs): `foreign_methods`의 대상 타입 키와 반환 타입도 `qualify_ty_for_module`로 정규화.
 - [`crates/avocet-mir/src/perceus.rs`](../../../crates/avocet-mir/src/perceus.rs): 트레이트 구현 메서드(`imp.trait_name.is_some()`)는 교차 모듈 제네릭 인스턴스와 동일하게 `Borrowed` 호출 규약을 유지(`imp.trait_name.is_none()`)하도록 수정해 `examples\m4`·`m6`의 `Demo::handle` 호출 `E4017` 연쇄 오류까지 함께 해소.
-- [`crates/avocet-cli/tests/pkg_workspace_e2e.rs`](../../../crates/avocet-cli/tests/pkg_workspace_e2e.rs): 열거형·구조체·동명 충돌(`SameName`)·제네릭 컨테이너·값 소비형 트레이트 메서드(`fn handle(self, k: Key) -> Result<RunControl<Self>, i64>`)를 포괄하는 3모듈 회귀 테스트 `cross_module_generic_resolves_self_qualified_field_types` 추가.
+- [`crates/avocet-cli/tests/pkg_workspace_e2e.rs`](../../../crates/avocet-cli/tests/packages_workspace_e2e.rs): 열거형·구조체·동명 충돌(`SameName`)·제네릭 컨테이너·값 소비형 트레이트 메서드(`fn handle(self, k: Key) -> Result<RunControl<Self>, i64>`)를 포괄하는 3모듈 회귀 테스트 `cross_module_generic_resolves_self_qualified_field_types` 추가.
 
 ### 남은 제한 및 미검증 범위
 

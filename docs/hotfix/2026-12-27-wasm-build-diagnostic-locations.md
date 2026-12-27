@@ -69,7 +69,7 @@ error: WebAssembly (wasm32-wasip2) lowering failed: lib.bad: unsupported wasm32-
 - 설계 또는 ADR: [WASM 코드 생성](../design/codegen/wasm.md)
 - 기존 회귀 테스트·사례:
   - [`wasm_cross_module_e2e.rs`](../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs): `std.par` 커널의 위치를 `check`에서만 검사한다.
-  - [`std_db_e2e.rs`](../../crates/avocet-cli/tests/std_db_e2e.rs): `build`의 현재 텍스트를 기대하는 단언이 있어 갱신이 필요할 수 있다.
+  - [`stdlib_db_e2e.rs`](../../crates/avocet-cli/tests/stdlib_db_e2e.rs): `build`의 현재 텍스트를 기대하는 단언이 있어 갱신이 필요할 수 있다.
   - [`wasm_function_values_e2e.rs`](../../crates/avocet-cli/tests/wasm_function_values_e2e.rs): 함수 값에서 `check`와 `build`의 일치를 검사한다.
 
 ## 수정 계획
@@ -85,7 +85,7 @@ error: WebAssembly (wasm32-wasip2) lowering failed: lib.bad: unsupported wasm32-
 | --- | --- | --- | --- |
 | 재현 사례 | 위 네 가지 입력의 `check`와 `build` | 코드, 위치, 종료 코드가 같음 | 미실행 |
 | JSON 출력 | `build --error-format=ai-json` | 스키마에 맞는 `E4017` 진단 | 미실행 |
-| 관련 회귀 | `wasm_cross_module_e2e`, `wasm_function_values_e2e`, `std_db_e2e`, `wasm_cli_e2e`, `check_target_e2e` | 모두 통과 | 미실행 |
+| 관련 회귀 | `wasm_cross_module_e2e`, `wasm_function_values_e2e`, `stdlib_db_e2e`, `wasm_cli_e2e`, `cli_check_target_e2e` | 모두 통과 | 미실행 |
 | 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 미실행 |
 
 ## 위험과 복구

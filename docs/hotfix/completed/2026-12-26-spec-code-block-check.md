@@ -51,7 +51,7 @@
 ## 수정 계획
 
 1. [x] 모든 블록을 현재 컴파일러로 검사하고 어긋난 원인을 확인한다.
-2. [x] 코드 펜스에 블록의 종류를 적고, 종류별로 검사하는 [`spec_code_blocks_e2e.rs`](../../../crates/avocet-cli/tests/spec_code_blocks_e2e.rs)를 추가한다.
+2. [x] 코드 펜스에 블록의 종류를 적고, 종류별로 검사하는 [`language_spec_code_blocks_e2e.rs`](../../../crates/avocet-cli/tests/language_spec_code_blocks_e2e.rs)를 추가한다.
 3. [x] 어긋난 예제를 고치고, 영문과 한국어 명세의 블록을 같게 맞춘다.
 4. [x] 수정 전 명세로 검사가 실패하는지 확인한다.
 

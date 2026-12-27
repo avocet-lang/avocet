@@ -86,5 +86,5 @@ pub fn main() {
 - 두 인자의 길이가 같음을 증명한 호출에서만 검사를 생략한다. 두 인자가 같은 리스트이거나, 바뀌지 않는 매개변수에 대해 함수가 `requires a.len == b.len`을 선언했을 때다. `std.par.map`과 `zip_map`의 결과는 첫 입력과 길이가 같다고 본다. `mut` 변수는 증명에 쓰지 않는다.
 - JIT 진단은 호출 위치를 가리킨다. 네이티브 실행 파일은 `E3012: contract precondition failed`를 출력한다. 사용자 함수의 `requires`도 Cranelift와 LLVM에서 같은 문구를 쓰도록 맞췄다. 이전 문구에는 오류 코드가 없었다.
 - MLIR에서는 호출 자리의 검사를 트랩으로만 내보내고 `assume`은 내지 않는다. `assume`을 내면 `zip_map`보다 앞에 있는 경계 검사까지 제거되었다.
-- 회귀 테스트: [`zip_map_lengths_e2e.rs`](../../../crates/avocet-cli/tests/zip_map_lengths_e2e.rs), [`zip_map_lengths.avo`](../../../tests/ui/pass/zip_map_lengths.avo), [`contract_opt_and_scf_tests.rs`](../../../crates/avocet-codegen-mlir/tests/contract_opt_and_scf_tests.rs).
+- 회귀 테스트: [`compute_zip_map_lengths_e2e.rs`](../../../crates/avocet-cli/tests/compute_zip_map_lengths_e2e.rs), [`zip_map_lengths.avo`](../../../tests/ui/pass/zip_map_lengths.avo), [`contract_opt_and_scf_tests.rs`](../../../crates/avocet-codegen-mlir/tests/contract_opt_and_scf_tests.rs).
 - [표준 라이브러리 API 범위 집계](2026-12-26-stdlib-api-coverage.md) 중에 발견했다.

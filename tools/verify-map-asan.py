@@ -3,7 +3,7 @@
 
 Separates and verifies three distinct instrumentation layers with `detect_leaks=1`, over the Map
 and Pool fixtures and the nine programs of the type x position matrix
-(`crates/avocet-cli/tests/storage_matrix_e2e.rs`, 486 cells):
+(`crates/avocet-cli/tests/memory_storage_matrix_e2e.rs`, 486 cells):
 1. LLVM generated code (`sanitize_address` injected into emitted `.ll` + `clang -fsanitize=address`)
    linked with ASAN-instrumented `avocet-rt`, asserting `__asan_report_*` symbols in every `.o`.
 2. Cranelift AOT (`AVOCET_MAP_SLOT_CANARY=1` stack-slot canaries & 0xA5 poisoning) linked with
@@ -317,7 +317,7 @@ def write_matrix_sources(out: Path) -> list[tuple[str, Path]]:
             "-p",
             "avocet-cli",
             "--test",
-            "storage_matrix_e2e",
+            "memory_storage_matrix_e2e",
             "storage_matrix_sources_are_written_on_request",
         ],
         env=os.environ | {"AVOCET_STORAGE_MATRIX_OUT": str(out)},

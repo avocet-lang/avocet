@@ -36,7 +36,7 @@ pub fn main() {
 | 항목 | 명령 또는 입력 | 결과 |
 | --- | --- | --- |
 | 수정 전후 재현 | 위 두 입력을 `avocet build <입력> --release --emit-llvm-ir <IR> -o <실행 파일>`로 빌드하고 실행 | 수정 전 두 빌드가 종료 코드 2. 수정 후 둘 다 `llvm-fns=1/1`. 정상 입력은 `20`, 길이 불일치는 `E3012`와 종료 코드 101 |
-| 신규 종단 간 테스트 및 소유권 | `cargo build --offline -p avocet-rt --features map-counters`, `cargo test --offline -p avocet-cli --features map-counters --test llvm_std_par_e2e`. `AVOCET_TEST_REQUIRE_LLVM=1`, `AVOCET_REQUIRE_WASMTIME=1` 설정 | 3개 통과, 6.01초. JIT 엄격 할당 감사, Debug와 LLVM 실행 파일의 할당·해제 수 일치 및 잔존 객체·바이트 0. 정상·빈 입력, 캡처·부동소수점·좁은 정수, `E3012`·`E3020`·`E3021`, 융합의 중간 할당과 경계 검사 부재를 비교 |
+| 신규 종단 간 테스트 및 소유권 | `cargo build --offline -p avocet-rt --features map-counters`, `cargo test --offline -p avocet-cli --features map-counters --test compute_llvm_std_par_e2e`. `AVOCET_TEST_REQUIRE_LLVM=1`, `AVOCET_REQUIRE_WASMTIME=1` 설정 | 3개 통과, 6.01초. JIT 엄격 할당 감사, Debug와 LLVM 실행 파일의 할당·해제 수 일치 및 잔존 객체·바이트 0. 정상·빈 입력, 캡처·부동소수점·좁은 정수, `E3012`·`E3020`·`E3021`, 융합의 중간 할당과 경계 검사 부재를 비교 |
 | 추가 AOT 엄격 할당 감사 | 같은 픽스처를 Debug `avocet build --emit-obj`와 `avocet build --release --emit-llvm-ir`로 방출하고 Release IR을 `clang -O3 -c`로 컴파일. 각 오브젝트를 `rustc`와 `avocet-rt`에 링크해 `AuditScope` 안에서 `values` 입력으로 실행 | Debug 362회 할당·362회 해제. LLVM 10/10 함수, 360회 할당·360회 해제. 두 모드 모두 `true`와 종료 코드 0, 누수·이중 해제 시도·배치 불일치 0건 |
 | WASM | 위 테스트에서 `avocet check/build --target=wasm32-wasip2` | 세 호출 모두 `check`가 `E4017`과 종료 코드 1. `build`는 하강 오류와 종료 코드 2를 반환하고 파일을 만들지 않음. 실행 가능한 WASM이 없으므로 Wasmtime 실행 없음 |
 | Fat 실행 | `avocet build --fat <입력> -o <실행 파일>`, `AVOCET_HAL_TRACE=1` | `scale_add`는 CUDA map 및 reduce 디스패치를 확인했고 체크섬 `6804`, 종료 코드 0. 길이 불일치는 디스패치 기록 없이 `E3012`, 종료 코드 101 |

@@ -246,7 +246,7 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 | CLI E2E | Git·path 패키지의 `build`·`run`·`test`, 캐시 적중, 동시 실행, 강제 종료, 스냅샷 불변 |
 | 수동 및 CI | `terminal`과 `todo`를 Windows와 Linux에서 실행 |
 
-기존 [`week90_native_deps_e2e.rs`](../../../crates/avocet-cli/tests/week90_native_deps_e2e.rs)도 계속 통과해야 한다.
+기존 [`ffi_native_dependencies_e2e.rs`](../../../crates/avocet-cli/tests/ffi_native_dependencies_e2e.rs)도 계속 통과해야 한다.
 
 ## Implementation Status
 

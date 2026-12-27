@@ -41,7 +41,7 @@ pub fn main() {
 - 원인: [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)는 `zip_map`에서 두 리스트의 포인터만 저장하고 `reduce` 자리에서 읽었다. `avocet check --dump-mir`로 확인한 MIR은 `zip_map`, `drop(b)`, `reduce` 순서이므로 해제된 리스트를 읽었다. MIR의 해제 위치는 옳다. 합치면서 읽는 시점을 늦춘 코드 생성이 해제를 함께 늦추지 않은 것이 결함이다.
 - 같은 원인으로, 초기값 식이 입력 리스트를 바꾸면 바뀐 리스트를 읽었다. 초기값은 `zip_map` 뒤에 계산하므로 결과에 영향을 주면 안 된다.
 - 이 코드는 `v0.1.2`부터 있다. 예전 버전으로 재현하지는 않았다.
-- 구현 결함이다. 기존 [`simd_benchmarks_e2e.rs`](../../../crates/avocet-cli/tests/simd_benchmarks_e2e.rs)의 내적 검사는 뒤에서 리스트를 다시 읽어 결함을 피한다.
+- 구현 결함이다. 기존 [`benchmark_simd_e2e.rs`](../../../crates/avocet-cli/tests/benchmark_simd_e2e.rs)의 내적 검사는 뒤에서 리스트를 다시 읽어 결함을 피한다.
 
 ## 범위
 
@@ -92,5 +92,5 @@ pub fn main() {
 - `zip_map`과 `reduce` 사이의 해제를 `reduce`가 리스트를 읽은 직후로 미룬다. 참조 계수 연산은 늘지 않았다.
 - 둘이 같은 블록에 있고 그 사이에 해제와 임시값 계산만 있을 때 합친다. 그 밖에는 일반 경로를 쓴다.
 - [`fused_dot_inputs.avo`](../../../tests/ui/pass/fused_dot_inputs.avo)는 지역 리스트, 반복문으로 만든 리스트, 임시 리스트, 매개변수, 뒤에서 다시 쓰는 리스트, 반복문 안의 내적, 입력을 바꾸거나 `?`로 반환하거나 `await`로 중단하는 초기값을 검사한다. 수정 전 컴파일러에서는 실패한다.
-- [`fused_dot_e2e.rs`](../../../crates/avocet-cli/tests/fused_dot_e2e.rs)가 이 프로그램을 세 경로로 실행한다. [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)는 [`fused_dot_allocations.avo`](../../../tests/ui/pass/fused_dot_allocations.avo)의 할당 횟수를 센다.
+- [`compute_fused_dot_e2e.rs`](../../../crates/avocet-cli/tests/compute_fused_dot_e2e.rs)가 이 프로그램을 세 경로로 실행한다. [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)는 [`fused_dot_allocations.avo`](../../../tests/ui/pass/fused_dot_allocations.avo)의 할당 횟수를 센다.
 - [표준 라이브러리 API 범위 집계](2026-12-26-stdlib-api-coverage.md) 중에 발견했다.

@@ -22,7 +22,7 @@
 | MIR과 Cranelift | [`cfg_builder.rs`](../../crates/avocet-mir/src/cfg_builder.rs), [`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs), [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs) |
 | LLVM | [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`native_release.rs`](../../crates/avocet-codegen-mlir/src/native_release.rs) |
 | 런타임 | [`values.rs`](../../runtime/avocet-rt/src/values.rs), [`collections.rs`](../../runtime/avocet-rt/src/collections.rs), [`alloc.rs`](../../runtime/avocet-rt/src/alloc.rs) |
-| 새 테스트 | [`map_borrowed_iteration_e2e.rs`](../../crates/avocet-cli/tests/map_borrowed_iteration_e2e.rs), [동기 입력](../../tests/llvm_values/map_borrowed_iteration.avo), [비동기 입력](../../tests/llvm_values/map_borrowed_iteration_async.avo) |
+| 새 테스트 | [`collections_map_borrowed_iteration_e2e.rs`](../../crates/avocet-cli/tests/collections_map_borrowed_iteration_e2e.rs), [동기 입력](../../tests/llvm_values/map_borrowed_iteration.avo), [비동기 입력](../../tests/llvm_values/map_borrowed_iteration_async.avo) |
 | 설계와 참조 | [공통 순회 설계](../design/mir/iteration-plan.md), [범용 Map 저장](../design/memory/generic-map-value-storage.md), [LLVM 설계](../design/codegen/llvm.md), [타깃 지원표](../reference/target-support.md), [hotfix 목록](README.md), [CHANGELOG](../../CHANGELOG.md) |
 
 ## 수정 전후 교대 측정
@@ -51,7 +51,7 @@ python target/map-iteration-hotfix/measure.py
 | 실행한 명령 | 결과 |
 | --- | --- |
 | `cargo build --locked --offline -p avocet-rt --features map-counters` | 계측 런타임 빌드 성공. |
-| `cargo test --locked --offline -p avocet-cli --features map-counters --test map_borrowed_iteration_e2e -- --nocapture` | 새 테스트 6/6 통과 (12.58초). JIT 엄격 할당 감사, Debug, 엄격 LLVM Release와 Wasmtime 결과가 일치했다. 1→128개 정수 항목과 문자열 맵 방문 2→256회에서 계측 할당 수가 같았다. |
+| `cargo test --locked --offline -p avocet-cli --features map-counters --test collections_map_borrowed_iteration_e2e -- --nocapture` | 새 테스트 6/6 통과 (12.58초). JIT 엄격 할당 감사, Debug, 엄격 LLVM Release와 Wasmtime 결과가 일치했다. 1→128개 정수 항목과 문자열 맵 방문 2→256회에서 계측 할당 수가 같았다. |
 | 검토 중 임시 프로그램 대조 | 순회 중 같은 맵 수정과 재할당, 중첩 순회, 항목 저장, 조기 반환, `enumerate()`를 섞은 무작위 프로그램 32개의 출력이 네 백엔드에서 Python 모델의 정답과 같았다. JIT 할당 감사와 WASM 잔여량에 누수가 없었다. 이 프로그램들은 저장소에 넣지 않았다. |
 | `cargo fmt --all --check` | 성공. |
 | `cargo clippy --locked --offline -p avocet-cli -p avocet-codegen-cranelift -p avocet-codegen-mlir -p avocet-mir -p avocet-rt --all-targets --features avocet-cli/map-counters -- -D warnings` | 성공. |

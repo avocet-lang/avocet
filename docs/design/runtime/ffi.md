@@ -89,11 +89,11 @@ CPython은 실행할 때 열고 모든 호출에서 GIL을 잡는다. Python 예
 
 | 대상 | 테스트 |
 | --- | --- |
-| 리스트와 구조체 | [`week91_ffi_data_e2e.rs`](../../../crates/avocet-cli/tests/week91_ffi_data_e2e.rs) |
-| 콜백과 스레드 | [`week92_ffi_callbacks_e2e.rs`](../../../crates/avocet-cli/tests/week92_ffi_callbacks_e2e.rs) |
+| 리스트와 구조체 | [`ffi_lists_and_structs_e2e.rs`](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs) |
+| 콜백과 스레드 | [`ffi_callbacks_e2e.rs`](../../../crates/avocet-cli/tests/ffi_callbacks_e2e.rs) |
 | 정적 검사 | [`ffi_safety_tests.rs`](../../../crates/avocet-mir/tests/ffi_safety_tests.rs) |
-| 고정된 리스트의 원소 타입별·형태별 변경 | [`pinned_lists.avo`](../../../tests/ffi_data/pinned_lists.avo)를 JIT, Debug, Release에서 비교하는 [`week91_ffi_data_e2e.rs`](../../../crates/avocet-cli/tests/week91_ffi_data_e2e.rs) |
-| 고정 중 해제·재사용·변경 | 런타임 [`rt_pin_release_tests.rs`](../../../runtime/avocet-rt/tests/rt_pin_release_tests.rs), 두 백엔드 [`pinned_release_e2e.rs`](../../../crates/avocet-cli/tests/pinned_release_e2e.rs)([`pinned_release.avo`](../../../tests/llvm_values/pinned_release.avo)), ASAN·LSan [`verify-map-asan.py`](../../../tools/verify-map-asan.py) |
+| 고정된 리스트의 원소 타입별·형태별 변경 | [`pinned_lists.avo`](../../../tests/ffi_data/pinned_lists.avo)를 JIT, Debug, Release에서 비교하는 [`ffi_lists_and_structs_e2e.rs`](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs) |
+| 고정 중 해제·재사용·변경 | 런타임 [`rt_pin_release_tests.rs`](../../../runtime/avocet-rt/tests/rt_pin_release_tests.rs), 두 백엔드 [`memory_pinned_release_e2e.rs`](../../../crates/avocet-cli/tests/memory_pinned_release_e2e.rs)([`pinned_release.avo`](../../../tests/llvm_values/pinned_release.avo)), ASAN·LSan [`verify-map-asan.py`](../../../tools/verify-map-asan.py) |
 | Python | [`ffi_py_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ffi_py_tests.rs) |
 
 ## Implementation Status

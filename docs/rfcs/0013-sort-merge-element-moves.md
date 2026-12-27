@@ -102,5 +102,5 @@ RFC 승인 후 다음을 검증한다.
 - Release LLVM IR의 병합 반복문에 `avocet_dup`, `avocet_list_replace`, `avocet_drop_deferred` 호출이 없다.
 - JIT, Debug, LLVM Release, 지원되는 WASM 경로에서 안정성, 중복 키 순서, 빈·한 원소·두 원소·홀수 길이 입력, 원본 보존, 문자열·레코드·중첩 레코드·옵션 원소, 비교자의 소유 사용·`mut` 매개변수·함수 이름 비교자의 결과가 같다.
 - 비교자 안의 범위 트랩이 JIT와 AOT에서 기존과 같은 진단으로 끝난다. 정지점이 있는 비교자가 취소되어도 엄격 할당 감사와 ASAN이 통과한다.
-- 엄격 할당 감사(`remediation_r1_e2e`), 회수 검사(`remediation_r2_e2e`), CI의 ASAN·LSAN이 통과한다.
+- 엄격 할당 감사(`language_ui_fixtures_and_native_values_e2e`), 회수 검사(`memory_heap_value_release_e2e`), CI의 ASAN·LSAN이 통과한다.
 - `measure_baseline.py --runs 15`에서 `record_sort` 50,000·500,000개의 시작 비용을 뺀 Rust 대비 배율이 2배 이내이고 출력 SHA-256이 같다. `compare_releases.py` 전체 언어 기능 입력에서 변동 범위를 넘는 퇴행이 없다.

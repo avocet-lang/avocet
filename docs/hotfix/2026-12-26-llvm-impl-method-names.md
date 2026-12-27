@@ -55,11 +55,11 @@ MIR 본문의 `A.step`과 `B.step`은 서로 다른 이름이지만 호출은 `.
 | --- | --- | --- |
 | 혼합 단일 파일 | 위 `avocet test` / `build`, 실행 파일 및 `wasmtime run` | JIT 엄격 할당 감사 1개 통과. Debug, LLVM Release, WASM 출력 `27`. 엄격한 Release `llvm-fns=4/4` |
 | 모듈 경계 | `A`·`B`를 `values.avo`로 옮기고 `main.avo`에서 `use values`. 패키지에서 `avocet test`, `avocet build -o debug.exe`, `avocet build --release --verbose -o release.exe`, `avocet build --target=wasm32-wasip2 -o methods.wasm`, 각각 실행 | JIT 엄격 할당 감사 1개 통과. Debug, LLVM Release, WASM 출력 `27`. Release `llvm-modules=2/2`, `llvm-fns=4/4` |
-| 새 회귀 | `AVOCET_TEST_REQUIRE_LLVM=1`, `AVOCET_REQUIRE_WASMTIME=1`로 `cargo test -p avocet-cli --offline --features map-counters --test impl_method_ownership_e2e -- --nocapture` | 4개 통과, 총 7.08초. 양쪽 선언 순서에서 빌림·소유·`mut` 호출, 공유 필드와 단독 변수 재대입, `i64::MAX` 성공 경계, `E3020`·`E3021` 일치. 엄격한 Release `llvm-fns=9/9` |
+| 새 회귀 | `AVOCET_TEST_REQUIRE_LLVM=1`, `AVOCET_REQUIRE_WASMTIME=1`로 `cargo test -p avocet-cli --offline --features map-counters --test memory_impl_method_ownership_e2e -- --nocapture` | 4개 통과, 총 7.08초. 양쪽 선언 순서에서 빌림·소유·`mut` 호출, 공유 필드와 단독 변수 재대입, `i64::MAX` 성공 경계, `E3020`·`E3021` 일치. 엄격한 Release `llvm-fns=9/9` |
 | 정적 검사 | `cargo fmt --all --check`, `cargo clippy --offline -p avocet-mir -p avocet-codegen-cranelift -p avocet-codegen-mlir -p avocet-cli --all-targets -- -D warnings`, `python tools/check-docs.py` | 모두 통과. 문서 385개, 문제 0건 |
 | 기존 회귀 | 기존 크레이트·통합 테스트, 전체 nextest, `tools/run-local-tests.py` | 미실행. 회귀 대기 |
 
-[새 테스트](../../crates/avocet-cli/tests/impl_method_ownership_e2e.rs)는 JIT에서 `AVOCET_STRICT_ALLOC_AUDIT=1`로 누수와 이중 해제 시도를 검사한다. Debug와 Release에서는 공유 레코드를 메서드에 넘긴 뒤 원본과 반환값을 모두 읽고, `map-counters` 런타임에서 할당·해제 수 일치 및 살아 있는 객체·바이트 0을 확인했다. 네이티브 실행 파일의 ASan·LSan과 Windows 이외 플랫폼은 미검증이다.
+[새 테스트](../../crates/avocet-cli/tests/memory_impl_method_ownership_e2e.rs)는 JIT에서 `AVOCET_STRICT_ALLOC_AUDIT=1`로 누수와 이중 해제 시도를 검사한다. Debug와 Release에서는 공유 레코드를 메서드에 넘긴 뒤 원본과 반환값을 모두 읽고, `map-counters` 런타임에서 할당·해제 수 일치 및 살아 있는 객체·바이트 0을 확인했다. 네이티브 실행 파일의 ASan·LSan과 Windows 이외 플랫폼은 미검증이다.
 
 ## 남은 제한
 

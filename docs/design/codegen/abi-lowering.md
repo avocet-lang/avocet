@@ -35,7 +35,7 @@ related: [DESIGN-CG-001, DESIGN-CG-003, DESIGN-CG-004, DESIGN-MEM-006, DESIGN-RT
 
 `mut` 매개변수는 값의 주소를 넘긴다. 소유권은 [Perceus](../memory/perceus.md)가 정한 매개변수 방식을 따른다.
 
-필드·원소·맵 항목을 `mut` 인자로 넘기는 방식은 [CFG 하강](../../../crates/avocet-mir/src/cfg_builder.rs)이 정하며 백엔드는 다시 판단하지 않는다([실행 검증](../../../crates/avocet-cli/tests/mutable_place_arguments_e2e.rs)).
+필드·원소·맵 항목을 `mut` 인자로 넘기는 방식은 [CFG 하강](../../../crates/avocet-mir/src/cfg_builder.rs)이 정하며 백엔드는 다시 판단하지 않는다([실행 검증](../../../crates/avocet-cli/tests/language_mutable_place_arguments_e2e.rs)).
 
 | 인자 | 전달 |
 | --- | --- |
@@ -76,8 +76,8 @@ Cranelift는 `i128`로 전달한다. Windows x64에서 Cranelift는 이를 연�
 | 대상 | 테스트 |
 | --- | --- |
 | 세 C ABI의 분류 | `avocet-abi` 단위 테스트 |
-| C 라이브러리 왕복 | [`week91_ffi_data_e2e.rs`](../../../crates/avocet-cli/tests/week91_ffi_data_e2e.rs), [`week96_llvm_c_structs_e2e.rs`](../../../crates/avocet-cli/tests/week96_llvm_c_structs_e2e.rs) |
-| 모듈을 섞은 링크 | [`week94_llvm_workspace_e2e.rs`](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs) |
+| C 라이브러리 왕복 | [`ffi_lists_and_structs_e2e.rs`](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs), [`llvm_c_structs_e2e.rs`](../../../crates/avocet-cli/tests/llvm_c_structs_e2e.rs) |
+| 모듈을 섞은 링크 | [`llvm_workspace_records_e2e.rs`](../../../crates/avocet-cli/tests/llvm_workspace_records_e2e.rs) |
 
 CI는 Windows x64, Linux x86-64, macOS에서 실행한다.
 

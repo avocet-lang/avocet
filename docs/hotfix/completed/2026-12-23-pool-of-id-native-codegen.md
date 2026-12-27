@@ -59,7 +59,7 @@ error: AOT build failed: failed to compile native CFG function 'main': Compilati
 
 - 명세: [영문 명세](../../spec/avocet-spec.md)의 `Pool<T>`와 `Id<T>`.
 - 설계 또는 ADR: [Pool과 핸들](../../design/memory/pool-and-handle.md), [값 레이아웃](../../design/memory/value-layout.md), [RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md).
-- 기존 회귀 테스트·사례: [Pool/Id JIT 및 LLVM 회귀](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [새로운 두 워드 풀 진단 회귀](../../../crates/avocet-cli/tests/pool_id_layout_e2e.rs).
+- 기존 회귀 테스트·사례: [Pool/Id JIT 및 LLVM 회귀](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs), [새로운 두 워드 풀 진단 회귀](../../../crates/avocet-cli/tests/memory_pool_id_layout_e2e.rs).
 
 ## 수정 계획
 

@@ -404,10 +404,10 @@ fn build_wasip2(source: &Path, output: &Path) {
 #[test]
 fn stdin_reads_the_wasip2_host_stream() {
     let python = python_with_wasmtime();
-    let dir = temp_file("week73_stdin", "");
+    let dir = temp_file("stdin", "");
     fs::create_dir_all(&dir).unwrap();
-    let wasm = dir.join("week73_stdin.wasm");
-    build_wasip2(&workspace_root().join("tests/wasm/week73_stdin.avo"), &wasm);
+    let wasm = dir.join("stdin.wasm");
+    build_wasip2(&workspace_root().join("tests/wasm/stdin.avo"), &wasm);
     let wit = fs::read_to_string(wasm.with_extension("wit")).unwrap();
     assert!(
         wit.contains("read-next: func() -> result<option<string>, std-io-error>"),
@@ -424,9 +424,9 @@ fn binary_files_url_and_mime_run_with_wasip2() {
     let python = python_with_wasmtime();
     let dir = temp_file("week75_binary", "");
     fs::create_dir(&dir).unwrap();
-    let wasm = dir.join("week75-binary.wasm");
+    let wasm = dir.join("binary_files_and_urls.wasm");
     build_wasip2(
-        &workspace_root().join("tests/wasm/week75-binary.avo"),
+        &workspace_root().join("tests/wasm/binary_files_and_urls.avo"),
         &wasm,
     );
     if let Some(python) = python {
@@ -468,7 +468,7 @@ fn component_main_is_callable_without_io_imports() {
 
 #[test]
 fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
-    let source = workspace_root().join("tests/wasm/week81-multiword-id.avo");
+    let source = workspace_root().join("tests/wasm/multiword_id_graph.avo");
     let wasm = temp_file("week81_multiword_id", ".wasm");
     let debug = temp_file("week81_multiword_id_debug", std::env::consts::EXE_SUFFIX);
     let release = temp_file("week81_multiword_id_release", std::env::consts::EXE_SUFFIX);
@@ -574,7 +574,35 @@ fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
 
 #[test]
 fn wasm_contract_and_narrow_integer_diagnostics_match_native() {
-    let dir = TestTempDir::new("cor1_checks");
+    assert_checks_match_native(
+        "cor1_contracts",
+        &[
+            ("let value = positive(1)\n    println(\"{value}\")", None),
+            (
+                "let value = positive(0)\n    println(\"{value}\")",
+                Some("E3012"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn wasm_contract_and_narrow_integer_diagnostics_match_native_for_i8_addition() {
+    assert_checks_match_native(
+        "cor1_narrow_integers",
+        &[
+            (
+                "let value = add(127, 1)\n    println(\"{value}\")",
+                Some("E3021"),
+            ),
+            ("let value = add(126, 1)\n    println(\"{value}\")", None),
+        ],
+    );
+}
+
+/// Runs each body natively and on WASM and compares the output or the trap code.
+fn assert_checks_match_native(name: &str, bodies: &[(&str, Option<&str>)]) {
+    let dir = TestTempDir::new(name);
     let source = dir.join("checks.avo");
     let wasm = dir.join("checks.wasm");
     let wasmtime_available = Command::new("wasmtime")
@@ -585,18 +613,7 @@ fn wasm_contract_and_narrow_integer_diagnostics_match_native() {
         wasmtime_available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
         "Wasmtime CLI is required for COR-1"
     );
-    for (body, error) in [
-        ("let value = positive(1)\n    println(\"{value}\")", None),
-        (
-            "let value = positive(0)\n    println(\"{value}\")",
-            Some("E3012"),
-        ),
-        (
-            "let value = add(127, 1)\n    println(\"{value}\")",
-            Some("E3021"),
-        ),
-        ("let value = add(126, 1)\n    println(\"{value}\")", None),
-    ] {
+    for &(body, error) in bodies {
         fs::write(&source, format!("fn positive(x: i64) -> i64\n    requires x > 0\n{{ return x }}\nfn add(a: i8, b: i8) -> i8 {{ return a + b }}\npub fn main() {{\n    {body}\n}}\ntest \"native check\" {{\n    {body}\n}}\n")).unwrap();
         let native = Command::new(avocet_bin())
             .arg("run")
@@ -777,8 +794,8 @@ fn cli_emit_mlir_wit_and_wasm_flags_work_cleanly() {
 fn multiline_concatenation_and_stdout_agree_across_targets() {
     let dir = temp_file("week76_text", "");
     fs::create_dir(&dir).unwrap();
-    let source = dir.join("week76-text.avo");
-    let original = fs::read_to_string(workspace_root().join("tests/wasm/week76-text.avo"))
+    let source = dir.join("multiline_text.avo");
+    let original = fs::read_to_string(workspace_root().join("tests/wasm/multiline_text.avo"))
         .unwrap()
         .replace("\r\n", "\n");
     // Mix LF with a physical CRLF inside the literal without relying on checkout settings.
@@ -820,7 +837,7 @@ fn multiline_concatenation_and_stdout_agree_across_targets() {
         assert_eq!(output.stdout, expected.as_bytes());
     }
 
-    let wasm = dir.join("week76-text.wasm");
+    let wasm = dir.join("multiline_text.wasm");
     build_wasip2(&source, &wasm);
     if let Some(python) = python_with_wasmtime() {
         let output = run_component(python, "command", &wasm.with_extension("component.wasm"));
@@ -1255,7 +1272,8 @@ fn run_with_heap_stats(source: &Path, wasm: &Path) -> (Vec<u8>, HeapStats) {
 }
 
 /// Every WASM command fixture prints what native code prints, reads no released object and
-/// releases all it allocated. `week73_stdin` needs the host functions of the component.
+/// releases all it allocated. `part` is one of 16 shards of the sorted fixtures; the second
+/// half of `part_<n>` is shard `n + 7`. `stdin` needs the host functions of the component.
 fn check_fixtures_and_heap(part: usize) {
     if !wasmtime_cli_available("the WASM heap gate") {
         return;
@@ -1265,7 +1283,7 @@ fn check_fixtures_and_heap(part: usize) {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "avo"))
-        .filter(|path| !path.ends_with("week73_stdin.avo"))
+        .filter(|path| !path.ends_with("stdin.avo"))
         .filter(|path| fs::read_to_string(path).unwrap().contains("fn main()"))
         .collect();
     let shared = [
@@ -1298,7 +1316,7 @@ fn check_fixtures_and_heap(part: usize) {
     sources.extend(shared);
     assert!(sources.len() > 40);
     sources.sort();
-    for source in sources.iter().skip(part).step_by(8) {
+    for source in sources.iter().skip(part).step_by(16) {
         let (stdout, stats) = run_with_heap_stats(source, &temp.join("fixture.wasm"));
         let native = Command::new(avocet_bin())
             .arg("run")
@@ -1328,8 +1346,18 @@ mod wasm_fixtures_match_native_and_release_their_heap {
     }
 
     #[test]
+    fn part_1_second_half() {
+        check_fixtures_and_heap(8);
+    }
+
+    #[test]
     fn part_2() {
         check_fixtures_and_heap(1);
+    }
+
+    #[test]
+    fn part_2_second_half() {
+        check_fixtures_and_heap(9);
     }
 
     #[test]
@@ -1338,8 +1366,18 @@ mod wasm_fixtures_match_native_and_release_their_heap {
     }
 
     #[test]
+    fn part_3_second_half() {
+        check_fixtures_and_heap(10);
+    }
+
+    #[test]
     fn part_4() {
         check_fixtures_and_heap(3);
+    }
+
+    #[test]
+    fn part_4_second_half() {
+        check_fixtures_and_heap(11);
     }
 
     #[test]
@@ -1348,8 +1386,18 @@ mod wasm_fixtures_match_native_and_release_their_heap {
     }
 
     #[test]
+    fn part_5_second_half() {
+        check_fixtures_and_heap(12);
+    }
+
+    #[test]
     fn part_6() {
         check_fixtures_and_heap(5);
+    }
+
+    #[test]
+    fn part_6_second_half() {
+        check_fixtures_and_heap(13);
     }
 
     #[test]
@@ -1358,8 +1406,18 @@ mod wasm_fixtures_match_native_and_release_their_heap {
     }
 
     #[test]
+    fn part_7_second_half() {
+        check_fixtures_and_heap(14);
+    }
+
+    #[test]
     fn part_8() {
         check_fixtures_and_heap(7);
+    }
+
+    #[test]
+    fn part_8_second_half() {
+        check_fixtures_and_heap(15);
     }
 }
 

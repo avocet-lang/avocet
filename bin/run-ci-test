@@ -75,7 +75,7 @@ cargo build -p avocet-rt
 AVOCET_TEST_REQUIRE_CALLBACK=1 \
 AVOCET_TEST_REQUIRE_PYTHON=1 \
 AVOCET_PYTHON="$AVOCET_PYTHON" \
-    cargo test -p avocet-cli --test week59_values_e2e
+    cargo test -p avocet-cli --test memory_ffi_and_closure_snapshots_e2e
 
 echo "==> Python prototype parity"
 cargo build -p avocet-cli

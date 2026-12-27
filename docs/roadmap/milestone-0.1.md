@@ -78,7 +78,7 @@
 - [ ] LANG-6 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증을 완료한다.
 - [x] `WASM-1` 1단계(`0.1.7-w10`): WASM의 `?`, `defer`, 같은 모듈의 전역·지역 `const`(비유한 실수·가리기 포함), 트레이트 메서드(`mut self`·다중 바운드·제네릭 `impl`) 및 네이티브 `str` 메서드 전체(`pad_left`/`pad_right`/`parse_int`/`parse_float` 포함)를 구현하고 Wasmtime·네이티브 일치를 검증했다([WASM 설계](../design/codegen/wasm.md), [`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)).
 - [x] `WASM-1` 2단계(`0.1.7-w11`): WASM 공통 메모리 관리(할당·해제·재사용)와 선형 메모리 맵(Map 순회·Map 동등 비교 포함)을 구현하고 Wasmtime에서 네이티브 일치를 검증했다([WASM 설계](../design/codegen/wasm.md#wasm-map), [측정](../reports/benchmarks/0.1.7-w11-wasm-memory-and-map.md)).
-- [x] `check`의 타깃 지정(`TOOL-4`): `avocet check --target <TRIPLE>`(WASM 사전 `E4017` 진단 및 네이티브 교차 타깃 `[native.<platform>]` 선택)을 구현하고 검증했다([`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)).
+- [x] `check`의 타깃 지정(`TOOL-4`): `avocet check --target <TRIPLE>`(WASM 사전 `E4017` 진단 및 네이티브 교차 타깃 `[native.<platform>]` 선택)을 구현하고 검증했다([`cli_check_target_e2e.rs`](../../crates/avocet-cli/tests/cli_check_target_e2e.rs)).
 - [x] `LLVM-1` 1단계(`0.1.7-w8`): 동기 실행 픽스처(`tests/ui/pass` 동기 폴백 10건 0건화)와 Map 계약식·빌린 투영·`std.json`·`std.time`의 실제 LLVM 하강을 구현하고 Nightly ASAN·LSan으로 검증했다([LLVM 설계](../design/codegen/llvm.md)).
 - [x] `LLVM-1` 2단계(`0.1.7-w9`): `async` 코루틴·`task.scope` LLVM 하강(`tests/ui/pass` 실행 픽스처 8개 전체 폴백 0건)과 호스트 `--release` 기본 fail-closed 정책(`--allow-cranelift-fallback`)을 구현하고 Nightly ASAN·LSan(38/38 LLVM)으로 검증했다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md)).
 - [ ] `0.1.7` 원격 CI 전체 게이트와 배포 아카이브 스모크를 통과한다.

@@ -51,7 +51,7 @@ Feature Freeze와 RC 배포는 [Week 83·84 게이트 기록](../../reports/rele
 - `avocet check`, `run`, `test`, `fmt`와 LSP·MCP 검사에서 같은 규칙을 검증한다. 위치 예외와 줄 끝 형식을 테스트하고, shebang이 있는 파일의 포맷 멱등성과 다음 줄 진단 위치를 확인한다. Avocet 실행은 기존 `avocet run` 진입점을 사용한다. OS 직접 실행용 런처는 [후속 스크립팅 과제](#v010-이후-스크립팅-과제)에서 다룬다.
 - **표준 입력.** 동기 `std.io.read_line()`은 LF·CRLF를 제거한 UTF-8 한 줄을 반환한다. 빈 줄, EOF, 줄바꿈 없이 끝난 마지막 줄, 읽기 오류, 유효하지 않은 UTF-8을 구분한다. 네이티브에서 터미널·파이프·파일 리디렉션을 검증하고, `wasm32-wasip2`는 Wasmtime이 제공한 입력 스트림으로 검증한다.
 - **서브프로세스.** 네이티브 비동기 `std.process.run`은 실행 파일과 인자 배열을 직접 받아 셸을 거치지 않는다. 입력을 쓰는 동안 stdout·stderr를 동시에 수집하며, 입력 전송이 끝나면 자식에게 EOF를 전달한다. 종료 상태와 시작 실패를 구분하며, I/O 오류·출력 상한 초과·타임아웃·취소 후에는 직접 자식을 종료하고 회수한다. Linux·macOS·Windows에서 인자와 입력 전달, 0이 아닌 종료, 시작 실패, 두 출력 동시 처리와 종료·회수를 검증한다. 네이티브 JIT·Debug·Release 경로와 WASI 미지원 진단을 확인한다. [서브프로세스 명세](../../spec/avocet-spec.ko.md#서브프로세스)
-- Linux 로컬 검증에서 서브프로세스 실행·회수를 확인했다. macOS·Windows 검증은 CI의 [서브프로세스 회귀 테스트](../../../crates/avocet-cli/tests/week74_process_e2e.rs) 결과로 확인한다.
+- Linux 로컬 검증에서 서브프로세스 실행·회수를 확인했다. macOS·Windows 검증은 CI의 [서브프로세스 회귀 테스트](../../../crates/avocet-cli/tests/stdlib_subprocess_e2e.rs) 결과로 확인한다.
 
 #### 동결 전 바이너리 및 텍스트 계약
 
@@ -253,7 +253,7 @@ Week 50 점검 이후 보완 항목의 배치표다. Week 70까지의 항목은 
    - 모든 새 검사 규칙은 구현 전에 `tests/ui/*.avo`와 기대 AI-JSON 스냅샷을 먼저 커밋합니다.
 3. **실행 증거 (Week 51부터)**:
    - 주차 완료 기준마다 컴파일된 `.avo` 프로그램을 Debug·Release로 실행해 출력을 비교하는 테스트를 최소 1개 둡니다. MIR 덤프, MLIR 텍스트, 런타임 단위 테스트만으로 완료를 선언하지 않습니다.
-   - `tests/ui/pass`는 `check`를 통과하면 `test`로 실행합니다. 의도적인 check-only 파일과 예상 진단·실패는 [회귀 스위트](../../../crates/avocet-cli/tests/remediation_r1_e2e.rs)에 기록합니다.
+   - `tests/ui/pass`는 `check`를 통과하면 `test`로 실행합니다. 의도적인 check-only 파일과 예상 진단·실패는 [회귀 스위트](../../../crates/avocet-cli/tests/language_ui_fixtures_and_native_values_e2e.rs)에 기록합니다.
    - 새 UI 픽스처는 `AVOCET_STRICT_ALLOC_AUDIT=1`을 통과해야 합니다. [CI](../../../.github/workflows/ci.yml)는 R2 네이티브 메모리 탐침의 Linux 최대 RSS 10 MiB 상한과 sanitizer 실행을 계속 검사합니다.
    - 의존성 부재로 건너뛴 E2E 수는 CI 요약에 보고하고 릴리스 QA에서는 0건이어야 합니다. 성능 보고서는 재현 명령, 커밋, 호스트와 실제 실행 백엔드를 함께 기록합니다.
 4. **단일 진실 공급원 동기화**:

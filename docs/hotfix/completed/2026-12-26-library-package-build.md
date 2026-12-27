@@ -116,12 +116,12 @@ avocet build --release
 - 명세: [매니페스트 표준](../../spec/package-manifest.ko.md#2-package), [압축 명세](../../spec/avocet-spec.ko.md).
 - CLI·가이드: [CLI 레퍼런스](../../reference/cli.md#build와-run), [`avocet build` 가이드](../../guides/avocet-build.md), [`avocet pkg` 가이드](../../guides/avocet-pkg.md).
 - 설계·ADR: [작업 공간 빌드 캐시 설계](../../design/tooling/workspace-build-cache.md), [영속 객체 캐시 설계](../../design/codegen/object-cache.md), [LLVM Release 설계](../../design/codegen/llvm.md), [ADR-0022](../../adr/0022-build-and-run-diagnostic-reports.md), [ADR-0023](../../adr/0023-persistent-object-cache.md).
-- 기존 회귀 테스트: [pkg_workspace_e2e.rs](../../../crates/avocet-cli/tests/pkg_workspace_e2e.rs), [object_cache_cli_e2e.rs](../../../crates/avocet-cli/tests/object_cache_cli_e2e.rs), [attributes_cli_e2e.rs](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs), [aot_cli_e2e.rs](../../../crates/avocet-cli/tests/aot_cli_e2e.rs).
+- 기존 회귀 테스트: [packages_workspace_e2e.rs](../../../crates/avocet-cli/tests/packages_workspace_e2e.rs), [packages_object_cache_e2e.rs](../../../crates/avocet-cli/tests/packages_object_cache_e2e.rs), [cli_attributes_e2e.rs](../../../crates/avocet-cli/tests/cli_attributes_e2e.rs), [cli_aot_e2e.rs](../../../crates/avocet-cli/tests/cli_aot_e2e.rs).
 
 ## 수정 계획
 
 1. [x] 아카이버 구현 방식(Windows `lib.exe`/`llvm-lib`/`llvm-ar`, Unix `ar rcs`/`llvm-ar`, `AVOCET_AR` 재정의), 정적 아카이브 내 심볼 테이블·멤버 이름 충돌 방지(`clif_<idx>_<mod>` / `llvm_<idx>`), `runtime-files` 복사 정책(실행 파일 전용), `workspace_build_cache` 지문 갱신(`avocet-cli-build-cache-v8-static-lib`)을 확정하고 관련 설계·가이드·레퍼런스 문서를 갱신한다.
-2. [x] 다중 모듈·단일 모듈 라이브러리 패키지(단일 패키지, 작업 공간 `-p <lib>`, `[native]` 선언 포함)에 대해 Debug(`avocet build`), Release(`avocet build --release`), 캐시 적중·증분 재컴파일, `avocet run` 거부를 검증하는 회귀 테스트([library_package_build_e2e.rs](../../../crates/avocet-cli/tests/library_package_build_e2e.rs))를 추가한다.
+2. [x] 다중 모듈·단일 모듈 라이브러리 패키지(단일 패키지, 작업 공간 `-p <lib>`, `[native]` 선언 포함)에 대해 Debug(`avocet build`), Release(`avocet build --release`), 캐시 적중·증분 재컴파일, `avocet run` 거부를 검증하는 회귀 테스트([packages_library_build_e2e.rs](../../../crates/avocet-cli/tests/packages_library_build_e2e.rs))를 추가한다.
 3. [x] `BuildOptions`에 `BuildArtifactKind::{Executable, StaticLibrary, ObjectFile}`를 도입하고 `linker.rs`의 정적 아카이브 생성 경로(`archive_static_library`)를 구현해 Debug(Cranelift 전체 모듈)와 Release(LLVM + Cranelift 혼합 전체 모듈) 모두 `require_main: false`, `emit_c_main: false`로 모든 모듈을 컴파일·캐싱하고 아카이브 산출물을 생성하도록 수정한다.
 4. [x] `avocet-cli`(`run_build_dispatch`, `default_workspace_output`, `workspace_build_cache`, `build_project_with_profile`, `run_aot_dispatch`)에서 라이브러리 패키지의 출력 경로, 빌드 캐시, `LLVM -O3`/`cranelift-cache`/`llvm-cache` 요약, `--error-format ai-json`, `avocet run` 조기 거부 및 `native_failure_note()` 조건을 정리한다.
 5. [x] 최소 라이브러리 회귀 테스트, `C:\avocet\gui` 실제 저장소(`avocet build`, `avocet build --release --verbose`, 재실행 캐시 적중, `avocet run` 거부), Windows 아카이버 3종(`llvm-lib`, `llvm-ar`, MSVC `lib.exe`), 기존 작업 공간·객체 캐시·LLVM 회귀 테스트 및 문서 검사를 실행하고 결과를 아래에 기록한다.

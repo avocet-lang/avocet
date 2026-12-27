@@ -93,6 +93,6 @@ Cranelift JIT·AOT와 LLVM은 같은 비복귀 헬퍼를 호출한다. WASM은 �
 ## Verification
 
 1. 동일한 소스를 `check`와 각 빌드 모드에 넣어 상수 음수, 길이와 같은 상수, 빈 리스트 읽기의 코드·분류·위치를 비교한다. 같은 입력의 `get`은 컴파일되고 `none`을 반환해야 한다.
-2. [기존 중첩 리스트 테스트](../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)를 정적 오류와 동적 실행으로 나눈다. 런타임 입력으로 `-1`, `0`, `len - 1`, `len`, 최솟값·최댓값, 빈 행과 길이가 다른 행을 검사한다. [백엔드 일치 기준](../quality/backend-parity.md)에 따라 JIT, Debug, 실제 LLVM Release, WASM에서 정상값과 옵션, 실패 코드·분류 및 제공 가능한 세부 필드를 비교한다.
+2. [기존 중첩 리스트 테스트](../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)를 정적 오류와 동적 실행으로 나눈다. 런타임 입력으로 `-1`, `0`, `len - 1`, `len`, 최솟값·최댓값, 빈 행과 길이가 다른 행을 검사한다. [백엔드 일치 기준](../quality/backend-parity.md)에 따라 JIT, Debug, 실제 LLVM Release, WASM에서 정상값과 옵션, 실패 코드·분류 및 제공 가능한 세부 필드를 비교한다.
 3. 부작용이 있는 인덱스의 평가 횟수, 바깥 실패 후 열 식 미실행, 사용하지 않는 읽기의 트랩, `Some(0)`과 `none` 구별을 검증한다. 힙 원소는 원본 해제 뒤에도 결과가 유효한지 엄격 할당 감사로 확인한다.
-4. BCE 전후의 IR과 실행 결과를 대조한다. 안전한 루프에서 검사 제거를 확인하고 [인덱스 덮어쓰기 회귀 테스트](../../crates/avocet-cli/tests/release_build_e2e.rs), 길이 변경, 분기 합류 및 불균일한 행에서 필요한 검사가 남는지 확인한다. [PERF-3 측정](../reports/benchmarks/0.1.3-w4-inline-nested-list-reads.md#실행-시간)을 반복해 체크섬, 정상 경로의 호출 및 실행 시간 변화를 기록한다.
+4. BCE 전후의 IR과 실행 결과를 대조한다. 안전한 루프에서 검사 제거를 확인하고 [인덱스 덮어쓰기 회귀 테스트](../../crates/avocet-cli/tests/llvm_release_build_e2e.rs), 길이 변경, 분기 합류 및 불균일한 행에서 필요한 검사가 남는지 확인한다. [PERF-3 측정](../reports/benchmarks/0.1.3-w4-inline-nested-list-reads.md#실행-시간)을 반복해 체크섬, 정상 경로의 호출 및 실행 시간 변화를 기록한다.

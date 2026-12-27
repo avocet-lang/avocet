@@ -47,7 +47,7 @@ related: [DESIGN-RT-001, ARCH-COMP-001]
 
 ## Testing and Verification
 
-[`pkg_workspace_e2e.rs`](../../../crates/avocet-cli/tests/pkg_workspace_e2e.rs), `avocet-pkg`의 `lock_v1_*`, `transaction_failure_injection_covers_replace_and_recovery_boundaries` 회귀, [`week69_docs_registry_e2e.rs`](../../../crates/avocet-cli/tests/week69_docs_registry_e2e.rs), [`week90_native_deps_e2e.rs`](../../../crates/avocet-cli/tests/week90_native_deps_e2e.rs)가 검사한다. 매니페스트 표준의 예제는 `avocet-pkg` 단위 테스트가 파싱한다.
+[`packages_workspace_e2e.rs`](../../../crates/avocet-cli/tests/packages_workspace_e2e.rs), `avocet-pkg`의 `lock_v1_*`, `transaction_failure_injection_covers_replace_and_recovery_boundaries` 회귀, [`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs), [`ffi_native_dependencies_e2e.rs`](../../../crates/avocet-cli/tests/ffi_native_dependencies_e2e.rs)가 검사한다. 매니페스트 표준의 예제는 `avocet-pkg` 단위 테스트가 파싱한다.
 
 ## Implementation Status
 

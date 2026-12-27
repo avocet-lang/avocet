@@ -166,7 +166,7 @@ jobs:
       - name: Run PostgreSQL registration with the strict allocation audit
         env:
           AVOCET_TEST_POSTGRES_URL: postgresql://postgres:avocet-ci@localhost:${{ job.services.postgres.ports['5432'] }}/postgres
-        run: cargo test --locked -p avocet-cli --test std_db_e2e postgres_register_user_when_configured
+        run: cargo test --locked -p avocet-cli --test stdlib_db_e2e postgres_register_user_when_configured
 
   sanitizer-audit:
     if: github.event_name != 'workflow_dispatch'
@@ -374,7 +374,7 @@ jobs:
           AVOCET_REQUIRE_WASMTIME: "1"
           AVOCET_REQUIRE_CROSS_EXECUTION: "1"
         run: |
-          cargo test -p avocet-cli --test cross_compile_4targets_e2e --test wasm_cli_e2e -- --nocapture
+          cargo test -p avocet-cli --test release_cross_compile_4targets_e2e --test wasm_cli_e2e -- --nocapture
 
   rerun-selected-test:
     if: github.event_name == 'workflow_dispatch'

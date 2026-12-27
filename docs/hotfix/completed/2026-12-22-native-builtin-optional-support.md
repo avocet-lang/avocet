@@ -70,7 +70,7 @@ target/debug/avocet check examples/hotfix/problem/optional_field.avo
 - 명세: [한국어 압축 명세](../../spec/avocet-spec.ko.md)의 타입·옵션 절과 `std.time` 절.
 - 설계: [Cranelift 백엔드](../../design/codegen/cranelift.md), [값 레이아웃](../../design/memory/value-layout.md), [Perceus 참조 카운팅](../../design/memory/perceus.md), [백엔드 일치 기준](../../quality/backend-parity.md).
 - 재현: [optional_field 예제](../../../examples/hotfix/solved/optional_field.avo).
-- 회귀 테스트: [optional_time_values.avo](../../../tests/ui/pass/optional_time_values.avo), [optional_time_values_e2e.rs](../../../crates/avocet-cli/tests/optional_time_values_e2e.rs), [atomic_promotion_tests.rs](../../../crates/avocet-mir/tests/atomic_promotion_tests.rs).
+- 회귀 테스트: [optional_time_values.avo](../../../tests/ui/pass/optional_time_values.avo), [memory_optional_time_values_e2e.rs](../../../crates/avocet-cli/tests/memory_optional_time_values_e2e.rs), [atomic_promotion_tests.rs](../../../crates/avocet-mir/tests/atomic_promotion_tests.rs).
 
 이 계획은 새 언어 의미론이나 내부 설계를 정의하지 않는다. 구현이 기존 계약과 다르면 그 불일치를 확인하고 필요한 문서만 고친다.
 

@@ -52,7 +52,7 @@ COR-6 하강 방식: Cranelift는 정수 연산의 결과와 오버플로 플래
 
 ## Testing and Verification
 
-`avocet-hir`의 배치 단위 테스트와 [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `id_handles_cross_the_cranelift_boundary_with_llvm`이 배치를 검사한다. [COR-6 종단 간 테스트](../../../crates/avocet-cli/tests/cor6_integer_e2e.rs)는 정수 실행 경계와 상수 진단을 검사한다. [숫자 변환 MIR 테스트](../../../crates/avocet-mir/tests/typed_numeric_conversion_tests.rs)는 목적 타입이 CFG에 남는지, [백엔드 테스트](../../../crates/avocet-cli/tests/typed_numeric_conversion_e2e.rs)는 숫자 타입과 저장 위치별 결과 및 정수 트랩을 검사한다.
+`avocet-hir`의 배치 단위 테스트와 [`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs)의 `id_handles_cross_the_cranelift_boundary_with_llvm`이 배치를 검사한다. [COR-6 종단 간 테스트](../../../crates/avocet-cli/tests/numerics_integer_boundary_matrix_e2e.rs)는 정수 실행 경계와 상수 진단을 검사한다. [숫자 변환 MIR 테스트](../../../crates/avocet-mir/tests/typed_numeric_conversion_tests.rs)는 목적 타입이 CFG에 남는지, [백엔드 테스트](../../../crates/avocet-cli/tests/numerics_typed_numeric_conversion_e2e.rs)는 숫자 타입과 저장 위치별 결과 및 정수 트랩을 검사한다.
 
 ## Implementation Status
 

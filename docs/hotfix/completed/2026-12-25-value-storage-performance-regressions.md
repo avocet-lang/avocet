@@ -113,7 +113,7 @@ python3 tests/benchmarks/value_storage/measure_release_pair.py \
 
 - 명세: [RFC-0023](../../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)의 `Retired` slot과 세대 0 ID
 - 설계 또는 ADR: [ADR-0025](../../adr/0025-unified-value-storage-and-release.md) Q4(1-word 빠른 경로는 `> 3%` 회귀가 측정될 때만 추가), [풀 설계](../../design/memory/pool-and-handle.md), [Cranelift 설계](../../design/codegen/cranelift.md), [성능 목표와 측정 규칙](../../quality/performance-targets.md#측정-규칙)
-- 기존 회귀 테스트·사례: `arena.rs`의 `Retired`·세대 0 단위 테스트, [`storage_matrix_e2e.rs`](../../../crates/avocet-cli/tests/storage_matrix_e2e.rs), [`verify-map-asan.py`](../../../tools/verify-map-asan.py), [`tests/benchmarks/value_storage`](../../../tests/benchmarks/value_storage)
+- 기존 회귀 테스트·사례: `arena.rs`의 `Retired`·세대 0 단위 테스트, [`memory_storage_matrix_e2e.rs`](../../../crates/avocet-cli/tests/memory_storage_matrix_e2e.rs), [`verify-map-asan.py`](../../../tools/verify-map-asan.py), [`tests/benchmarks/value_storage`](../../../tests/benchmarks/value_storage)
 
 원인 C에 대해서는 ADR-0025 Q4의 결정을 다시 검토한다. 그 조건인 "15회 교대 측정에서 1-word 풀 조회·삽입이 `> 3%` 회귀"는 이미 충족됐다(Cranelift `93b15f5`에서 `pool_get_set` +32.3%, `pool_insert` +9.4%). 다만 기존 ABI를 유지하는 최적화(F3a)를 먼저 시도하고, 새 진입점(F3b)은 F3a 뒤에도 기준을 넘을 때만 추가한다. 지금 [풀 설계](../../design/memory/pool-and-handle.md)의 Pool ABI 절은 "별도의 1-word ABI는 두지 않는다"고 적고 있다. F3b를 채택하면 같은 커밋에서 이 문장과 ADR-0025 Q4의 결과 기록을 고친다.
 

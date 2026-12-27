@@ -29,7 +29,7 @@ fn pinned_update_copies() -> i64 {
 }
 ```
 
-기대값은 `6100`이고 LLVM Release는 `105100`을 출력한다. 전체 회귀에서 `week91_ffi_data_e2e`의 `lists_and_structs_agree_on_every_path`가 이 차이로 실패했다([보고서](../reports/local-tests/latest.md)). 2026-12-27에 Windows x86-64에서 별도로 확인한 결과는 다음과 같다.
+기대값은 `6100`이고 LLVM Release는 `105100`을 출력한다. 전체 회귀에서 `ffi_lists_and_structs_e2e`의 `lists_and_structs_agree_on_every_path`가 이 차이로 실패했다([보고서](../reports/local-tests/latest.md)). 2026-12-27에 Windows x86-64에서 별도로 확인한 결과는 다음과 같다.
 
 | 고정 중의 변경 | Debug | LLVM Release |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ fn pinned_update_copies() -> i64 {
 
 - 명세: [한국어](../spec/avocet-spec.ko.md), [영문](../spec/avocet-spec.md)의 7절
 - 설계: [FFI의 고정](../design/runtime/ffi.md#고정pin), [Copy-on-Write](../design/memory/copy-on-write.md), [LLVM](../design/codegen/llvm.md)
-- 기존 회귀 테스트·사례: [`week91_ffi_data_e2e.rs`](../../crates/avocet-cli/tests/week91_ffi_data_e2e.rs), [`pinned_release_e2e.rs`](../../crates/avocet-cli/tests/pinned_release_e2e.rs)
+- 기존 회귀 테스트·사례: [`ffi_lists_and_structs_e2e.rs`](../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs), [`memory_pinned_release_e2e.rs`](../../crates/avocet-cli/tests/memory_pinned_release_e2e.rs)
 
 ## 수정 계획
 
@@ -83,7 +83,7 @@ fn pinned_update_copies() -> i64 {
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `cargo nextest run -p avocet-cli --test week91_ffi_data_e2e` | 통과 | 통과 |
+| 재현 사례 | `cargo nextest run -p avocet-cli --test ffi_lists_and_structs_e2e` | 통과 | 통과 |
 | 형태와 타입 | 위 두 표의 조합을 JIT·Debug·엄격 Release에서 비교 | C가 읽는 값이 고정 시점과 같음 | 통과. 스칼라 타입 11종과 변경 형태 10종 |
 | 소유권 | 고정 해제 뒤 할당·해제 수 비교 | 누수와 이중 해제 없음 | 통과. 런타임 할당 감사 3건, JIT 엄격 감사, LLVM에서 고정·변경 500만 회의 최대 메모리 5 MiB |
 | 성능 | CPU·SIMD 벤치마크와 원소 쓰기 반복문의 전후 비교 | 의미 있는 저하 없음 | 통과. 아래 표 |

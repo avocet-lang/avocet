@@ -6,7 +6,7 @@
 
 ### 현재 동작
 
-[`restore_revision_indexed_assignment_e2e.rs`](../../../crates/avocet-cli/tests/restore_revision_indexed_assignment_e2e.rs)의 두 테스트가 `cargo test`에서 가끔 하나씩 실패했다. `0.1.6-w5`의 병렬 회귀에서 처음 기록했다.
+[`language_indexed_record_assignment_e2e.rs`](../../../crates/avocet-cli/tests/language_indexed_record_assignment_e2e.rs)의 두 테스트가 `cargo test`에서 가끔 하나씩 실패했다. `0.1.6-w5`의 병렬 회귀에서 처음 기록했다.
 
 ### 기대 동작
 
@@ -43,7 +43,7 @@
 ## 수정 계획
 
 1. [x] 수정 전 코드로 실패를 재현하고 원인을 확인한다.
-2. [x] 폴더 이름에 프로세스 번호와 호출 순번을 넣는다. [`numeric_w5_e2e.rs`](../../../crates/avocet-cli/tests/numeric_w5_e2e.rs)와 같은 방식이다.
+2. [x] 폴더 이름에 프로세스 번호와 호출 순번을 넣는다. [`numerics_shift_and_clamp_traps_e2e.rs`](../../../crates/avocet-cli/tests/numerics_shift_and_clamp_traps_e2e.rs)와 같은 방식이다.
 3. [x] `crates/*/tests`에서 임시 폴더 이름을 만드는 코드와 그 호출을 조사한다.
 4. [x] 수정 전후를 같은 부하에서 비교한다.
 

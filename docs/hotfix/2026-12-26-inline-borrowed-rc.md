@@ -48,7 +48,7 @@ Windows x86-64에서 `CARGO_BUILD_JOBS=6`, `AVOCET_TEST_REQUIRE_LLVM=1`, `AVOCET
 
 | 명령 | 실제 결과 |
 | --- | --- |
-| `cargo test --locked --offline -p avocet-cli --test inline_borrowed_rc_e2e -- --nocapture` | 새 테스트 4개 통과, 총 18.81초. [픽스처](../../tests/llvm_values/inline_borrowed_rc.avo)의 출력은 JIT·Debug·엄격 LLVM Release·WASM에서 `7\n8\n631\n`이었다. LLVM은 함수 24/24를 컴파일했다. JIT 엄격 할당 감사를 통과했고, WASM 힙은 할당·해제 각 61회와 잔여량 0바이트를 기록했다. |
+| `cargo test --locked --offline -p avocet-cli --test memory_inline_borrowed_rc_e2e -- --nocapture` | 새 테스트 4개 통과, 총 18.81초. [픽스처](../../tests/llvm_values/inline_borrowed_rc.avo)의 출력은 JIT·Debug·엄격 LLVM Release·WASM에서 `7\n8\n631\n`이었다. LLVM은 함수 24/24를 컴파일했다. JIT 엄격 할당 감사를 통과했고, WASM 힙은 할당·해제 각 61회와 잔여량 0바이트를 기록했다. |
 | 위 테스트의 MIR 검사 | 문자열·리스트·맵·레코드, 필드·원소, 같은 루트의 두 인자, 중첩 인라인, 반복문, `?`, `defer`에서 제거를 확인했다. 재대입, 원소·필드 갱신, 내장 리스트 변경과 `mut` 별칭 경로는 스냅샷을 보존했다. 인자 인덱스 변수만 뒤에서 바뀌는 경우에는 원소를 한 번 읽고 빌렸다. 반환에 넘기는 인자는 소유 참조를 받아 이동했다. |
 | 위 테스트의 트랩 검사 | 범위 밖 인자가 뒤쪽 인자의 출력보다 먼저 `E3023`으로 트랩했다. 네 타깃의 표준 출력은 `start\n`이다. 별도 재현의 프로세스 종료 코드는 네이티브 101, Wasmtime 51.0.2의 실행기 종료 코드 3이었다. |
 | 위 테스트의 비동기 검사 | 즉시 완료하는 `await`의 값과 정상 해제를 네 실행 경로에서 비교했다. 실제로 중단하는 `task.sleep_ms(1)`의 앞에서 만든 바인딩은 소유 참조를 보존했고, JIT 감사·Debug·엄격 LLVM Release를 통과했다. WASM의 `check`는 기존 미지원 진단 `E4017`을 냈다. |

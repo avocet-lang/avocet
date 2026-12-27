@@ -82,11 +82,11 @@ Windows x64의 0.1.6 개발 빌드로 확인한 결과다. `run`의 Debug와 Rel
 
 - **명세:** [계약과 인라인 테스트](../../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트). 구현을 명세에 맞추는 수정이므로 변경하지 않는다.
 - **설계:** [MIR 최적화 파이프라인](../../design/mir/optimization-pipeline.md), [Perceus](../../design/memory/perceus.md). `invariant` 하강을 설명하는 설계 문서는 찾지 못했다. 이번 수정은 기존 하강 규칙을 빠진 경로에 적용하므로 새 설계를 만들지 않는다.
-- **기존 회귀 테스트:** [`remediation_r2_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r2_e2e.rs), [`remediation_r3_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r3_e2e.rs)는 한 파일 안의 생성과 대입을 검사한다. 모듈을 넘는 생성은 다루지 않는다.
+- **기존 회귀 테스트:** [`memory_heap_value_release_e2e.rs`](../../../crates/avocet-cli/tests/memory_heap_value_release_e2e.rs), [`language_generic_records_and_native_programs_e2e.rs`](../../../crates/avocet-cli/tests/language_generic_records_and_native_programs_e2e.rs)는 한 파일 안의 생성과 대입을 검사한다. 모듈을 넘는 생성은 다루지 않는다.
 
 ## 수정 계획
 
-1. [x] **실패하는 회귀 테스트를 먼저 추가한다.** 재현 표의 결함 네 가지를 JIT, Debug, LLVM Release에서 확인한다. 다중 모듈 테스트가 있는 [`remediation_r3_modules_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r3_modules_e2e.rs)를 우선 검토한다.
+1. [x] **실패하는 회귀 테스트를 먼저 추가한다.** 재현 표의 결함 네 가지를 JIT, Debug, LLVM Release에서 확인한다. 다중 모듈 테스트가 있는 [`packages_modules_and_imported_invariants_e2e.rs`](../../../crates/avocet-cli/tests/packages_modules_and_imported_invariants_e2e.rs)를 우선 검토한다.
 2. [x] **정의 조회를 고친다.** `cfg_builder.rs`의 `StructLit` 하강에서 enum variant가 아닌 리터럴은 `struct_id`가 없어도 `struct_for_ty`로 정의를 찾게 한다. 같은 정의를 쓰는 상수 기본값 채우기는 가져온 구조체에서 필드를 중복해 만들지 않는지 확인한다.
 3. [x] **진단 위치를 고친다.** 주 위치는 리터럴이나 대입문을 가리키게 한다. 보조 위치는 정의 모듈의 파일을 가리키게 하고, 그 파일을 알 수 없으면 잘못된 위치 대신 생략한다. 생성과 대입에 함께 적용한다.
 4. [x] **`struct_id`에 의존하는 다른 검사를 조사한다.** [`mvs.rs`](../../../crates/avocet-mir/src/mvs.rs)의 `check_struct_lit_reference_escape`도 `struct_id`로 정의를 찾는다. 가져온 구조체에서 누락되거나 중복되는 진단이 있는지 확인하고, 있으면 별도 항목으로 기록한다.
@@ -125,7 +125,7 @@ Windows x64의 0.1.6 개발 빌드로 확인한 결과다. `run`의 Debug와 Rel
 | 모듈 export가 `invariant`를 위치와 함께 유지한다. MCP와 LSP의 테스트 실행도 가져온 구조체를 검사한다. | [`modules.rs`](../../../crates/avocet-hir/src/modules.rs) |
 | JIT의 `E3014` 보조 위치를 구조체를 정의한 모듈의 파일로 해석한다. 그 모듈을 알 수 없으면 보조 위치를 생략한다. | [`runtime.rs`](../../../crates/avocet-codegen-cranelift/src/runtime.rs), [`patches.rs`](../../../crates/avocet-diag/src/patches.rs) |
 
-회귀 테스트는 [`remediation_r3_modules_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r3_modules_e2e.rs)에 8개, [`mcp_sibling_modules_tests.rs`](../../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)에 1개다. 리터럴, 진단 위치, 패키지, MCP 테스트는 수정 전에 실패했다. 유효한 값의 테스트는 수정 전에도 통과했다.
+회귀 테스트는 [`packages_modules_and_imported_invariants_e2e.rs`](../../../crates/avocet-cli/tests/packages_modules_and_imported_invariants_e2e.rs)에 8개, [`mcp_sibling_modules_tests.rs`](../../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)에 1개다. 리터럴, 진단 위치, 패키지, MCP 테스트는 수정 전에 실패했다. 유효한 값의 테스트는 수정 전에도 통과했다.
 
 ### 조사 결과
 
