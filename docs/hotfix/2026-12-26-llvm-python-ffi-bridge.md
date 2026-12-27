@@ -1,64 +1,49 @@
 # Hotfix: LLVM의 Python FFI 동적 브리지
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-26`
+상태: `구현 완료, 회귀 대기` | 작성일: `2026-12-26`
 
-## 문제
+## 재현과 원인
 
-### 현재 동작과 근거
+Windows x86-64의 격리 worktree(CPython 3.13.3, NumPy·PyTorch 설치)에서 현재 소스로 `cargo build --offline -p avocet-cli --bin avocet`을 실행해 재현했다.
 
-다음은 기존 백로그에서 옮긴 기록이다. 과거 결과와 제안이며 이번에 재현하거나 승인한 결과는 아니다. 묶인 원본 항목은 관련 이슈의 맥락을 보존하기 위해 그대로 둔다.
+- `examples/ffi/writable_buffer.avo`: `avocet test`와 Debug AOT는 `writable snapshot passed`로 통과했지만, 기본 `avocet build --release`는 4개 중 3개 함수(`edit_snapshot`, `read_into_snapshot`의 `.as_writable_buffer`, `verify_snapshot`의 `.type_name`)를 하강하지 못해 종료 코드 2로 실패했다.
+- `examples/ffi/numpy_normalize.avo`: 기본 `avocet build --release`는 6개 중 4개 함수(`normalize_with_python`, `shares_memory`의 `py.as_buffer`, `reshape_error`의 `py.__call$numpy$reshape`, `main`의 `py.version`)를 하강하지 못해 종료 코드 2로 실패했다.
+- WASM(`--target=wasm32-wasip2`)은 수정 전에도 `check`가 `E4017`(종료 코드 1), `build`가 하강 오류(종료 코드 2)로 Python FFI를 거부했다.
 
-- `tests/ui/pass` 실행 픽스처 8개 전체(동기·비동기 포함)의 LLVM 폴백 0건과 호스트 Release 기본 fail-closed 정책(`--allow-cranelift-fallback`)은 `0.1.7-w8`~`w9`([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md))에서 완료했다. 잔여 특수 구문(`ensures`의 `old(...)`, `std.par.*`, `i32` 직접 보간, 다중 `impl` 동명 메서드, Python FFI 동적 브리지)은 [LLVM 설계](../design/codegen/llvm.md#known-limitations)에 기록한다.
+원인은 네 가지였다.
 
-### 기대 동작
+1. `avocet-codegen-mlir`에는 `py.Object`와 `PyError`의 `ReleasePlan` 해제(`avocet_py_object_drop`·`avocet_py_error_drop`)만 이미 구현되어 있었고, `use py` 모듈 호출(`py.__call$<mod>$<path>`), 속성 읽기(`.<attr>`), `py.eval`, `py.available`/`free_threaded`/`version`, `py.as_buffer`/`as_writable_buffer`, `py.to_dlpack`/`from_dlpack`/`dlpack_to_list`, `py.Object`/`PyError` 메서드의 MLIR·LLVM 하강과 `native_release` 지원 검사가 전혀 없었다.
+2. CLI의 호스트 Release 경로가 `avocet_codegen_cranelift::prepare_native_mir`를 먼저 실행해 `py.as_buffer`/`py.as_writable_buffer`에 원소 kind 상수 인자를 덧붙이고 좁은 정수 바인딩을 `i64`로 넓혔다.
+3. Cranelift의 `jit_py`는 좁은 정수 반환(`Result<i32, PyError>` 등)의 kind를 넓히기 전에 보존하지 않아 `py.eval("5000000000")`을 `i32`로 받을 때 `OverflowError` 없이 `5000000000`을 통과시켰고, `argument_supported`가 `u64` 및 좁은 정수 리스트 인자를 누락해 `E4017`로 거부했다.
+4. `avocet-rt/src/python.rs`의 `from_python`은 `PY_KIND_U64` 반환 시 부호 있는 `PyLong_AsLongLong`을 사용해 음수를 거부하지 못했고, 리스트 변환 도중 원소 변환이 실패하면 이미 할당한 리스트와 앞선 `str`/`py.Object` 원소를 해제하지 않고 반환해 누수가 발생했다.
 
-이 계획의 대상은 **LLVM의 Python FFI 동적 브리지**이다. 현재 제한과 의존 환경을 확인하고 Python FFI 결과와 소유권을 검증한다.
+## 수정
 
-### 재현
+- **LLVM Release Python FFI 하강:** `avocet-codegen-mlir`에 `avocet.py_call`과 `avocet.py_runtime` 하강·검증·LLVM IR 방출을 추가했다. `use py` 모듈 호출·속성 읽기·`py.eval`, `py.available`/`free_threaded`/`version`, `py.as_buffer`/`as_writable_buffer`(1인자 및 `prepare_native_mir`가 보존한 2인자 형식 모두), `py.to_dlpack`/`from_dlpack`/`dlpack_to_list`, `py.Object` 메서드(`.attr`, `.len`, `.to_*`), `PyError` 메서드(`.type_name`, `.message`)를 Cranelift와 동일한 `avocet_py_*` 런타임 ABI로 직접 호출한다. 지역 변수 `py`가 내장 이름 공간을 가리는 경우는 기존 일반 메서드 호출을 유지한다. [MLIR 하강](../../crates/avocet-codegen-mlir/src/lower.rs) · [지원 검사](../../crates/avocet-codegen-mlir/src/native_release.rs) · [LLVM 방출](../../crates/avocet-codegen-mlir/src/llvm_lower.rs)
+- **Cranelift 좁은 정수·`u64` 일치:** `jit_py::preserve_buffer_element_kinds`가 `widen_int_types` 이전에 `py.eval`과 `py.__call$...`의 좁은 정수 반환 kind를 `py.__ret$<kind>$` 접두사로 보존해 Cranelift와 LLVM 모두 동일한 `PY_KIND_*` 범위 검사(`OverflowError`)를 수행하도록 맞췄고, `jit_py::argument_supported`에 좁은 정수와 `u64`를 추가했다. [Cranelift Python 헬퍼](../../crates/avocet-codegen-cranelift/src/jit_py.rs) · [Cranelift 코드 생성](../../crates/avocet-codegen-cranelift/src/jit.rs)
+- **런타임 `u64` 반환 및 부분 변환 누수 수정:** `avocet-rt/src/python.rs`에 `PyLong_AsUnsignedLongLong` 기반 `PY_KIND_U64` 변환을 추가하고(NumPy 정수처럼 `__index__`만 있는 객체도 `i64`와 같이 받도록 `PyNumber_Index`를 거친다), Python 시퀀스→Avocet 리스트 변환 중 실패 시 부분 할당된 리스트와 이미 변환된 `str`/`py.Object` 원소를 해제하도록 고쳤다. [Python 런타임](../../runtime/avocet-rt/src/python.rs)
+- **문서 갱신:** [LLVM 설계](../design/codegen/llvm.md)의 `Interfaces and Contracts`, `Implementation Status`, `Known Limitations`와 [변경 기록](../../CHANGELOG.md)을 갱신했다.
 
-위 기록의 재현 방법·테스트·보고서를 출발점으로 사용한다. 구체적인 입력, 환경 또는 명령이 없는 항목은 첫 조사 단계에서 작성하고 실제 결과를 기록한다.
+## 검증 결과
 
-## 영향과 원인
+모든 명령은 Windows x86-64(CPython 3.13.3, LLVM `clang` 설치, Wasmtime 설치)에서 `CARGO_BUILD_JOBS=6`으로 실행했다.
 
-대상과 확인된 과거 관찰은 위 기록을 따른다. 현재 소스와 환경에서의 영향 범위, 원인, 타깃별 현황은 확인 전이며 가설을 확정된 사실로 취급하지 않는다. 명세상 제한과 구현 결함도 조사해 구분한다.
+| 항목 | 명령 또는 입력 | 결과 |
+| --- | --- | --- |
+| 수정 전 재현 | `avocet build examples/ffi/writable_buffer.avo --release`, `avocet build examples/ffi/numpy_normalize.avo --release` | 종료 코드 2 (`writable_buffer` 3/4 미지원, `numpy_normalize` 4/6 미지원) |
+| 수정 후 예제 재현 (폴백 없음) | `avocet build --release` 후 실행: `writable_buffer.avo`, `numpy_normalize.avo`, `torch_dlpack.avo`(`AVOCET_BACKEND=cpu`), `locals_named_value_task_py.avo` | 모두 종료 코드 0. `writable_buffer` `llvm-fns=4/4` (`writable snapshot passed`), `numpy_normalize` `llvm-modules=2/2, llvm-fns=6/6`, `torch_dlpack` `llvm-fns=4/4` (`DLPack GELU round-trip passed`), `locals_named_value_task_py` `llvm-fns=6/6` |
+| 기존 JIT 픽스처 엄격 감사 | `AVOCET_STRICT_ALLOC_AUDIT=1 avocet test tests/ui/pass/jit_ffi_python.avo -I tests/ui/include` | 5 passed, 0 failed, 종료 코드 0 |
+| 신규 종단 간 테스트 및 소유권 | `AVOCET_TEST_REQUIRE_LLVM=1 AVOCET_REQUIRE_WASMTIME=1 cargo build --offline -p avocet-rt --features map-counters && cargo test --offline -p avocet-cli --features map-counters --test llvm_python_ffi_e2e` | 3개 통과(16.83초). `python_ffi.avo` `llvm-modules=1/1, llvm-fns=31/31`, 17개 `@avocet_py_*` 심볼 LLVM IR 직접 방출 확인. JIT 엄격 할당 감사 통과, Debug·Release AOT 모두 `alloc_count == free_count`, `live_objects == 0`, `live_bytes == 0`. 정상·예외(`ValueError`/`ZeroDivisionError`/`SyntaxError`/`AttributeError`/`TypeError`/`OverflowError`/`ModuleNotFoundError`/`BufferError`)·부분 변환 오류·`py.as_buffer` 핀 COW·`py.as_writable_buffer`·DLPack·`__del__` 결정적 해제·`async`/`task.scope` GIL 동시 호출·`E3012`/`E3020`/`E3021` 트랩 일치 확인 |
+| WASM 거부 | 위 테스트의 `python_ffi_wasm_rejection_e4017` (`check`/`build --target=wasm32-wasip2`) | `check`는 `E4017`과 종료 코드 1, `build`는 하강 오류와 종료 코드 2(파일 미생성) |
+| 정적 검사 | `cargo fmt --all --check`, `cargo clippy --offline -p avocet-rt -p avocet-codegen-cranelift -p avocet-codegen-mlir -p avocet-cli --all-targets -- -D warnings`, `python tools/check-docs.py` | 모두 종료 코드 0. Clippy 경고 0건, Markdown 385개에서 문제 0건 |
+| 검토용 프로그램 | 레코드 필드·리스트 원소·`mut` 인자로 넘긴 좁은 정수와 `u64`, 범위 초과, 조기 반환 | JIT·Debug·Release 출력이 같고 Debug·Release의 살아 있는 객체와 바이트가 0. 회귀 테스트에는 `__index__` 사례만 추가 |
+| 기존 회귀 | 기존 테스트 스위트(`ffi_py_tests`, `beta3_release_qa_e2e`, `week59_values_e2e` 등), 전체 workspace nextest, `tools/run-local-tests.py` | 사용자 요청에 따라 미실행 |
 
-## 범위
+신규 테스트는 [공통 픽스처](../../tests/llvm_values/python_ffi.avo)와 [`llvm_python_ffi_e2e.rs`](../../crates/avocet-cli/tests/llvm_python_ffi_e2e.rs)에 있다.
 
-### 포함
+## 남은 제한
 
-- LLVM의 Python FFI 동적 브리지의 원인·필요성 및 기존 계약 조사와 위 완료 목표에 필요한 변경·검증.
-- 관련 명세·설계, 회귀 테스트, 타깃 및 결과 기록의 갱신.
-
-### 제외
-
-- 위에 인용된 묶음 항목 중 이 계획의 대상이 아닌 다른 이슈의 구현.
-- 이 계획에서 새로운 언어 의미론이나 내부 설계를 확정하는 것.
-
-## 관련 계약과 설계
-
-- 위 원본 기록의 링크와 [문서 관리 정책](../documentation-policy.md), [백엔드 일치 기준](../quality/backend-parity.md), [테스트 전략](../quality/testing-strategy.md)을 출발점으로 한다.
-- 변경 전 관련 영문·한국어 명세와 해당 설계·RFC·ADR을 확인한다. 계약 또는 설계가 불명확하면 결정을 먼저 기록한다. 성능 작업은 [성능 목표](../quality/performance-targets.md)를 따른다.
-
-## 수정 계획
-
-1. [ ] 현재 소스·환경에서 사례와 기존 테스트를 확인하고 재현 명령, 영향 범위와 미확인 원인을 기록한다.
-2. [ ] 관련 계약·설계와 대안을 검토하고 필요한 결정을 구현 전에 확정한다. 보류 중인 필요성·외부 환경 조건은 그대로 확인한다.
-3. [ ] 이 이슈에 필요한 변경과 독립적인 회귀 또는 측정 방법을 구현한다.
-4. [ ] 영향받는 타깃과 오류·경계·소유권을 검증하고 관련 문서와 실제 결과를 갱신한다.
-
-## 검증 및 완료 조건
-
-| 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
-| --- | --- | --- | --- |
-| 원본 사례 | 위 원본의 재현·테스트·보고서 및 조사에서 확정한 명령 | 현재 제한과 의존 환경을 확인하고 Python FFI 결과와 소유권을 검증한다. | 미실행 |
-| 회귀와 타깃 | 조사 후 결정한 관련 테스트·환경 | 정상·오류·경계와 적용 대상 일치; 미검증 플랫폼을 명시 | 미실행 |
-| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 미실행 |
-
-## 위험과 복구
-
-- 계약·호환성·소유권 또는 기존 성능의 회귀 가능성을 조사한다. 성능 변경은 정확성과 기존 동작을 보존한다.
-- 문제가 있으면 해당 변경을 되돌리고 기존 검증된 동작이나 진단을 유지한다. 확인되지 않은 우회책을 완료로 표시하지 않는다.
-
-## 결과
-
-백로그에서 계획으로 이동했다. 이번에는 이 이슈의 구현이나 실행 검증을 수행하지 않았다. 작업 후 실제 변경, 명령, 결과와 남은 제한을 기록한다.
+- `py.Object`의 직접 메서드 호출과 Python 키워드 인자는 명세 7.2절의 기존 미지원 범위다.
+- `py.dlpack_to_list`는 HIR의 `is_contextual_py_expr`에 포함되지 않아 `?` 문맥 추론 대신 `let r: Result<[T], PyError> = py.dlpack_to_list(x)` 형태가 필요하다(기존 프런트엔드 동작 유지).
+- 이번 검증은 Windows x86-64(CPython 3.13.3 GIL 활성화 빌드)에서 수행했다. Linux·macOS, free-threaded CPython(3.13t+), AOT ASan·LSan 및 기존 전체 회귀는 미실행이다.
+- 기존 회귀가 대기 중이므로 `docs/hotfix/completed/`로 옮기지 않고 현재 위치에 둔다.

@@ -903,6 +903,100 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 // C calls and the callback built-ins (Week 95); `lower` admits only the
                 // arguments they lower.
                 "avocet.c_call" => attrs.iter().any(|(key, _)| key == "sig"),
+                // Python FFI dynamic bridge calls (`use py`, `py.*`, `py.Object`, `PyError`).
+                "avocet.py_call" => {
+                    let has_module = string_attr(attrs, "module").is_some();
+                    let has_path = string_attr(attrs, "path").is_some();
+                    let attr = attrs.iter().find_map(|(k, v)| match v {
+                        MlirAttr::Bool(b) if k == "attr" => Some(*b),
+                        _ => None,
+                    });
+                    let has_ret_kind = attrs
+                        .iter()
+                        .any(|(k, v)| k == "ret_kind" && matches!(v, MlirAttr::Int(_)));
+                    let arg_kinds_ok = attrs
+                        .iter()
+                        .find_map(|(k, v)| match v {
+                            MlirAttr::StrArray(items) if k == "arg_kinds" => Some(items),
+                            _ => None,
+                        })
+                        .is_some_and(|items| {
+                            items.len() == operands.len()
+                                && items.iter().all(|s| s.parse::<i64>().is_ok())
+                        });
+                    let operands_ok = operands.iter().all(|(_, ty)| {
+                        matches!(
+                            ty,
+                            MlirType::I1
+                                | MlirType::I8
+                                | MlirType::I16
+                                | MlirType::I32
+                                | MlirType::I64
+                                | MlirType::F32
+                                | MlirType::F64
+                                | MlirType::AvocetObj
+                                | MlirType::AvocetStr
+                                | MlirType::AvocetList
+                                | MlirType::TensorDyn(_)
+                                | MlirType::MemRefDyn(_)
+                        )
+                    });
+                    has_module
+                        && has_path
+                        && has_ret_kind
+                        && arg_kinds_ok
+                        && operands_ok
+                        && attr.is_some_and(|is_attr| !is_attr || operands.is_empty())
+                        && matches!(result, Some((_, MlirType::AvocetObj)))
+                }
+                "avocet.py_runtime" => {
+                    let has_kind = attrs
+                        .iter()
+                        .any(|(k, v)| k == "kind" && matches!(v, MlirAttr::Int(_)));
+                    let is_list_ptr = |ty: &MlirType| {
+                        matches!(
+                            ty,
+                            MlirType::AvocetList | MlirType::TensorDyn(_) | MlirType::MemRefDyn(_)
+                        )
+                    };
+                    match string_attr(attrs, "symbol") {
+                        Some("avocet_py_available" | "avocet_py_free_threaded") => {
+                            operands.is_empty() && matches!(result, Some((_, MlirType::I1)))
+                        }
+                        Some("avocet_py_version") => {
+                            operands.is_empty() && matches!(result, Some((_, MlirType::AvocetStr)))
+                        }
+                        Some("avocet_py_err_type" | "avocet_py_err_message") => {
+                            matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                                && matches!(result, Some((_, MlirType::AvocetStr)))
+                        }
+                        Some("avocet_py_getattr") => {
+                            matches!(
+                                operands.as_slice(),
+                                [(_, MlirType::AvocetObj), (_, MlirType::AvocetStr)]
+                            ) && matches!(result, Some((_, MlirType::AvocetObj)))
+                        }
+                        Some("avocet_py_len" | "avocet_py_from_dlpack") => {
+                            matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                                && matches!(result, Some((_, MlirType::AvocetObj)))
+                        }
+                        Some("avocet_py_convert" | "avocet_py_dlpack_to_list") => {
+                            has_kind
+                                && matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                                && matches!(result, Some((_, MlirType::AvocetObj)))
+                        }
+                        Some(
+                            "avocet_py_as_buffer"
+                            | "avocet_py_as_writable_buffer"
+                            | "avocet_py_to_dlpack",
+                        ) => {
+                            has_kind
+                                && matches!(operands.as_slice(), [(_, ty)] if is_list_ptr(ty))
+                                && matches!(result, Some((_, MlirType::AvocetObj)))
+                        }
+                        _ => false,
+                    }
+                }
                 // The C call pins its list arguments itself, as Cranelift's does.
                 "avocet.ffi_pin" | "avocet.ffi_unpin" => true,
                 "avocet.callback_new" => {

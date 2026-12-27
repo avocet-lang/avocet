@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-26
+last-reviewed: 2026-12-27
 related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0012, ADR-0026, RFC-0003, RFC-0012]
 ---
 
@@ -86,22 +86,25 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 양쪽 네이티브 백엔드는 공통 패턴 검사로 affine map, scale-add, 부동소수점 합과 `f64` 내적의 SIMD 런타임을 선택한다. LLVM은 추가로 인접한 map 계열 호출과 `map` 또는 `reduce`가 트랩 없는 부동소수점 커널이고 중간 리스트를 한 번만 쓸 때 융합한다. 제자리에서 계산 순서를 바꿔도 되는 경우에만 중간 리스트를 생략한다. 실행용 모듈의 지원 검사 결과가 호스트 Release 빌드 여부를 결정한다. [언어 명세](../../spec/avocet-spec.ko.md#62-mlir-데이터-병렬화-stdpar--cpu-simd--gpu-오프로드) · [백엔드 회귀](../../../crates/avocet-cli/tests/llvm_std_par_e2e.rs) · [검증 기록](../../hotfix/2026-12-26-llvm-std-par.md)
 
+### Python FFI 동적 브리지
+
+[`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)는 `use py` 모듈 호출·속성 읽기와 `py.eval`을 `avocet.py_call`로, `py.available`·`py.free_threaded`·`py.version`·`py.as_buffer`·`py.as_writable_buffer`·`py.to_dlpack`·`py.from_dlpack`·`py.dlpack_to_list`와 `py.Object`·`PyError` 메서드를 `avocet.py_runtime`으로 하강한다. 지역 변수 `py`가 내장 이름 공간을 가리는 경우는 일반 메서드 호출을 유지한다. [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)는 Cranelift와 같은 `avocet_py_*` 런타임 ABI(`avocet_py_arg`, `avocet_py_call`, `avocet_py_as_buffer`, `avocet_py_as_writable_buffer`, `avocet_py_getattr`, `avocet_py_convert`, `avocet_py_len`, `avocet_py_*dlpack*`, `avocet_py_err_*`)를 직접 호출하며, `py.Object`와 `PyError`는 공통 `ReleasePlan`의 `avocet_py_object_drop`·`avocet_py_error_drop`으로 해제한다. 좁은 정수와 `u64` 인자·반환은 두 네이티브 백엔드가 같은 `PY_KIND_*` 규칙을 따르며 범위 초과는 `OverflowError`로 전달한다. [FFI 설계](../runtime/ffi.md#python) · [백엔드 회귀](../../../crates/avocet-cli/tests/llvm_python_ffi_e2e.rs) · [검증 기록](../../hotfix/2026-12-26-llvm-python-ffi-bridge.md)
+
 ## Testing and Verification
 
 Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 연산별로 Debug와 출력을 비교하고 엄격 할당 감사를 실행한다. CI는 세 플랫폼에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 LLVM 사용을 강제한다. [`llvm_noalias_and_release_tests.rs`](../../../crates/avocet-codegen-mlir/tests/llvm_noalias_and_release_tests.rs)의 `list_header_and_element_accesses_carry_distinct_tbaa_tags`는 리스트 헤더와 원소 접근이 각자의 TBAA 태그만 받고 메타데이터 노드가 있는지 확인한다. Nightly ASAN·LSan 감사([`verify-map-asan.py`](../../../tools/verify-map-asan.py))는 `map_narrow_json.avo`·`map_projections_contracts.avo`·`remediation_r4_async_poll.avo`·`remediation_r4_threads.avo`를 포함한 38개 LLVM 픽스처(Cranelift canary 40개, 혼합 4개, `Pool<Msg>` 1M 회 성장 0 KiB)에서 0오류·0누수를 검증한다.
 
 ## Implementation Status
 
-`tests/ui/pass`의 실행 픽스처 8개 전체(`remediation_r4_async_poll`·`remediation_r4_threads` 포함, 폴백 0건)를 엄격한 `--release`에서 LLVM이 100% 컴파일한다. 스칼라, 문자열(메서드·형식화 포함), 컬렉션, 레코드, enum, 옵션, `Result`, 맵(계약식 `.len`·빌린 투영 포함), 함수 값, 풀, 계약, `std.fs`/`path`/`time`/`env`/`io`/`json`/`net`/`http`/`process`/`db` 등 시스템 모듈, C FFI, `async` 코루틴과 `task.scope` 구조적 동시성을 지원한다.
+`tests/ui/pass`의 실행 픽스처 8개 전체(`remediation_r4_async_poll`·`remediation_r4_threads` 포함, 폴백 0건)를 엄격한 `--release`에서 LLVM이 100% 컴파일한다. 스칼라, 문자열(메서드·형식화 포함), 컬렉션, 레코드, enum, 옵션, `Result`, 맵(계약식 `.len`·빌린 투영 포함), 함수 값, 풀, 계약, `std.fs`/`path`/`time`/`env`/`io`/`json`/`net`/`http`/`process`/`db` 등 시스템 모듈, C FFI, Python FFI(`use py`, `py.*`, `py.Object`, `PyError`), `async` 코루틴과 `task.scope` 구조적 동시성을 지원한다.
 
 ## Known Limitations
 
 `tests/ui/pass` 실행 픽스처의 LLVM 폴백은 0건이다([`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 이를 고정한다). 아래 특수 구문이 포함된 함수는 기본 `--release`에서 실패(종료 코드 2)하며 `--allow-cranelift-fallback` 지정 시 Cranelift로 컴파일된다.
 
 - 비동기 함수의 `ffi.addr_of`
-- Python FFI(`use py`) 동적 브리지 메서드(`PyValue.as_writable_buffer`·`PyValue.type_name`·`py.eval` 등)
 
-`std.par` 인라인 커널에서 일반 사용자 함수 호출은 네이티브 CPU 하강에서 여전히 제한된다. WASM은 `std.par` 커널 사용을 `E4017`로 진단한다.
+`std.par` 인라인 커널에서 일반 사용자 함수 호출은 네이티브 CPU 하강에서 여전히 제한된다. WASM은 `std.par` 커널과 Python FFI 사용을 `E4017`로 진단한다.
 
 ## Related Documents
 

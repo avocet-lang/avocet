@@ -1,0 +1,512 @@
+use py "math" as math
+use py "builtins" as builtins
+use py "operator" as op
+use py "io" as io
+use py "no_such_module_avocet_xyz" as missing
+
+struct PyBox {
+    obj: py.Object
+}
+
+fn ok_f64(r: Result<f64, PyError>) -> f64 {
+    return match r {
+        Ok(v) => v
+        Err(_) => -999.0
+    }
+}
+
+fn err_type(r: Result<i64, PyError>) -> str {
+    return match r {
+        Ok(_) => "ok"
+        Err(e) => e.type_name()
+    }
+}
+
+fn check_builtin_info() -> bool {
+    let avail = py.available()
+    let ver = py.version()
+    let ft = py.free_threaded()
+    return avail and ver.len > 0 and (ft or not ft)
+}
+
+fn check_calls_and_eval() -> Result<bool, PyError> {
+    let root: f64 = math.sqrt(16.0)?
+    let g: i64 = math.gcd(12, 18, 30)?
+    let pi: f64 = math.pi?
+    let rounded: f64 = builtins.round(3.14159, 2)?
+    let empty_list: py.Object = builtins.list()?
+    let empty_len: i64 = empty_list.len()?
+
+    // Contextual `py.eval` conversions and `py.Object` methods.
+    let eval_i64: i64 = py.eval("6 * 7")?
+    let eval_f64: f64 = py.eval("1.5 + 2.25")?
+    let eval_f32: f32 = py.eval("1.25")?
+    let eval_bool: bool = py.eval("3 > 2")?
+    let eval_str: str = py.eval("'avocet'.upper()")?
+    let _: () = py.eval("None")?
+    let eval_list: [i64] = py.eval("[10, 20, 30]")?
+    let eval_flist: [f64] = py.eval("[1.5, 2.5]")?
+
+    let obj: py.Object = py.eval("dict(a=[1, 2, 3], s='hi')")?
+    let obj_len: i64 = obj.len()?
+    let num_obj: py.Object = py.eval("3.5")?
+    let as_f64: f64 = num_obj.to_f64()?
+    let as_f32: f32 = num_obj.to_f32()?
+    let int_obj: py.Object = py.eval("99")?
+    let as_i64: i64 = int_obj.to_i64()?
+    let as_str: str = int_obj.to_str()?
+    let bool_obj: py.Object = py.eval("True")?
+    let as_bool: bool = bool_obj.to_bool()?
+    let list_obj: py.Object = py.eval("[4, 5, 6]")?
+    let as_i64_list: [i64] = list_obj.to_i64_list()?
+    let flist_obj: py.Object = py.eval("[0.5, 1.5]")?
+    let as_f64_list: [f64] = flist_obj.to_f64_list()?
+
+    // Passing `py.Object`, `()`, narrow ints, `u64`, and lists to Python.
+    let obj_passed_len: i64 = builtins.len(list_obj)?
+    let none_repr: str = builtins.repr(())?
+    let index_u64: u64 = py.eval("type('I', (), dict(__index__=lambda s: 7))()")?
+    assert index_u64 == 7
+    let i8_v: i8 = -7
+    let u8_v: u8 = 200
+    let i32_v: i32 = -123456
+    let u32_v: u32 = 3000000000
+    let u64_v: u64 = 18446744073709551615
+    let abs_i8: i64 = builtins.abs(i8_v)?
+    let abs_u8: i64 = builtins.abs(u8_v)?
+    let abs_i32: i64 = builtins.abs(i32_v)?
+    let u32_str: str = builtins.str(u32_v)?
+    let u64_str: str = builtins.str(u64_v)?
+    let u8_list: [u8] = [10, 20, 30]
+    let i32_list: [i32] = [-5, 15, 20]
+    let u8_sum: i64 = builtins.sum(u8_list)?
+    let i32_sum: i64 = builtins.sum(i32_list)?
+
+    // Narrow integer and `u64` boundary returns.
+    let ret_i8: i8 = py.eval("-128")?
+    let ret_u8: u8 = py.eval("255")?
+    let ret_i32: i32 = py.eval("-2147483648")?
+    let ret_u64: u64 = py.eval("18446744073709551615")?
+
+    return Ok(
+        root == 4.0
+            and g == 6
+            and pi > 3.14
+            and pi < 3.15
+            and rounded == 3.14
+            and empty_len == 0
+            and eval_i64 == 42
+            and eval_f64 == 3.75
+            and eval_f32 == 1.25
+            and eval_bool
+            and eval_str == "AVOCET"
+            and eval_list.len == 3
+            and eval_list[2] == 30
+            and eval_flist.len == 2
+            and eval_flist[1] == 2.5
+            and obj_len == 2
+            and as_f64 == 3.5
+            and as_f32 == 3.5
+            and as_i64 == 99
+            and as_str == "99"
+            and as_bool
+            and as_i64_list.len == 3
+            and as_i64_list[1] == 5
+            and as_f64_list.len == 2
+            and as_f64_list[0] == 0.5
+            and obj_passed_len == 3
+            and none_repr == "None"
+            and abs_i8 == 7
+            and abs_u8 == 200
+            and abs_i32 == 123456
+            and u32_str == "3000000000"
+            and u64_str == "18446744073709551615"
+            and u8_sum == 60
+            and i32_sum == 30
+            and ret_i8 == -128
+            and ret_u8 == 255
+            and ret_i32 == -2147483648
+            and ret_u64 == 18446744073709551615
+    )
+}
+
+fn propagate_inner() -> Result<i64, PyError> {
+    let x: f64 = math.sqrt(-4.0)?
+    return Ok(i64(x))
+}
+
+fn propagate_outer() -> Result<str, PyError> {
+    let n = propagate_inner()?
+    return Ok("{n}")
+}
+
+fn narrow_i32_overflow() -> Result<i64, PyError> {
+    let x: i32 = py.eval("5000000000")?
+    return Ok(i64(x))
+}
+
+fn narrow_u8_neg() -> Result<i64, PyError> {
+    let x: u8 = py.eval("-1")?
+    return Ok(i64(x))
+}
+
+fn narrow_u8_hi() -> Result<i64, PyError> {
+    let x: u8 = py.eval("256")?
+    return Ok(i64(x))
+}
+
+fn u64_neg() -> Result<i64, PyError> {
+    let x: u64 = py.eval("-1")?
+    return Ok(i64(x))
+}
+
+fn partial_int_list_err() -> Result<i64, PyError> {
+    let xs: [i64] = py.eval("[1, 2, 'bad']")?
+    return Ok(xs.len)
+}
+
+fn partial_str_list_err() -> Result<i64, PyError> {
+    let xs: [str] = py.eval("['alpha', 'beta', 42]")?
+    return Ok(xs.len)
+}
+
+fn missing_module_err() -> Result<i64, PyError> {
+    let x: i64 = missing.foo()?
+    return Ok(x)
+}
+
+fn check_exceptions() -> Result<bool, PyError> {
+    let prop_err = match propagate_outer() {
+        Ok(_) => ""
+        Err(e) => "{e.type_name()}:{e.message().len > 0}"
+    }
+    let div_err = match py.eval("1 / 0") {
+        Ok(_) => ""
+        Err(e) => e.type_name()
+    }
+    let syn_err = match py.eval("1 +") {
+        Ok(_) => ""
+        Err(e) => e.type_name()
+    }
+    let int_obj: py.Object = py.eval("123")?
+    let attr_err = match int_obj.attr("no_such_attr_avocet") {
+        Ok(_) => ""
+        Err(e) => e.type_name()
+    }
+    let len_err = match int_obj.len() {
+        Ok(_) => ""
+        Err(e) => e.type_name()
+    }
+    let str_obj: py.Object = py.eval("'not_a_number'")?
+    let conv_err = match str_obj.to_f64() {
+        Ok(_) => ""
+        Err(e) => e.type_name()
+    }
+    let list_conv_err = match py.eval("[1, 'x']")?.to_i64_list() {
+        Ok(_) => ""
+        Err(e) => e.type_name()
+    }
+
+    return Ok(
+        prop_err == "ValueError:true"
+            and div_err == "ZeroDivisionError"
+            and syn_err == "SyntaxError"
+            and attr_err == "AttributeError"
+            and len_err == "TypeError"
+            and conv_err == "TypeError"
+            and list_conv_err == "TypeError"
+            and err_type(narrow_i32_overflow()) == "OverflowError"
+            and err_type(narrow_u8_neg()) == "OverflowError"
+            and err_type(narrow_u8_hi()) == "OverflowError"
+            and err_type(u64_neg()) == "OverflowError"
+            and err_type(partial_int_list_err()) == "TypeError"
+            and err_type(partial_str_list_err()) == "TypeError"
+            and err_type(missing_module_err()) == "ModuleNotFoundError"
+    )
+}
+
+fn export_temporary_view() -> Result<py.Object, PyError> {
+    let local: [f64] = [1.5, 2.5, 2.0]
+    return py.as_buffer(local)
+}
+
+fn check_buffers_and_pinning() -> Result<bool, PyError> {
+    // Read-only zero-copy buffer + COW while pinned + read-only write rejection.
+    let mut xs: [f64] = [1.0, 2.0, 3.0]
+    let view = py.as_buffer(xs)?
+    let ro = view.attr("readonly")?.to_bool()?
+    let fmt = view.attr("format")?.to_str()?
+    let before: f64 = builtins.sum(view)?
+    xs[0] = 99.0
+    let while_pinned: f64 = builtins.sum(view)?
+    let ro_write_err = match op.setitem(view, 0, 5.0) {
+        Ok(_) => ""
+        Err(e) => e.type_name()
+    }
+
+    // Narrow buffers (`[f32]`, `[u8]`, `[bool]`, empty `[]`).
+    let f32s: [f32] = [1.5, 2.5]
+    let f32_view = py.as_buffer(f32s)?
+    let f32_fmt = f32_view.attr("format")?.to_str()?
+    let f32_sum: f64 = builtins.sum(f32_view)?
+    let bools: [bool] = [true, false, true]
+    let bool_view = py.as_buffer(bools)?
+    let bool_fmt = bool_view.attr("format")?.to_str()?
+    let bool_sum: i64 = builtins.sum(bool_view)?
+    let empty: [f64] = []
+    let empty_view = py.as_buffer(empty)?
+    let empty_len: i64 = empty_view.len()?
+
+    // List dropped while Python still holds the view; view stays valid until dropped.
+    let surviving_view = export_temporary_view()?
+    let surviving_sum: f64 = builtins.sum(surviving_view)?
+
+    // Writable buffer snapshot: independent copy, contiguous, mutable by Python/C.
+    let orig_f32: [f32] = [2.0, -3.0]
+    let snap_f32 = py.as_writable_buffer(orig_f32)?
+    let snap_ro = snap_f32.attr("readonly")?.to_bool()?
+    let snap_contig = snap_f32.attr("c_contiguous")?.to_bool()?
+    let _: () = op.setitem(snap_f32, 1, 4.5)?
+    let snap_sum: f64 = builtins.sum(snap_f32)?
+
+    let orig_u8: [u8] = [10, 20, 30]
+    let snap_u8 = py.as_writable_buffer(orig_u8)?
+    let zeros: py.Object = builtins.bytes(3)?
+    let stream: py.Object = io.BytesIO(zeros)?
+    let read_n: i64 = io.BytesIO.readinto(stream, snap_u8)?
+    let snap_u8_sum: i64 = builtins.sum(snap_u8)?
+
+    let empty_w: [i64] = []
+    let empty_w_view = py.as_writable_buffer(empty_w)?
+    let empty_w_len: i64 = empty_w_view.len()?
+
+    return Ok(
+        ro
+            and fmt == "d"
+            and before == 6.0
+            and xs[0] == 99.0
+            and while_pinned == 6.0
+            and ro_write_err == "TypeError"
+            and f32_fmt == "f"
+            and f32_sum == 4.0
+            and bool_fmt == "?"
+            and bool_sum == 2
+            and empty_len == 0
+            and surviving_sum == 6.0
+            and not snap_ro
+            and snap_contig
+            and snap_sum == 6.5
+            and orig_f32[1] == -3.0
+            and read_n == 3
+            and snap_u8_sum == 0
+            and orig_u8[0] == 10
+            and empty_w_len == 0
+    )
+}
+
+fn check_dlpack() -> Result<bool, PyError> {
+    let f32s: [f32] = [1.5, -2.25, 3.0]
+    let p1 = py.to_dlpack(f32s)?
+    let p2 = py.from_dlpack(p1)?
+    let out_f32: [f32] = py.dlpack_to_list(p2)?
+
+    let i64s: [i64] = [10, -20, 30]
+    let q1 = py.to_dlpack(i64s)?
+    let q_res: Result<[i64], PyError> = py.dlpack_to_list(q1)
+    let out_i64: [i64] = q_res?
+
+    let i32s: [i32] = [-5, 7]
+    let r1 = py.to_dlpack(i32s)?
+    let r_res: Result<[i32], PyError> = py.dlpack_to_list(r1)
+    let out_i32: [i32] = r_res?
+
+    let empty: [f64] = []
+    let e1 = py.to_dlpack(empty)?
+    let e_res: Result<[f64], PyError> = py.dlpack_to_list(e1)
+    let out_empty: [f64] = e_res?
+
+    // Double consumption of a one-shot provider must fail with BufferError.
+    let once = py.to_dlpack([1.0, 2.0])?
+    let first_res: Result<[f64], PyError> = py.dlpack_to_list(once)
+    let first: [f64] = first_res?
+    let second_err = match py.from_dlpack(once) {
+        Ok(_) => ""
+        Err(e) => e.type_name()
+    }
+
+    // Mismatched target element type must fail with BufferError.
+    let mismatch = py.to_dlpack([1.0, 2.0])?
+    let mismatch_res: Result<[i64], PyError> = py.dlpack_to_list(mismatch)
+    let mismatch_err = match mismatch_res {
+        Ok(_) => ""
+        Err(e) => e.type_name()
+    }
+
+    return Ok(
+        out_f32.len == 3
+            and out_f32[0] == 1.5
+            and out_f32[1] == -2.25
+            and out_i64.len == 3
+            and out_i64[1] == -20
+            and out_i32.len == 2
+            and out_i32[0] == -5
+            and out_empty.len == 0
+            and first.len == 2
+            and second_err == "BufferError"
+            and mismatch_err == "BufferError"
+    )
+}
+
+fn drop_probe_aliased() -> Result<(), PyError> {
+    let _ = py.eval("setattr(__import__('builtins'), '_avocet_py_del_count', 0)")?
+    let obj = py.eval("type('Probe', (), dict(__del__=lambda self: setattr(__import__('builtins'), '_avocet_py_del_count', __import__('builtins')._avocet_py_del_count + 1)))()")?
+    let alias = obj
+    let boxed = PyBox { obj: alias }
+    let list: [py.Object] = [obj, boxed.obj]
+    let _ = list[0].to_str()?
+    return Ok(())
+}
+
+fn check_ownership_and_finalizer() -> Result<bool, PyError> {
+    drop_probe_aliased()?
+    let del_count: i64 = py.eval("__import__('builtins')._avocet_py_del_count")?
+
+    // Repeated allocation/deallocation loop across values, buffers, DLPack, and errors.
+    let mut i: i64 = 0
+    let mut ok_acc: i64 = 0
+    while i < 32 {
+        let obj: py.Object = py.eval("str(123)")?
+        let n: i64 = obj.len()?
+        let buf = py.as_buffer([1.0, 2.0])?
+        let s: f64 = builtins.sum(buf)?
+        let wbuf = py.as_writable_buffer([3.0, 4.0])?
+        let ws: f64 = builtins.sum(wbuf)?
+        let dlp = py.to_dlpack([5.0])?
+        let dl_res: Result<[f64], PyError> = py.dlpack_to_list(dlp)
+        let dl_out: [f64] = dl_res?
+        let err_len = match math.sqrt(-1.0) {
+            Ok(_) => 0
+            Err(e) => e.type_name().len
+        }
+        if n == 3 and s == 3.0 and ws == 7.0 and dl_out[0] == 5.0 and err_len == 10 {
+            ok_acc = ok_acc + 1
+        }
+        i = i + 1
+    }
+    return Ok(del_count == 1 and ok_acc == 32)
+}
+
+async fn async_py_sqrt(x: f64) -> Result<f64, PyError> {
+    task.sleep_ms(1)
+    let v: f64 = math.sqrt(x)?
+    let bonus: f64 = py.eval("2.5")?
+    return Ok(v + bonus)
+}
+
+fn worker_eval_sum(x: f64) -> f64 {
+    let a = ok_f64(math.sqrt(x))
+    let r: Result<f64, PyError> = py.eval("10.0")
+    return a + ok_f64(r)
+}
+
+fn worker_buf_sum() -> f64 {
+    let xs: [f64] = [2.0, 3.0, 5.0]
+    return match py.as_buffer(xs) {
+        Ok(buf) => ok_f64(builtins.sum(buf))
+        Err(_) => -1.0
+    }
+}
+
+async fn parallel_py_sum() -> f64 {
+    return await task.scope(|s| async {
+        let t1 = s.spawn(|| worker_eval_sum(16.0))
+        let t2 = s.spawn(|| worker_buf_sum())
+        return (await t1) + (await t2)
+    })
+}
+
+async fn check_async_and_gil() -> bool {
+    let async_val = ok_f64(await async_py_sqrt(9.0))
+    let parallel = await parallel_py_sum()
+    return async_val == 5.5 and parallel == 24.0
+}
+
+fn checked_buffer_sum(xs: [f64]) -> Result<f64, PyError>
+    requires xs.len > 0
+{
+    let buf = py.as_buffer(xs)?
+    return builtins.sum(buf)
+}
+
+fn run_trap(kind: str) {
+    if kind == "requires" {
+        let empty: [f64] = []
+        let _ = checked_buffer_sum(empty)
+    } else if kind == "divide" {
+        let r: Result<i64, PyError> = py.eval("0")
+        let zero: i64 = match r {
+            Ok(v) => v
+            Err(_) => 1
+        }
+        println(10 / zero)
+    } else if kind == "overflow" {
+        let r: Result<i64, PyError> = py.eval("9223372036854775807")
+        let max_i64: i64 = match r {
+            Ok(v) => v
+            Err(_) => 0
+        }
+        println(max_i64 + 1)
+    }
+}
+
+async fn run_values() -> bool {
+    let c1 = check_builtin_info()
+    let c2 = match check_calls_and_eval() {
+        Ok(v) => v
+        Err(_) => false
+    }
+    let c3 = match check_exceptions() {
+        Ok(v) => v
+        Err(_) => false
+    }
+    let c4 = match check_buffers_and_pinning() {
+        Ok(v) => v
+        Err(_) => false
+    }
+    let c5 = match check_dlpack() {
+        Ok(v) => v
+        Err(_) => false
+    }
+    let c6 = match check_ownership_and_finalizer() {
+        Ok(v) => v
+        Err(_) => false
+    }
+    let c7 = await check_async_and_gil()
+    return c1 and c2 and c3 and c4 and c5 and c6 and c7
+}
+
+test "python ffi bridge values and ownership" {
+    assert check_builtin_info()
+    assert (check_calls_and_eval() ?? false)
+    assert (check_exceptions() ?? false)
+    assert (check_buffers_and_pinning() ?? false)
+    assert (check_dlpack() ?? false)
+    assert (check_ownership_and_finalizer() ?? false)
+    assert await check_async_and_gil()
+}
+
+pub async fn main() {
+    match std.io.read_line() {
+        Ok(line) => {
+            let mode = (line ?? "").trim()
+            if mode == "values" {
+                // Map instrumentation registers the AOT allocation report at process exit.
+                let marker: {i64: i64} = {1: 42}
+                println(marker[1] == 42 and (await run_values()))
+            } else {
+                run_trap(mode)
+            }
+        }
+        Err(_) => {}
+    }
+}

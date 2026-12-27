@@ -27,7 +27,7 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 21 | P3 | [LLVM의 동명 impl 메서드](2026-12-26-llvm-impl-method-names.md) | 동명 메서드 호출의 수신 타입별 소유권과 백엔드 일치 | 구현 완료, 회귀 대기 |
 | 22 | P3 | [LLVM의 계약 old 하강](2026-12-26-llvm-old-contracts.md) | 진입 스냅샷, 힙 값 소유권과 네이티브 트랩 일치 | 구현 완료, 회귀 대기 |
 | 23 | P3 | [LLVM의 std.par 하강](2026-12-26-llvm-std-par.md) | 인라인 CPU 커널, 융합, 트랩과 소유권 일치 | 구현 완료, 회귀 대기 |
-| 24 | P3 | [LLVM의 Python FFI 동적 브리지](2026-12-26-llvm-python-ffi-bridge.md) | 컴파일러와 백엔드 | 초안 |
+| 24 | P3 | [LLVM의 Python FFI 동적 브리지](2026-12-26-llvm-python-ffi-bridge.md) | `use py`·`py.*`·`py.Object`·`PyError` 하강과 소유권·예외·핀 일치 | 구현 완료, 회귀 대기 |
 | 26a | P3 | [WASM 공개 함수가 다른 모듈의 타입을 쓰지 못함](2026-12-26-wit-foreign-types.md) | 컴파일러와 백엔드 | 초안 |
 | 27 | P3 | [WASM 함수 값](2026-12-26-wasm-function-values.md) | 컴파일러와 백엔드 | 초안 |
 | 29 | P3 | [네이티브 맵의 미지원 값](2026-12-26-native-map-unsupported-values.md) | 컴파일러와 백엔드 | 초안 |

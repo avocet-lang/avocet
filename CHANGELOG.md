@@ -27,6 +27,7 @@ Release 0.1.6 fixes correctness and memory-safety defects, implements Pool/Id ge
 
 ### Fixed
 
+- **Python FFI dynamic bridge in LLVM Release.** Host `--release` builds now compile `use py` module calls and attribute reads, `py.eval`, `py.available`/`free_threaded`/`version`, `py.as_buffer`/`as_writable_buffer`, `py.to_dlpack`/`from_dlpack`/`dlpack_to_list`, and `py.Object`/`PyError` methods without Cranelift fallback, matching JIT and Debug results, exceptions, pinning, GIL handling, and Perceus drops. Narrow-integer and `u64` Python arguments and return range checks (`OverflowError`) now agree across Cranelift and LLVM, and failed Python-to-list conversions release partially constructed lists and elements without leaking.
 - **Inline `std.par` CPU kernels in LLVM Release.** Host `--release` builds run scalar `map`, `zip_map`, `reduce`, and fused float kernels without Cranelift fallback. Kernels retain checked arithmetic and the `E3012` length contract. Empty inputs skip the lambda, including expressions that could trap during SIMD setup. JIT and Debug kernels can also read a `const`, which failed with an internal error before.
 - **Native contract entry snapshots.** Host LLVM Release compiles supported `old(...)` expressions without Cranelift fallback. Native backends preserve entry values of mutable strings, lists, and records and report failed postconditions as `E3013`. LLVM Release and WASM also check `ensures` when `?` returns early, which they skipped before, so programs that relied on a missed violation now stop.
 

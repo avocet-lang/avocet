@@ -4861,6 +4861,12 @@ impl LlvmIrEmitter {
                     "avocet.c_call" if self.executable => {
                         self.emit_c_call(out, result, operands, attrs, remap);
                     }
+                    "avocet.py_call" if self.executable => {
+                        self.emit_py_call(out, result, operands, attrs, remap);
+                    }
+                    "avocet.py_runtime" if self.executable => {
+                        self.emit_py_runtime(out, result, operands, attrs, remap);
+                    }
                     // A call through a function value: the closure's entry takes the closure
                     // and the arguments as words (`f32`/`f64` as floats) and returns a word.
                     "avocet.invoke" if self.executable => {
@@ -7461,7 +7467,17 @@ entry:
         *cur_label = ok;
     }
 
+    fn emit_static_str_ptr(&mut self, out: &mut String, value: &str) -> String {
+        let dest = self.fresh("str_ptr");
+        self.emit_string_into(out, &dest, value);
+        dest
+    }
+
     fn emit_string(&mut self, out: &mut String, result: &MlirValue, value: &str) {
+        self.emit_string_into(out, &format_llvm_val(result), value);
+    }
+
+    fn emit_string_into(&mut self, out: &mut String, dest: &str, value: &str) {
         let symbol = format!("@.avocet.str.{}", self.globals.len());
         let mut escaped = String::new();
         for byte in value.bytes().chain([0]) {
@@ -7470,14 +7486,140 @@ entry:
         let header = avocet_rt::ObjHeader::new_static_const().load_raw();
         let len = value.len();
         let array = format!("[{} x i8]", len + 1);
-        let _ = writeln!(
-            out,
-            "  {} = getelementptr i8, ptr {symbol}, i64 8",
-            format_llvm_val(result)
-        );
+        let _ = writeln!(out, "  {dest} = getelementptr i8, ptr {symbol}, i64 8");
         self.globals.push(format!(
             "{symbol} = private constant {{ i64, i64, {array} }} {{ i64 {header}, i64 {len}, {array} c\"{escaped}\" }}, align 8"
         ));
+    }
+
+    fn emit_py_call(
+        &mut self,
+        out: &mut String,
+        result: &Option<(MlirValue, MlirType)>,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        remap: &HashMap<String, String>,
+    ) {
+        let (Some(module), Some(path)) = (string_attr(attrs, "module"), string_attr(attrs, "path"))
+        else {
+            return;
+        };
+        let is_attr = bool_attr(attrs, "attr");
+        let ret_kind = find_int_attr(attrs, "ret_kind").unwrap_or(avocet_rt::PY_KIND_OBJECT);
+        let arg_kinds: Vec<i64> = attrs
+            .iter()
+            .find_map(|(k, v)| match v {
+                MlirAttr::StrArray(items) if k == "arg_kinds" => Some(items),
+                _ => None,
+            })
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|s| s.parse::<i64>().ok())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let (args_ptr, nargs) = if !is_attr && !operands.is_empty() {
+            self.decls
+                .insert("declare ptr @avocet_py_arg(i64, i64)".into());
+            let slot = self.fresh("py_args");
+            let _ = writeln!(
+                self.entry_allocas,
+                "  {slot} = alloca [{} x ptr], align 8",
+                operands.len()
+            );
+            for (index, ((val, mty), kind)) in operands.iter().zip(arg_kinds).enumerate() {
+                let raw = self.resolve_val(val, remap);
+                let word = self.value_to_word(out, &raw, mty);
+                let arg = self.fresh("py_arg");
+                let elem = self.fresh("py_arg_slot");
+                let _ = writeln!(
+                    out,
+                    "  {arg} = call ptr @avocet_py_arg(i64 {word}, i64 {kind})\n  {elem} = getelementptr inbounds ptr, ptr {slot}, i64 {index}\n  store ptr {arg}, ptr {elem}, align 8"
+                );
+            }
+            (slot, operands.len() as i64)
+        } else {
+            ("null".to_string(), if is_attr { -1 } else { 0 })
+        };
+        let mod_ptr = self.emit_static_str_ptr(out, module);
+        let path_ptr = self.emit_static_str_ptr(out, path);
+        self.decls
+            .insert("declare ptr @avocet_py_call(ptr, ptr, ptr, i64, i64)".into());
+        if let Some((res, _)) = result {
+            let _ = writeln!(
+                out,
+                "  {} = call ptr @avocet_py_call(ptr {mod_ptr}, ptr {path_ptr}, ptr {args_ptr}, i64 {nargs}, i64 {ret_kind})",
+                format_llvm_val(res)
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  call ptr @avocet_py_call(ptr {mod_ptr}, ptr {path_ptr}, ptr {args_ptr}, i64 {nargs}, i64 {ret_kind})"
+            );
+        }
+    }
+
+    fn emit_py_runtime(
+        &mut self,
+        out: &mut String,
+        result: &Option<(MlirValue, MlirType)>,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        remap: &HashMap<String, String>,
+    ) {
+        let Some(symbol) = string_attr(attrs, "symbol") else {
+            return;
+        };
+        let assign = result
+            .as_ref()
+            .map(|(res, _)| format!("{} = ", format_llvm_val(res)))
+            .unwrap_or_default();
+        match symbol {
+            "avocet_py_available" | "avocet_py_free_threaded" => {
+                self.decls.insert(format!("declare zeroext i1 @{symbol}()"));
+                let _ = writeln!(out, "  {assign}call zeroext i1 @{symbol}()");
+            }
+            "avocet_py_version" => {
+                self.decls.insert(format!("declare ptr @{symbol}()"));
+                let _ = writeln!(out, "  {assign}call ptr @{symbol}()");
+            }
+            "avocet_py_err_type"
+            | "avocet_py_err_message"
+            | "avocet_py_len"
+            | "avocet_py_from_dlpack" => {
+                if let [(arg, _)] = operands {
+                    let arg = self.resolve_val(arg, remap);
+                    self.decls.insert(format!("declare ptr @{symbol}(ptr)"));
+                    let _ = writeln!(out, "  {assign}call ptr @{symbol}(ptr {arg})");
+                }
+            }
+            "avocet_py_getattr" => {
+                if let [(obj, _), (name, _)] = operands {
+                    let obj = self.resolve_val(obj, remap);
+                    let name = self.resolve_val(name, remap);
+                    self.decls
+                        .insert("declare ptr @avocet_py_getattr(ptr, ptr)".into());
+                    let _ = writeln!(
+                        out,
+                        "  {assign}call ptr @avocet_py_getattr(ptr {obj}, ptr {name})"
+                    );
+                }
+            }
+            "avocet_py_convert"
+            | "avocet_py_as_buffer"
+            | "avocet_py_as_writable_buffer"
+            | "avocet_py_to_dlpack"
+            | "avocet_py_dlpack_to_list" => {
+                if let ([(arg, _)], Some(kind)) = (operands, find_int_attr(attrs, "kind")) {
+                    let arg = self.resolve_val(arg, remap);
+                    self.decls
+                        .insert(format!("declare ptr @{symbol}(ptr, i64)"));
+                    let _ = writeln!(out, "  {assign}call ptr @{symbol}(ptr {arg}, i64 {kind})");
+                }
+            }
+            _ => {}
+        }
     }
 
     fn emit_list_init(

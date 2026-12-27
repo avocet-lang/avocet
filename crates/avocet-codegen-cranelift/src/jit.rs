@@ -5607,7 +5607,9 @@ fn compile_native_cfg_body<M: Module>(
                 }
                 return Ok(value);
             }
-            if let Some((module, path)) = jit_py::module_call(callee) {
+            if let Some((module, path, ret_kind_override)) =
+                jit_py::module_call_with_ret_kind(callee)
+            {
                 let attr = path.strip_prefix('.');
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
@@ -5632,9 +5634,9 @@ fn compile_native_cfg_body<M: Module>(
                         args.len() as i64
                     },
                 );
-                let kind = builder
-                    .ins()
-                    .iconst(types::I64, jit_py::py_kind(jit_py::result_ok(result_ty)));
+                let ret_kind = ret_kind_override
+                    .unwrap_or_else(|| jit_py::py_kind(jit_py::result_ok(result_ty)));
+                let kind = builder.ins().iconst(types::I64, ret_kind);
                 let call = builder
                     .ins()
                     .call(rt.py_call, &[module, path, args_ptr, len, kind]);
