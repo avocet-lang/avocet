@@ -20,6 +20,7 @@
 
 - `PATH`가 `Avocet.toml` 파일이면 그 파일을 씁니다.
 - 디렉터리이거나 다른 파일이면 그 위치부터 상위 디렉터리로 올라가며 처음 만나는 `Avocet.toml`을 씁니다.
+- 없는 경로면 상위 디렉터리를 찾지 않고 `path '...' does not exist` 오류로 끝납니다.
 - 끝까지 찾지 못하면 `could not find Avocet.toml ...` 오류로 끝납니다.
 
 따라서 `--manifest-path checkout`과 `--manifest-path checkout/Avocet.toml`은 같은 매니페스트를 가리킵니다.

@@ -60,6 +60,86 @@ async fn main() {
     assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "main.avo");
 }
 
+/// A missing path must not fall back to the package of a parent directory.
+#[test]
+fn missing_paths_are_reported_instead_of_using_the_enclosing_package() {
+    let root = temp_workspace_dir("missing_paths");
+    let manifest = root.join("Avocet.toml");
+    let manifest_text = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"main.avo\"\n";
+    write_file(&manifest, manifest_text);
+    write_file(
+        &root.join("main.avo"),
+        "fn main() {\n    println(\"ran {std.env.args().len}\")\n}\n",
+    );
+    fs::create_dir_all(root.join("sub")).unwrap();
+    let avocet = |args: &[&str]| {
+        Command::new(avocet_bin())
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .expect("run avocet")
+    };
+
+    let missing: &[&[&str]] = &[
+        &["run", "sub/nosuch"],
+        &["run", "sub/nosuch", "--", "arg"],
+        &["run", "--manifest-path", "nosuch/Avocet.toml"],
+        &["check", "sub/nosuch"],
+        &["check", "--target", "wasm32-wasip2", "sub/nosuch"],
+        &["build", "sub/nosuch"],
+        &["test", "sub/nosuch"],
+        &["doc", "sub/nosuch"],
+        &[
+            "pkg",
+            "remove",
+            "dep",
+            "--manifest-path",
+            "nosuch/Avocet.toml",
+        ],
+        &[
+            "pkg",
+            "publish",
+            "--registry",
+            "registry",
+            "--manifest-path",
+            "nosuch",
+        ],
+    ];
+    for args in missing {
+        let out = avocet(args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let path = args.iter().find(|arg| arg.contains("nosuch")).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert_eq!(
+            stderr.trim(),
+            format!("error: path '{path}' does not exist"),
+            "{args:?}"
+        );
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+    }
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), manifest_text);
+    assert!(!root.join("target").exists() && !root.join("registry").exists());
+
+    // A missing source file already failed on its own path.
+    for command in ["run", "check", "build", "test"] {
+        let out = avocet(&[command, "sub/nosuch.avo"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{command}: {out:?}");
+        assert!(stderr.contains("sub/nosuch.avo"), "{command}: {stderr}");
+    }
+
+    // An omitted path and an existing directory still select the enclosing package.
+    for args in [&["run", "--", "arg"][..], &["run", "."], &["run", "sub"]] {
+        let out = avocet(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).starts_with("ran "),
+            "{args:?}: {out:?}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn pkg_init_add_lock_tree_and_determinism() {
     let root = temp_workspace_dir("init_add_lock");

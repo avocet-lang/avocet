@@ -796,7 +796,9 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             registry,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            match pkg::publish_local_package(&start, &registry) {
+            match discover_cli_manifest(&start)
+                .and_then(|manifest| pkg::publish_local_package(&manifest, &registry))
+            {
                 Ok((name, version, checksum)) => {
                     println!(
                         "Published {name} {version} ({checksum}) to {}",
@@ -839,7 +841,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             manifest_path,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -893,7 +895,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             manifest_path,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -940,7 +942,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             manifest_path,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -968,7 +970,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             verify_sources,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -1045,7 +1047,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
         }
         PkgCommands::Tree { manifest_path } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -1197,12 +1199,22 @@ impl WorkspaceInput {
     }
 }
 
+/// Finds the manifest for a path the user passed. A missing path is an error here:
+/// `pkg::discover_manifest` would search its parents and pick an unrelated package.
+/// (The language servers rely on that search for files that are not saved yet.)
+fn discover_cli_manifest(path: &Path) -> Result<PathBuf, String> {
+    if !path.exists() {
+        return Err(format!("path '{}' does not exist", path.display()));
+    }
+    pkg::discover_manifest(path)
+}
+
 fn resolve_target_input(
     file: Option<&Path>,
     manifest_path: Option<&Path>,
 ) -> Result<TargetInput, ExitCode> {
     if let Some(mp) = manifest_path {
-        return match pkg::discover_manifest(mp) {
+        return match discover_cli_manifest(mp) {
             Ok(m) => Ok(TargetInput::Workspace(WorkspaceInput::Manifest(m))),
             Err(err) => {
                 eprintln!("error: {err}");
@@ -1225,7 +1237,7 @@ fn resolve_target_input(
                 }
             };
         }
-        return match pkg::discover_manifest(path) {
+        return match discover_cli_manifest(path) {
             Ok(m) => Ok(TargetInput::Workspace(WorkspaceInput::Manifest(m))),
             Err(err) => {
                 eprintln!("error: {err}");
