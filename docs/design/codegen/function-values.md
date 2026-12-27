@@ -42,7 +42,7 @@ related: [DESIGN-CG-001, DESIGN-CG-002, DESIGN-MEM-002, DESIGN-RT-001]
 
 ## Backend-specific Considerations
 
-Cranelift와 LLVM이 같은 객체와 호출 규약을 쓰므로 서로 만든 함수 값을 호출할 수 있다. WASM은 함수 값을 지원하지 않는다. [WebAssembly](wasm.md#known-limitations)
+Cranelift와 LLVM이 같은 객체와 호출 규약을 쓰므로 서로 만든 함수 값을 호출할 수 있다. WASM은 [비공개 함수 테이블과 캡처 해제 설명자](wasm.md#wasm-함수-값)로 같은 소유권 규칙을 구현한다.
 
 ## Testing and Verification
 
@@ -50,11 +50,12 @@ Cranelift와 LLVM이 같은 객체와 호출 규약을 쓰므로 서로 만든 �
 
 ## Implementation Status
 
-네이티브 백엔드에서 위 요구사항을 구현했다.
+네이티브와 WASM 백엔드에서 위 요구사항을 구현했다. WASM의 타깃별 검증은 [함수 값 hotfix](../../hotfix/2026-12-26-wasm-function-values.md)를 따른다.
 
 ## Known Limitations
 
 - 메서드 참조와 가변 캡처를 지원하지 않는다.
+- 네이티브 런타임은 긴 클로저 사슬을 재귀로 해제해 스택이 넘친다([hotfix](../../hotfix/2026-12-27-closure-chain-release-recursion.md)).
 - C FFI 콜백은 `uint64_t`·`size_t` 매개변수·반환을 아직 지원하지 않는다([FFI 콜백 제한](../runtime/ffi.md#known-limitations)).
 
 ## Related Documents

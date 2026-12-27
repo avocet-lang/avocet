@@ -31,6 +31,10 @@ pub enum RuntimeRelease {
 }
 
 impl RuntimeRelease {
+    pub fn available_on_wasm(&self) -> bool {
+        matches!(self, Self::String | Self::Map | Self::Closure | Self::Pool)
+    }
+
     /// Returns the `avocet-rt` drop symbol responsible for releasing this handle kind.
     pub const fn drop_symbol(self) -> &'static str {
         match self {
@@ -124,6 +128,7 @@ impl ReleasePlan {
 pub struct UnsupportedRelease {
     pub ty: Ty,
     pub reason: String,
+    within_map: bool,
 }
 
 impl std::fmt::Display for UnsupportedRelease {
@@ -252,6 +257,38 @@ impl<'a> ReleasePlanner<'a> {
         result
     }
 
+    /// The shared plan can fail inside a Map, or describe an external resource the
+    /// WASM runtime cannot release. Check Map subgraphs so unrelated fields keep
+    /// their own target diagnostics.
+    pub(crate) fn wasm_map_storage_rejection(&self, ty: &Ty) -> Option<UnsupportedRelease> {
+        let plan = match self.plan(ty) {
+            Ok(plan) => plan,
+            Err(error) => return error.within_map.then_some(error),
+        };
+        if !plan.nodes.iter().any(is_native_only_resource) {
+            return None;
+        }
+        for map in &plan.nodes {
+            let Ty::Map { value, .. } = &map.ty else {
+                continue;
+            };
+            let Ok(value_plan) = self.plan(value) else {
+                continue;
+            };
+            if let Some(resource) = value_plan
+                .nodes
+                .iter()
+                .find(|node| is_native_only_resource(node))
+            {
+                return Some(Builder::reject(
+                    &resource.ty,
+                    "its runtime release is not available on wasm32-wasip2",
+                ));
+            }
+        }
+        None
+    }
+
     /// Number of distinct concrete types cached in this planner.
     pub fn cache_len(&self) -> usize {
         self.cache.borrow().len()
@@ -274,6 +311,10 @@ impl<'a> ReleasePlanner<'a> {
     }
 }
 
+fn is_native_only_resource(node: &ReleaseNode) -> bool {
+    matches!(&node.release, ReleaseClass::Runtime(kind) if !kind.available_on_wasm())
+}
+
 impl ReleasePlan {
     /// Verifies that every managed list element uses a pointer-sized slot compatible with
     /// `AvocetList` and `avocet_list_drop_with_drop_at` (ADR-0025 Q1).
@@ -292,6 +333,7 @@ impl ReleasePlan {
                         "native release of list elements of type '{}' requires an 8-byte pointer layout",
                         elem.ty
                     ),
+                    within_map: matches!(self.root().ty, Ty::Map { .. }),
                 });
             }
         }
@@ -311,6 +353,7 @@ impl Builder<'_, '_> {
         UnsupportedRelease {
             ty: ty.clone(),
             reason: reason.into(),
+            within_map: false,
         }
     }
 
@@ -341,7 +384,10 @@ impl Builder<'_, '_> {
         self.ids.insert(ty.clone(), id);
         self.nodes.push(None);
         self.depth += 1;
-        let release = self.classify(ty)?;
+        let release = self.classify(ty).map_err(|mut error| {
+            error.within_map |= matches!(ty, Ty::Map { .. });
+            error
+        })?;
         self.depth -= 1;
         self.nodes[id] = Some(ReleaseNode {
             ty: ty.clone(),
@@ -385,6 +431,11 @@ impl Builder<'_, '_> {
                         ty,
                         "function signature is not supported by the native callable ABI",
                     ));
+                }
+                // The pointer's destructor needs no signature data, but a callable
+                // must pass values its ABI can actually represent and release.
+                for ty in params.iter().chain([ret.as_ref()]) {
+                    self.visit(ty)?;
                 }
                 Runtime(RuntimeRelease::Closure)
             }

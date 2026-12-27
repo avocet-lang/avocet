@@ -460,23 +460,38 @@ pub unsafe fn header_ptr_mut(payload_ptr: *mut u8) -> *mut ObjHeader {
 /// and returns a non-null pointer to its payload.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_alloc(payload_size: usize, payload_align: usize) -> *mut u8 {
+    match try_alloc_object(payload_size, payload_align) {
+        Ok(payload) => payload.as_ptr(),
+        Err(layout) => handle_alloc_error(layout),
+    }
+}
+
+pub(crate) fn try_alloc_object(
+    payload_size: usize,
+    payload_align: usize,
+) -> Result<NonNull<u8>, Layout> {
     let (layout, payload_offset) = object_layout(payload_size, payload_align);
     // SAFETY: `layout.size()` is always >= 8 (`payload_offset >= 8`).
-    let base = unsafe { alloc(layout) };
-    if base.is_null() {
-        handle_alloc_error(layout);
-    }
+    let base = NonNull::new(unsafe { alloc(layout) }).ok_or(layout)?;
     // SAFETY: `payload_offset <= layout.size()` and `header` sits at `payload_offset - 8`.
     let payload_ptr = unsafe { base.add(payload_offset) };
-    let header_ptr = unsafe { payload_ptr.sub(size_of::<ObjHeader>()) as *mut ObjHeader };
+    // SAFETY: The new allocation has room and alignment for the header at payload - 8.
     unsafe {
-        ptr::write(header_ptr, ObjHeader::new_thread_local());
+        payload_ptr
+            .sub(size_of::<ObjHeader>())
+            .cast::<ObjHeader>()
+            .write(ObjHeader::new_thread_local());
     }
     record_alloc(layout.size());
     if audit_scopes_open() {
-        audit_on_alloc(payload_ptr, payload_size, payload_align, layout.size());
+        audit_on_alloc(
+            payload_ptr.as_ptr(),
+            payload_size,
+            payload_align,
+            layout.size(),
+        );
     }
-    payload_ptr
+    Ok(payload_ptr)
 }
 
 /// Deallocates a heap object previously returned by [`avocet_alloc`].
@@ -910,6 +925,14 @@ pub fn alloc_typed<T>(value: T) -> NonNull<T> {
         ptr::write(raw, value);
         NonNull::new_unchecked(raw)
     }
+}
+
+/// Allocates a typed object, dropping `value` if its heap allocation fails.
+pub(crate) fn try_alloc_typed<T>(value: T) -> Result<NonNull<T>, Layout> {
+    let raw = try_alloc_object(size_of::<T>(), align_of::<T>())?.cast::<T>();
+    // SAFETY: The new allocation has writable space aligned for one T.
+    unsafe { raw.write(value) };
+    Ok(raw)
 }
 
 /// Increments RC on a typed heap payload pointer.

@@ -112,6 +112,95 @@ fn new_str(s: &str) -> *mut u8 {
     unsafe { avocet_str_new(s.as_ptr(), s.len()) }
 }
 
+#[test]
+fn cow_allocation_failures_leave_original_and_release_copied_state() {
+    for key_kind in [MapKeyKind::Scalar, MapKeyKind::String] {
+        for size in [0, 8, 16, 32] {
+            for len in [0, 1, 8] {
+                let initial = live_bytes();
+                let desc = ValueDescriptorV1::trivial(size, if size == 0 { 1 } else { 8 });
+                let mut map = std::ptr::null_mut();
+                // SAFETY: Every ABI call uses a live map, owned keys on insert, and initialized,
+                // sufficiently sized and aligned slots. The two map owners are dropped below.
+                unsafe {
+                    assert_eq!(avocet_map_new_v1(key_kind as u32, &desc, &mut map), 0);
+                    for i in 0..len {
+                        let key = match key_kind {
+                            MapKeyKind::Scalar => i,
+                            MapKeyKind::String => new_str(&format!("key-{i}")) as u64,
+                        };
+                        let mut value = [i, !i, i + 17, i + 31];
+                        assert_eq!(
+                            avocet_map_insert_owned_v1(map, key, value.as_mut_ptr().cast()),
+                            0
+                        );
+                    }
+                    let live = live_bytes();
+                    let allocations = match (len, size, key_kind) {
+                        (0, _, _) => 1,
+                        (_, 32, MapKeyKind::Scalar) => 2 + len,
+                        (_, 32, MapKeyKind::String) => 2 + 2 * len,
+                        _ => 2,
+                    };
+                    for fail_at in 0..allocations as usize {
+                        let sentinel = std::ptr::dangling_mut::<u8>();
+                        let mut result = sentinel;
+                        let status = {
+                            let _oom = OomGuard::fail_after(fail_at);
+                            avocet_map_copy_v1(map, &mut result)
+                        };
+                        assert_eq!((status, result), (2, sentinel));
+                        assert_eq!(live_bytes(), live);
+
+                        avocet_dup(map);
+                        let status = {
+                            let _oom = OomGuard::fail_after(fail_at);
+                            avocet_map_cow_owned_v1(map, &mut result)
+                        };
+                        assert_eq!((status, result), (2, sentinel));
+                        assert_eq!((*header_ptr_const(map)).ref_count(), 0);
+                        assert_eq!(avocet_map_len(map), len as i64);
+                        assert_eq!(live_bytes(), live);
+                    }
+
+                    avocet_dup(map);
+                    let mut fork = std::ptr::null_mut();
+                    assert_eq!(avocet_map_cow_owned_v1(map, &mut fork), 0);
+                    assert_ne!(map, fork);
+                    avocet_map_drop_v1(map);
+                    for i in 0..len {
+                        let key = match key_kind {
+                            MapKeyKind::Scalar => i,
+                            MapKeyKind::String => new_str(&format!("key-{i}")) as u64,
+                        };
+                        let mut out = [0u64; 4];
+                        let mut found = 0;
+                        assert_eq!(
+                            avocet_map_get_owned_v1(fork, key, out.as_mut_ptr().cast(), &mut found),
+                            0
+                        );
+                        assert_eq!(found, 1);
+                        if key_kind == MapKeyKind::String {
+                            avocet_str_drop(key as *mut u8);
+                        }
+                        if size >= 8 {
+                            assert_eq!(out[0], i);
+                        }
+                        if size >= 16 {
+                            assert_eq!(out[1], !i);
+                        }
+                        if size == 32 {
+                            assert_eq!(out[2..], [i + 17, i + 31]);
+                        }
+                    }
+                    avocet_map_drop_v1(fork);
+                }
+                assert_eq!(live_bytes(), initial);
+            }
+        }
+    }
+}
+
 /// The harness and other tests allocate while a test measures.
 #[test]
 fn measurements_ignore_allocations_of_other_threads() {
@@ -784,8 +873,8 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
     // 1. Insert OOM injection on both scalar-key and string-key Indirect (32B, align 16) maps.
     // Fails at allocation 0, 1, 2, ... until the insert succeeds, covering:
     //   - IndirectSlot::alloc_uninit OOM (drops incoming value + owned string key)
-    //   - alloc_owned_bytes OOM (drops incoming slot + owned string key)
-    //   - HashMap::try_reserve(1) OOM (drops key_box + incoming slot + owned string key)
+    //   - MapStringKey allocation OOM (drops incoming slot + owned string key)
+    //   - HashMap::try_reserve(1) OOM (drops the stored key copy, slot and owned string key)
     for use_string_key in [false, true] {
         PROP_LIVE.set(0);
         reset_alloc_stats();
@@ -854,10 +943,9 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
     // 2. Copy and COW OOM injection on a 4-entry string-keyed Indirect map.
     // Fails at every allocation inside copy_string_table:
     //   - dst.try_reserve(4)
-    //   - alloc_owned_bytes(key_i) for i = 0..4
+    //   - MapStringKey allocation for key_i for i = 0..4
     //   - IndirectSlot::alloc_uninit for i = 0..4
-    // Note: the final `alloc_typed(copy)` (allocation #9) is infallible (`avocet_alloc`), so we
-    // inject failures for `fail_at in 0..9` (every fallible table/key/slot allocation).
+    // The final Map object allocation is covered by the trivial COW OOM test above.
     PROP_LIVE.set(0);
     reset_alloc_stats();
     reset_map_ownership_stats();
@@ -878,7 +966,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
     }
     assert_eq!(PROP_LIVE.get(), 4);
 
-    // 1 table reserve + 4 * (1 key box + 1 indirect slot) = 9 fallible allocations before alloc_typed.
+    // 1 table reserve + 4 * (1 key copy + 1 indirect slot) before the object allocation.
     for fail_at in 0..9usize {
         let mut copy = std::ptr::dangling_mut::<u8>();
         let status = {

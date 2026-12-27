@@ -5776,6 +5776,18 @@ fn compile_native_cfg_body<M: Module>(
                 }
                 return Ok(result);
             }
+            match (callee, args) {
+                ("$map_for_next", [_, (index, _), (len, _)]) => {
+                    let more = builder.ins().icmp(IntCC::SignedLessThan, *index, *len);
+                    return Ok(builder.ins().uextend(types::I64, more));
+                }
+                // The index cannot exceed the snapshot length.
+                ("$map_for_advance", [_, (index, _)]) => {
+                    return Ok(builder.ins().iadd_imm(*index, 1));
+                }
+                ("$map_for_end", [_, _]) => return Ok(builder.ins().iconst(types::I64, 0)),
+                _ => {}
+            }
             if callee == "value.__map_get" {
                 let [
                     (

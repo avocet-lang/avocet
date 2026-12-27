@@ -287,11 +287,20 @@ impl Visitor<'_, '_> {
     }
 }
 
-/// `E4017` for each function value a `wasm32-wasip2` build would create or call: the WASM
-/// emitter has no function table or indirect call yet. The build reports them at their source
-/// spans before emission instead of failing inside the emitter (FN-4).
+/// `E4017` at the source of unsupported function values and Map storage.
 pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec<Diagnostic> {
     use crate::cfg::{MirInst, MirPlace, MirRvalue};
+    let structs: Vec<_> = program
+        .structs
+        .iter()
+        .chain(&program.imported_structs)
+        .cloned()
+        .collect();
+    let layouts = avocet_hir::ValueLayouts::new(&structs);
+    let planner = crate::ReleasePlanner::new(
+        &layouts,
+        program.enums.iter().chain(&program.imported_enums),
+    );
     let bodies = program
         .concrete_functions()
         .map(|f| &f.cfg)
@@ -322,14 +331,23 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
                 _ => continue,
             };
             let what = match rvalue {
-                MirRvalue::Call { callee, .. } if callee == "value.__invoke" => {
-                    "a call through a function value".to_string()
+                MirRvalue::Call { callee, args } if callee == "value.__invoke" => {
+                    let Some(crate::MirOperand::Place(closure)) =
+                        args.first().map(|arg| &arg.operand)
+                    else {
+                        continue;
+                    };
+                    let Some(ty) = fn_ty(closure).filter(|ty| planner.plan(ty).is_err()) else {
+                        continue;
+                    };
+                    format!("a call through a function value of type '{ty}'")
                 }
                 MirRvalue::Call { callee, .. } if callee.starts_with("value.__closure$") => {
-                    match place.and_then(fn_ty) {
-                        Some(ty) => format!("a function value of type '{ty}'"),
-                        None => "a function value".to_string(),
-                    }
+                    let Some(ty) = place.and_then(fn_ty).filter(|ty| planner.plan(ty).is_err())
+                    else {
+                        continue;
+                    };
+                    format!("a function value of type '{ty}'")
                 }
                 _ => continue,
             };
@@ -344,12 +362,66 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
                 .with_span(source.diagnostic_span(
                     span,
                     SpanRole::Primary,
-                    Some("function values need a native target".to_string()),
+                    Some("function signature is not supported by the callable ABI".to_string()),
                     true,
                 ))
                 .with_patch(Patch::review_unsupported_operation(
                     "Call the function directly",
-                    "WebAssembly builds cannot create or call function values yet. Call the target function directly, or build for a native target.",
+                    "Use a function signature whose values can be passed and released by this target.",
+                ))
+                .build(),
+            );
+        }
+    }
+    let functions = program.concrete_functions().map(|f| {
+        (
+            &f.cfg,
+            f.locals.as_slice(),
+            Some((&f.cfg.return_type, f.sig.span)),
+        )
+    });
+    let tests = program
+        .tests
+        .iter()
+        .map(|test| (&test.cfg, test.locals.as_slice(), None));
+    for (cfg, locals, ret) in functions.chain(tests) {
+        let declared = ret
+            .into_iter()
+            .chain(locals.iter().map(|local| (&local.ty, local.decl_span)));
+        let expressions = cfg
+            .blocks
+            .iter()
+            .flat_map(|bb| &bb.insts)
+            .filter_map(|inst| {
+                let MirInst::Assign {
+                    place: MirPlace::Temp(id),
+                    span,
+                    ..
+                } = inst
+                else {
+                    return None;
+                };
+                cfg.temps.get(id.0).map(|temp| (&temp.ty, *span))
+            });
+        // Prefer the source declaration over the temporaries used to initialize it.
+        let Some((ty, span, reason)) = declared.chain(expressions).find_map(|(ty, span)| {
+            planner
+                .wasm_map_storage_rejection(ty)
+                .map(|reason| (ty, span, reason))
+        }) else {
+            continue;
+        };
+        if reported.insert(span) {
+            out.push(
+                Diagnostic::builder(
+                    ErrorCode::E4017,
+                    format!("Target 'wasm32-wasip2' cannot store a Map in '{ty}' ({reason})."),
+                )
+                .with_span(source.diagnostic_span(
+                    span,
+                    SpanRole::Primary,
+                    Some("unsupported Map storage".to_string()),
+                    true,
                 ))
                 .build(),
             );

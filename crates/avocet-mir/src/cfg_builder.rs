@@ -48,6 +48,7 @@ struct ScopeFrame {
     depth: usize,
     locals: Vec<(LocalId, String)>,
     defers: Vec<DeferEntry>,
+    map_iteration: Option<(TempId, TempId, ByteSpan)>,
 }
 
 struct ParamInvariants {
@@ -220,6 +221,7 @@ struct CfgFnBuilder<'a> {
     ascii_comparison_bytes: HashMap<LocalId, MirOperand>,
     /// Locals bound directly to a list element they borrow (see [`MirCfgLocal::borrowed`]).
     borrowed_locals: HashSet<LocalId>,
+    map_item_fields: HashMap<LocalId, [MirOperand; 2]>,
     /// Lists that have the length of another list: results of `std.par.map` and `zip_map`, and
     /// immutable variables bound to a list.
     length_roots: Vec<(MirPlace, MirPlace)>,
@@ -260,6 +262,7 @@ impl<'a> CfgFnBuilder<'a> {
             cstr_pin_sources: HashMap::new(),
             ascii_comparison_bytes: HashMap::new(),
             borrowed_locals: HashSet::new(),
+            map_item_fields: HashMap::new(),
             length_roots: Vec::new(),
         }
     }
@@ -279,6 +282,7 @@ impl<'a> CfgFnBuilder<'a> {
                 is_param: param_ids.contains(&l.id),
                 stack_promoted: false,
                 borrowed: self.borrowed_locals.contains(&l.id),
+                inline_arg: l.inline_arg,
             })
             .collect();
         MirCfgBody {
@@ -337,6 +341,7 @@ impl<'a> CfgFnBuilder<'a> {
             depth,
             locals: Vec::new(),
             defers: Vec::new(),
+            map_iteration: None,
         });
     }
 
@@ -354,6 +359,12 @@ impl<'a> CfgFnBuilder<'a> {
 
     fn emit_scope_exit(&mut self, frame: &ScopeFrame) {
         self.emit_defer_entries_lifo(&frame.defers);
+        if let Some((map, keys, span)) = frame.map_iteration {
+            self.push_inst(MirInst::Eval {
+                rvalue: map_iteration_call("$map_for_end", [map, keys]),
+                span,
+            });
+        }
         for (local, name) in frame.locals.iter().rev() {
             self.push_inst(MirInst::StorageDead {
                 local: *local,
@@ -768,7 +779,8 @@ impl<'a> CfgFnBuilder<'a> {
                 let val_op = if borrowed {
                     MirOperand::Place(self.lower_place(value, &[]))
                 } else {
-                    self.lower_expr(value)
+                    let inline_arg = self.locals.get(local_id.0).is_some_and(|l| l.inline_arg);
+                    self.lower_expr_with_index_place(value, inline_arg)
                 };
                 if self.terminated {
                     return;
@@ -1391,9 +1403,8 @@ impl<'a> CfgFnBuilder<'a> {
         self.switch_to(exit_bb);
     }
 
-    /// `for (key, value) in map` holds one retained Map snapshot and iterates its owned key
-    /// snapshot. Each value is read from the retained Map; mutations in the body therefore COW
-    /// the source binding while the loop keeps visiting the original entry set.
+    /// The loop owns one snapshot. Its private key-list operand also identifies the
+    /// borrowed cursor site when lowered to LLVM.
     fn lower_map_for(
         &mut self,
         pattern: &HirPattern,
@@ -1404,48 +1415,39 @@ impl<'a> CfgFnBuilder<'a> {
         let Ty::Map { key, value } = &iterable.ty else {
             unreachable!("map loop guard checked the source type")
         };
-        let map_ty = iterable.ty.clone();
         let key_ty = key.as_ref().clone();
         let value_ty = value.as_ref().clone();
-        let item_ty = Ty::Tuple(vec![key_ty.clone(), value_ty.clone()]);
-
         let source = self.lower_expr(iterable);
         if self.terminated {
             return;
         }
-        let map = self.new_temp(map_ty.clone());
+        self.push_scope();
+        let map = self.new_temp(iterable.ty.clone());
         self.push_inst(MirInst::Assign {
             place: MirPlace::Temp(map),
             rvalue: MirRvalue::Use(source),
             span,
         });
-        let keys = self.assign_temp(
-            Ty::List(Box::new(key_ty.clone())),
-            MirRvalue::Call {
-                callee: ".keys".to_string(),
-                args: vec![MirCfgArg {
-                    operand: MirOperand::Place(MirPlace::Temp(map)),
-                    pass_by_mut: false,
-                }],
-            },
+        let keys = self.new_temp(Ty::List(Box::new(key_ty.clone())));
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(keys),
+            rvalue: map_iteration_call(".__map_for_keys", [map]),
             span,
-        );
-        let keys = match keys {
-            MirOperand::Place(MirPlace::Temp(id)) => id,
-            _ => unreachable!("Map.keys returns a temporary list"),
-        };
-        let len = self.assign_temp(
-            Ty::I64,
-            MirRvalue::Use(MirOperand::Place(MirPlace::Field {
+        });
+        self.scopes.last_mut().unwrap().map_iteration = Some((map, keys, span));
+        let len = self.new_temp(Ty::I64);
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(len),
+            rvalue: MirRvalue::Use(MirOperand::Place(MirPlace::Field {
                 base: Box::new(MirPlace::Temp(keys)),
-                field: "len".to_string(),
+                field: "len".into(),
             })),
             span,
-        );
+        });
         let idx = self.new_temp(Ty::I64);
         self.push_inst(MirInst::Assign {
             place: MirPlace::Temp(idx),
-            rvalue: MirRvalue::Use(MirOperand::ConstInt("0".to_string())),
+            rvalue: MirRvalue::Use(MirOperand::ConstInt("0".into())),
             span,
         });
         let header_bb = self.new_block("map.for.header");
@@ -1456,11 +1458,7 @@ impl<'a> CfgFnBuilder<'a> {
         self.switch_to(header_bb);
         let more = self.assign_temp(
             Ty::Bool,
-            MirRvalue::Binary {
-                op: BinaryOp::Lt,
-                left: MirOperand::Place(MirPlace::Temp(idx)),
-                right: len,
-            },
+            map_iteration_call("$map_for_next", [keys, idx, len]),
             span,
         );
         self.set_terminator(MirTerminator::SwitchBool {
@@ -1470,53 +1468,93 @@ impl<'a> CfgFnBuilder<'a> {
         });
 
         self.switch_to(body_bb);
-        let key_op = MirOperand::Place(MirPlace::Index {
+        let projected = match pattern.kind {
+            HirPatternKind::Binding(id) => {
+                map_item_projection_uses(body, id).map(|fields| (id, fields))
+            }
+            _ => None,
+        };
+        let pattern_uses_item = !matches!(pattern.kind, HirPatternKind::Wildcard);
+        let (uses_key, uses_value) = match &pattern.kind {
+            HirPatternKind::Tuple(parts) => (
+                parts
+                    .first()
+                    .is_some_and(|p| !matches!(p.kind, HirPatternKind::Wildcard)),
+                parts
+                    .get(1)
+                    .is_some_and(|p| !matches!(p.kind, HirPatternKind::Wildcard)),
+            ),
+            HirPatternKind::Binding(_) if let Some((_, [key, value])) = projected => (key, value),
+            _ => (pattern_uses_item, pattern_uses_item),
+        };
+        let key_index = MirOperand::Place(MirPlace::Index {
             site: (0, 0),
             base: Box::new(MirPlace::Temp(keys)),
             index: Box::new(MirOperand::Place(MirPlace::Temp(idx))),
         });
-        // Every snapshot key is in the retained Map, so the lookup is the `map[key]` read
-        // that every native backend lowers; it cannot miss.
-        let value_op = self.assign_temp(
-            value_ty.clone(),
-            MirRvalue::Call {
-                callee: "value.__map_get".to_string(),
-                args: vec![
-                    MirCfgArg {
-                        operand: MirOperand::Place(MirPlace::Temp(map)),
-                        pass_by_mut: false,
-                    },
-                    MirCfgArg {
-                        operand: key_op.clone(),
-                        pass_by_mut: false,
-                    },
-                ],
-            },
-            span,
-        );
-        let item = self.assign_temp(
-            item_ty.clone(),
-            MirRvalue::TupleInit(vec![key_op, value_op]),
-            span,
-        );
+        let value_op = if uses_value {
+            self.assign_temp(
+                value_ty.clone(),
+                MirRvalue::Call {
+                    callee: "value.__map_get".into(),
+                    args: [MirOperand::Place(MirPlace::Temp(map)), key_index.clone()]
+                        .into_iter()
+                        .map(|operand| MirCfgArg {
+                            operand,
+                            pass_by_mut: false,
+                        })
+                        .collect(),
+                },
+                span,
+            )
+        } else {
+            MirOperand::ConstUnit
+        };
+        let key_op = if uses_key {
+            self.assign_temp(key_ty.clone(), MirRvalue::Use(key_index), span)
+        } else {
+            MirOperand::ConstUnit
+        };
         self.push_inst(MirInst::Assign {
             place: MirPlace::Temp(idx),
-            rvalue: MirRvalue::Binary {
-                op: BinaryOp::Add,
-                left: MirOperand::Place(MirPlace::Temp(idx)),
-                right: MirOperand::ConstInt("1".to_string()),
-            },
+            rvalue: map_iteration_call("$map_for_advance", [keys, idx]),
             span,
         });
-        if pattern_binds(pattern) {
-            self.lower_pattern_test(pattern, &item, &item_ty, header_bb, span);
-            self.lower_pattern_bindings(pattern, &item, &item_ty, span);
+        self.push_scope();
+        match &pattern.kind {
+            HirPatternKind::Tuple(parts) => {
+                let fields = [(&key_op, &key_ty), (&value_op, &value_ty)];
+                for (pat, (op, ty)) in parts.iter().zip(fields) {
+                    self.lower_pattern_test(pat, op, ty, header_bb, span);
+                }
+                for (pat, (op, ty)) in parts.iter().zip(fields) {
+                    self.lower_pattern_bindings(pat, op, ty, span);
+                }
+            }
+            HirPatternKind::Binding(id) if projected.is_some() => {
+                self.map_item_fields.insert(*id, [key_op, value_op]);
+            }
+            HirPatternKind::Binding(_) => {
+                let item_ty = Ty::Tuple(vec![key_ty, value_ty]);
+                let item = self.assign_temp(
+                    item_ty.clone(),
+                    MirRvalue::TupleInit(vec![key_op, value_op]),
+                    span,
+                );
+                self.lower_pattern_bindings(pattern, &item, &item_ty, span);
+            }
+            _ => {}
         }
         let _ = self.lower_scoped_block(body);
+        self.pop_scope_normal();
+        if let Some((id, _)) = projected {
+            self.map_item_fields.remove(&id);
+        }
         if !self.terminated {
             self.set_terminator(MirTerminator::Goto { target: header_bb });
         }
         self.switch_to(exit_bb);
+        self.pop_scope_normal();
     }
 
     fn index_site(&self, base: &MirExpr, index: &MirExpr) -> (u32, u32) {
@@ -1762,6 +1800,17 @@ impl<'a> CfgFnBuilder<'a> {
         }
     }
 
+    fn map_item_field(&self, base: &MirExpr, field: &str) -> Option<MirPlace> {
+        let MirExprKind::Local(id) = base.kind else {
+            return None;
+        };
+        let index = map_item_field_index(field)?;
+        let MirOperand::Place(place) = &self.map_item_fields.get(&id)?[index] else {
+            return None;
+        };
+        Some(place.clone())
+    }
+
     /// Names the place of `expr`; its index operands keep their value while `later` runs.
     fn lower_place(&mut self, expr: &MirExpr, later: &[&MirExpr]) -> MirPlace {
         match &expr.kind {
@@ -1770,6 +1819,9 @@ impl<'a> CfgFnBuilder<'a> {
                 name: self.local_name(*id),
             },
             MirExprKind::Field { base, field } => {
+                if let Some(place) = self.map_item_field(base, field) {
+                    return place;
+                }
                 let base_place = self.lower_place(base, later);
                 MirPlace::Field {
                     base: Box::new(base_place),
@@ -1810,6 +1862,12 @@ impl<'a> CfgFnBuilder<'a> {
     }
 
     fn lower_expr(&mut self, expr: &MirExpr) -> MirOperand {
+        self.lower_expr_with_index_place(expr, false)
+    }
+
+    /// An inline argument binding reads a list element itself, at the original evaluation
+    /// point. It needs no second temporary between the checked read and the binding.
+    fn lower_expr_with_index_place(&mut self, expr: &MirExpr, index_place: bool) -> MirOperand {
         if self.terminated {
             return MirOperand::ConstUnit;
         }
@@ -2659,6 +2717,9 @@ impl<'a> CfgFnBuilder<'a> {
                 result
             }
             MirExprKind::Field { base, field } => {
+                if let Some(place) = self.map_item_field(base, field) {
+                    return MirOperand::Place(place);
+                }
                 // Any read through a Map lookup (`m[k].field`, `m[k].len`) must lower the Map
                 // lookup via `lower_expr` (`value.__map_get`) into an owned temporary so Perceus
                 // releases the owned Map copy and both Cranelift and MLIR/LLVM use `map_get`.
@@ -2733,7 +2794,7 @@ impl<'a> CfgFnBuilder<'a> {
                     index: Box::new(idx_op),
                     site: self.index_site(base, index),
                 });
-                if matches!(base.ty, Ty::List(_)) {
+                if matches!(base.ty, Ty::List(_)) && !index_place {
                     self.assign_temp(expr.ty.clone(), MirRvalue::Use(read), expr.span)
                 } else {
                     read
@@ -3467,6 +3528,50 @@ fn simple_for_pattern(pattern: &HirPattern) -> bool {
             )
         }),
         _ => false,
+    }
+}
+
+fn map_item_field_index(field: &str) -> Option<usize> {
+    match field {
+        "0" => Some(0),
+        "1" => Some(1),
+        _ => None,
+    }
+}
+
+/// A whole entry need not be boxed when every use directly projects one of its fields.
+fn map_item_projection_uses(body: &MirBlock, item: LocalId) -> Option<[bool; 2]> {
+    let mut projected = [false; 2];
+    let mut projected_bases = HashSet::new();
+    let mut uses_whole_item = false;
+    crate::visit_block_exprs(body, &mut |expr| match &expr.kind {
+        MirExprKind::Field { base, field }
+            if matches!(base.kind, MirExprKind::Local(id) if id == item)
+                && let Some(index) = map_item_field_index(field) =>
+        {
+            projected[index] = true;
+            projected_bases.insert(std::ptr::from_ref(base.as_ref()));
+        }
+        MirExprKind::Local(id) if *id == item => {
+            uses_whole_item |= !projected_bases.contains(&std::ptr::from_ref(expr));
+        }
+        // A tree-only inline closure can capture the binding by name.
+        MirExprKind::Lambda { .. } => uses_whole_item = true,
+        _ => {}
+    });
+    (!uses_whole_item).then_some(projected)
+}
+
+fn map_iteration_call<const N: usize>(callee: &str, temps: [TempId; N]) -> MirRvalue {
+    MirRvalue::Call {
+        callee: callee.into(),
+        args: temps
+            .into_iter()
+            .map(|id| MirCfgArg {
+                operand: MirOperand::Place(MirPlace::Temp(id)),
+                pass_by_mut: false,
+            })
+            .collect(),
     }
 }
 

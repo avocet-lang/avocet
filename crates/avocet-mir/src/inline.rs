@@ -937,6 +937,7 @@ fn inline_in_expr(
             },
             decl_span: arg.span,
             borrowed: false,
+            inline_arg: crate::needs_rc(&p_info.ty),
         });
         stmts.push(MirStmt::Let {
             local_id: new_id,
@@ -959,6 +960,7 @@ fn inline_in_expr(
             decl_span: expr.span,
             // The borrowed element's list is remapped with it and keeps the same lifetime.
             borrowed: l_info.borrowed,
+            inline_arg: l_info.inline_arg,
         });
     }
 

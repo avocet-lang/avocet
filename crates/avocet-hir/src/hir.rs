@@ -41,6 +41,9 @@ pub struct LocalInfo {
     /// of an inlined `sort_by` comparator. It owns no reference (RFC-0011).
     #[serde(default)]
     pub borrowed: bool,
+    /// Argument binding created by the MIR inliner and eligible for Perceus borrow inference.
+    #[serde(default)]
+    pub inline_arg: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

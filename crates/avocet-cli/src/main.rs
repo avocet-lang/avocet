@@ -3454,7 +3454,17 @@ fn emit_wasm_artifacts(
     };
     let report = match avocet_codegen_mlir::emit_wasm_component(mir, &opts) {
         Ok(r) => r,
-        Err(err) if err.contains("avocet.unsupported_invariant") => {
+        Err(err)
+            if [
+                "avocet.unsupported_invariant",
+                "avocet.closure_new",
+                "value.__closure$",
+                "value.__invoke",
+                "$closure$",
+            ]
+            .iter()
+            .any(|op| err.contains(op)) =>
+        {
             let source = match load_source(path) {
                 Ok(source) => source,
                 Err(code) => return code,

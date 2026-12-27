@@ -612,6 +612,17 @@ pub enum MirInst {
     },
 }
 
+impl MirInst {
+    /// Whether the current poll returns and resumes after this instruction. Awaiting a
+    /// callee polls it to completion on the calling thread.
+    pub(crate) fn is_suspension_point(&self) -> bool {
+        matches!(
+            self,
+            Self::Eval { rvalue: MirRvalue::Call { callee, .. }, .. } if callee == "task.sleep_ms"
+        )
+    }
+}
+
 impl fmt::Display for MirInst {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -854,11 +865,13 @@ pub struct MirCfgLocal {
     pub is_param: bool,
     #[serde(default)]
     pub stack_promoted: bool,
-    /// Holds a read-only borrow of a list element, like a default parameter, and owns no
-    /// reference: an inlined `sort_by` comparator parameter (RFC-0011). Perceus inserts no
-    /// `dup`/`drop` for it and duplicates it only where it reaches an owning sink.
+    /// Holds a borrow, like a default parameter, and owns no reference. Perceus inserts
+    /// no `dup`/`drop` for the binding and duplicates it only at an owning sink.
     #[serde(default)]
     pub borrowed: bool,
+    /// Argument binding created by the MIR inliner and eligible for borrow inference.
+    #[serde(default)]
+    pub inline_arg: bool,
 }
 
 /// Parameter metadata for a [`MirCfgBody`].

@@ -1118,6 +1118,12 @@ fn cfg_body_supported(
                         && operand_ty(&arg.operand).is_some_and(|ty| meta.plan_release(&ty).is_ok())
                 });
         }
+        if matches!(
+            callee,
+            "$map_for_next" | "$map_for_advance" | "$map_for_end"
+        ) {
+            return args.iter().all(arg_supported);
+        }
         if callee == "value.__map_get" {
             return matches!(args, [map, key] if args.iter().all(arg_supported)
                 && matches!(operand_ty(&map.operand), Some(Ty::Map { key: k, .. }) if operand_ty(&key.operand).as_ref() == Some(k.as_ref())));
@@ -2668,7 +2674,7 @@ pub(super) fn native_method(
                 &[MapKey],
                 Ty::Optional(value.clone()),
             )),
-            "keys" if super::jit_values::map_key(key) => {
+            "keys" | "__map_for_keys" if super::jit_values::map_key(key) => {
                 let stride = if **key == Ty::Bool { 1 } else { 8 };
                 Some((NativeMethod::MapKeys(stride), &[], Ty::List(key.clone())))
             }

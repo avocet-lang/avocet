@@ -198,6 +198,7 @@ pub(super) fn compile_adapters<M: Module>(
             is_param: true,
             stack_promoted: false,
             borrowed: false,
+            inline_arg: false,
         })
         .collect();
     let insts = params

@@ -119,13 +119,32 @@ struct ReuseCandidate {
 }
 
 fn run_fbip_on_body(body: &mut MirCfgBody) {
+    let borrowed: HashSet<_> = body
+        .locals
+        .iter()
+        .filter(|local| local.inline_arg && local.borrowed)
+        .map(|local| local.id)
+        .collect();
+    let mut aliases = Vec::new();
+    if !borrowed.is_empty() {
+        for inst in body.blocks.iter().flat_map(|block| &block.insts) {
+            if let MirInst::Assign {
+                place: dst @ MirPlace::Local { id, .. },
+                rvalue: MirRvalue::Use(MirOperand::Place(src)),
+                ..
+            } = inst
+                && borrowed.contains(id)
+            {
+                aliases.push((root_place(src).clone(), dst.clone()));
+            }
+        }
+    }
     // Iterate until no more unmatched (StructInit, Drop) reuse pairs exist in any block.
     loop {
-        let found = body
-            .blocks
-            .iter()
-            .enumerate()
-            .find_map(|(bb_idx, bb)| find_reuse_candidate(bb).map(|cand| (bb_idx, cand)));
+        let found =
+            body.blocks.iter().enumerate().find_map(|(bb_idx, bb)| {
+                find_reuse_candidate(bb, &aliases).map(|cand| (bb_idx, cand))
+            });
         let Some((bb_idx, cand)) = found else {
             break;
         };
@@ -133,7 +152,10 @@ fn run_fbip_on_body(body: &mut MirCfgBody) {
     }
 }
 
-fn find_reuse_candidate(bb: &BasicBlock) -> Option<ReuseCandidate> {
+fn find_reuse_candidate(
+    bb: &BasicBlock,
+    aliases: &[(MirPlace, MirPlace)],
+) -> Option<ReuseCandidate> {
     let insts = &bb.insts;
     for (s_idx, inst) in insts.iter().enumerate() {
         let MirInst::Assign {
@@ -157,6 +179,7 @@ fn find_reuse_candidate(bb: &BasicBlock) -> Option<ReuseCandidate> {
                 && old_place != dst_place
                 && !place_written_or_dropped_between(insts, s_idx + 1, d_idx, old_place)
                 && !place_read_between(insts, s_idx + 1, d_idx, old_place)
+                && !reads_inline_borrow(&insts[s_idx..d_idx], old_place, aliases)
             {
                 let (preserved_fields, preserved_dup_indices) =
                     find_preserved_fields_and_dups(insts, s_idx, old_place, fields);
@@ -182,6 +205,7 @@ fn find_reuse_candidate(bb: &BasicBlock) -> Option<ReuseCandidate> {
                 && old_place != dst_place
                 && !place_written_or_dropped_between(insts, d_idx + 1, s_idx, old_place)
                 && !place_read_between(insts, d_idx + 1, s_idx, old_place)
+                && !reads_inline_borrow(&insts[d_idx + 1..=s_idx], old_place, aliases)
             {
                 let (preserved_fields, preserved_dup_indices) =
                     find_preserved_fields_and_dups(insts, s_idx, old_place, fields);
@@ -419,6 +443,31 @@ fn place_read_between(insts: &[MirInst], start: usize, end: usize, target: &MirP
         if inst_reads_place(inst, target) {
             return true;
         }
+    }
+    false
+}
+
+/// Reusing `target` would also destroy the value observed by every non-owning copy.
+fn reads_inline_borrow(
+    insts: &[MirInst],
+    target: &MirPlace,
+    aliases: &[(MirPlace, MirPlace)],
+) -> bool {
+    if aliases.is_empty() {
+        return false;
+    }
+    let mut seen = vec![root_place(target)];
+    let mut index = 0;
+    while let Some(source) = seen.get(index).copied() {
+        for (_, alias) in aliases.iter().filter(|(root, _)| root == source) {
+            if insts.iter().any(|inst| inst_reads_place(inst, alias)) {
+                return true;
+            }
+            if !seen.contains(&alias) {
+                seen.push(alias);
+            }
+        }
+        index += 1;
     }
     false
 }

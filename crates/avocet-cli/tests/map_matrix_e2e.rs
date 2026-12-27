@@ -9,7 +9,7 @@
 //!   3. Actual LLVM Release (`llvm-fns` selection + `@avocet_map_*_v1` IR verification)
 //!   4. Cranelift -> LLVM bidirectional boundary
 //!   5. LLVM -> Cranelift bidirectional boundary
-//!   6. `wasm32-wasip2` under Wasmtime, except the function values it does not support
+//!   6. `wasm32-wasip2` under Wasmtime
 //!
 //! Additional tests cover:
 //! - `O2` missing-key traps across representative storage categories
@@ -718,11 +718,10 @@ fn render_type_functions(spec: &TypeSpec) -> String {
     out
 }
 
-fn generate_batch_source(batch: u8, wasm: bool) -> (String, Vec<String>, i64) {
+fn generate_batch_source(batch: u8) -> (String, Vec<String>, i64) {
     let specs: Vec<&TypeSpec> = MATRIX_SPEC
         .iter()
         .filter(|s| s.batch == batch && s.outcome == MatrixOutcome::Pass)
-        .filter(|s| !wasm || !s.avo_ty.contains("fn("))
         .collect();
     assert!(!specs.is_empty());
 
@@ -807,7 +806,7 @@ fn generate_batch_source(batch: u8, wasm: bool) -> (String, Vec<String>, i64) {
 fn verify_batch(batch: u8) {
     let dir = scratch(&format!("batch_{batch}"));
     let source = dir.join(format!("matrix_batch_{batch}.avo"));
-    let (code, expected_llvm_fns, expected_total) = generate_batch_source(batch, false);
+    let (code, expected_llvm_fns, expected_total) = generate_batch_source(batch);
     fs::write(&source, &code).unwrap();
 
     // 1. Mode 1: JIT with strict allocation audit
@@ -937,7 +936,7 @@ fn verify_batch_in_wasm(batch: u8) {
     let dir = scratch(&format!("wasm_batch_{batch}"));
     let source = dir.join("matrix.avo");
     let wasm = dir.join("matrix.wasm");
-    let (code, _, expected) = generate_batch_source(batch, true);
+    let (code, _, expected) = generate_batch_source(batch);
     fs::write(&source, &code).unwrap();
     let build = avocet()
         .env("AVOCET_WASM_HEAP_STATS", "1")

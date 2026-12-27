@@ -31,9 +31,11 @@ const SEC_CUSTOM: u8 = 0;
 const SEC_TYPE: u8 = 1;
 const SEC_IMPORT: u8 = 2;
 const SEC_FUNCTION: u8 = 3;
+const SEC_TABLE: u8 = 4;
 const SEC_MEMORY: u8 = 5;
 const SEC_GLOBAL: u8 = 6;
 const SEC_EXPORT: u8 = 7;
+const SEC_ELEMENT: u8 = 9;
 const SEC_CODE: u8 = 10;
 const SEC_DATA: u8 = 11;
 
@@ -45,6 +47,7 @@ pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
 /// Where the payload of a list ends and, on the frame stack, its elements start.
 const LIST_SIZE: u32 = 24;
+const CLOSURE_CAPTURES: u32 = 8;
 /// The end of the allocator's fixed memory, which the frame stack must not reach.
 const STACK_LIMIT: i32 = 1056;
 /// The frame stack ends and the static data starts here.
@@ -128,6 +131,124 @@ fn mlir_ty_to_wasm_parts(ty: &MlirType) -> Vec<WasmValType> {
     match ty {
         MlirType::I128 => vec![WasmValType::I64, WasmValType::I64],
         _ => vec![mlir_ty_to_wasm(ty)],
+    }
+}
+
+#[derive(Default)]
+struct ClosureTable {
+    entries: HashMap<String, ClosureAdapter>,
+    signatures: HashMap<WasmFuncSig, u32>,
+}
+
+struct ClosureAdapter {
+    target: String,
+    slot: u32,
+    size: u32,
+    captures: Vec<CaptureSlot>,
+    descriptor: u32,
+}
+
+struct CaptureSlot {
+    offset: u32,
+    size: u32,
+    signed: bool,
+}
+
+fn invoke_signature(operands: &[(MlirValue, MlirType)], result: &MlirType) -> WasmFuncSig {
+    WasmFuncSig {
+        params: operands
+            .iter()
+            .flat_map(|(_, ty)| mlir_ty_to_wasm_parts(ty))
+            .collect(),
+        results: mlir_ty_to_wasm_parts(result),
+    }
+}
+
+impl ClosureTable {
+    fn collect(&mut self, ops: &[MlirOp], intern: &mut impl FnMut(WasmFuncSig) -> u32) {
+        for op in ops {
+            if let MlirOp::AvocetGeneric {
+                op_name,
+                result,
+                operands,
+                ..
+            } = op
+                && op_name == "avocet.invoke"
+                && let Some((_, ty)) = result
+            {
+                let sig = invoke_signature(operands, ty);
+                self.signatures
+                    .entry(sig.clone())
+                    .or_insert_with(|| intern(sig));
+            }
+            for_each_region(op, |ops| self.collect(ops, intern));
+        }
+    }
+}
+
+impl ClosureAdapter {
+    fn compile(
+        &self,
+        target: &MlirFunc,
+        target_index: u32,
+        imports: u32,
+    ) -> Result<(WasmFuncSig, Vec<u8>), String> {
+        use WasmValType::{I32, I64};
+        let arity = target
+            .params
+            .len()
+            .checked_sub(self.captures.len())
+            .ok_or_else(|| format!("{}: invalid WASM closure capture count", target.name))?;
+        let mut code = Vec::new();
+        let mut params = vec![I32];
+        for param in &target.params[..arity] {
+            let first = params.len() as u32;
+            if attr_true(&param.attrs, "wasm.owned_ref") {
+                wasm_indexed(&mut code, 0x20, first);
+                wasm_indexed(&mut code, 0x10, imports + FN_RC_INC);
+            }
+            for part in mlir_ty_to_wasm_parts(&param.ty) {
+                wasm_indexed(&mut code, 0x20, params.len() as u32);
+                params.push(part);
+            }
+        }
+        for (capture, param) in self.captures.iter().zip(&target.params[arity..]) {
+            let ty = &param.ty;
+            if capture.size == 0 {
+                code.extend([0x42, 0]); // unit
+                continue;
+            }
+            if attr_true(&param.attrs, "wasm.owned_ref") {
+                wasm_indexed(&mut code, 0x20, 0);
+                wasm_load_typed(&mut code, ty, capture.offset);
+                wasm_indexed(&mut code, 0x10, imports + FN_RC_INC);
+            }
+            for lane in 0..mlir_ty_to_wasm_parts(ty).len() as u32 {
+                wasm_indexed(&mut code, 0x20, 0);
+                let lane_ty = if *ty == MlirType::I128 {
+                    &MlirType::I64
+                } else {
+                    ty
+                };
+                wasm_load_typed(&mut code, lane_ty, capture.offset + 8 * lane);
+                match (ty, capture.signed) {
+                    (MlirType::I8, true) => code.push(0xC0),  // i32.extend8_s
+                    (MlirType::I16, true) => code.push(0xC1), // i32.extend16_s
+                    _ => {}
+                }
+            }
+        }
+        wasm_indexed(&mut code, 0x10, target_index);
+        let results = if let Some(ty) = &target.return_ty {
+            mlir_ty_to_wasm_parts(ty)
+        } else {
+            code.extend([0x42, 0]); // MLIR's unit value
+            vec![I64]
+        };
+        Ok((
+            WasmFuncSig { params, results },
+            finalize_wasm_body(&[], &code),
+        ))
     }
 }
 
@@ -259,6 +380,13 @@ pub(crate) fn emit_wasm_module(
         fn_index_map.insert(f.name.clone(), (user_function_start + i as u32, sig));
     }
 
+    let mut closures = ClosureTable::default();
+    for f in &module.functions {
+        for bb in &f.blocks {
+            closures.collect(&bb.ops, &mut intern_sig);
+        }
+    }
+
     // Compile each user `MlirFunc` to valid Core WASM bytecode. Every function's unsupported
     // operations are reported, so an operation inside a generated equality function (such as
     // Map equality) reaches the diagnostic even when its caller fails too.
@@ -273,6 +401,7 @@ pub(crate) fn emit_wasm_module(
             &mut data,
             &mut release,
             tables,
+            &mut closures,
         ) {
             Ok(body) => code_bodies.push(body),
             Err(error) => errors.push(error),
@@ -280,6 +409,18 @@ pub(crate) fn emit_wasm_module(
     }
     if !errors.is_empty() {
         return Err(errors.join("\n"));
+    }
+
+    let adapter_start = user_function_start + code_bodies.len() as u32;
+    let mut adapters: Vec<_> = closures.entries.values().collect();
+    adapters.sort_by_key(|adapter| adapter.slot);
+    for adapter in &adapters {
+        let target =
+            &module.functions[(fn_index_map[&adapter.target].0 - user_function_start) as usize];
+        let target_index = fn_index_map[&adapter.target].0;
+        let (sig, code) = adapter.compile(target, target_index, imports)?;
+        func_type_indices.push(intern_sig(sig));
+        code_bodies.push(code);
     }
 
     let (resolve, world) = parse_component_wit(&wit.wit_text, false)?;
@@ -362,6 +503,15 @@ pub(crate) fn emit_wasm_module(
         write_u32_leb(&mut fn_sec, ti);
     }
     write_section(&mut wasm, SEC_FUNCTION, &fn_sec);
+
+    if !adapters.is_empty() {
+        let mut table = vec![1, 0x70, 0]; // one funcref table, minimum only
+        write_u32_leb(&mut table, adapters.len() as u32);
+        write_section(&mut wasm, SEC_TABLE, &table);
+    } else if !closures.signatures.is_empty() {
+        // An indirect call can appear in a function whose callers are absent from the module.
+        write_section(&mut wasm, SEC_TABLE, &[1, 0x70, 0, 0]);
+    }
 
     // Static strings are kept in the data segment and never reference counted.
     let data_end = u32::try_from(data.len())
@@ -458,6 +608,17 @@ pub(crate) fn emit_wasm_module(
         write_u32_leb(&mut exp_sec, *idx);
     }
     write_section(&mut wasm, SEC_EXPORT, &exp_sec);
+
+    if !adapters.is_empty() {
+        let mut elements = vec![1, 0]; // one active segment for table 0
+        wasm_i32(&mut elements, 0);
+        elements.push(0x0B);
+        write_u32_leb(&mut elements, adapters.len() as u32);
+        for adapter in adapters {
+            write_u32_leb(&mut elements, adapter_start + adapter.slot);
+        }
+        write_section(&mut wasm, SEC_ELEMENT, &elements);
+    }
 
     // Section 10: Code Section
     let mut code_sec = Vec::new();
@@ -671,6 +832,7 @@ struct WasmFnCompiler<'a> {
     sys_index: Option<u32>,
     data: &'a mut Vec<u8>,
     release: &'a mut ReleaseTable,
+    closures: &'a mut ClosureTable,
     unicode_tables: UnicodeTables,
     /// The size of the function's part of the frame stack, the offset in it of each object and
     /// slot by SSA name, and the local that holds its address.
@@ -699,6 +861,7 @@ impl<'a> WasmFnCompiler<'a> {
         data: &'a mut Vec<u8>,
         release: &'a mut ReleaseTable,
         unicode_tables: UnicodeTables,
+        closures: &'a mut ClosureTable,
     ) -> Self {
         let mut locals = HashMap::new();
         let mut param_count = 0u32;
@@ -721,6 +884,7 @@ impl<'a> WasmFnCompiler<'a> {
             sys_index,
             data,
             release,
+            closures,
             unicode_tables,
             frame_size: 0,
             frame_slots: HashMap::new(),
@@ -838,6 +1002,98 @@ impl<'a> WasmFnCompiler<'a> {
             self.unsupported.push(format!("release of type {ty}"));
         }
         wasm_i32(&mut self.code, descriptor.unwrap_or_default() as i32);
+    }
+
+    fn emit_closure(
+        &mut self,
+        result: &MlirValue,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+    ) {
+        let Some(target) =
+            attr_str(attrs, "target").filter(|target| self.fn_index_map.contains_key(*target))
+        else {
+            self.unsupported.push(format!(
+                "avocet.closure_new: missing target {:?}",
+                attr_str(attrs, "target")
+            ));
+            return;
+        };
+        if !self.closures.entries.contains_key(target) {
+            let size = CLOSURE_CAPTURES + self.layout_attr("avocet.closure_new", attrs, "size");
+            let mut captures = Vec::new();
+            let mut fields = Vec::new();
+            for i in 0..operands.len() {
+                let offset = CLOSURE_CAPTURES
+                    + self.layout_attr("avocet.closure_new", attrs, &format!("field_offset_{i}"));
+                let size =
+                    self.layout_attr("avocet.closure_new", attrs, &format!("value_size_{i}"));
+                let signed = matches!(
+                    attr_str(attrs, &format!("capture_type_{i}")),
+                    Some("i8" | "i16")
+                );
+                if let Some(ty) = attr_str(attrs, &format!("capture_release_{i}")) {
+                    fields.push((offset as usize, ty.to_string()));
+                }
+                captures.push(CaptureSlot {
+                    offset,
+                    size,
+                    signed,
+                });
+            }
+            let Some(descriptor) = self.release.closure_fields(&fields, self.data) else {
+                self.unsupported.push(format!(
+                    "avocet.closure_new: cannot release captures of '{target}'"
+                ));
+                return;
+            };
+            let slot = self.closures.entries.len() as u32;
+            self.closures.entries.insert(
+                target.to_string(),
+                ClosureAdapter {
+                    target: target.to_string(),
+                    slot,
+                    size,
+                    captures,
+                    descriptor,
+                },
+            );
+        }
+
+        let entry = &self.closures.entries[target];
+        let (size, slot, descriptor) = (entry.size, entry.slot, entry.descriptor);
+        let offsets: Vec<_> = entry
+            .captures
+            .iter()
+            .map(|capture| (capture.offset, capture.size))
+            .collect();
+        wasm_i32(&mut self.code, size as i32);
+        self.call_runtime(FN_ALLOC);
+        self.emit_set(result, WasmValType::I32);
+        for (offset, value) in [(0, slot), (4, descriptor)] {
+            self.emit_get(result, WasmValType::I32);
+            wasm_i32(&mut self.code, value as i32);
+            self.emit_wasm_store(WasmValType::I32, offset);
+        }
+        for ((value, ty), (offset, size)) in operands.iter().zip(offsets) {
+            if size != 0 {
+                self.emit_store_typed(result, value, ty, offset);
+            }
+        }
+    }
+
+    fn emit_invoke(&mut self, result: &(MlirValue, MlirType), operands: &[(MlirValue, MlirType)]) {
+        let (value, ty) = result;
+        let sig = invoke_signature(operands, ty);
+        let type_index = self.closures.signatures[&sig];
+        for (arg, ty) in operands {
+            self.emit_get_typed(arg, ty);
+        }
+        self.emit_get(&operands[0].0, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I32, 0);
+        wasm_indexed(&mut self.code, 0x11, type_index); // call_indirect
+        self.code.push(0); // table 0
+        self.emit_set_typed(value, ty);
     }
 
     /// Releases a local that holds an object without managed contents.
@@ -1916,6 +2172,16 @@ impl<'a> WasmFnCompiler<'a> {
                     if let Some((v, _)) = operands.first() {
                         self.emit_get(v, WasmValType::I32);
                         self.call_runtime(FN_RC_INC);
+                    }
+                }
+                "avocet.closure_new" => {
+                    if let Some((result, _)) = result {
+                        self.emit_closure(result, operands, attrs);
+                    }
+                }
+                "avocet.invoke" => {
+                    if let Some(result) = result.as_ref().filter(|_| !operands.is_empty()) {
+                        self.emit_invoke(result, operands);
                     }
                 }
                 "avocet.wasm_rc_dec" => {
@@ -6187,15 +6453,7 @@ impl<'a> WasmFnCompiler<'a> {
     }
 
     fn emit_wasm_load(&mut self, ty: WasmValType, offset: u32) {
-        let (opcode, align) = match ty {
-            WasmValType::I32 => (0x28, 2),
-            WasmValType::I64 => (0x29, 3),
-            WasmValType::F32 => (0x2A, 2),
-            WasmValType::F64 => (0x2B, 3),
-        };
-        self.code.push(opcode);
-        write_u32_leb(&mut self.code, align);
-        write_u32_leb(&mut self.code, offset);
+        wasm_load(&mut self.code, ty, offset);
     }
 
     fn emit_wasm_store(&mut self, ty: WasmValType, offset: u32) {
@@ -6211,19 +6469,7 @@ impl<'a> WasmFnCompiler<'a> {
     }
 
     fn emit_wasm_load_typed(&mut self, ty: &MlirType, offset: u32) {
-        match ty {
-            MlirType::I1 | MlirType::I8 => {
-                self.code.push(0x2D); // i32.load8_u
-                write_u32_leb(&mut self.code, 0);
-                write_u32_leb(&mut self.code, offset);
-            }
-            MlirType::I16 => {
-                self.code.push(0x2F); // i32.load16_u
-                write_u32_leb(&mut self.code, 1);
-                write_u32_leb(&mut self.code, offset);
-            }
-            _ => self.emit_wasm_load(mlir_ty_to_wasm(ty), offset),
-        }
+        wasm_load_typed(&mut self.code, ty, offset);
     }
 
     fn emit_wasm_store_typed(&mut self, ty: &MlirType, offset: u32) {
@@ -6243,6 +6489,29 @@ impl<'a> WasmFnCompiler<'a> {
             }
         }
     }
+}
+
+fn wasm_load(code: &mut Vec<u8>, ty: WasmValType, offset: u32) {
+    let (opcode, align) = match ty {
+        WasmValType::I32 => (0x28, 2),
+        WasmValType::I64 => (0x29, 3),
+        WasmValType::F32 => (0x2A, 2),
+        WasmValType::F64 => (0x2B, 3),
+    };
+    code.push(opcode);
+    write_u32_leb(code, align);
+    write_u32_leb(code, offset);
+}
+
+fn wasm_load_typed(code: &mut Vec<u8>, ty: &MlirType, offset: u32) {
+    let (opcode, align) = match ty {
+        MlirType::I1 | MlirType::I8 => (0x2D, 0), // i32.load8_u
+        MlirType::I16 => (0x2F, 1),               // i32.load16_u
+        _ => return wasm_load(code, mlir_ty_to_wasm(ty), offset),
+    };
+    code.push(opcode);
+    write_u32_leb(code, align);
+    write_u32_leb(code, offset);
 }
 
 fn attr_str<'a>(attrs: &'a [(String, MlirAttr)], name: &str) -> Option<&'a str> {
@@ -6410,6 +6679,7 @@ fn compile_mlir_func_to_wasm(
     data: &mut Vec<u8>,
     release: &mut ReleaseTable,
     unicode_tables: UnicodeTables,
+    closures: &mut ClosureTable,
 ) -> Result<Vec<u8>, String> {
     let mut comp = WasmFnCompiler::new(
         func,
@@ -6420,6 +6690,7 @@ fn compile_mlir_func_to_wasm(
         data,
         release,
         unicode_tables,
+        closures,
     );
     let ret_ty = func.return_ty.as_ref();
 
@@ -6709,6 +6980,7 @@ mod tests {
             };
             let (index, tags, mut data) = (HashMap::new(), HashMap::new(), Vec::new());
             let mut release = ReleaseTable::default();
+            let mut closures = ClosureTable::default();
             let mut compiler = WasmFnCompiler::new(
                 &func,
                 &index,
@@ -6718,6 +6990,7 @@ mod tests {
                 &mut data,
                 &mut release,
                 UnicodeTables::default(),
+                &mut closures,
             );
             compiler.emit_op(&MlirOp::AvocetGeneric {
                 op_name: "avocet.field_get".to_string(),

@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-26
+last-reviewed: 2026-12-27
 related: [DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-004]
 ---
 
@@ -47,11 +47,13 @@ related: [DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-004]
 - CFG 사이클(루프) 안의 할당 지점에서, 해당 할당과 별칭·포함 관계에 있는 값이 그 할당 지점 실행 직전(`live_in`)에 살아 있어 스택 슬롯 재사용 이후까지 이전 반복의 참조가 유지될 수 있다. callee에 이름으로 적힌 내장 메서드의 수신자(`xs.contains(v)`)도 사용으로 센다.
 - 비동기 본문에서 해당 할당이나 그 별칭, 그 값을 담은 값이 중단 지점 직후에 살아 있다. 중단하면 poll 함수가 반환해 슬롯이 사라지고, 코루틴 프레임에는 슬롯의 주소만 남는다.
 
-중단 지점은 `task.sleep_ms` 호출뿐이다. `await`는 호출한 스레드에서 하위 태스크의 poll을 끝까지 돌리므로 poll 함수가 반환하지 않는다. 중단하는 연산을 새로 만들면 `escape.rs`의 `is_suspension_point`에도 넣어야 한다.
+중단 지점은 `task.sleep_ms` 호출뿐이다. `await`는 호출한 스레드에서 하위 태스크의 poll을 끝까지 돌리므로 poll 함수가 반환하지 않는다. 스택 승격과 [인라인 인자의 빌림](perceus.md#인라인-호출의-인자)은 [공통 MIR의 `is_suspension_point`](../../../crates/avocet-mir/src/cfg.rs)를 사용한다.
 
 중단을 넘지 않는 값은 비동기 본문에서도 스택에 둔다. 중단 전에 마지막으로 쓰였거나 중단 뒤에 만든 값은 한 번의 poll 안에서만 읽히며, 다시 들어온 poll은 그 슬롯을 읽지 않고 새로 쓴다. 반복문 안에 중단이 있어도 같다. 비동기 본문의 승격을 모두 막으면 판정은 더 간단하지만, 이미 있는 생존 분석으로 구분할 수 있는 값까지 힙에 두게 된다.
 
 슬롯 수명은 여기서만 판정한다. 백엔드는 할당 지점마다 슬롯 하나를 재사용하며 다시 검사하지 않는다. 같은 반복 안이라면 다른 기본 블록에서 읽어도 스택에 둔다.
+
+Perceus가 빌림으로 결정한 인라인 인자는 같은 CFG에 원본이 있다. 기존 복사·투영 관계로 원본의 탈출 여부와 슬롯 수명을 검사한다.
 
 탈출하지 않으면 스택 초기화(`StackStructInit` / `StackListInit`)로 바꾸고 그 값의 `dup`과 `drop`을 지운다. 리스트는 기본 16개, Release 설정에서 64개 원소까지 승격한다.
 

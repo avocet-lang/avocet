@@ -3,8 +3,7 @@
 //! Verifies:
 //! 1. Valid WASM programs pass `avocet check --target wasm32-wasip2` (human & AI-JSON),
 //!    preserve warnings (such as `W4025`), and write no `.wasm`/`.wit` files.
-//! 2. Span-level `wasm_target_diagnostics` (List mutation, function
-//!    values/closures) emit the same `E4017` code and source span as
+//! 2. A function value in a WIT signature emits the same `E4017` and source span as
 //!    `avocet build --target=wasm32-wasip2`.
 //! 3. Lowering-level WASI/WASM gaps (`std.env.args`, `std.process.run`, `std.fs.read_text_async`,
 //!    `std.json.encode`, `f64`/`u64` print, WIT name collisions) are caught
@@ -177,10 +176,10 @@ pub fn main() {
 fn span_level_wasm_diagnostics_match_build_in_check_target() {
     let cases = [(
         "closure_value",
-        r#"pub fn main() {
-    let f = |x: i64| x + 1
-    println("{f(41)}")
+        r#"pub fn apply(f: fn(i64) -> i64) -> i64 {
+    return f(41)
 }
+pub fn main() {}
 "#,
     )];
 

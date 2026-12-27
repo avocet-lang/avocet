@@ -489,7 +489,9 @@ fn promote_non_escaping_in_body(
     for l in &body.locals {
         let k = VarKey::Local(l.id.0);
         var_types.entry(k).or_insert_with(|| l.ty.clone());
-        if l.is_param || l.borrowed {
+        // Inferred inline borrows have a source in this CFG. The copy and projection
+        // edges below already track the storage they borrow and its slot lifetime.
+        if l.is_param || (l.borrowed && !l.inline_arg) {
             non_promotable.insert(k);
         }
     }
@@ -1369,7 +1371,7 @@ fn keep_values_outliving_their_slot_on_heap(
     let suspends = body
         .blocks
         .iter()
-        .any(|bb| bb.insts.iter().any(is_suspension_point));
+        .any(|bb| bb.insts.iter().any(MirInst::is_suspension_point));
     let mut allocs: Vec<(usize, usize, VarKey)> = Vec::new();
     for (bb_idx, bb) in body.blocks.iter().enumerate() {
         if !in_cycle[bb_idx] && !suspends {
@@ -1514,7 +1516,7 @@ fn keep_values_outliving_their_slot_on_heap(
     let mut live_after_suspension: HashSet<VarKey> = HashSet::new();
     for (bb_idx, bb) in body.blocks.iter().enumerate() {
         for (inst_idx, inst) in bb.insts.iter().enumerate() {
-            if is_suspension_point(inst) {
+            if inst.is_suspension_point() {
                 live_after_suspension.extend(live_before(bb_idx, inst_idx + 1));
             }
         }
@@ -1567,15 +1569,6 @@ fn keep_values_outliving_their_slot_on_heap(
             escaped.insert(dst_key);
         }
     }
-}
-
-/// Whether the poll function of an async body returns at `inst` and later resumes after it. An
-/// `await` is not one: it polls the callee to completion on the calling thread.
-fn is_suspension_point(inst: &MirInst) -> bool {
-    matches!(
-        inst,
-        MirInst::Eval { rvalue: MirRvalue::Call { callee, .. }, .. } if callee == "task.sleep_ms"
-    )
 }
 
 /// [`check_rvalue_escapes`] for the values that leave the frame: a scalar read out of a

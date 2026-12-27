@@ -2631,6 +2631,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             decl_span,
             origin,
             borrowed: false,
+            inline_arg: false,
         });
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, id);

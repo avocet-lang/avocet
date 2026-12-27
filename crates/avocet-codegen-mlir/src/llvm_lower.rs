@@ -3582,6 +3582,65 @@ impl LlvmIrEmitter {
                         }
                     }
                     // `map.keys()`: a new owned list; string keys are fresh strings it owns.
+                    "avocet.map_iter_storage" if self.executable => {
+                        if let Some((res, _)) = result {
+                            let bytes = crate::lower::MAP_CURSOR_BYTES;
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {} = alloca [{bytes} x i8], align 8",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.map_iter_begin" | "avocet.map_iter_next" | "avocet.map_iter_end"
+                        if self.executable =>
+                    {
+                        self.emit_map_iteration_step(
+                            out, op_name, result, operands, cur_label, remap,
+                        );
+                    }
+                    "avocet.map_iter_key" if self.executable => {
+                        if let (Some((res, key_ty)), [(cursor, _)]) = (result, operands.as_slice())
+                        {
+                            let cursor = self.resolve_val(cursor, remap);
+                            let res = format_llvm_val(res);
+                            if *key_ty == MlirType::AvocetStr {
+                                self.decls
+                                    .insert("declare ptr @avocet_map_iter_str_key_v1(ptr)".into());
+                                let key_bytes = self.map_cursor_output(out, &cursor, 1);
+                                let bytes = self.fresh("map_iter_key_bytes");
+                                let _ = writeln!(
+                                    out,
+                                    "  {bytes} = load ptr, ptr {key_bytes}, align 8
+  {res} = call ptr @avocet_map_iter_str_key_v1(ptr {bytes})"
+                                );
+                            } else {
+                                let key_word = self.map_cursor_output(out, &cursor, 0);
+                                if *key_ty == MlirType::I1 {
+                                    let word = self.fresh("map_iter_key_word");
+                                    let _ = writeln!(
+                                        out,
+                                        "  {word} = load i64, ptr {key_word}, align 8
+  {res} = icmp ne i64 {word}, 0"
+                                    );
+                                } else {
+                                    let _ = writeln!(
+                                        out,
+                                        "  {res} = load i64, ptr {key_word}, align 8"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "avocet.map_iter_value" if self.executable => {
+                        if let (Some((res, ty)), [(cursor, _)]) = (result, operands.as_slice()) {
+                            let cursor = self.resolve_val(cursor, remap);
+                            let slot = self.map_cursor_output(out, &cursor, 3);
+                            let size = generic_int_attr(attrs, "value_size") as usize;
+                            let align = generic_int_attr(attrs, "value_align") as usize;
+                            self.emit_borrowed_map_slot_load(out, res, ty, size, align, &slot);
+                        }
+                    }
                     "avocet.map_keys" if self.executable => {
                         if let (Some((res, _)), [(map, _)]) = (result, operands.as_slice()) {
                             self.decls
@@ -6740,6 +6799,77 @@ entry:
         boxed
     }
 
+    fn map_cursor_output(&mut self, out: &mut String, cursor: &str, index: usize) -> String {
+        let offset = avocet_rt::AVOCET_MAP_ITER_STATE_BYTES + index * 8;
+        let slot = self.fresh("map_iter_out");
+        let _ = writeln!(
+            out,
+            "  {slot} = getelementptr i8, ptr {cursor}, i64 {offset}"
+        );
+        slot
+    }
+
+    fn emit_map_iteration_step(
+        &mut self,
+        out: &mut String,
+        op_name: &str,
+        result: &Option<(MlirValue, MlirType)>,
+        operands: &[(MlirValue, MlirType)],
+        cur_label: &mut String,
+        remap: &HashMap<String, String>,
+    ) {
+        let trap = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+        match (op_name, result, operands) {
+            ("avocet.map_iter_begin", None, [(map, _), (cursor, _)]) => {
+                self.decls
+                    .insert("declare i32 @avocet_map_iter_begin_v1(ptr, ptr)".into());
+                let map = self.resolve_val(map, remap);
+                let cursor = self.resolve_val(cursor, remap);
+                let status = self.fresh("map_iter_status");
+                let ok = self.fresh("map_iter_ok");
+                let _ = writeln!(
+                    out,
+                    "  {status} = call i32 @avocet_map_iter_begin_v1(ptr {map}, ptr {cursor})
+  {ok} = icmp eq i32 {status}, 0"
+                );
+                self.emit_trap_unless(out, &ok, trap, cur_label);
+            }
+            ("avocet.map_iter_next", Some((res, _)), [(cursor, _)]) => {
+                self.decls.insert(
+                    "declare i32 @avocet_map_iter_next_v1(ptr, ptr, ptr, ptr, ptr, ptr)".into(),
+                );
+                let cursor = self.resolve_val(cursor, remap);
+                let word = self.map_cursor_output(out, &cursor, 0);
+                let bytes = self.map_cursor_output(out, &cursor, 1);
+                let len = self.map_cursor_output(out, &cursor, 2);
+                let value = self.map_cursor_output(out, &cursor, 3);
+                let found = self.map_cursor_output(out, &cursor, 4);
+                let status = self.fresh("map_iter_status");
+                let ok = self.fresh("map_iter_ok");
+                let _ = writeln!(
+                    out,
+                    "  {status} = call i32 @avocet_map_iter_next_v1(ptr {cursor}, ptr {word}, ptr {bytes}, ptr {len}, ptr {value}, ptr {found})
+  {ok} = icmp eq i32 {status}, 0"
+                );
+                self.emit_trap_unless(out, &ok, trap, cur_label);
+                let found_byte = self.fresh("map_iter_found");
+                let res = format_llvm_val(res);
+                let _ = writeln!(
+                    out,
+                    "  {found_byte} = load i8, ptr {found}, align 1
+  {res} = icmp ne i8 {found_byte}, 0"
+                );
+            }
+            ("avocet.map_iter_end", None, [(cursor, _)]) => {
+                self.decls
+                    .insert("declare void @avocet_map_iter_end_v1(ptr)".into());
+                let cursor = self.resolve_val(cursor, remap);
+                let _ = writeln!(out, "  call void @avocet_map_iter_end_v1(ptr {cursor})");
+            }
+            _ => unreachable!("verified Map iteration operation"),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn emit_map_lookup_borrowed(
         &mut self,
@@ -6804,6 +6934,25 @@ entry:
             avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
             cur_label,
         );
+        self.emit_borrowed_map_slot_load(
+            out,
+            res,
+            value_ty,
+            value_size,
+            value_align,
+            &val_ptr_slot,
+        );
+    }
+
+    fn emit_borrowed_map_slot_load(
+        &mut self,
+        out: &mut String,
+        res: &MlirValue,
+        value_ty: &MlirType,
+        value_size: usize,
+        value_align: usize,
+        val_ptr_slot: &str,
+    ) {
         let res_ir = format_llvm_val(res);
         if value_size == 0 {
             let _ = writeln!(out, "  {res_ir} = add i64 0, 0");

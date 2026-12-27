@@ -27,6 +27,7 @@
 ;;   2 fields    count @4, then (offset, child) pairs @8
 ;;   3 variants  count @4, then a `fields` descriptor or 0 for each tag @8
 ;;   4 Map       value child @4 or 0
+;;   5 closure   the payload holds its fields descriptor at offset 4
 ;;
 ;; Map payload: len i64 @0, capacity @8, table @12, deleted @16, key kind @20 (1 = str),
 ;; value stride @24, value child @28. The table holds `capacity` keys of 8 bytes, the values,
@@ -121,6 +122,10 @@
               (i32.load offset=8
                 (i32.add (local.get $desc) (i32.shl (i32.load (local.get $p)) (i32.const 2)))))
             (br_if $contents (i32.eqz (local.get $desc)))))
+        (if (i32.eq (local.get $kind) (i32.const 5))
+          (then
+            (local.set $desc (i32.load offset=4 (local.get $p)))
+            (br_if $contents (i32.eqz (i32.load (local.get $desc))))))
         (local.set $n (i32.load offset=4 (local.get $desc)))
         (loop $field
           (if (local.get $n)
@@ -578,6 +583,7 @@
   ;; Copy-on-write of a Map: the copy owns its own reference to every key and value.
   (func $map_unique (param $map i32) (result i32)
     (local $copy i32) (local $table i32) (local $index i32) (local $capacity i32)
+    (local $bytes i32) (local $key_kind i32) (local $value_desc i32)
     (if (i64.eqz (i64.load (i32.sub (local.get $map) (i32.const 8))))
       (then (return (local.get $map))))
     (local.set $copy (call $alloc (i32.const 32)))
@@ -585,28 +591,31 @@
     (local.set $capacity (i32.load offset=8 (local.get $map)))
     (if (local.get $capacity)
       (then
-        (local.set $table (i32.load offset=12 (local.get $map)))
-        (call $map_table (local.get $copy) (local.get $capacity))
-        (memory.copy (i32.load offset=12 (local.get $copy)) (local.get $table)
-          (i32.mul (local.get $capacity)
-            (i32.add (i32.load offset=24 (local.get $map)) (i32.const 12))))
-        (loop $entry
-          (local.set $index (call $map_next (local.get $copy) (local.get $index)))
-          (if (local.get $index)
-            (then
-              (if (i32.load offset=20 (local.get $copy))
+        (local.set $bytes (call $map_table_size (local.get $map) (local.get $capacity)))
+        (local.set $table (call $malloc (local.get $bytes) (i32.const 8)))
+        (memory.copy (local.get $table) (i32.load offset=12 (local.get $map)) (local.get $bytes))
+        (i32.store offset=12 (local.get $copy) (local.get $table))
+        (local.set $key_kind (i32.load offset=20 (local.get $map)))
+        (local.set $value_desc (i32.load offset=28 (local.get $map)))
+        (if (i32.or (local.get $key_kind) (local.get $value_desc))
+          (then
+            (loop $entry
+              (local.set $index (call $map_next (local.get $copy) (local.get $index)))
+              (if (local.get $index)
                 (then
-                  (call $rc_inc
-                    (i32.load
-                      (i32.add (i32.load offset=12 (local.get $copy))
-                        (i32.shl (i32.sub (local.get $index) (i32.const 1)) (i32.const 3)))))))
-              (if (i32.load offset=28 (local.get $copy))
-                (then
-                  (call $rc_inc
-                    (i32.load
-                      (call $map_value (local.get $copy)
-                        (i32.sub (local.get $index) (i32.const 1)))))))
-              (br $entry))))))
+                  (if (local.get $key_kind)
+                    (then
+                      (call $rc_inc
+                        (i32.load
+                          (i32.add (local.get $table)
+                            (i32.shl (i32.sub (local.get $index) (i32.const 1)) (i32.const 3)))))))
+                  (if (local.get $value_desc)
+                    (then
+                      (call $rc_inc
+                        (i32.load
+                          (call $map_value (local.get $copy)
+                            (i32.sub (local.get $index) (i32.const 1)))))))
+                  (br $entry))))))))
     (call $unshare (local.get $map))
     (local.get $copy))
 
@@ -951,13 +960,18 @@
           (br $probe))))
     (local.get $index))
 
-  ;; Gives the map a table of `capacity` empty slots. The previous table is the caller's.
-  (func $map_table (param $map i32) (param $capacity i32) (local $size i64) (local $table i32)
+  ;; Byte length of the keys, values and hashes. Widen before adding the per-slot overhead.
+  (func $map_table_size (param $map i32) (param $capacity i32) (result i32) (local $size i64)
     (local.set $size
       (i64.mul (i64.extend_i32_u (local.get $capacity))
-        (i64.extend_i32_u (i32.add (i32.load offset=24 (local.get $map)) (i32.const 12)))))
+        (i64.add (i64.extend_i32_u (i32.load offset=24 (local.get $map))) (i64.const 12))))
     (if (i64.gt_u (local.get $size) (i64.const 0xf0000000)) (then (unreachable)))
-    (local.set $table (call $malloc (i32.wrap_i64 (local.get $size)) (i32.const 8)))
+    (i32.wrap_i64 (local.get $size)))
+
+  ;; Gives the map a table of `capacity` empty slots. The previous table is the caller's.
+  (func $map_table (param $map i32) (param $capacity i32) (local $table i32)
+    (local.set $table
+      (call $malloc (call $map_table_size (local.get $map) (local.get $capacity)) (i32.const 8)))
     (i32.store offset=8 (local.get $map) (local.get $capacity))
     (i32.store offset=12 (local.get $map) (local.get $table))
     (memory.fill (call $map_hash_at (local.get $map) (i32.const 0)) (i32.const 0)

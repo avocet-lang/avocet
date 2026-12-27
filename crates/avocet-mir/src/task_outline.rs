@@ -334,6 +334,7 @@ impl Outliner {
                     insert_mut_at: span.start,
                 },
                 borrowed: false,
+                inline_arg: false,
             });
             function_params.push(HirParam {
                 local_id,

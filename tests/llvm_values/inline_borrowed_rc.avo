@@ -1,0 +1,164 @@
+struct Packet {
+    label: str
+    items: [i64]
+}
+
+struct Counter { number: i64 }
+
+@inline
+fn list_len(items: [i64]) -> i64 { return items.len }
+
+@inline
+fn text_len(text: str) -> i64 { return text.len }
+
+@inline
+fn map_len(entries: {i64: str}) -> i64 { return entries.len }
+
+@inline
+fn packet_len(packet: Packet) -> i64 { return packet.label.len + packet.items.len }
+
+@inline
+fn same_source(left: [i64], right: [i64], use_left: bool) -> i64 {
+    if use_left { return left[0] } else { return right.len }
+}
+
+@inline
+fn nested(items: [i64]) -> i64 { return list_len(items) + 1 }
+
+@inline
+fn read_after(before: [i64], n: i64) -> i64 { return before[0] + n }
+
+@inline
+fn len_after(before: [i64], n: i64) -> i64 { return before.len + n }
+
+@inline
+fn keep(owned: [i64]) -> [i64] { return owned }
+
+fn replace(items: mut [i64]) -> i64 {
+    items = [90]
+    return 1
+}
+
+fn update(items: mut [i64]) -> i64 {
+    items[0] = 40
+    return 2
+}
+
+@inline
+fn read_then_update(before: [i64], after: mut [i64]) -> i64 {
+    after[0] = 50
+    return before[0]
+}
+
+fn reads(seed: i64, use_left: bool) -> i64 {
+    let xs = [seed, 2]
+    let s = "hi{seed}"
+    let table = {1: s, 2: "end"}
+    let packet = Packet { label: s, items: xs }
+    let matrix = [[3, 4, 5], [6]]
+    let empty: [i64] = []
+    let empty_table: {i64: str} = {}
+    let mut total = 0
+    for i in 0..2 {
+        total += list_len(xs) + text_len(s) + map_len(table) + packet_len(packet)
+        total += list_len(packet.items) + list_len(matrix[i])
+        total += text_len(table[1]) + same_source(xs, xs, use_left)
+        total += list_len([1, 2, i]) + list_len(empty) + map_len(empty_table)
+        total += list_len([nested(xs)])
+    }
+    return total + xs.len + s.len + table.len + packet.label.len + matrix.len
+}
+
+fn auto_len(auto: [i64]) -> i64 { return auto.len }
+
+fn stack_reads() -> i64 {
+    let small = [1, 2, 3]
+    let mut total = 0
+    for i in 0..2 {
+        total += auto_len(small)
+    }
+    return total
+}
+
+@inline
+fn record_reads(counter: Counter) -> i64 {
+    let next = Counter { number: 2 }
+    return counter.number * 10 + next.number
+}
+
+fn reuse_while_borrowed() -> i64 {
+    let first = Counter { number: 1 }
+    return record_reads(first)
+}
+
+fn snapshots() -> i64 {
+    let mut xs = [7, 8]
+    let first = read_after(xs, replace(xs))
+    let mut ys = [6, 7]
+    let shared = ys
+    let reader = || shared[0]
+    let saved = keep(ys)
+    let second = read_after(ys, update(ys))
+    let mut matrix = [[11, 12]]
+    let third = read_after(matrix[0], replace(matrix[0]))
+    let mut zs = [31, 32]
+    let fourth = read_after(zs, {
+        zs[0] = 40
+        2
+    })
+    let mut holder = Packet { label: "held", items: [21, 22] }
+    let fifth = read_after(holder.items, update(holder.items))
+    let mut same = [3]
+    let sixth = read_then_update(same, same)
+    let positions = [[4], [9]]
+    let mut at = 0
+    let seventh = read_after(positions[at], {
+        at = 1
+        1
+    })
+    let mut growing = [14]
+    let eighth = len_after(growing, {
+        growing.push(15)
+        1
+    })
+    return first + xs[0] + second + ys[0] + reader() + saved[0] + third + matrix[0][0]
+        + fourth + zs[0] + fifth + holder.items[0] + sixth + same[0] + seventh + at
+        + eighth + growing.len
+}
+
+fn fallible(ok: bool) -> Result<i64, str> {
+    if ok { return Ok(3) }
+    return Err("stop")
+}
+
+fn propagation(ok: bool) -> Result<i64, str> {
+    let xs = [10]
+    return Ok(read_after(xs, fallible(ok)?))
+}
+
+@inline
+fn deferred(early: bool) -> i64 {
+    let label = "end{early}"
+    defer println(text_len(label))
+    if early { return 1 }
+    return 2
+}
+
+fn cases() -> i64 {
+    return reads(7, true) + reads(7, false) + snapshots()
+        + (propagation(true) ?? -100) + (propagation(false) ?? 4)
+        + deferred(true) + deferred(false) + stack_reads() + reuse_while_borrowed()
+}
+
+pub fn main() {
+    println(cases())
+}
+
+test "inline argument ownership" {
+    assert reads(7, true) == 72
+    assert reads(7, false) == 62
+    assert snapshots() == 459
+    assert stack_reads() == 6
+    assert reuse_while_borrowed() == 12
+    assert cases() == 631
+}

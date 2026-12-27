@@ -417,6 +417,12 @@ impl<'a> Scope<'a> {
             let MirRvalue::Call { callee, .. } = rvalue else {
                 continue;
             };
+            if let Some(target) = callee.strip_prefix("value.__closure$") {
+                if let Some(linked) = self.names.get(target) {
+                    *callee = format!("value.__closure${linked}");
+                }
+                continue;
+            }
             if let Some(linked) = self.names.get(callee.as_str()) {
                 callee.clone_from(linked);
             } else if callee.starts_with('.') {

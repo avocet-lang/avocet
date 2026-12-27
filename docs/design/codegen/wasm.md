@@ -91,6 +91,14 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - **검증:** 실제 LLVM `-O3` 선택과 폴백 부재를 확인한다. 기존 WASM 코어·컴포넌트 테스트 및 네이티브 비교에 더해 스칼라·부동소수점 특수값, 문자열, 리스트, 다중 워드 값, Map·Pool, COW·해제, 트랩, `mut`와 canonical ABI 경계를 양 경로에서 실행한다. 누락 도구, 링커 실패, 미지원 연산과 `check --target`의 동작도 검증한다. Linux 외 플랫폼의 도구 탐색·빌드 결과는 해당 환경에서 별도로 확인한다.
 - **성능:** [`solar`](../../../examples/wasm/solar/src/main.avo)의 `step_asteroids`와 `write_positions` 및 기존 WASM 워크로드를 기존 인코더와 동일한 환경에서 비교한다. 반복 측정한 실행 시간과 메모리, 생성 코드 크기, 남은 경계·COW 검사를 기록한다. 실제 LLVM 선택과 의미 일치 없이 속도 수치만으로 완료를 판정하지 않는다.
 
+### WASM 함수 값
+
+- 게스트의 함수 값은 일반 참조 카운트 객체다. payload의 0과 4바이트 위치에 각각 비공개 `funcref` 테이블 슬롯과 정적 캡처 해제 설명자의 `i32` 주소를 두고, 8바이트부터 [`ValueLayouts`](../memory/value-layout.md)의 튜플 배치로 캡처를 저장한다. 캡처가 없거나 모두 단순 값이면 빈 해제 설명자를 사용한다.
+- MIR에서 구체화한 대상 함수별로 어댑터 하나를 생성한다. 모듈 링크는 함수 값이 가리키는 대상을 직접 호출과 같은 규칙으로 이름 해석하고 도달 가능한 본문에 포함한다. 어댑터 이름은 소스에 노출하지 않으며 내부 테이블의 슬롯으로만 식별한다.
+- `call_indirect`는 클로저 포인터를 첫 인자로 받고 나머지 인자와 반환값에는 기존 WASM 함수 ABI의 타입과 워드 수를 쓴다. `()` 반환은 호출 어댑터에서 기존 MLIR의 단위 값인 `i64` 0으로 나타낸다. 어댑터가 선언된 폭으로 캡처를 읽어 대상 함수 인자 뒤에 붙인다.
+- 생성 시 관리 캡처의 참조를 추가하고 간접 호출은 클로저와 인자를 빌린다. 어댑터는 대상 함수가 소유하는 관리 인자에만 참조를 추가한다. 마지막 참조를 해제할 때 객체의 설명자에서 환경 필드들을 찾아 일반 해제 작업 목록에 넣는다. 리스트·레코드·태그 값·맵·풀의 함수 값도 이 동적 설명자에 도달한다. 이 규칙은 [네이티브 함수 값 설계](function-values.md)의 소유권과 같다.
+- 테이블 어댑터는 실제 WASM 타입으로 전달하므로 모든 인자를 공통 워드 배열로 상자화하는 방식보다 변환과 임시 저장을 줄인다. WASM 선형 메모리의 슬롯과 정적 설명자 주소를 사용해 네이티브 함수 주소나 런타임 descriptor ABI에 의존하지 않는다. 공개 WIT 시그니처의 함수 값은 기존 `E4017` 계약을 따른다.
+
 ### WASM 공통 메모리 관리
 
 문자열, List, Record, Tuple, Enum, Optional/Result, Pool, Map은 할당·RC·해제를 하나의 런타임에서 공유한다. 런타임은 [`wasm_runtime.wat`](../../../crates/avocet-codegen-mlir/src/wasm_runtime.wat)이고 [`build.rs`](../../../crates/avocet-codegen-mlir/build.rs)가 컴파일러를 빌드할 때 조립한다. 모듈에는 실제로 호출하는 함수만 들어간다. 블록·객체·디스크립터·Map의 바이트 배치는 그 파일의 머리 주석이 정한다.
@@ -120,7 +128,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - **키와 탐색:** 열린 주소법과 선형 탐색을 쓴다. `i64`·`bool`은 값으로, `str`은 UTF-8 바이트로 해시하고 비교한다. 해시 칸의 0은 빈 칸, 1은 삭제됨이고 실제 해시는 2 이상이다. 해시에 임의의 씨앗을 쓰지 않으므로 같은 프로그램의 방문 순서는 매번 같지만, 언어는 순서를 보장하지 않는다.
 - **재해시:** capacity는 8 이상의 2의 거듭제곱이다. 새 키를 넣기 전에 `(항목 + 삭제됨 + 1) × 4 > capacity × 3`이면 재해시한다. 항목만으로 이 한도를 넘으면 capacity를 두 배로 늘리고, 아니면 같은 크기에서 삭제 표시를 없앤다. 따라서 빈 칸이 항상 있어 탐색이 끝난다. 재해시는 소유권을 옮기며 키를 다시 해시하지 않는다. 삭제는 테이블을 줄이지 않고, 다음 칸이 비어 있으면 삭제 표시도 남기지 않는다.
 - **소유권:** 삽입은 키와 값의 소유권을 받는다. 이미 있는 키는 기존 키를 유지하고 받은 키와 기존 값을 해제한다. `get`은 값을 retain하고, `remove`는 키를 해제하고 값을 옮긴다. 마지막 참조는 사용 중인 칸의 키와 값, 테이블, 객체를 해제한다.
-- **COW와 순회:** 단독 소유 Map은 제자리에서 바꾼다. 공유 Map은 테이블을 복사하고 키와 값을 retain한다. 순회는 공통 MIR의 [`lower_map_for`](../../../crates/avocet-mir/src/cfg_builder.rs)가 보존한 Map과 `keys()` 목록을 쓰므로, 본문에서 원본을 바꿔도 방문 집합이 바뀌지 않는다. `enumerate()`도 같은 경로다.
+- **COW와 순회:** 단독 소유 Map은 제자리에서 바꾼다. 공유 Map은 크기를 검사한 뒤 테이블 전체를 같은 위치 관계로 복사해 해시와 삭제 표시를 보존한다. 문자열 키나 관리형 값이 있을 때만 점유 칸을 순회하고 필요한 참조를 retain한다. 순회는 공통 MIR의 [`lower_map_for`](../../../crates/avocet-mir/src/cfg_builder.rs)가 보존한 Map과 `keys()` 목록을 쓰므로, 본문에서 원본을 바꿔도 방문 집합이 바뀌지 않는다. `enumerate()`도 같은 경로다.
 - **동등 비교:** 길이가 다르면 거짓이다. 그 밖에는 한쪽의 칸을 직접 순회하며 다른 쪽을 빌려 조회하고 값에 생성된 비교 함수를 적용한다. 할당과 RC 변경이 없고 첫 불일치에서 끝난다. 주소가 같아도 값을 비교하므로 NaN을 담은 Map은 자신과 같지 않다.
 - **키 부재:** `map[key]`의 키가 없으면 `E3099: map key not found` 이름의 함수에서 트랩한다.
 - **코드 크기:** 저장과 해제는 모든 값 타입이 같은 런타임 함수를 쓰고, 값 타입마다 늘어나는 것은 디스크립터와 사용 위치의 코드, 비교 함수다. [측정값](../../reports/benchmarks/0.1.7-w11-wasm-memory-and-map.md#코드-크기)
@@ -134,7 +142,8 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 | 실행 픽스처의 네이티브 일치, 종료 시 live 0바이트, 할당과 해제 횟수 일치 | [`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)의 `wasm_fixtures_match_native_and_release_their_heap` |
 | 반복 횟수와 무관한 페이지 수 | [`memory_reuse.avo`](../../../tests/wasm/memory_reuse.avo), 같은 파일의 `wasm_memory_does_not_grow_with_the_number_of_rounds` |
 | Map 연산·재해시·COW·순회 중 변경 | [`map_values.avo`](../../../tests/wasm/map_values.avo) |
-| 값 타입 행렬 | [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs)의 `matrix_passes_on_wasm32_wasip2`(함수 값 제외) |
+| 값 타입 행렬 | [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs)의 `matrix_passes_on_wasm32_wasip2` |
+| 함수 값 | [함수 값 명세](../../spec/avocet-spec.ko.md#2-기본-문법-및-타입-치트시트), [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs), [`wasm_function_values_e2e.rs`](../../../crates/avocet-cli/tests/wasm_function_values_e2e.rs) |
 | Map 동등 비교 | [`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs), [`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs), 비교 함수의 무할당·무RC는 [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs) |
 | 컴포넌트 경계의 해제 | [`host_component.py`](../../../tests/wasm/host_component.py)의 `memory` 모드(8 MiB 제한에서 1,000회 왕복) |
 | 다른 모듈 타입의 WIT 방출·canonical ABI·충돌(`E4027`)·미지원(`E4017`) | [`wit_foreign_types_e2e.rs`](../../../crates/avocet-cli/tests/wit_foreign_types_e2e.rs) |
@@ -158,7 +167,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 COR-1의 필수 비교 테스트 결과는 [Wasmtime 검증 보고서](../../reports/release-validation/0.1.2-w3-wasmtime-verification.md)에 기록한다. 나머지 네이티브 동작 차이는 [기술 부채](../../roadmap/technical-debt.md)로 관리한다.
 
-함수 값, 서브프로세스, 네트워크, 비동기 파일 I/O, C·Python FFI도 지원하지 않는다. 함수 값은 만들거나 호출하는 위치마다 `E4017`을 보고한다. 리스트 고차 메서드의 람다는 반복문으로 펼쳐지므로 사용할 수 있다.
+서브프로세스, 네트워크, 비동기 파일 I/O, C·Python FFI는 지원하지 않는다. 함수 값은 게스트 내부에서 쓸 수 있다. 지원하지 않는 호출 ABI·캡처 레이아웃과 공개 WIT 경계의 함수 값은 소스 위치와 함께 `E4017`을 보고한다. 리스트 고차 메서드의 람다는 반복문으로 펼친다.
 
 ## Related Documents
 

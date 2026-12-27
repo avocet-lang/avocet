@@ -27,8 +27,8 @@ fn literal_word(raw: &str) -> i64 {
     })
 }
 use avocet_mir::{
-    BlockId, ContractCheckKind, MirBlock, MirCallee, MirCfgBody, MirExpr, MirExprKind, MirInst,
-    MirOperand, MirPlace, MirProgram, MirRvalue, MirStmt, MirTerminator, ParamOwnership,
+    BlockId, ContractCheckKind, MirBlock, MirCallee, MirCfgArg, MirCfgBody, MirExpr, MirExprKind,
+    MirInst, MirOperand, MirPlace, MirProgram, MirRvalue, MirStmt, MirTerminator, ParamOwnership,
     PromoteFnSpec, PromoteTypeKind, clamp_bounds_are_proven_valid,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
@@ -1044,6 +1044,9 @@ enum SlotKey {
     ReturnSlot,
 }
 
+// Five word-aligned outputs: scalar key, string bytes, string length, value, found.
+pub(crate) const MAP_CURSOR_BYTES: usize = avocet_rt::AVOCET_MAP_ITER_STATE_BYTES + 5 * 8;
+
 struct FnLowerer<'a> {
     wasm: bool,
     const_literals: &'a [(String, ByteSpan, MirOperand)],
@@ -1089,6 +1092,8 @@ struct FnLowerer<'a> {
     return_avo_ty: Ty,
     /// See [`lower_mir_for_native_release`].
     native_release: bool,
+    /// The private key-list operands have no list storage in native LLVM.
+    map_cursors: std::collections::BTreeMap<usize, MlirValue>,
     /// Address-exposed locals must remain in memory across foreign calls.
     addr_of_locals: HashSet<usize>,
     /// `mut` parameters whose values are reference-counted; overwriting one in `MirInst::Assign`
@@ -1373,6 +1378,25 @@ impl<'a> FnLowerer<'a> {
         } else {
             native_par::NativePar::default()
         };
+        let map_cursors: std::collections::BTreeMap<_, _> = if native_release {
+            cfg.blocks
+                .iter()
+                .flat_map(|bb| &bb.insts)
+                .filter_map(|inst| match inst {
+                    MirInst::Assign {
+                        place: MirPlace::Temp(id),
+                        rvalue: MirRvalue::Call { callee, .. },
+                        ..
+                    } if callee == ".__map_for_keys" => {
+                        Some((id.0, MlirValue(format!("map_cursor_{}", id.0))))
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Default::default()
+        };
+        needs_slot.retain(|key| !matches!(key, SlotKey::Temp(id) if map_cursors.contains_key(id)));
         let mut lowerer = Self {
             wasm,
             const_literals,
@@ -1402,6 +1426,7 @@ impl<'a> FnLowerer<'a> {
             contract_strings: Vec::new(),
             return_avo_ty: cfg.return_type.clone(),
             native_release,
+            map_cursors,
             addr_of_locals,
             mut_heap_params,
             direct_lists,
@@ -2309,9 +2334,8 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
-    /// The environment of a native closure, as Cranelift builds it: the capture types and the
-    /// attributes that describe their `ClosureEnvV1`. `None` when LLVM cannot store a capture.
-    fn native_closure_env(&self, args: &[avocet_mir::MirCfgArg]) -> Option<ClosureEnvAttrs> {
+    /// The layout and release metadata for the closure's captures.
+    fn closure_env_attrs(&self, args: &[avocet_mir::MirCfgArg]) -> Option<ClosureEnvAttrs> {
         let captures = args
             .iter()
             .map(|arg| match &arg.operand {
@@ -2322,6 +2346,23 @@ impl<'a> FnLowerer<'a> {
         let planner = avocet_mir::ReleasePlanner::new(self.value_layouts, self.enum_defs.values());
         let mut attrs = self.record_layout_attrs(&Ty::Tuple(captures.clone()));
         for (index, ty) in captures.iter().enumerate() {
+            if self.wasm {
+                let size = self.value_layouts.memory_layout(ty).ok()?.size;
+                attrs.extend([
+                    (format!("value_size_{index}"), MlirAttr::Int(size as i64)),
+                    (
+                        format!("capture_type_{index}"),
+                        MlirAttr::Str(ty.to_string()),
+                    ),
+                ]);
+                if avocet_mir::needs_rc(ty) {
+                    attrs.push((
+                        format!("capture_release_{index}"),
+                        MlirAttr::Str(ty.to_string()),
+                    ));
+                }
+                continue;
+            }
             let (size, align, release) =
                 map_descriptor_attrs(self.value_layouts, self.enum_defs, ty)?;
             let pinned = planner.plan(ty).ok()?.is_foreign_buffer();
@@ -2606,6 +2647,27 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
+    fn map_cursor(&self, place: &MirPlace) -> Option<MlirValue> {
+        let MirPlace::Temp(id) = place else {
+            return None;
+        };
+        self.map_cursors.get(&id.0).cloned()
+    }
+
+    fn map_cursor_arg(&self, arg: &MirCfgArg) -> Option<MlirValue> {
+        let MirOperand::Place(place) = &arg.operand else {
+            return None;
+        };
+        self.map_cursor(place)
+    }
+
+    fn map_cursor_index(&self, operand: &MirOperand) -> Option<MlirValue> {
+        let MirOperand::Place(MirPlace::Index { base, .. }) = operand else {
+            return None;
+        };
+        self.map_cursor(base)
+    }
+
     fn lower_place_read(
         &mut self,
         place: &MirPlace,
@@ -2616,6 +2678,9 @@ impl<'a> FnLowerer<'a> {
             MirPlace::Temp(t) => self.read_slot_key(SlotKey::Temp(t.0), ops),
             MirPlace::ReturnSlot => self.read_slot_key(SlotKey::ReturnSlot, ops),
             MirPlace::Field { base, field } => {
+                if field == "len" && self.map_cursor(base).is_some() {
+                    return self.lower_operand(&MirOperand::ConstInt("0".into()), ops);
+                }
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 if self.wasm
                     && self
@@ -2738,6 +2803,18 @@ impl<'a> FnLowerer<'a> {
                 (res, field_ty)
             }
             MirPlace::Index { base, index, site } => {
+                if let Some(cursor) = self.map_cursor(base) {
+                    let key_ty = self.place_avo_ty(place).expect("Map iteration key");
+                    let ty = ty_to_mlir(&key_ty);
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_iter_key".into(),
+                        result: Some((res.clone(), ty.clone())),
+                        operands: vec![(cursor, MlirType::AvocetPtr)],
+                        attrs: Vec::new(),
+                    });
+                    return (res, ty);
+                }
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let (idx_v, idx_ty) = self.lower_operand(index, ops);
                 let base_avo_ty = self.place_avo_ty(base);
@@ -5341,6 +5418,59 @@ impl<'a> FnLowerer<'a> {
                 (res, ty)
             }
             MirRvalue::Call { callee, args } => {
+                match (callee.as_str(), args.as_slice()) {
+                    ("$map_for_next", [keys, index, len]) => {
+                        let result = self.fresh_val();
+                        if let Some(cursor) = self.map_cursor_arg(keys) {
+                            ops.push(MlirOp::AvocetGeneric {
+                                op_name: "avocet.map_iter_next".into(),
+                                result: Some((result.clone(), MlirType::I1)),
+                                operands: vec![(cursor, MlirType::AvocetPtr)],
+                                attrs: Vec::new(),
+                            });
+                        } else {
+                            let (lhs, ty) = self.lower_operand(&index.operand, ops);
+                            let (rhs, _) = self.lower_operand(&len.operand, ops);
+                            ops.push(MlirOp::CmpI {
+                                result: result.clone(),
+                                pred: CmpIPred::Slt,
+                                lhs,
+                                rhs,
+                                ty,
+                            });
+                        }
+                        return (result, MlirType::I1);
+                    }
+                    ("$map_for_advance", [keys, index]) => {
+                        if self.map_cursor_arg(keys).is_some() {
+                            return self.lower_operand(&MirOperand::ConstInt("0".into()), ops);
+                        }
+                        let (lhs, ty) = self.lower_operand(&index.operand, ops);
+                        let (rhs, _) = self.lower_operand(&MirOperand::ConstInt("1".into()), ops);
+                        let result = self.fresh_val();
+                        ops.push(MlirOp::ArithIntBin {
+                            result: result.clone(),
+                            op: ArithIntBinOp::AddI,
+                            lhs,
+                            rhs,
+                            ty: ty.clone(),
+                        });
+                        return (result, ty);
+                    }
+                    ("$map_for_end", [_, keys]) => {
+                        if let Some(cursor) = self.map_cursor_arg(keys) {
+                            ops.push(MlirOp::AvocetGeneric {
+                                op_name: "avocet.map_iter_end".into(),
+                                result: None,
+                                operands: vec![(cursor, MlirType::AvocetPtr)],
+                                attrs: Vec::new(),
+                            });
+                        }
+                        return self.lower_operand(&MirOperand::ConstUnit, ops);
+                    }
+                    _ => {}
+                }
+
                 if self.native_release
                     && matches!(
                         callee.as_str(),
@@ -5484,6 +5614,24 @@ impl<'a> FnLowerer<'a> {
                 {
                     let result = self.fresh_val();
                     let ty = ty_to_mlir(value);
+                    if let Some(cursor) = self.map_cursor_index(&key.operand) {
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.map_iter_value".into(),
+                            result: Some((result.clone(), ty.clone())),
+                            operands: vec![(cursor, MlirType::AvocetPtr)],
+                            attrs,
+                        });
+                        // The MIR Map read returns an owned value. Retain its heap object
+                        // directly without cloning the slot or performing a keyed lookup.
+                        if avocet_mir::needs_rc(value) {
+                            ops.push(MlirOp::AvocetDup {
+                                value: result.clone(),
+                                ty: ty.clone(),
+                                avocet_ty: value.to_string(),
+                            });
+                        }
+                        return self.read_map_value(result, ty, value, ops);
+                    }
                     let operands = vec![
                         self.lower_operand(&map.operand, ops),
                         self.lower_operand(&key.operand, ops),
@@ -5550,8 +5698,8 @@ impl<'a> FnLowerer<'a> {
                 }
                 // `map.keys()`: the runtime copies the keys into a new list at the stride
                 // Cranelift uses (one byte for `bool`, a word otherwise).
-                if (self.native_release || self.wasm)
-                    && callee == ".keys"
+                if (self.native_release || self.wasm || callee == ".__map_for_keys")
+                    && matches!(callee.as_str(), ".keys" | ".__map_for_keys")
                     && let [map] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
@@ -5570,12 +5718,10 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (result, list_ty);
                 }
-                // A function value (Week 95): `value.__closure$f(captures)` builds a runtime
-                // closure whose entry is an adapter of `f`; `value.__invoke(c, args)` calls
-                // through that entry with the Cranelift word ABI.
-                if self.native_release
+                // Build a closure whose entry adapts the target to its indirect call ABI.
+                if (self.native_release || self.wasm)
                     && let Some(target) = callee.strip_prefix("value.__closure$")
-                    && let Some((captures, env)) = self.native_closure_env(args)
+                    && let Some((captures, env)) = self.closure_env_attrs(args)
                 {
                     let mut operands = Vec::with_capacity(args.len());
                     for (arg, ty) in args.iter().zip(&captures) {
@@ -5602,7 +5748,7 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, MlirType::AvocetObj);
                 }
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && callee == "value.__invoke"
                     && let Some(MirOperand::Place(closure)) = args.first().map(|a| &a.operand)
                     && let Some(Ty::Fn { params, ret }) = self.place_avo_ty(closure)
@@ -8157,6 +8303,9 @@ fn lower_cfg_body(
         if p.ownership == ParamOwnership::MutRef {
             attrs.push(("avocet.noalias".to_string(), MlirAttr::Bool(true)));
         }
+        if wasm && p.ownership == ParamOwnership::Owned && avocet_mir::needs_rc(&p.ty) {
+            attrs.push(("wasm.owned_ref".into(), MlirAttr::Bool(true)));
+        }
         let key = SlotKey::Local(p.local.0);
         let by_ref = by_slot_param(idx, p);
         params.push(MlirParam {
@@ -8268,6 +8417,24 @@ fn lower_cfg_body(
             });
         }
     }
+    for cursor in lowerer.map_cursors.values() {
+        let (op_name, attrs) = if async_poll_frame {
+            let offset = async_next_offset;
+            async_next_offset += MAP_CURSOR_BYTES as i64;
+            (
+                "avocet.async_slot",
+                vec![("async_slot_offset".into(), MlirAttr::Int(offset))],
+            )
+        } else {
+            ("avocet.map_iter_storage", Vec::new())
+        };
+        entry_prologue.push(MlirOp::AvocetGeneric {
+            op_name: op_name.into(),
+            result: Some((cursor.clone(), MlirType::AvocetPtr)),
+            operands: Vec::new(),
+            attrs,
+        });
+    }
     // The frame keeps the address of a `mut` argument: the caller waits for the whole call, so
     // its place outlives every suspension.
     let mut async_ref_params: Vec<usize> = Vec::new();
@@ -8327,6 +8494,19 @@ fn lower_cfg_body(
                     rvalue,
                     span,
                 } => {
+                    if let Some(cursor) = lowerer.map_cursor(place)
+                        && let MirRvalue::Call { callee, args } = rvalue
+                        && callee == ".__map_for_keys"
+                    {
+                        let map = lowerer.lower_operand(&args[0].operand, &mut ops);
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.map_iter_begin".into(),
+                            result: None,
+                            operands: vec![map, (cursor, MlirType::AvocetPtr)],
+                            attrs: Vec::new(),
+                        });
+                        continue;
+                    }
                     if matches!(rvalue, MirRvalue::Lambda { .. })
                         && lowerer.native_par.is_lambda(place)
                     {
@@ -8672,7 +8852,7 @@ fn lower_cfg_body(
                     });
                 }
                 MirInst::Drop { place, ty } => {
-                    if lowerer.native_par.omit_drop(place) {
+                    if lowerer.map_cursor(place).is_some() || lowerer.native_par.omit_drop(place) {
                         continue;
                     }
                     // The MIR placeholder has no visible use. Its captured value stays

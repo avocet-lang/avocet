@@ -1,0 +1,33 @@
+async fn suspended() -> i64 {
+    let words = {"x-{1}": ["a" + "b"], "": ["c" + "d"]}
+    let mut total = 0
+    for (key, value) in words {
+        task.sleep_ms(1)
+        total += key.len + value[0].len
+    }
+    return total
+}
+
+async fn cancelled() -> Result<i64, str> {
+    return await task.timeout(100, || async {
+        let words = {"t-{1}": ["a" + "b"]}
+        for (key, value) in words {
+            defer println("cancel {key} {value[0]}")
+            task.sleep_ms(600)
+            println("resumed")
+        }
+        return Ok(5)
+    })
+}
+
+async fn exercise() {
+    let value = await suspended()
+    assert value == 7
+    let timed = await cancelled()
+    assert (timed ?? -1) == -1
+    println(value)
+}
+
+async fn main() { await exercise() }
+
+test "map cancellation" { await exercise() }

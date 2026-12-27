@@ -29,6 +29,29 @@ fn str_payload_size(len: usize) -> usize {
     size_of::<u64>() + str_capacity(len) + 1
 }
 
+pub(crate) fn checked_str_alloc_size(len: usize) -> Option<usize> {
+    let payload_size = str_capacity(len).checked_add(size_of::<u64>() + 1)?;
+    Layout::from_size_align(
+        payload_size.checked_add(size_of::<u64>())?,
+        align_of::<u64>(),
+    )
+    .ok()?;
+    Some(payload_size)
+}
+
+/// Creates the same string payload as `avocet_str_new`, for the fallible Map ABI.
+pub(crate) fn try_str_new(bytes: &[u8]) -> Option<ptr::NonNull<u8>> {
+    let payload_size = checked_str_alloc_size(bytes.len())?;
+    let payload = crate::alloc::try_alloc_object(payload_size, align_of::<u64>()).ok()?;
+    unsafe {
+        payload.cast::<u64>().as_ptr().write(bytes.len() as u64);
+        let dest = payload.as_ptr().add(size_of::<u64>());
+        ptr::copy_nonoverlapping(bytes.as_ptr(), dest, bytes.len());
+        dest.add(bytes.len()).write(0);
+    }
+    Some(payload)
+}
+
 /// Returns the NUL-terminated byte pointer of an Avocet string (`s.as_c_str()`). Heap strings
 /// always carry a trailing NUL, so this is a pointer offset with no allocation. Interior NUL
 /// bytes truncate the string as seen by C.

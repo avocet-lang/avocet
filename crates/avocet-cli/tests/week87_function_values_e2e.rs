@@ -369,15 +369,6 @@ pub fn main() {
         );
     }
 
-    // Verify WASM still rejects function values with E4017.
-    let wasm = avocet()
-        .args(["check", "--target", "wasm32-wasip2"])
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert_eq!(wasm.status.code(), Some(1), "{}", text(&wasm));
-    assert!(text(&wasm).contains("E4017"), "{}", text(&wasm));
-
     let _ = fs::remove_dir_all(&dir);
 }
 

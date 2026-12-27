@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-25
+last-reviewed: 2026-12-27
 related: [ARCH-MEM-001, DESIGN-MIR-001, DESIGN-MEM-001, DESIGN-MEM-003, ADR-0002, ADR-0011, RFC-0001, RFC-0011, DESIGN-MIR-002]
 ---
 
@@ -44,6 +44,14 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 
 참조 계수 삽입과 상쇄는 `.method(receiver, ...)`의 첫 인자에서 구체 수신 타입을 얻어 `Type.method`의 매개변수 방식을 찾는다. 호출이 외부 모듈 메서드의 이름을 이미 알고 있으면 가져온 매개변수 방식을 사용한다. 트레이트 디스패치의 읽기 전용 매개변수는 빌림 규약을 따른다. [공통 조회](../../../crates/avocet-mir/src/perceus.rs) · [실행 검증](../../../crates/avocet-cli/tests/impl_method_ownership_e2e.rs)
 
+### 인라인 호출의 인자
+
+인라이너는 생성한 힙 인자 바인딩을 빌림 후보로 표시한다. 기존 지역 변수 ID와 `__inl_…` 이름을 유지한다. 인자를 평가한 자리에 값을 한 번 읽어 묶으므로 필드·원소 검사와 인자 평가 순서가 유지된다. 리스트 원소를 곧바로 바인딩할 때는 중간 소유 임시 값 없이 같은 원소 읽기를 사용한다. 새 MIR 연산이나 호출 ABI는 필요 없다.
+
+Perceus는 후보가 지역 변수 또는 그 필드·원소를 읽어 묶이고, 그 값을 쓰거나 소유 위치로 넘기지 않는 경우 빌림을 검토한다. CFG에서 바인딩이 살아 있는 동안 원본 루트에 대입, 범위 종료, `mut` 호출, 제자리 변경 또는 일시 중단이 가능하면 소유 바인딩을 유지한다. 뒤쪽 인자가 앞쪽 인자의 원본을 교체하는 경우도 같은 검사에 포함된다. 다른 소유 바인딩을 통해 같은 값을 변경하는 경우에는 기존 COW 규칙이 값 독립성을 보장한다.
+
+확정된 빌린 지역 변수의 각 읽기는 원본 루트도 읽은 것으로 센다. Perceus는 그 경로의 마지막 빌림 읽기까지 원본을 살려 두며, 원본 소유 참조의 소비와 해제를 그 생존 정보로 결정한다. 소유 임시 값 자체는 기존처럼 옮긴다. 필드와 원소의 포인터를 반복해서 읽는 방식은 검사 시점과 인덱스 평가 횟수를 바꿀 수 있고, 기본 블록 안에서만 `dup`과 `drop`을 짝짓는 방식은 분기를 넘어 원본 수명을 보장할 수 없다.
+
 ### 스레드 경계
 
 `spawn`과 `task.timeout`이 캡처하는 값 앞에 승격 명령을 넣는다. 런타임은 작업 목록으로 도달 가능한 객체를 순회하며 `kind`를 원자적으로 바꾼다. 재귀하지 않으므로 긴 리스트에서도 스택이 넘치지 않는다.
@@ -57,6 +65,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 | 상자와 payload의 소유권 구분 | [`atomic_promotion_tests.rs`](../../../crates/avocet-mir/tests/atomic_promotion_tests.rs)의 `boxes_are_counted_apart_from_their_payload`, [`optional_time_values_e2e.rs`](../../../crates/avocet-cli/tests/optional_time_values_e2e.rs) |
 | 원자적 승격 | CI의 TSAN 작업 |
 | 빌린 비교자 매개변수 | [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs)의 MIR 검사, [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 JIT·Debug·LLVM Release 실행 |
+| 인라인 인자의 소유권 | [`inline_borrowed_rc_e2e.rs`](../../../crates/avocet-cli/tests/inline_borrowed_rc_e2e.rs)의 MIR 검사, JIT·Debug·엄격 LLVM Release·WASM 실행, JIT 할당 감사와 WASM 힙 계측 |
 | 비동기 프레임과 취소 | [`async_frame_values_e2e.rs`](../../../crates/avocet-cli/tests/async_frame_values_e2e.rs)의 세 네이티브 경로 실행과 엄격 할당 감사 |
 
 ## Implementation Status
@@ -66,6 +75,8 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 ## Known Limitations
 
 네이티브 소유권 CFG로 처리할 수 없는 본문은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)에 따라 사전 검사에서 거부한다.
+
+지역 변수를 자기 자신에 대입하면 덮어쓴 참조를 해제하지 않아 첫째 불변식을 어긴다([hotfix](../../hotfix/2026-12-27-self-assignment-leak.md)).
 
 ## Related Documents
 

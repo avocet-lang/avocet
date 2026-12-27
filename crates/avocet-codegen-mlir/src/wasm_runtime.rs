@@ -51,6 +51,7 @@ impl RuntimeFn {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Shape {
     Plain,
+    Closure,
     List(Option<String>),
     Fields(Vec<(usize, String)>),
     Variants(Vec<Vec<(usize, String)>>),
@@ -147,6 +148,7 @@ impl ReleaseTable {
                 ReleaseClass::Trivial | ReleaseClass::Runtime(RuntimeRelease::String) => {
                     Shape::Plain
                 }
+                ReleaseClass::Runtime(RuntimeRelease::Closure) => Shape::Closure,
                 ReleaseClass::List(child) => Shape::List(managed(&plan, *child)),
                 ReleaseClass::Product { fields } => Shape::Fields(managed_fields(&plan, fields)),
                 ReleaseClass::Variant { variants } => Shape::Variants(
@@ -173,7 +175,8 @@ impl ReleaseTable {
                     let [elem] = args.as_slice() else {
                         continue;
                     };
-                    self.add(planner, elem);
+                    // The common plan already includes the pool's element, even
+                    // when it is reached through a recursive callable signature.
                     let payload = avocet_mir::needs_rc(elem)
                         .then(|| (avocet_hir::BOX_PAYLOAD_OFFSET, elem.to_string()));
                     let some = pool_box(&name);
@@ -186,7 +189,10 @@ impl ReleaseTable {
                     self.shapes.insert(slots.clone(), Shape::List(Some(slot)));
                     Shape::Fields(vec![(8, slots)])
                 }
-                ReleaseClass::Runtime(_) => continue,
+                ReleaseClass::Runtime(kind) => {
+                    debug_assert!(!kind.available_on_wasm());
+                    continue;
+                }
             };
             self.shapes.insert(name, shape);
         }
@@ -220,6 +226,7 @@ impl ReleaseTable {
         }
         let words = match &shape {
             Shape::Plain => return None,
+            Shape::Closure => 1,
             Shape::List(_) | Shape::Map(_) => 2,
             Shape::Fields(fields) => 2 + 2 * fields.len(),
             Shape::Variants(variants) => {
@@ -236,6 +243,7 @@ impl ReleaseTable {
         let mut encoded = Vec::with_capacity(words);
         match shape {
             Shape::Plain => {}
+            Shape::Closure => encoded.push(5),
             Shape::List(child) => encoded.extend([1, self.child(child, data)?]),
             Shape::Map(child) => encoded.extend([4, self.child(child, data)?]),
             Shape::Fields(fields) => {
@@ -279,6 +287,23 @@ impl ReleaseTable {
             encoded.push(self.descriptor(child, data)?);
         }
         Some(())
+    }
+
+    /// Describes managed captures at their offsets within a closure payload.
+    pub(super) fn closure_fields(
+        &mut self,
+        fields: &[(usize, String)],
+        data: &mut Vec<u8>,
+    ) -> Option<u32> {
+        if fields.is_empty() {
+            return Some(PLAIN_DESCRIPTOR);
+        }
+        let mut words = Vec::new();
+        self.encode_fields(fields, &mut words, data)?;
+        data.resize(data.len().next_multiple_of(4), 0);
+        let address = (DATA_START as u32).checked_add(u32::try_from(data.len()).ok()?)?;
+        data.extend(words.into_iter().flat_map(u32::to_le_bytes));
+        Some(address)
     }
 
     /// The descriptor of the values of the Map type `map`: 0 if they hold no reference.

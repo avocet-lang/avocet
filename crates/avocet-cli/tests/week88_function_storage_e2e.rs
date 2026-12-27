@@ -5,9 +5,8 @@
 //!   elements, map values, tuples and optionals are called under the strict allocation audit and
 //!   in Debug and Release, with the same output.
 //! - A method named like a function value field of its type is `E4004` (D1).
-//! - `E4017` names the unsupported value or operation, its location and the target; a
-//!   `wasm32-wasip2` build reports function values at their source spans; function value
-//!   equality and printing are rejected by `check` (FN-4).
+//! - `E4017` names the unsupported value or operation, its location and the target.
+//!   Function value equality and printing are rejected by `check` (FN-4).
 //! - Enums with enum payloads and lists of themselves run natively (P12); a `T` is converted to
 //!   `T?` where one is expected (P13).
 
@@ -216,10 +215,9 @@ fn unsupported_native_bodies_name_the_value_location_and_target() {
     assert!(!test.contains("cross-module"), "{test}");
 }
 
-/// `wasm32-wasip2` lowers the list methods the checker expands into loops, but not function
-/// values: the build reports each one at its source span before emission.
+/// Inlined collection closures and first-class indirect calls can coexist in one WASM module.
 #[test]
-fn wasi_builds_report_function_values_at_their_spans() {
+fn wasi_builds_inline_closures_and_function_values() {
     let dir = scratch("wasi");
     let source = dir.join("apply.avo");
     write(
@@ -233,23 +231,5 @@ fn wasi_builds_report_function_values_at_their_spans() {
         .output()
         .unwrap();
     let out = text(&build);
-    assert!(!build.status.success(), "{out}");
-    assert!(
-        out.contains(
-            "Target 'wasm32-wasip2' does not support a call through a function value yet."
-        ),
-        "{out}"
-    );
-    assert!(out.contains("apply.avo:6:12"), "{out}");
-    assert!(
-        out.contains(
-            "Target 'wasm32-wasip2' does not support a function value of type 'fn(i64) -> i64' yet."
-        ),
-        "{out}"
-    );
-    assert!(out.contains("apply.avo:11:19"), "{out}");
-    assert!(
-        !out.contains("unsupported wasm32-wasip2 operations"),
-        "{out}"
-    );
+    assert!(build.status.success(), "{out}");
 }

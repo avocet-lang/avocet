@@ -353,6 +353,7 @@ impl BodyBuilder<'_, '_> {
                 BindingOrigin::Let { insert_mut_at: 0 }
             },
             borrowed,
+            inline_arg: false,
         });
         id
     }

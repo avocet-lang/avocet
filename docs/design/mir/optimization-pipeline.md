@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-27
 related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005, DESIGN-MIR-002, ADR-0011, RFC-0011, RFC-0013]
 ---
 
@@ -56,6 +56,8 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 `sort_by`는 비교 함수를 인라인한 안정적인 bottom-up 병합 정렬로 하강한다. 원본은 읽기 전용으로 두고, 전체 범위 `__slice`로 독립적인 두 작업 목록을 만든 뒤 번갈아 쓴다. 리스트 슬라이스 결과는 새 저장소를 소유하므로 유일성 분석이 루프를 가로질러 소유권을 추적하고 원소 쓰기의 COW 검사를 제거한다. 네이티브 Release에서 리스트 `__slice`는 LLVM의 `avocet.list_slice` 연산으로 런타임 범위 복사를 호출한다. 힙 원소의 참조는 `CoreShared` 메서드 계약에 따라 복사 결과에서 증가한다. 인덱스 검사는 증명된 범위만 제거하며, 나머지는 유지한다.
 
 인라인한 비교 클로저의 `mut` 없는 매개변수는 일반 함수의 기본 매개변수처럼 원소를 읽기 전용으로 빌린다([RFC-0011](../../rfcs/0011-borrowed-sort-comparator-elements.md)). HIR 하강은 해당 지역 변수에 `borrowed`를 표시하고, CFG 생성은 범위 검사하는 원소 위치를 임시 값 없이 그 지역 변수에 바로 묶는다. 클로저는 컴파일러가 만든 작업 목록을 이름으로 가리킬 수 없고, 비교가 끝날 때까지 작업 목록에 쓰지 않으므로 빌림은 비교 본문 동안 유효하다. Perceus의 처리는 [빌린 지역 변수](../memory/perceus.md#algorithms)에 있다. `mut` 매개변수는 기존처럼 원소의 복사본을 소유한다. 함수 이름 비교자는 일반 호출 규칙을 따른다.
+
+일반 함수의 인라인 인자도 CFG에 한 번만 평가해 묶는다. 합성한 지역 변수가 참조를 소유하는지는 [Perceus의 인라인 인자 빌림 검사](../memory/perceus.md#인라인-호출의-인자)가 정한다.
 
 힙 원소의 병합 쓰기는 전용 `list_move` MIR 명령으로 워드를 옮기며 원소별 `dup`·교체·해제를 하지 않는다([RFC-0013](../../rfcs/0013-sort-merge-element-moves.md), [설계](sort-merge-element-moves.md)). Cranelift 네이티브와 LLVM Release에 구현되어 있다. WASM의 `__slice` 미지원 때문에 WASM 정렬 경로는 아직 완료되지 않았다.
 

@@ -75,6 +75,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 - **R5 (해제 가능성과 동시성 안전성의 분리):** `ReleasePlan` 도출 성공은 해당 타입의 스레드 간 전송이나 `task.spawn` 캡처 승격 가능을 보장하지 않는다. `jit_task::promotable`은 `ReleasePlan` 그래프를 순회하면서 별도의 동시성 안전성 술어를 통과한 타입만 허용한다.
 - **R6 (지연 해제 비재귀성):** `avocet_list_drop_with_drop_at`이 호출하는 `drop_at` 내부에서 발생하는 상자 해제는 `avocet_enqueue_deferred_child` / `avocet_drain_deferred`의 재진입 가드를 거쳐 O(1) 스택 깊이를 유지한다.
 - **R7 (스코프 한정 타입의 이중 거부):** 스코프 한정 타입의 분류는 `scoped_capability_kind` 하나다. 프런트엔드는 이 분류로 `find_stored_scoped`가 찾은 저장 위치를 `E6010`/`E2044`로 거부하고, `ReleasePlanner`는 프런트엔드 결과와 무관하게 같은 타입의 계획을 거부한다. 백엔드는 저장 허용 여부를 따로 분류하지 않는다.
+- **R8 (함수 시그니처 검증):** 함수 값이 사용하는 구체 매개변수와 반환 타입도 저장·해제 계획을 가져야 한다. 레코드 필드, enum payload, 제네릭 대입 및 중첩 컬렉션은 같은 유한 그래프에서 확인한다. 이 타입들은 검증 의존성이다. 함수 값 자체의 해제는 기존 클로저 런타임과 캡처 descriptor가 맡는다.
 
 ## Data Structures
 

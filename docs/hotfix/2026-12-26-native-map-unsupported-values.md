@@ -1,6 +1,6 @@
 # Hotfix: 네이티브 맵의 미지원 값
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-26`
+상태: `구현 완료, 회귀 대기` | 담당: `Avocet` | 작성일: `2026-12-26`
 
 ## 문제
 
@@ -16,49 +16,78 @@
 
 ### 재현
 
-위 기록의 재현 방법·테스트·보고서를 출발점으로 사용한다. 구체적인 입력, 환경 또는 명령이 없는 항목은 첫 조사 단계에서 작성하고 실제 결과를 기록한다.
+Windows x64에서 `cargo build -p avocet-cli --offline`로 현재 작업 트리를 빌드했다. 타입별 프로그램은 빈 맵에서 시작해 삽입, 인자·반환 전달, COW 교체, `[]`·`get`, 순회, `remove`, 없는 키의 `get`·`remove`를 검사했다. 성공한 프로그램은 `42`를 출력했다. Release는 `build --release --verbose`로 빌드 후 실행했고 LLVM 선택 요약을 확인했다. WASM은 `AVOCET_WASM_HEAP_STATS=1`로 빌드해 Wasmtime으로 실행했다.
+
+| 맵 값 또는 연산 | 수정 전 JIT / Debug / 엄격 Release | 수정 전 WASM |
+| --- | --- | --- |
+| `fn(u64) -> ()`, `u64::MAX`, 리스트·문자열 캡처 | 지원 | 지원 |
+| `Result<[(fn(u64) -> ())?], str>?` | 지원 | 지원 |
+| `()`, `(i64, str)`, `{i64: str}`, `[{i64: str}]`, `[[(i64, str)]]` | 지원 | 지원 |
+| `Result<(str?)?, str>?`, `time.Duration`, `time.Duration?`, `time.Instant` | 지원 | 지원. `Instant`는 WASI 컴포넌트에서 실행 |
+| `Id<i64>?`, `Result<Id<i64>, str>`, ID payload가 있는 enum, `Pool<i64>` | 지원 | 지원 |
+| `ffi.Ptr<i64>?`의 `none` | 지원 | 지원 |
+| C 헤더에서 투영한 `fd.Big` 값 | 수정 후 지원 확인 | 수정 후 지원 확인 |
+| `py.Object`, `PyError`, `db.Pool`, `tensor.Tensor<i64>` | 실제 값 저장·조회·해제 지원 | 런타임 자원 미지원 |
+| `net.Listener` | 수정 후 루프백에서 실제 값 지원 확인 | 수정 후 저장 위치의 `E4017` 확인 |
+| `TaskHandle<i64>`, `TaskScope` | `E2044` | `E2044` |
+| 중첩 `ffi.View<i64>`, 중첩 `ffi.PinGuard<i64>` | `E6010` | `E6010` |
+| `fn({u8: i64}) -> ()` | `E4017` | `check`는 함수 머리에 `E4017`, `build`는 위치 없는 오류 |
+| `fn(Carrier) -> ()`, `fn() -> Carrier`에 미지원 키가 있는 레코드·enum | `check`·JIT·엄격 Release에서 빈 맵을 받아들임. Debug는 같은 판정 경로를 사용하며 수정 전 별도 실행은 미확인 | 빈 맵을 받아들임 |
+| `values()` | `E4008` | `E4008` |
+
+`fn(u64) -> ()`는 [이전 u64 함수 값 hotfix](completed/2026-12-26-u64-function-values.md) 이후 정상이며, 이번 수정 전에도 네 경로에서 최대값을 인자로 전달해 호출했다. `time.Instant`의 core 모듈은 WASI 시계 import 때문에 단독 실행에 실패했고, 같은 빌드의 `.component.wasm`은 `42`를 출력했다. C 레코드 테스트는 헤더의 배치와 값 필드만 사용했다.
 
 ## 영향과 원인
 
-대상과 확인된 과거 관찰은 위 기록을 따른다. 현재 소스와 환경에서의 영향 범위, 원인, 타깃별 현황은 확인 전이며 가설을 확정된 사실로 취급하지 않는다. 명세상 제한과 구현 결함도 조사해 구분한다.
+공통 호출 규약의 형태 검사는 이름 있는 타입의 타입 인자만 확인했다. 구체 레코드 필드와 enum payload 속 금지된 맵 키는 함수 값의 해제 계획으로 전파되지 않았다. WASM의 소스 진단은 클로저 생성·호출을 검사했으므로, 빈 맵이나 외부 자원이 들어간 저장 타입이 하강 단계에 도달할 수 있었다.
+
+구체 매개변수와 반환 타입을 기존 `ReleasePlan`의 검증 의존성으로 방문한다. 이 방식은 제네릭 대입, 재귀 재사용 및 탐색 한도를 그대로 적용한다. 별도 타입 열거와 별도 descriptor 규약은 공통 소유권 판정과 어긋날 수 있어 채택하지 않았다. WASM은 같은 계획을 소스 진단에서도 소비한다. 성공 기준은 지원 프로그램의 네 경로 출력과 해제가 일치하고, 저장할 수 없는 타입은 적용 대상 명령에서 해당 위치와 구조적 사유를 보고하는 것이다.
 
 ## 범위
 
-### 포함
-
-- 네이티브 맵의 미지원 값의 원인·필요성 및 기존 계약 조사와 위 완료 목표에 필요한 변경·검증.
-- 관련 명세·설계, 회귀 테스트, 타깃 및 결과 기록의 갱신.
-
-### 제외
-
-- 위에 인용된 묶음 항목 중 이 계획의 대상이 아닌 다른 이슈의 구현.
-- 이 계획에서 새로운 언어 의미론이나 내부 설계를 확정하는 것.
+함수 값의 저장 판정과 관련 타깃 진단을 다룬다. 기존 언어 의미론, 맵 키 타입과 `ValueDescriptorV1` ABI를 적용했다.
 
 ## 관련 계약과 설계
 
-- 위 원본 기록의 링크와 [문서 관리 정책](../documentation-policy.md), [백엔드 일치 기준](../quality/backend-parity.md), [테스트 전략](../quality/testing-strategy.md)을 출발점으로 한다.
-- 변경 전 관련 영문·한국어 명세와 해당 설계·RFC·ADR을 확인한다. 계약 또는 설계가 불명확하면 결정을 먼저 기록한다. 성능 작업은 [성능 목표](../quality/performance-targets.md)를 따른다.
+- [영문 명세](../spec/avocet-spec.md) · [한국어 명세](../spec/avocet-spec.ko.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [ADR-0025](../adr/0025-unified-value-storage-and-release.md)
+- [범용 Map 값 저장](../design/memory/generic-map-value-storage.md) · [공통 해제 계획](../design/memory/release-plan.md) · [함수 값과 클로저](../design/codegen/function-values.md) · [백엔드 일치 기준](../quality/backend-parity.md)
 
 ## 수정 계획
 
-1. [ ] 현재 소스·환경에서 사례와 기존 테스트를 확인하고 재현 명령, 영향 범위와 미확인 원인을 기록한다.
-2. [ ] 관련 계약·설계와 대안을 검토하고 필요한 결정을 구현 전에 확정한다. 보류 중인 필요성·외부 환경 조건은 그대로 확인한다.
-3. [ ] 이 이슈에 필요한 변경과 독립적인 회귀 또는 측정 방법을 구현한다.
-4. [ ] 영향받는 타깃과 오류·경계·소유권을 검증하고 관련 문서와 실제 결과를 갱신한다.
+1. [x] 현재 작업 트리에서 값 타입별 재현과 타깃 간 차이를 확인했다.
+2. [x] 공통 해제 계획에 시그니처의 구체 타입을 포함하는 설계를 구현 전에 기록했다.
+3. [x] 네이티브와 WASM의 판정 및 소스 진단을 보강하고 독립 회귀 테스트를 추가했다.
+4. [x] 새 테스트와 정적 검사를 실행하고 결과를 기록했다.
+5. [ ] 기존 회귀 스위트는 사용자 실행 대기 중이다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 원본 사례 | 위 원본의 재현·테스트·보고서 및 조사에서 확정한 명령 | 실제 미지원 타입을 열거하고 소유권·저장 계약과 지원 또는 정확한 진단을 검증한다. | 미실행 |
-| 회귀와 타깃 | 조사 후 결정한 관련 테스트·환경 | 정상·오류·경계와 적용 대상 일치; 미검증 플랫폼을 명시 | 미실행 |
-| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 미실행 |
+| 수정 전후 재현 | `cargo build -p avocet-cli --offline` 후 `avocet check`, `avocet run`, `avocet build -o <exe>`, `avocet build --release --verbose -o <exe>`, `avocet check/build --target=wasm32-wasip2`, 빌드 산출물 실행 | 위 지원표와 소스 진단 확인 | 정상 프로그램은 `42`. 네이티브가 받아들이던 레코드·enum 속 미지원 키는 이제 `E4017`. WASM의 `check`·`build`도 위치와 사유 일치 |
+| 신규 종단 간 테스트 | `cargo test --offline -p avocet-cli --test native_map_values_e2e -- --nocapture` | 정상·경계·진단과 소유권 | Windows x64에서 6/6 통과, 전체 테스트 실행 10.93초 |
+| 엄격 LLVM과 WASM 직접 실행 | `avocet build --release --verbose`, `AVOCET_WASM_HEAP_STATS=1`로 WASM 빌드 후 `wasmtime run -C cache=n <core.wasm>` | 출력 일치, LLVM 전체 하강, WASM 잔류 할당 0 | LLVM 일반 16/16 함수, Python 4/4 함수. 네 경로 일반 출력 `182`. WASM 할당 1230, 해제 1230, 재사용 129, 잔류 0바이트 |
+| 정적 검사 | `cargo fmt --all --check`, `cargo clippy --offline -p avocet-cli -p avocet-codegen-mlir -p avocet-mir --all-targets -- -D warnings` | 두 명령 성공 | 통과 |
+| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | Markdown 385개 검사, 문제 0건 |
+| 기존 회귀 | 기존 CLI·MIR·백엔드 테스트, workspace nextest, `tools/run-local-tests.py` | 후속 일괄 검증 | 미실행 |
 
-## 위험과 복구
+Windows `x86_64-pc-windows-msvc`, clang 23.1.7, Wasmtime 51.0.2에서 검증했다. Cargo 병렬 작업은 `CARGO_BUILD_JOBS=6`으로 제한했다. 새 테스트 실행 때 `AVOCET_TEST_REQUIRE_LLVM=1`, `AVOCET_REQUIRE_WASMTIME=1`, `AVOCET_TEST_REQUIRE_PYTHON=1`을 설정했다. Release는 Cranelift 전환 옵션을 주지 않았다. 초기 새 테스트는 테스트 소스의 람다 반환·동등 비교 문법과 진단 JSON 필드 이름 때문에 실패했다. 테스트를 고쳐 재실행했다.
 
-- 계약·호환성·소유권 또는 기존 성능의 회귀 가능성을 조사한다. 성능 변경은 정확성과 기존 동작을 보존한다.
-- 문제가 있으면 해당 변경을 되돌리고 기존 검증된 동작이나 진단을 유지한다. 확인되지 않은 우회책을 완료로 표시하지 않는다.
+최소 재현은 다음과 같다. 이를 `map.avo`로 저장해 수정 전후의 `avocet check map.avo`, `avocet run map.avo`, `avocet build --release map.avo`, `avocet build --target=wasm32-wasip2 map.avo`를 비교할 수 있다. 수정 전에는 빈 맵이 허용됐고 수정 후에는 `let m` 위치에서 `u8: unsupported Map key type`이 보고된다.
+
+```avocet
+struct Carrier { bad: {u8: i64} }
+
+pub fn main() {
+    let m: {i64: fn(Carrier) -> ()} = {:}
+    println(m.len)
+}
+```
 
 ## 결과
 
-백로그에서 계획으로 이동했다. 이번에는 이 이슈의 구현이나 실행 검증을 수행하지 않았다. 작업 후 실제 변경, 명령, 결과와 남은 제한을 기록한다.
+- [MIR 저장 계획](../../crates/avocet-mir/src/release_plan.rs)은 함수 시그니처를 구체화한 뒤 레코드, enum, 중첩 컬렉션까지 검증한다. 함수 값은 기존 클로저 해제 함수를 사용한다.
+- [WASM 소스 진단](../../crates/avocet-mir/src/codegen_support.rs)은 저장 지점을 확인한다. [WASM 해제 테이블](../../crates/avocet-codegen-mlir/src/wasm_runtime.rs)은 계획에 이미 있는 Pool 원소 노드를 재사용한다.
+- [새 종단 간 테스트](../../crates/avocet-cli/tests/native_map_values_e2e.rs)는 빈 맵, 삽입·교체·찾기·삭제, COW 중 순회, 인자·반환, 없는 키의 `E3099`, 중첩 저장 금지와 타깃 진단을 비교한다. JIT 엄격 감사에서 누수·이중 해제가 없고 WASM 코어 실행에서 할당과 해제 수가 일치한다. Python 객체 3개의 소멸자는 JIT·Debug·LLVM Release에서 각각 정확히 한 번 호출됐다.
+- 검증한 타입에서 같은 원인의 미수정 네이티브 경로는 발견하지 못했다. 스코프에 묶인 타입, 미지원 키를 포함한 호출 규약, WASM 런타임 자원 및 WIT 제한은 적용되는 위치에서 거부된다. 다른 네이티브 플랫폼과 네이티브 AOT의 전체 ASan·LSan 검증은 미실행이다.
+- `values()`는 네 경로에서 `E4008`이다. 새 메서드로 추가하려면 반환 형태, 소유권 및 순회 순서 계약을 먼저 결정해야 한다. 외부 비널 C 포인터, DB 연결·트랜잭션 및 TCP 스트림의 실제 자원 수명은 이번에 따로 실행 검증하지 않았다.

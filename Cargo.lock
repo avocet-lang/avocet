@@ -340,6 +340,7 @@ version = "0.1.6"
 dependencies = [
  "avocet-ffi",
  "avocet-hal",
+ "hashbrown 0.14.5",
  "http-body-util",
  "hyper",
  "hyper-util",

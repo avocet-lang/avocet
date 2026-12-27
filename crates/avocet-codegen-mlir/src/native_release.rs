@@ -1412,6 +1412,17 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     ) && result.as_ref().is_some_and(|(_, ty)| *ty == MlirType::I1)
                 }
                 // `map.keys()`: an owned list of `bool`, `i64` or `str` keys at its stride.
+                "avocet.map_iter_storage" => operands.is_empty(),
+                "avocet.map_iter_begin" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::AvocetObj), (_, MlirType::AvocetPtr)]
+                ),
+                "avocet.map_iter_next"
+                | "avocet.map_iter_end"
+                | "avocet.map_iter_key"
+                | "avocet.map_iter_value" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetPtr)])
+                }
                 "avocet.map_keys" => {
                     let stride = attrs.iter().find_map(|(key, value)| match value {
                         MlirAttr::Int(v) if key == "stride" => Some(*v),
