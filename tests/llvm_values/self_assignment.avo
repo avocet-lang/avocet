@@ -1,0 +1,130 @@
+// Assignments whose right side is the variable itself or a part of it. Each case returns a value
+// that depends on the kept contents.
+struct Tree { name: str, kids: [Tree] }
+struct Named { name: str, n: i64 }
+enum Shape { Text(str), Empty }
+
+fn text(n: i64) -> str { return "x{n}".repeat(20) }
+
+fn tree() -> [Tree] {
+    let leaf = Tree { name: text(3), kids: [] }
+    return [Tree { name: text(1), kids: [Tree { name: text(22), kids: [leaf] }] }]
+}
+
+fn scalars_and_records() -> i64 {
+    let mut s = text(1)
+    s = s
+    s = { s }
+    let mut r = Named { name: text(2), n: 1 }
+    r = r
+    r.name = r.name
+    let mut t = (text(3), 4)
+    t = t
+    return s.len + r.name.len + t.0.len
+}
+
+fn boxes() -> i64 {
+    let mut o: str? = Some(text(1))
+    o = o
+    let mut r: Result<str, i64> = Ok(text(2))
+    r = r
+    let mut e = Shape.Text(text(3))
+    e = e
+    let mut total = 0
+    match o { Some(v) => { total += v.len } none => {} }
+    match r { Ok(v) => { total += v.len } Err(_) => {} }
+    match e { Shape.Text(v) => { total += v.len } Shape.Empty => {} }
+    return total
+}
+
+fn collections() -> i64 {
+    let mut m = {"a": text(1)}
+    m = m
+    m["b"] = text(2)
+    m = m
+    let mut xs = [text(1)]
+    xs = xs
+    xs.push(text(2))
+    xs[0] = xs[0]
+    xs = xs
+    return m.len * 100 + xs.len
+}
+
+fn closures(k: i64) -> i64 {
+    let kept = text(k)
+    let mut f = |i: i64| kept.len + i
+    f = f
+    return f(1)
+}
+
+fn values_stay_independent() -> i64 {
+    let mut a = [text(1), text(2)]
+    let b = a
+    a = a
+    a[0] = text(333)
+    a = a
+    return a[0].len * 1000 + b[0].len
+}
+
+fn pools() -> i64 {
+    let mut pool: Pool<Named> = std.arena.Pool.new<Named>()
+    let first = pool.insert(Named { name: text(1), n: 1 })
+    pool = pool
+    let _ = pool.insert(Named { name: text(2), n: 2 })
+    pool = pool
+    let kept = match pool.get(first) {
+        Some(v) => v.name.len,
+        none => 0,
+    }
+    return kept + pool.len
+}
+
+fn branches(k: i64) -> i64 {
+    let mut s = text(k)
+    if k > 1 {
+        s = s
+        return s.len
+    }
+    for _ in 0..3 { s = s }
+    return s.len + 1
+}
+
+fn parameters(p: [str]) -> i64 {
+    let mut q = p
+    q = q
+    q.push(text(1))
+    return q.len * 10 + p.len
+}
+
+fn part_of_itself() -> i64 {
+    let mut kids = tree()
+    let before = kids
+    while kids[0].kids.len > 0 { kids = kids[0].kids }
+    let mut last = tree()
+    last = last[last.len - 1].kids
+    return kids[0].name.len * 1000 + last[0].name.len + before.len
+}
+
+pub fn main() {
+    println(scalars_and_records())
+    println(boxes())
+    println(collections())
+    println(closures(1))
+    println(values_stay_independent())
+    println(pools())
+    println(branches(1) + branches(2))
+    println(parameters([text(1)]))
+    println(part_of_itself())
+}
+
+test "self assignment" {
+    assert scalars_and_records() == 120
+    assert boxes() == 120
+    assert collections() == 202
+    assert closures(1) == 41
+    assert values_stay_independent() == 80040
+    assert pools() == 42
+    assert branches(1) + branches(2) == 81
+    assert parameters([text(1)]) == 21
+    assert part_of_itself() == 40061
+}

@@ -1,6 +1,6 @@
 # Hotfix: 변수를 자기 자신에 대입하면 값이 누수됨
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-27`
+상태: `completed` | 작성일: `2026-12-27` | 완료일: `2026-12-27`
 
 ## 문제
 
@@ -51,10 +51,10 @@ JIT는 `AVOCET_STRICT_ALLOC_AUDIT=1 avocet test`가 `reclaimed_on_teardown`으�
 ## 영향과 원인
 
 - 영향받는 사용자·기능·타깃: 자기 대입이 남은 모든 프로그램과 모든 백엔드. 손으로 쓰는 일은 드물지만 생성된 코드나 리팩터링 뒤에 남을 수 있다. 잘못된 메모리 접근이나 이중 해제는 관찰되지 않았다.
-- 원인 판단: [Perceus](../../crates/avocet-mir/src/perceus.rs)의 `dup`·`drop` 삽입. `s = s`에서 `s`가 뒤에도 살아 있으면 오른쪽 값을 위해 `dup(s)`를 넣는다. 덮어쓰는 이전 참조의 `drop(s)`는 `!read_vars.contains(&key)` 조건 때문에 넣지 않는다. 그래서 참조 하나가 남는다.
+- 원인 판단: [Perceus](../../../crates/avocet-mir/src/perceus.rs)의 `dup`·`drop` 삽입. `s = s`에서 `s`가 뒤에도 살아 있으면 오른쪽 값을 위해 `dup(s)`를 넣는다. 덮어쓰는 이전 참조의 `drop(s)`는 `!read_vars.contains(&key)` 조건 때문에 넣지 않는다. 그래서 참조 하나가 남는다.
 - 근거: 위 표와 소스. 최종 MIR에는 `s = s` 앞의 `dup(s)`가 없고 뒤의 `drop(s)` 하나가 모자란다. 이후의 참조 계수 상쇄가 그 쌍을 지운 결과로 보이며, 상쇄 전의 MIR로 확인하지는 않았다(가설).
 - 명세상 제한인지 구현 결함인지: 구현 결함. Perceus 설계의 불변식 "소유한 값은 모든 경로에서 정확히 한 번 소비되거나 `drop`된다"를 어긴다.
-- 발견 경위: [읽기 전용 인라인 호출의 참조 계수](2026-12-26-inline-borrowed-rc.md)를 검토하면서 무작위 프로그램의 할당 감사를 비교하다 발견했다. 그 변경 이전 컴파일러에서도 같은 수가 샌다.
+- 발견 경위: [읽기 전용 인라인 호출의 참조 계수](../2026-12-26-inline-borrowed-rc.md)를 검토하면서 무작위 프로그램의 할당 감사를 비교하다 발견했다. 그 변경 이전 컴파일러에서도 같은 수가 샌다.
 
 ## 범위
 
@@ -70,24 +70,24 @@ JIT는 `AVOCET_STRICT_ALLOC_AUDIT=1 avocet test`가 `reclaimed_on_teardown`으�
 
 ## 관련 계약과 설계
 
-- 설계: [Perceus 참조 카운팅](../design/memory/perceus.md), [최적화 파이프라인](../design/mir/optimization-pipeline.md)
+- 설계: [Perceus 참조 카운팅](../../design/memory/perceus.md), [최적화 파이프라인](../../design/mir/optimization-pipeline.md)
 - 기존 회귀 테스트·사례: 자기 대입을 다루는 테스트를 찾지 못했다.
 
 ## 수정 계획
 
-1. [ ] 상쇄 전후의 MIR을 비교해 위 가설을 확인하고, 덮어쓰기 해제를 건너뛰는 조건이 어떤 대입을 위해 필요한지 적는다.
-2. [ ] 원인을 고친다. 후보는 아무 일도 하지 않는 자기 대입을 소유권 분석 전에 없애는 방법과, 덮어쓰기 해제 조건을 바로잡는 방법이다. 뒤의 방법은 오른쪽 값을 읽기 전에 이전 값을 해제하지 않아야 한다. 다른 대입도 새면 뒤의 방법이 필요하다.
-3. [ ] 위 형태를 모은 종단 간 회귀 테스트를 추가한다.
-4. [ ] JIT, Debug, LLVM Release, WASM에서 결과를 비교하고 이 문서와 필요한 설계 문서를 갱신한다.
+1. [x] 상쇄 전후의 MIR을 비교해 위 가설을 확인하고, 덮어쓰기 해제를 건너뛰는 조건이 어떤 대입을 위해 필요한지 적는다.
+2. [x] 원인을 고친다. 후보는 아무 일도 하지 않는 자기 대입을 소유권 분석 전에 없애는 방법과, 덮어쓰기 해제 조건을 바로잡는 방법이다. 뒤의 방법은 오른쪽 값을 읽기 전에 이전 값을 해제하지 않아야 한다. 다른 대입도 새면 뒤의 방법이 필요하다.
+3. [x] 위 형태를 모은 종단 간 회귀 테스트를 추가한다.
+4. [x] JIT, Debug, LLVM Release, WASM에서 결과를 비교하고 이 문서와 필요한 설계 문서를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | JIT 엄격 할당 감사, WASM 힙 통계 | 누수 0건, 남은 바이트 0 | 미실행 |
-| 네이티브 메모리 | 위 프로그램의 Debug·엄격 Release 최대 메모리 | `s = s`가 없는 프로그램과 같은 수준 | 미실행 |
-| 형태별 사례 | 위 표의 모든 형태와 `Result`, enum, 튜플, `Pool` | 네 백엔드의 출력이 같고 누수와 이중 해제 없음 | 미실행 |
-| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 미실행 |
+| 재현 사례 | JIT 엄격 할당 감사, WASM 힙 통계 | 누수 0건, 남은 바이트 0 | 통과 |
+| 네이티브 메모리 | 위 프로그램의 Debug·엄격 Release 최대 메모리 | `s = s`가 없는 프로그램과 같은 수준 | Debug 557.6 → 5.5 MB, LLVM Release 557.9 → 5.3 MB |
+| 형태별 사례 | 위 표의 모든 형태와 `Result`, enum, 튜플, `Pool` | 네 백엔드의 출력이 같고 누수와 이중 해제 없음 | 통과 |
+| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 통과 |
 
 ## 위험과 복구
 
@@ -96,4 +96,12 @@ JIT는 `AVOCET_STRICT_ALLOC_AUDIT=1 avocet test`가 `reclaimed_on_teardown`으�
 
 ## 결과
 
-등록만 했다. 구현과 검증은 수행하지 않았다.
+원인은 가설과 조금 달랐다. 덮어쓰는 문장 뒤에 살아 있는 `s`는 새 값인데, `dup` 삽입이 이를 옛 값이 더 필요하다는 뜻으로 읽었다.
+
+- [`perceus.rs`](../../../crates/avocet-mir/src/perceus.rs): 변수를 덮어쓰는 문장에서는 옛 참조를 `dup`하지 않고 옮긴다. 자기 대입만 없애는 방법은 고르지 않았다. 아래 형태가 남기 때문이다.
+- [`cfg_builder.rs`](../../../crates/avocet-mir/src/cfg_builder.rs): 조사 중 `xs = xs[0].children`도 같은 조건 때문에 새는 것을 찾았다. 자기 안의 값을 읽는 대입은 임시 값에 먼저 받아, 옛 값을 해제한 뒤 읽는 일이 없게 했다.
+- 옛 값을 읽는 저장이 남아 있으면 개발 빌드의 `debug_assert`가 알린다. 배포 빌드는 이전처럼 해제를 건너뛰므로 잘못된 메모리 접근이 되지 않는다. 저장소의 `.avo` 파일 608개를 `check`했을 때 걸린 것은 없다.
+
+회귀 테스트는 [`memory_self_assignment_e2e.rs`](../../../crates/avocet-cli/tests/memory_self_assignment_e2e.rs)와 [`self_assignment.avo`](../../../tests/llvm_values/self_assignment.avo)다. 수정 전 컴파일러는 이 파일에서 객체 53개를 누수한다(`Pool` 사례를 넣기 전 기준). 규칙은 [Perceus 설계](../../design/memory/perceus.md#algorithms)에 적었다.
+
+Windows x86-64에서 MIR 테스트 전체와 소유권·할당 감사 관련 테스트를 실행했다. Linux와 macOS, 전체 회귀는 실행하지 않았다. 바꾼 코드는 플랫폼에 따라 달라지지 않는다.

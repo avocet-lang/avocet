@@ -31,6 +31,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 
 ### Fixed
 
+- **Self-assignment leaks.** `s = s` and assignments of a nested part, such as `xs = xs[0].children`, no longer leak the replaced heap value on any backend.
 - **Local Git dependencies during other Git activity.** Resolving a dependency on a local repository no longer fails when another Git process, such as the background maintenance after a commit, removes a file in it. The repository is now fetched with Git instead of copied, so it must belong to the current user.
 - **Evaluation order.** An operand keeps the value it had when it was evaluated, even if a later operand changes the variable. `xs == grow(xs)`, arithmetic, arguments, literals, interpolation, receivers, range bounds, and `match` used the changed value before.
 - **Mutable places.** Record fields, list elements, and map entries can be nested, compound-assigned with every operator, and passed as `mut` arguments on every backend.

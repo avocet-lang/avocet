@@ -463,7 +463,10 @@ fn transform_body(
                             let rem = remaining_owned_uses.get_mut(&key).unwrap();
                             *rem -= 1;
                             let still_needed_here = *rem > 0;
-                            let still_live_after = live_after[i].contains(&key);
+                            // After an overwrite, the live value is the new one: `s = s` moves the
+                            // old reference into it.
+                            let still_live_after =
+                                live_after[i].contains(&key) && overwrites[bb_idx][i] != Some(key);
                             if still_needed_here || still_live_after {
                                 pre_dups.push(MirInst::Dup {
                                     place: src_place.clone(),
@@ -498,13 +501,23 @@ fn transform_body(
             new_insts.extend(pre_dups);
             if let Some(key) = overwrites[bb_idx][i]
                 && !consumed_owned_vars.contains(&key)
-                && !read_vars.contains(&key)
             {
-                let meta = &vars[&key];
-                new_insts.push(MirInst::Drop {
-                    place: meta.place.clone(),
-                    ty: meta.ty.clone(),
-                });
+                // The old value is released before the store, so the store may not read it.
+                // Lowering reads a part of the old value into a temporary first.
+                let reads_old_value = read_vars.contains(&key);
+                debug_assert!(
+                    !reads_old_value,
+                    "'{}' reads the value it replaces: {inst}",
+                    body.name
+                );
+                // A leak is the safe result if another pass ever creates such a store.
+                if !reads_old_value {
+                    let meta = &vars[&key];
+                    new_insts.push(MirInst::Drop {
+                        place: meta.place.clone(),
+                        ty: meta.ty.clone(),
+                    });
+                }
             }
             new_insts.push(inst.clone());
             // A pattern binding borrows a payload out of its box; the destination owns a copy,

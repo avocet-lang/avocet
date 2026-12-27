@@ -40,6 +40,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 1. **빌림 추론.** 읽기만 하는 매개변수는 `Borrowed`로 시작한다. 안전하고 이득이 있는 매개변수만 `Owned`로 바꾼다. `MirCfgLocal::borrowed`인 지역 변수(인라인한 `sort_by` 비교자의 `mut` 없는 매개변수)도 `Borrowed` 매개변수처럼 다룬다. 원소에 묶을 때와 읽을 때는 `dup`이나 `drop`이 없고, 소유가 필요한 위치로 넘길 때만 `dup`한다. 비동기 함수의 매개변수는 항상 `Borrowed`다. 이미 취소된 태스크가 호출하면 본문이 시작되지 않아 `Owned` 인자를 해제할 곳이 없다.
 2. **생존 분석.** CFG를 역방향으로 고정점까지 분석해 각 지점에서 살아 있는 값을 구한다.
 3. **삽입.** 소유가 필요한 위치(`return`, `let`, 구조체·리스트·튜플·맵 초기화, `Ok`/`Err`/`Some`)에 값을 넘길 때, 이후에 쓰지 않으면 옮기고 쓰면 `dup`한다. 참조 카운팅 대상이 아닌 타입의 변수에 옮길 때는 `dup`하지 않는다(비교 함수의 `ffi.Ptr<T>` work stack, [DESIGN-FE-003](../frontend/structural-equality-lowering.md#재귀-record)). 마지막 사용 직후에 `drop`한다.
+   변수를 덮어쓸 때는 저장하기 직전에 옛 값을 `drop`한다. 그 뒤에 살아 있는 것은 새 값이므로 `s = s`는 옛 참조를 `dup` 없이 옮긴다. 저장 명령은 옛 값의 일부를 읽을 수 없다. CFG 생성은 `xs = xs[0].children`처럼 자기 안의 값을 읽는 대입을 임시 값에 먼저 받는다.
 4. **상쇄.** 사이에 값을 고치거나 소비하는 명령이 없는 같은 블록의 `dup(x)`…`drop(x)`를 지운다.
 
 참조 계수 삽입과 상쇄는 `.method(receiver, ...)`의 첫 인자에서 구체 수신 타입을 얻어 `Type.method`의 매개변수 방식을 찾는다. 호출이 외부 모듈 메서드의 이름을 이미 알고 있으면 가져온 매개변수 방식을 사용한다. 트레이트 디스패치의 읽기 전용 매개변수는 빌림 규약을 따른다. [공통 조회](../../../crates/avocet-mir/src/perceus.rs) · [실행 검증](../../../crates/avocet-cli/tests/memory_impl_method_ownership_e2e.rs)
@@ -66,6 +67,7 @@ Perceus는 후보가 지역 변수 또는 그 필드·원소를 읽어 묶이고
 | 원자적 승격 | CI의 TSAN 작업 |
 | 빌린 비교자 매개변수 | [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs)의 MIR 검사, [`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs)의 JIT·Debug·LLVM Release 실행 |
 | 인라인 인자의 소유권 | [`memory_inline_borrowed_rc_e2e.rs`](../../../crates/avocet-cli/tests/memory_inline_borrowed_rc_e2e.rs)의 MIR 검사, JIT·Debug·엄격 LLVM Release·WASM 실행, JIT 할당 감사와 WASM 힙 계측 |
+| 자기 자신이나 그 일부의 대입 | [`memory_self_assignment_e2e.rs`](../../../crates/avocet-cli/tests/memory_self_assignment_e2e.rs)의 JIT 할당 감사, Debug·LLVM Release 실행, WASM 힙 계측 |
 | 비동기 프레임과 취소 | [`async_frame_values_e2e.rs`](../../../crates/avocet-cli/tests/async_frame_values_e2e.rs)의 세 네이티브 경로 실행과 엄격 할당 감사 |
 
 ## Implementation Status
@@ -75,8 +77,6 @@ Perceus는 후보가 지역 변수 또는 그 필드·원소를 읽어 묶이고
 ## Known Limitations
 
 네이티브 소유권 CFG로 처리할 수 없는 본문은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)에 따라 사전 검사에서 거부한다.
-
-지역 변수를 자기 자신에 대입하면 덮어쓴 참조를 해제하지 않아 첫째 불변식을 어긴다([hotfix](../../hotfix/2026-12-27-self-assignment-leak.md)).
 
 ## Related Documents
 
