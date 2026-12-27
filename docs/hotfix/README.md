@@ -22,11 +22,13 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 11d | P1 | [계약식의 단축 평가와 부호 없는 비교 오류](2026-12-27-contract-condition-semantics.md) | LLVM Release와 WASM에서 위반을 놓치거나 올바른 계약에서 트랩 | 구현 완료, 회귀 대기 |
 | 11e | P1 | [계약식의 함수·메서드 호출이 빌드에서 실패함](2026-12-26-contract-clause-calls.md) | `check`를 통과한 `requires`·`ensures`의 빌드 실패. 선행 조건: 백로그의 결정 | 초안 |
 | 11j | P1 | [긴 클로저 사슬을 해제할 때 스택이 넘침](2026-12-27-closure-chain-release-recursion.md) | 네이티브 런타임의 클로저 해제가 재귀해 올바른 프로그램이 비정상 종료 | 초안 |
-| 11k | P1 | [변수를 자기 자신에 대입하면 값이 누수됨](2026-12-27-self-assignment-leak.md) | 모든 백엔드에서 `s = s`가 참조 하나를 해제하지 않음 | 초안 |
 | 11l | P1 | [LLVM Release가 고정된 리스트의 버퍼를 덮어씀](2026-12-27-llvm-pinned-list-writes.md) | `ffi.pin` 중에 원소를 바꾸면 C가 보관한 값이 바뀜 | 구현 완료, 회귀 대기 |
 | 11m | P1 | [서로를 가져오는 파일을 검사하면 MCP 서버가 종료됨](2026-12-27-mcp-cyclic-import-panic.md) | 순환 가져오기에서 MCP는 패닉, LSP는 다른 진단. CLI는 `E4002`로 거부 | 초안 |
+| 11n | P1 | [오프라인 해석이 Git 의존성의 잠금 체크섬을 지움](2026-12-27-offline-git-lock-checksum.md) | `--frozen`이 유효한 lockfile을 거부하고 `--offline`이 체크섬을 빈 값으로 덮어씀 | 초안 |
+| 11o | P1 | [로컬 Git 저장소를 복사하는 동안 파일이 바뀌면 의존성 해석이 실패함](2026-12-27-local-git-copy-race.md) | 커밋 직후 백그라운드 Git이 파일을 지우면 해석이 간헐적으로 실패. macOS CI에서 발생 | 구현 완료, 회귀 대기 |
 | 13a | P2 | [지원 범위가 넓어진 뒤 낡은 회귀 기대값](2026-12-27-outdated-regression-expectations.md) | 전체 회귀 실패 6건의 테스트 갱신 | 구현 완료, 회귀 대기 |
-| 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 검증 | 초안 |
+| 13b | P2 | [테스트가 매니페스트 이름을 소문자로 써서 Linux에서 실패함](2026-12-27-test-manifest-name-case.md) | Linux CI에서 항상 실패하는 테스트 2건의 파일 이름 | 구현 완료, 회귀 대기 |
+| 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 갓 만든 실행 파일의 실행이나 덮어쓰기가 간헐적으로 실패. Windows CI에서도 발생 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |
 | 21 | P3 | [LLVM의 동명 impl 메서드](2026-12-26-llvm-impl-method-names.md) | 동명 메서드 호출의 수신 타입별 소유권과 백엔드 일치 | 구현 완료, 회귀 대기 |

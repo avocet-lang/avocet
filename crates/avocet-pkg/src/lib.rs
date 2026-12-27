@@ -2347,36 +2347,41 @@ fn checkout_git_dependency(
     fs::create_dir_all(cache_root)
         .map_err(|e| format!("failed to create '{}': {e}", cache_root.display()))?;
 
+    let is_local = Path::new(git_url).is_dir();
     let remote_changed = checkout_dir.join(".git").exists()
-        && !Path::new(git_url).is_dir()
+        && !is_local
         && git_origin_url(&checkout_dir).is_some_and(|existing| {
             normalize_git_cache_url(&existing) != normalize_git_cache_url(git_url)
         });
-    if !checkout_dir.join(".git").exists() || remote_changed {
+    if is_local {
+        // Names can move, but a full commit ID that the cache has needs nothing from the source.
+        let cached = checkout_dir.join(".git").exists()
+            && spec
+                .rev
+                .as_deref()
+                .is_some_and(|rev| is_full_commit_id(rev) && git_has_commit(&checkout_dir, rev));
+        if !cached {
+            if checkout_dir.exists() {
+                remove_dir_all_force(&checkout_dir);
+            }
+            let local_repo = canonicalize_clean(Path::new(git_url))?;
+            fetch_local_git_repo(&local_repo, &checkout_dir, dep_name, spec.git_ref())?;
+        }
+    } else if !checkout_dir.join(".git").exists() || remote_changed {
         if checkout_dir.exists() {
             remove_dir_all_force(&checkout_dir);
         }
-        if Path::new(git_url).is_dir() {
-            let local_repo = canonicalize_clean(Path::new(git_url))?;
-            clone_local_git_repo(&local_repo, &checkout_dir, dep_name)?;
-        } else {
-            let out = git_command()
-                .args(["-c", "advice.detachedHead=false", "clone", "--quiet"])
-                .arg(git_url)
-                .arg(&checkout_dir)
-                .output()
-                .map_err(|e| format!("failed to invoke `git` for dependency '{dep_name}': {e}"))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "`git clone` failed for dependency '{dep_name}' (Git diagnostics omitted to protect credentials)"
-                ));
-            }
+        let out = git_command()
+            .args(["-c", "advice.detachedHead=false", "clone", "--quiet"])
+            .arg(git_url)
+            .arg(&checkout_dir)
+            .output()
+            .map_err(|e| format!("failed to invoke `git` for dependency '{dep_name}': {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "`git clone` failed for dependency '{dep_name}' (Git diagnostics omitted to protect credentials)"
+            ));
         }
-    } else if Path::new(git_url).is_dir() {
-        // Refresh local Git repository metadata cleanly without spawning MSYS shell helpers.
-        let local_repo = canonicalize_clean(Path::new(git_url))?;
-        remove_dir_all_force(&checkout_dir);
-        clone_local_git_repo(&local_repo, &checkout_dir, dep_name)?;
     } else if let Some(target_ref) = spec.git_ref()
         && !git_has_commit(&checkout_dir, target_ref)
     {
@@ -2413,22 +2418,27 @@ fn checkout_git_dependency(
                 .ok_or_else(|| "remote HEAD does not identify a default branch".to_string())?
         };
         let source_ref = format!("refs/heads/{branch}");
-        let dest_ref = format!("refs/remotes/origin/{branch}");
-        let refspec = format!("+{source_ref}:{dest_ref}");
-        let out = git_command()
-            .arg("-C")
-            .arg(&checkout_dir)
-            .args(["fetch", "--quiet", git_url])
-            .arg(refspec)
-            .output()
-            .map_err(|e| format!("failed to fetch update ref: {e}"))?;
-        if !out.status.success() {
-            return Err(
-                "failed to fetch update ref (Git diagnostics omitted to protect credentials)"
-                    .into(),
-            );
+        if is_local {
+            // The refs were fetched above. A second read could see a different commit.
+            Some(source_ref)
+        } else {
+            let dest_ref = format!("refs/remotes/origin/{branch}");
+            let refspec = format!("+{source_ref}:{dest_ref}");
+            let out = git_command()
+                .arg("-C")
+                .arg(&checkout_dir)
+                .args(["fetch", "--quiet", git_url])
+                .arg(refspec)
+                .output()
+                .map_err(|e| format!("failed to fetch update ref: {e}"))?;
+            if !out.status.success() {
+                return Err(
+                    "failed to fetch update ref (Git diagnostics omitted to protect credentials)"
+                        .into(),
+                );
+            }
+            Some(dest_ref)
         }
-        Some(dest_ref)
     } else {
         None
     };
@@ -2498,15 +2508,28 @@ fn checkout_git_dependency(
     Ok((canonicalize_clean(source)?, rev))
 }
 
+/// Whether `rev` is a complete SHA-1 or SHA-256 commit ID rather than a name or a prefix.
+fn is_full_commit_id(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Whether `reference` names a commit in the checkout's repository.
 fn git_has_commit(checkout_dir: &Path, reference: &str) -> bool {
-    git_command()
+    git_commit_id(checkout_dir, reference).is_some()
+}
+
+/// The full ID of the commit that `reference` names in the repository.
+fn git_commit_id(repository: &Path, reference: &str) -> Option<String> {
+    let out = git_command()
         .arg("-C")
-        .arg(checkout_dir)
+        .arg(repository)
         .args(["rev-parse", "--verify", "--quiet"])
         .arg(format!("{reference}^{{commit}}"))
         .output()
-        .is_ok_and(|out| out.status.success())
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn validate_cache_package_name(pkg_name: &str) -> Result<(), String> {
@@ -2761,42 +2784,74 @@ fn make_snapshot_read_only(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn clone_local_git_repo(
+/// Fetches every ref of a local repository into a new repository at `checkout_dir`. Git reads the
+/// source, because another Git process may add and remove files there at any time.
+fn fetch_local_git_repo(
     local_repo: &Path,
     checkout_dir: &Path,
     dep_name: &str,
+    reference: Option<&str>,
 ) -> Result<(), String> {
-    let src_git_dir = if local_repo.join(".git").is_dir() {
-        local_repo.join(".git")
-    } else if local_repo.join("HEAD").is_file() {
-        local_repo.to_path_buf()
-    } else {
+    // The remote HEAD, kept outside the names that the source's own refs use.
+    const SOURCE_HEAD: &str = "refs/avocet/HEAD";
+
+    if !local_repo.join(".git").is_dir() && !local_repo.join("HEAD").is_file() {
         return Err(format!(
             "local git dependency '{dep_name}' at '{}' is not a git repository",
             local_repo.display()
         ));
+    }
+    let run = |command: &mut Command, step: &str| {
+        let out = command.output().map_err(|e| {
+            format!("failed to invoke `git {step}` for local git dependency '{dep_name}': {e}")
+        })?;
+        if !out.status.success() {
+            return Err(format!(
+                "`git {step}` failed for local git dependency '{dep_name}' at '{}'; the repository must be readable, have a commit, and belong to the current user (Git diagnostics omitted to protect credentials)",
+                local_repo.display()
+            ));
+        }
+        Ok(())
+    };
+    let fetch = |refspecs: &[&str]| {
+        run(
+            git_command()
+                .arg("-C")
+                .arg(checkout_dir)
+                // Background maintenance would still use the cache when it is next replaced.
+                .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
+                .args(["fetch", "--quiet", "--update-head-ok", "--update-shallow"])
+                .arg("--no-recurse-submodules")
+                .arg(local_repo)
+                .args(refspecs),
+            "fetch",
+        )
     };
 
-    let dst_git_dir = checkout_dir.join(".git");
-    copy_dir_recursive(&src_git_dir, &dst_git_dir)?;
-    fs::write(
-        dst_git_dir.join("config"),
-        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n",
-    )
-    .map_err(|e| format!("failed to initialize local Git cache config: {e}"))?;
-
-    let out = git_command()
-        .arg("-C")
-        .arg(checkout_dir)
-        .args(["checkout", "--force", "--quiet", "HEAD"])
-        .output()
-        .map_err(|e| format!("failed to checkout local git dependency '{dep_name}': {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "`git checkout HEAD` failed for local git dependency '{dep_name}' (Git diagnostics omitted to protect credentials)"
-        ));
+    run(
+        git_command()
+            .args(["init", "--quiet", "--template="])
+            .arg(checkout_dir),
+        "init",
+    )?;
+    fetch(&["+refs/*:refs/*", &format!("+HEAD:{SOURCE_HEAD}")])?;
+    // A locked commit may no longer belong to any ref, for example after a forced branch update.
+    if let Some(reference) = reference
+        && !git_has_commit(checkout_dir, reference)
+        && let Some(commit) = git_commit_id(local_repo, reference)
+    {
+        fetch(&[&commit])?;
     }
-    Ok(())
+    run(
+        git_command().arg("-C").arg(checkout_dir).args([
+            "checkout",
+            "--force",
+            "--quiet",
+            "--detach",
+            SOURCE_HEAD,
+        ]),
+        "checkout",
+    )
 }
 
 fn remove_dir_all_force(dir: &Path) {
@@ -2818,37 +2873,6 @@ fn clear_readonly_recursive(path: &Path) {
             clear_readonly_recursive(&entry.path());
         }
     }
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|e| format!("failed to create '{}': {e}", dst.display()))?;
-    let entries =
-        fs::read_dir(src).map_err(|e| format!("failed to read '{}': {e}", src.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("directory entry error: {e}"))?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
-        } else {
-            fs::copy(&src_path, &dst_path).map_err(|e| {
-                format!(
-                    "failed to copy '{}' to '{}': {e}",
-                    src_path.display(),
-                    dst_path.display()
-                )
-            })?;
-            if let Ok(meta) = fs::metadata(&dst_path) {
-                let mut perms = meta.permissions();
-                if perms.readonly() {
-                    #[allow(clippy::permissions_set_readonly_false)]
-                    perms.set_readonly(false);
-                    let _ = fs::set_permissions(&dst_path, perms);
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 fn source_has_main_entry(src: &str) -> bool {
@@ -4582,6 +4606,65 @@ greeter = { git = "https://example.com/greeter.git", tag = "v0.1.0" }
         let parsed = Lockfile::parse(&text).expect("parse lockfile");
         assert_eq!(lock, parsed);
         assert_eq!(text, parsed.to_toml_string());
+    }
+
+    /// Each kind of reference selects its commit, including a locked commit that no ref reaches.
+    #[test]
+    fn local_git_dependency_resolves_every_reference_through_git() {
+        let root = std::env::temp_dir().join(format!("avocet_pkg_local_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        git_fixture(&repo);
+        let commit = |message: &str| {
+            fs::write(repo.join("file.txt"), message).unwrap();
+            git_fixture_run(&repo, &["add", "."]);
+            git_fixture_run(&repo, &["commit", "--quiet", "-m", message]);
+            git_fixture_run(&repo, &["rev-parse", "HEAD"])
+        };
+        let first = commit("first");
+        git_fixture_run(&repo, &["tag", "v1"]);
+        let side = commit("side");
+        git_fixture_run(&repo, &["branch", "side"]);
+        let unreachable = commit("unreachable");
+        git_fixture_run(&repo, &["reset", "--quiet", "--hard", "v1"]);
+        let head = commit("head");
+        // Another Git process may remove such a file at any time, so it must not be copied.
+        fs::write(repo.join(".git/objects/maintenance.lock"), "").unwrap();
+
+        let url = repo.to_string_lossy().replace('\\', "/");
+        let checkout = |branch: Option<&str>, tag: Option<&str>, rev: Option<&str>| {
+            let spec = DependencySpec {
+                git: Some(url.clone()),
+                branch: branch.map(ToOwned::to_owned),
+                tag: tag.map(ToOwned::to_owned),
+                rev: rev.map(ToOwned::to_owned),
+                ..Default::default()
+            };
+            checkout_git_dependency(&workspace, "dep", &url, &spec, false, true).map(|r| r.1)
+        };
+        assert_eq!(checkout(None, None, None).unwrap(), head);
+        assert_eq!(checkout(Some("main"), None, None).unwrap(), head);
+        assert_eq!(checkout(Some("side"), None, None).unwrap(), side);
+        assert_eq!(checkout(None, Some("v1"), None).unwrap(), first);
+        assert_eq!(checkout(None, None, Some(&side[..12])).unwrap(), side);
+        for rev in [&unreachable[..], &unreachable[..12]] {
+            assert_eq!(checkout(None, None, Some(rev)).unwrap(), unreachable);
+        }
+        assert!(checkout(None, None, Some(&"f".repeat(40))).is_err());
+        // A branch follows the source, and a cached commit does not need the source's objects.
+        git_fixture_run(&repo, &["branch", "--force", "side", "main"]);
+        assert_eq!(checkout(Some("side"), None, None).unwrap(), head);
+        fs::rename(repo.join(".git/objects"), root.join("objects")).unwrap();
+        assert_eq!(checkout(None, None, Some(&first)).unwrap(), first);
+        assert!(checkout(Some("main"), None, None).is_err());
+        assert!(
+            !workspace
+                .join(".avocet/deps/repositories/dep/.git/objects/maintenance.lock")
+                .exists()
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     /// A remote Git dependency is fetched only when its reference is missing from the checkout.

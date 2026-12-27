@@ -44,7 +44,7 @@ related: [DESIGN-CG-001, DESIGN-FE-002, ADR-0022]
 입력 지문은 다음을 해시한다.
 
 - 형식 문자열 `avocet-cli-build-cache-v8-static-lib`
-- 해석된 모든 패키지의 이름, 버전, 내용 체크섬(매니페스트와 `.avo` 파일)
+- 해석된 모든 패키지의 이름, 버전, 내용 체크섬(매니페스트와 `.avo` 파일). `--offline`과 `--frozen`의 해석은 체크섬을 비워 두므로 캐시가 디스크의 패키지 파일로 직접 계산한다. 이 값은 지문에만 쓰고 Lockfile에는 쓰지 않는다. 계산할 수 없으면 캐시를 쓰지 않는다.
 - `[native]` 설정, FFI 옵션, `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`, 헤더·라이브러리 검색 위치와 runtime 파일의 크기와 수정 시각
 - 작업 공간 루트 경로. 저장한 경고는 소스를 절대 경로로 가리키므로 옮기거나 복사한 작업 공간은 적중하지 않는다.
 - 진입 패키지, 출력 경로, 타깃, 프로필, 산출물 종류(`Executable`·`StaticLibrary`·`ObjectFile`), GPU 옵션
@@ -86,6 +86,7 @@ API 상태는 MIR, CLIF, LLVM IR에 들어가지 않는다([DESIGN-FE-002](../fr
 | 상태만 바꾸면 빗나가고 새 경고를 보고하며, 다음 적중은 새 경고를 다시 출력 | 같은 테스트 |
 | 상태만 바꾼 Release 빌드의 LLVM 객체 재사용 | `release_object_cache_reuses_objects_after_status_edit`, `release_object_cache_recompiles_module_when_inline_changes` ([`cli_attributes_e2e.rs`](../../../crates/avocet-cli/tests/cli_attributes_e2e.rs)) |
 | 라이브러리 패키지 Debug·Release 정적 아카이브 빌드 캐시 적중·경고 재출력·부분 객체 캐시 재사용 | `single_library_package_debug_build_archives_all_modules_and_updates_cache`, `single_library_package_release_build_uses_llvm_and_caches_objects` ([`packages_library_build_e2e.rs`](../../../crates/avocet-cli/tests/packages_library_build_e2e.rs)) |
+| `--offline` 빌드·실행이 진입 패키지, 경로 의존 패키지, Git snapshot의 소스 수정에 빗나가고, 수정이 없으면 적중하며, Lockfile을 바꾸지 않음 | `offline_builds_reuse_the_cache_until_a_package_source_changes` ([`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs)) |
 
 ## Implementation Status
 

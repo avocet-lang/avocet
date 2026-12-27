@@ -860,6 +860,21 @@ impl<'a> CfgFnBuilder<'a> {
                 let (place, writebacks) =
                     staged.unwrap_or_else(|| self.stage_map_entries(target, target_place, false));
                 if !compound {
+                    // `xs = xs[0].children` releases `xs`, so take the part out of it first.
+                    let val_op = match val_op {
+                        MirOperand::Place(part)
+                            if matches!(place, MirPlace::Local { .. })
+                                && part != place
+                                && evaluation_order::reads_root(&part, target) =>
+                        {
+                            self.assign_temp(
+                                value.ty.clone(),
+                                MirRvalue::Use(MirOperand::Place(part)),
+                                value.span,
+                            )
+                        }
+                        val_op => val_op,
+                    };
                     self.push_inst(MirInst::Assign {
                         place: place.clone(),
                         rvalue: MirRvalue::Use(val_op),

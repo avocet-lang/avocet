@@ -96,7 +96,6 @@ fn run_everywhere(
     } else {
         assert!(jit.status.success(), "{ty} {name}: {report}");
     }
-    let exe = dir.join(if cfg!(windows) { "case.exe" } else { "case" });
     let mut profiles = vec![&[][..]];
     if avocet_codegen_mlir::find_llvm_o3_compiler().is_some() {
         profiles.push(&["--release"][..]);
@@ -107,6 +106,9 @@ fn run_everywhere(
         );
     }
     for flags in profiles {
+        // Windows can still hold an executable that has just ended, so no build replaces one.
+        let stem = if flags.is_empty() { "debug" } else { "release" };
+        let exe = dir.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
         let compiled = build(&source, &exe, flags);
         if !flags.is_empty() {
             let summary = String::from_utf8_lossy(&compiled.stdout);

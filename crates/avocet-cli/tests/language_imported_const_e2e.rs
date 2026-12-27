@@ -172,11 +172,11 @@ fn a_workspace_package_exports_constants_to_wasm() {
         "package",
         &[
             (
-                "avocet.toml",
+                "Avocet.toml",
                 "[workspace]\nmembers = [\"app\", \"limits\"]\ndefault-member = \"app\"\n",
             ),
             (
-                "limits/avocet.toml",
+                "limits/Avocet.toml",
                 "[package]\nname = \"limits\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
             ),
             (
@@ -184,7 +184,7 @@ fn a_workspace_package_exports_constants_to_wasm() {
                 "const K: i64 = 6\npub const MAX: i64 = K * 7\n",
             ),
             (
-                "app/avocet.toml",
+                "app/Avocet.toml",
                 "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nlimits = { path = \"../limits\" }\n",
             ),
             (

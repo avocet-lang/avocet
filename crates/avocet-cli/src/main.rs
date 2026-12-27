@@ -2032,12 +2032,10 @@ fn workspace_build_cache(
         .packages
         .iter()
         .map(|resolved| {
-            format!(
-                "{}:{}:{}",
-                resolved.name, resolved.version, resolved.checksum
-            )
+            let checksum = package_content_checksum(resolved)?;
+            Some(format!("{}:{}:{checksum}", resolved.name, resolved.version))
         })
-        .collect::<Vec<_>>();
+        .collect::<Option<Vec<_>>>()?;
     inputs.extend(native_build_inputs(&plan, &c_dirs));
     // The stored warnings name source files by absolute path, and checksums do not cover
     // where a package lives: a moved or copied workspace is a miss.
@@ -2074,6 +2072,16 @@ impl BuildCache {
         }
         Ok(())
     }
+}
+
+/// The checksum of a package's contents. Offline resolution leaves `checksum` empty, so it is
+/// computed here from the files on disk. `None` when they cannot be hashed, which turns the
+/// build cache off.
+fn package_content_checksum(package: &pkg::ResolvedPackage) -> Option<String> {
+    if !package.checksum.is_empty() {
+        return Some(package.checksum.clone());
+    }
+    pkg::compute_package_checksum(package.manifest_path.parent()?).ok()
 }
 
 /// The directories of a package's sources that import C headers (`use c`). `None` when a
