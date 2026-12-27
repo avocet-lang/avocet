@@ -5,6 +5,7 @@
 //! without raw pointers or explicit lifetimes, they project losslessly into WASI Component Model
 //! WIT (`record`, `enum`, `variant`, `option`, `result`, `list`, `tuple`, `func`).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -47,6 +48,9 @@ pub struct WitGenerationReport {
     pub functions: Vec<String>,
     /// Unescaped WIT export names mapped to their original core functions.
     pub core_exports: BTreeMap<String, String>,
+    /// Variant cases `(unescaped_variant_wit_name, case_index)` whose WIT record/tuple payload
+    /// is stored inline in the Avocet enum box (struct variants and multi-element tuple variants).
+    pub inline_variant_cases: BTreeSet<(String, usize)>,
     pub wit_text: String,
 }
 
@@ -103,13 +107,12 @@ pub fn to_wit_ident(raw: &str) -> String {
     if raw == "std.url.Url" {
         return "std-url".to_string();
     }
-    let base = raw.rsplit('.').next().unwrap_or(raw);
-    let mut out = String::with_capacity(base.len() + 4);
+    let mut out = String::with_capacity(raw.len() + 4);
     let mut prev_was_lower_or_digit = false;
     let mut prev_was_sep = true;
 
-    for ch in base.chars() {
-        if ch == '_' || ch == '-' || ch == ' ' || ch == '/' {
+    for ch in raw.chars() {
+        if ch == '.' || ch == '_' || ch == '-' || ch == ' ' || ch == '/' {
             if !prev_was_sep && !out.is_empty() {
                 out.push('-');
                 prev_was_sep = true;
@@ -183,43 +186,12 @@ pub fn ty_to_wit(ty: &Ty) -> String {
     }
 }
 
-fn unsupported_component_type(ty: &Ty) -> Option<&Ty> {
-    match ty {
-        Ty::Map { .. } | Ty::Fn { .. } | Ty::Unit | Ty::Error => Some(ty),
-        Ty::Named { args, .. } if !args.is_empty() => Some(ty),
-        Ty::List(inner) | Ty::Optional(inner) => unsupported_component_type(inner),
-        Ty::Tuple(elems) if elems.is_empty() => Some(ty),
-        Ty::Tuple(elems) => elems.iter().find_map(unsupported_component_type),
-        Ty::Result { ok, err } => [ok.as_ref(), err.as_ref()]
-            .into_iter()
-            .filter(|arm| **arm != Ty::Unit)
-            .find_map(unsupported_component_type),
-        _ => None,
-    }
-}
-
-fn validate_component_types<'a>(
-    declaration: &str,
-    types: impl IntoIterator<Item = &'a Ty>,
-) -> Result<(), String> {
-    if let Some(ty) = types.into_iter().find_map(unsupported_component_type) {
-        return Err(format!(
-            "WIT export '{declaration}' uses type '{ty}', which is unsupported by the WebAssembly component ABI"
-        ));
-    }
-    Ok(())
-}
-
-fn validate_component_function(f: &MirFn) -> Result<(), String> {
-    let ret = &f.sig.return_type;
-    validate_component_types(
-        &f.cfg.name,
-        f.sig
-            .params
-            .iter()
-            .map(|p| &p.ty)
-            .chain((ret != &Ty::Unit).then_some(ret)),
-    )
+/// An unsupported type or shape in an exported WIT declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WitExportError {
+    pub declaration: String,
+    pub span: avocet_diag::ByteSpan,
+    pub message: String,
 }
 
 /// A name emitted into one WIT namespace and its originating source declaration.
@@ -227,6 +199,8 @@ fn validate_component_function(f: &MirFn) -> Result<(), String> {
 pub struct WitNameOrigin {
     pub name: String,
     pub span: avocet_diag::ByteSpan,
+    /// Defining module path for a foreign declaration (`None` for the entry module).
+    pub module: Option<String>,
     /// Built-in declarations are synthesized in HIR and have no source byte span.
     pub builtin: Option<&'static str>,
 }
@@ -236,6 +210,583 @@ pub struct WitNameCollision {
     pub wit_name: String,
     pub first: WitNameOrigin,
     pub second: WitNameOrigin,
+}
+
+fn builtin_name(name: &str) -> Option<&'static str> {
+    match name {
+        "std.io.IoError" => Some("std.io.IoError"),
+        "std.url.Url" => Some("std.url.Url"),
+        _ => None,
+    }
+}
+
+fn is_exportable_foreign_struct(s: &HirStruct) -> bool {
+    s.generic_params.is_empty()
+        && !s.name.starts_with("c:")
+        && !matches!(
+            s.name.as_str(),
+            "std.json.JsonError" | "std.process.ProcessOutput"
+        )
+        && (s.is_pub || builtin_name(&s.name).is_some())
+}
+
+fn is_exportable_foreign_enum(e: &HirEnum) -> bool {
+    e.generic_params.is_empty() && e.is_pub
+}
+
+fn foreign_module_name(qualified: &str) -> Option<String> {
+    if builtin_name(qualified).is_some() {
+        return None;
+    }
+    qualified.rsplit_once('.').map(|(m, _)| m.to_owned())
+}
+
+/// The exact set of entry-module and reachable foreign declarations emitted into WIT.
+struct WitInterface<'a> {
+    local_structs: Vec<&'a HirStruct>,
+    direct_builtins: Vec<&'a HirStruct>,
+    local_enums: Vec<&'a HirEnum>,
+    foreign_structs: Vec<&'a HirStruct>,
+    foreign_enums: Vec<&'a HirEnum>,
+    functions: Vec<&'a MirFn>,
+    methods: Vec<(&'a str, &'a MirFn)>,
+    all_local_structs: BTreeMap<&'a str, &'a HirStruct>,
+    all_local_enums: BTreeMap<&'a str, &'a HirEnum>,
+    all_foreign_structs: BTreeMap<&'a str, &'a HirStruct>,
+    all_foreign_enums: BTreeMap<&'a str, &'a HirEnum>,
+    /// Named types `validate_ty` already accepted, keyed with its `skip_other_local_errors` mode.
+    /// Without it, types that share fields are walked once per path (exponential in depth).
+    accepted: RefCell<BTreeSet<(String, bool)>>,
+}
+
+impl<'a> WitInterface<'a> {
+    fn from_program(program: &'a MirProgram) -> Self {
+        let local_structs: Vec<&HirStruct> = program
+            .structs
+            .iter()
+            .filter(|s| s.is_pub && s.generic_params.is_empty())
+            .collect();
+        let local_enums: Vec<&HirEnum> = program
+            .enums
+            .iter()
+            .filter(|e| e.is_pub && e.generic_params.is_empty())
+            .collect();
+        let direct_builtins: Vec<&HirStruct> = program
+            .imported_structs
+            .iter()
+            .filter(|s| s.is_pub && s.generic_params.is_empty() && builtin_name(&s.name).is_some())
+            .collect();
+        let functions: Vec<&MirFn> = program
+            .functions
+            .iter()
+            .filter(|f| {
+                f.sig.is_pub
+                    && f.sig.generic_params.is_empty()
+                    && !f.sig.is_default_thunk()
+                    && f.sig.name != "main"
+            })
+            .collect();
+        let pub_type_names: BTreeSet<&str> = local_structs
+            .iter()
+            .map(|s| s.name.as_str())
+            .chain(local_enums.iter().map(|e| e.name.as_str()))
+            .collect();
+        let mut methods = Vec::new();
+        for imp in &program.impls {
+            if !imp.generic_params.is_empty() {
+                continue;
+            }
+            let Ty::Named { name, args } = &imp.target_type else {
+                continue;
+            };
+            if !args.is_empty() || !pub_type_names.contains(name.as_str()) {
+                continue;
+            }
+            for m in &imp.methods {
+                if m.sig.is_pub && m.sig.generic_params.is_empty() {
+                    methods.push((name.as_str(), m));
+                }
+            }
+        }
+
+        let all_local_structs: BTreeMap<&str, &HirStruct> = program
+            .structs
+            .iter()
+            .map(|s| (s.name.as_str(), s))
+            .collect();
+        let all_local_enums: BTreeMap<&str, &HirEnum> =
+            program.enums.iter().map(|e| (e.name.as_str(), e)).collect();
+        let all_foreign_structs: BTreeMap<&str, &HirStruct> = program
+            .imported_structs
+            .iter()
+            .map(|s| (s.name.as_str(), s))
+            .collect();
+        let all_foreign_enums: BTreeMap<&str, &HirEnum> = program
+            .imported_enums
+            .iter()
+            .map(|e| (e.name.as_str(), e))
+            .collect();
+
+        let direct_builtin_names: BTreeSet<&str> =
+            direct_builtins.iter().map(|s| s.name.as_str()).collect();
+        struct Reach<'r, 'a> {
+            pub_type_names: &'r BTreeSet<&'a str>,
+            direct_builtin_names: &'r BTreeSet<&'a str>,
+            all_foreign_structs: &'r BTreeMap<&'a str, &'a HirStruct>,
+            all_foreign_enums: &'r BTreeMap<&'a str, &'a HirEnum>,
+            visited: BTreeSet<&'a str>,
+            structs: BTreeMap<&'a str, &'a HirStruct>,
+            enums: BTreeMap<&'a str, &'a HirEnum>,
+        }
+        impl<'a> Reach<'_, 'a> {
+            fn visit_ty(&mut self, ty: &Ty) {
+                match ty {
+                    Ty::List(inner) | Ty::Optional(inner) => self.visit_ty(inner),
+                    Ty::Tuple(elems) => {
+                        for elem in elems {
+                            self.visit_ty(elem);
+                        }
+                    }
+                    Ty::Result { ok, err } => {
+                        for arm in [ok.as_ref(), err.as_ref()] {
+                            if *arm != Ty::Unit {
+                                self.visit_ty(arm);
+                            }
+                        }
+                    }
+                    Ty::Named { name, args } if args.is_empty() => {
+                        if self.pub_type_names.contains(name.as_str())
+                            || self.direct_builtin_names.contains(name.as_str())
+                        {
+                            return;
+                        }
+                        if let Some((&key, &s)) =
+                            self.all_foreign_structs.get_key_value(name.as_str())
+                            && is_exportable_foreign_struct(s)
+                            && self.visited.insert(key)
+                        {
+                            self.structs.insert(key, s);
+                            for field in &s.fields {
+                                self.visit_ty(&field.ty);
+                            }
+                        } else if let Some((&key, &e)) =
+                            self.all_foreign_enums.get_key_value(name.as_str())
+                            && is_exportable_foreign_enum(e)
+                            && self.visited.insert(key)
+                        {
+                            self.enums.insert(key, e);
+                            for variant in &e.variants {
+                                match &variant.kind {
+                                    HirEnumVariantKind::Unit => {}
+                                    HirEnumVariantKind::Tuple(tys) => {
+                                        for t in tys {
+                                            self.visit_ty(t);
+                                        }
+                                    }
+                                    HirEnumVariantKind::Struct(fields) => {
+                                        for field in fields {
+                                            self.visit_ty(&field.ty);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut reach = Reach {
+            pub_type_names: &pub_type_names,
+            direct_builtin_names: &direct_builtin_names,
+            all_foreign_structs: &all_foreign_structs,
+            all_foreign_enums: &all_foreign_enums,
+            visited: BTreeSet::new(),
+            structs: BTreeMap::new(),
+            enums: BTreeMap::new(),
+        };
+
+        for s in &local_structs {
+            for field in &s.fields {
+                reach.visit_ty(&field.ty);
+            }
+        }
+        for e in &local_enums {
+            for variant in &e.variants {
+                match &variant.kind {
+                    HirEnumVariantKind::Unit => {}
+                    HirEnumVariantKind::Tuple(tys) => {
+                        for t in tys {
+                            reach.visit_ty(t);
+                        }
+                    }
+                    HirEnumVariantKind::Struct(fields) => {
+                        for field in fields {
+                            reach.visit_ty(&field.ty);
+                        }
+                    }
+                }
+            }
+        }
+        for f in functions
+            .iter()
+            .copied()
+            .chain(methods.iter().map(|(_, m)| *m))
+        {
+            for p in &f.sig.params {
+                reach.visit_ty(&p.ty);
+            }
+            if f.sig.return_type != Ty::Unit {
+                reach.visit_ty(&f.sig.return_type);
+            }
+        }
+
+        let foreign_structs = reach.structs.into_values().collect();
+        let foreign_enums = reach.enums.into_values().collect();
+
+        Self {
+            local_structs,
+            direct_builtins,
+            local_enums,
+            foreign_structs,
+            foreign_enums,
+            functions,
+            methods,
+            all_local_structs,
+            all_local_enums,
+            all_foreign_structs,
+            all_foreign_enums,
+            accepted: RefCell::default(),
+        }
+    }
+
+    fn exported_structs(&self) -> impl Iterator<Item = &'a HirStruct> + '_ {
+        self.local_structs
+            .iter()
+            .copied()
+            .chain(self.direct_builtins.iter().copied())
+            .chain(self.foreign_structs.iter().copied())
+    }
+
+    fn exported_enums(&self) -> impl Iterator<Item = &'a HirEnum> + '_ {
+        self.local_enums
+            .iter()
+            .copied()
+            .chain(self.foreign_enums.iter().copied())
+    }
+
+    fn export_errors(&self) -> Vec<WitExportError> {
+        let mut errors = Vec::new();
+        let mut invalid_local: BTreeSet<&str> = BTreeSet::new();
+
+        for s in &self.local_structs {
+            if s.fields.is_empty() {
+                errors.push(WitExportError {
+                    declaration: s.name.clone(),
+                    span: s.span,
+                    message: format!(
+                        "WIT export '{}' is an empty record, which is unsupported by the WebAssembly component ABI",
+                        s.name
+                    ),
+                });
+                invalid_local.insert(s.name.as_str());
+                continue;
+            }
+            let mut stack = vec![s.name.as_str()];
+            if let Err(reason) = s
+                .fields
+                .iter()
+                .try_for_each(|f| self.validate_ty(&f.ty, &mut stack, &invalid_local, true))
+            {
+                errors.push(WitExportError {
+                    declaration: s.name.clone(),
+                    span: s.span,
+                    message: format!(
+                        "WIT export '{}' uses {reason}, which is unsupported by the WebAssembly component ABI",
+                        s.name
+                    ),
+                });
+                invalid_local.insert(s.name.as_str());
+            }
+        }
+
+        for e in &self.local_enums {
+            if e.variants.is_empty() {
+                errors.push(WitExportError {
+                    declaration: e.name.clone(),
+                    span: e.span,
+                    message: format!(
+                        "WIT export '{}' is an empty enum, which is unsupported by the WebAssembly component ABI",
+                        e.name
+                    ),
+                });
+                invalid_local.insert(e.name.as_str());
+                continue;
+            }
+            let mut stack = vec![e.name.as_str()];
+            if let Err(reason) = self.validate_enum_variants(e, &mut stack, &invalid_local, true) {
+                errors.push(WitExportError {
+                    declaration: e.name.clone(),
+                    span: e.span,
+                    message: format!(
+                        "WIT export '{}' uses {reason}, which is unsupported by the WebAssembly component ABI",
+                        e.name
+                    ),
+                });
+                invalid_local.insert(e.name.as_str());
+            }
+        }
+
+        for f in &self.functions {
+            let mut stack = Vec::new();
+            let ret = &f.sig.return_type;
+            let types = f
+                .sig
+                .params
+                .iter()
+                .map(|p| &p.ty)
+                .chain((*ret != Ty::Unit).then_some(ret));
+            if let Err(reason) = types
+                .into_iter()
+                .try_for_each(|ty| self.validate_ty(ty, &mut stack, &invalid_local, false))
+            {
+                errors.push(WitExportError {
+                    declaration: f.sig.name.clone(),
+                    span: f.sig.span,
+                    message: format!(
+                        "WIT export '{}' uses {reason}, which is unsupported by the WebAssembly component ABI",
+                        f.sig.name
+                    ),
+                });
+            }
+        }
+
+        for &(target, m) in &self.methods {
+            let mut stack = Vec::new();
+            let ret = &m.sig.return_type;
+            let types = m
+                .sig
+                .params
+                .iter()
+                .filter(|p| !p.is_self)
+                .map(|p| &p.ty)
+                .chain((*ret != Ty::Unit).then_some(ret));
+            if let Err(reason) = types
+                .into_iter()
+                .try_for_each(|ty| self.validate_ty(ty, &mut stack, &invalid_local, false))
+            {
+                let decl = format!("{target}.{}", m.sig.name);
+                errors.push(WitExportError {
+                    declaration: decl.clone(),
+                    span: m.sig.span,
+                    message: format!(
+                        "WIT export '{decl}' uses {reason}, which is unsupported by the WebAssembly component ABI"
+                    ),
+                });
+            }
+        }
+
+        errors
+    }
+
+    fn validate_enum_variants(
+        &self,
+        e: &'a HirEnum,
+        stack: &mut Vec<&'a str>,
+        invalid_local: &BTreeSet<&str>,
+        skip_other_local_errors: bool,
+    ) -> Result<(), String> {
+        for v in &e.variants {
+            match &v.kind {
+                HirEnumVariantKind::Unit => {}
+                HirEnumVariantKind::Tuple(tys) => {
+                    for ty in tys {
+                        self.validate_ty(ty, stack, invalid_local, skip_other_local_errors)?;
+                    }
+                }
+                HirEnumVariantKind::Struct(fields) => {
+                    if fields.is_empty() {
+                        return Err(format!("empty variant '{}.{}'", e.name, v.name));
+                    }
+                    for field in fields {
+                        self.validate_ty(&field.ty, stack, invalid_local, skip_other_local_errors)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_ty(
+        &self,
+        ty: &Ty,
+        stack: &mut Vec<&'a str>,
+        invalid_local: &BTreeSet<&str>,
+        skip_other_local_errors: bool,
+    ) -> Result<(), String> {
+        match ty {
+            Ty::Bool
+            | Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
+            | Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::F32
+            | Ty::F64
+            | Ty::Str => Ok(()),
+            Ty::Map { .. } | Ty::Fn { .. } | Ty::Unit | Ty::Error => Err(format!("type '{ty}'")),
+            Ty::Tuple(elems) if elems.is_empty() => Err(format!("type '{ty}'")),
+            Ty::Tuple(elems) => elems.iter().try_for_each(|e| {
+                self.validate_ty(e, stack, invalid_local, skip_other_local_errors)
+            }),
+            Ty::List(inner) | Ty::Optional(inner) => {
+                self.validate_ty(inner, stack, invalid_local, skip_other_local_errors)
+            }
+            Ty::Result { ok, err } => [ok.as_ref(), err.as_ref()]
+                .into_iter()
+                .filter(|arm| **arm != Ty::Unit)
+                .try_for_each(|arm| {
+                    self.validate_ty(arm, stack, invalid_local, skip_other_local_errors)
+                }),
+            Ty::Named { args, .. } if !args.is_empty() => Err(format!("type '{ty}'")),
+            Ty::Named { name, .. } => {
+                if stack.contains(&name.as_str()) {
+                    return Err(format!("recursive type '{name}'"));
+                }
+                let key = (name.clone(), skip_other_local_errors);
+                if invalid_local.contains(name.as_str()) || self.accepted.borrow().contains(&key) {
+                    return Ok(());
+                }
+                self.validate_named(name, stack, invalid_local, skip_other_local_errors)?;
+                self.accepted.borrow_mut().insert(key);
+                Ok(())
+            }
+        }
+    }
+
+    fn validate_named(
+        &self,
+        name: &str,
+        stack: &mut Vec<&'a str>,
+        invalid_local: &BTreeSet<&str>,
+        skip_other_local_errors: bool,
+    ) -> Result<(), String> {
+        if let Some((&key, &s)) = self.all_local_structs.get_key_value(name) {
+            if !s.is_pub {
+                return Err(format!("private type '{name}'"));
+            }
+            if !s.generic_params.is_empty() {
+                return Err(format!("type '{name}'"));
+            }
+            if s.fields.is_empty() {
+                return if skip_other_local_errors {
+                    Ok(())
+                } else {
+                    Err(format!("empty record '{name}'"))
+                };
+            }
+            stack.push(key);
+            let res = s.fields.iter().try_for_each(|f| {
+                self.validate_ty(&f.ty, stack, invalid_local, skip_other_local_errors)
+            });
+            stack.pop();
+            return match res {
+                Ok(()) => Ok(()),
+                Err(e) if skip_other_local_errors && !e.starts_with("recursive type '") => Ok(()),
+                Err(e) => Err(e),
+            };
+        }
+        if let Some((&key, &e)) = self.all_local_enums.get_key_value(name) {
+            if !e.is_pub {
+                return Err(format!("private type '{name}'"));
+            }
+            if !e.generic_params.is_empty() {
+                return Err(format!("type '{name}'"));
+            }
+            if e.variants.is_empty() {
+                return if skip_other_local_errors {
+                    Ok(())
+                } else {
+                    Err(format!("empty enum '{name}'"))
+                };
+            }
+            stack.push(key);
+            let res = self.validate_enum_variants(e, stack, invalid_local, skip_other_local_errors);
+            stack.pop();
+            return match res {
+                Ok(()) => Ok(()),
+                Err(err) if skip_other_local_errors && !err.starts_with("recursive type '") => {
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            };
+        }
+        if let Some((&key, &s)) = self.all_foreign_structs.get_key_value(name) {
+            if !is_exportable_foreign_struct(s) {
+                if !s.is_pub
+                    && builtin_name(&s.name).is_none()
+                    && !s.name.starts_with("c:")
+                    && !matches!(
+                        s.name.as_str(),
+                        "std.json.JsonError" | "std.process.ProcessOutput"
+                    )
+                {
+                    return Err(format!("private type '{name}'"));
+                }
+                return Err(format!("type '{name}'"));
+            }
+            if s.fields.is_empty() {
+                return Err(format!("empty record '{name}'"));
+            }
+            stack.push(key);
+            let res = s.fields.iter().try_for_each(|f| {
+                self.validate_ty(&f.ty, stack, invalid_local, false)
+                    .map_err(|r| {
+                        if r.starts_with("recursive type '") {
+                            r
+                        } else {
+                            format!("type '{name}' (field '{}' uses {r})", f.name)
+                        }
+                    })
+            });
+            stack.pop();
+            return res;
+        }
+        if let Some((&key, &e)) = self.all_foreign_enums.get_key_value(name) {
+            if !is_exportable_foreign_enum(e) {
+                if !e.is_pub {
+                    return Err(format!("private type '{name}'"));
+                }
+                return Err(format!("type '{name}'"));
+            }
+            if e.variants.is_empty() {
+                return Err(format!("empty enum '{name}'"));
+            }
+            stack.push(key);
+            let res = self
+                .validate_enum_variants(e, stack, invalid_local, false)
+                .map_err(|r| {
+                    if r.starts_with("recursive type '") {
+                        r
+                    } else {
+                        format!("type '{name}' ({r})")
+                    }
+                });
+            stack.pop();
+            return res;
+        }
+        Err(format!("type '{name}'"))
+    }
+}
+
+/// Collects every unsupported type or shape in the entry module's exported WIT declarations,
+/// anchored at the offending entry declaration's source span.
+pub fn wit_export_errors(program: &MirProgram) -> Vec<WitExportError> {
+    WitInterface::from_program(program).export_errors()
 }
 
 fn add_name(scope: &mut BTreeMap<String, Vec<WitNameOrigin>>, wit: String, origin: WitNameOrigin) {
@@ -259,53 +810,50 @@ fn collect_collisions(
     }
 }
 
-fn origin(name: &str, span: avocet_diag::ByteSpan) -> WitNameOrigin {
+fn origin(name: &str, span: avocet_diag::ByteSpan, module: Option<String>) -> WitNameOrigin {
     WitNameOrigin {
         name: name.to_owned(),
         span,
+        module,
         builtin: None,
     }
 }
 
 /// Collect collisions using exactly the same names and export filters as WIT emission.
 pub fn wit_name_collisions(program: &MirProgram) -> Vec<WitNameCollision> {
+    let iface = WitInterface::from_program(program);
     let mut out = Vec::new();
     let mut interface = BTreeMap::new();
-    for s in program.structs.iter().chain(
-        program
-            .imported_structs
-            .iter()
-            .filter(|s| matches!(s.name.as_str(), "std.io.IoError" | "std.url.Url")),
-    ) {
-        if !s.is_pub || !s.generic_params.is_empty() {
-            continue;
-        }
-        let builtin = match s.name.as_str() {
-            "std.io.IoError" => Some("std.io.IoError"),
-            "std.url.Url" => Some("std.url.Url"),
-            _ => None,
-        };
-        let mut o = origin(&s.name, s.span);
+    for s in iface.exported_structs() {
+        let builtin = builtin_name(&s.name);
+        let module = foreign_module_name(&s.name);
+        let mut o = origin(&s.name, s.span, module.clone());
         o.builtin = builtin;
         add_name(&mut interface, to_wit_ident(&s.name), o);
         let mut fields = BTreeMap::new();
         for f in &s.fields {
-            let mut o = origin(&f.name, f.span);
+            let mut o = origin(&f.name, f.span, module.clone());
             o.builtin = builtin;
             add_name(&mut fields, to_wit_ident(&f.name), o);
         }
         collect_collisions(fields, &mut out);
     }
-    for e in &program.enums {
-        if !e.is_pub || !e.generic_params.is_empty() {
-            continue;
-        }
+    for e in iface.exported_enums() {
+        let module = foreign_module_name(&e.name);
         let ename = to_wit_ident(&e.name);
-        add_name(&mut interface, ename.clone(), origin(&e.name, e.span));
+        add_name(
+            &mut interface,
+            ename.clone(),
+            origin(&e.name, e.span, module.clone()),
+        );
         let mut variants = BTreeMap::new();
         for v in &e.variants {
             let vname = to_wit_ident(&v.name);
-            add_name(&mut variants, vname.clone(), origin(&v.name, v.span));
+            add_name(
+                &mut variants,
+                vname.clone(),
+                origin(&v.name, v.span, module.clone()),
+            );
             if let HirEnumVariantKind::Struct(fields) = &v.kind {
                 let payload = format!(
                     "{}-{}-payload",
@@ -315,11 +863,15 @@ pub fn wit_name_collisions(program: &MirProgram) -> Vec<WitNameCollision> {
                 add_name(
                     &mut interface,
                     payload,
-                    origin(&format!("{}.{}", e.name, v.name), v.span),
+                    origin(&format!("{}.{}", e.name, v.name), v.span, module.clone()),
                 );
                 let mut names = BTreeMap::new();
                 for f in fields {
-                    add_name(&mut names, to_wit_ident(&f.name), origin(&f.name, f.span));
+                    add_name(
+                        &mut names,
+                        to_wit_ident(&f.name),
+                        origin(&f.name, f.span, module.clone()),
+                    );
                 }
                 collect_collisions(names, &mut out);
             }
@@ -340,7 +892,7 @@ pub fn wit_name_collisions(program: &MirProgram) -> Vec<WitNameCollision> {
         add_name(
             &mut interface,
             to_wit_ident(&name),
-            origin(&declaration, f.sig.span),
+            origin(&declaration, f.sig.span, None),
         );
         let mut params = BTreeMap::new();
         for p in &f.sig.params {
@@ -349,47 +901,15 @@ pub fn wit_name_collisions(program: &MirProgram) -> Vec<WitNameCollision> {
             } else {
                 to_wit_ident(&p.name)
             };
-            add_name(&mut params, wname, origin(&p.name, p.span));
+            add_name(&mut params, wname, origin(&p.name, p.span, None));
         }
         collect_collisions(params, &mut out);
     };
-    for f in &program.functions {
-        if f.sig.is_pub
-            && f.sig.generic_params.is_empty()
-            && !f.sig.is_default_thunk()
-            && f.sig.name != "main"
-        {
-            add_function(f, None);
-        }
+    for f in &iface.functions {
+        add_function(f, None);
     }
-    let public_types: BTreeSet<&str> = program
-        .structs
-        .iter()
-        .filter(|s| s.is_pub && s.generic_params.is_empty())
-        .map(|s| s.name.as_str())
-        .chain(
-            program
-                .enums
-                .iter()
-                .filter(|e| e.is_pub && e.generic_params.is_empty())
-                .map(|e| e.name.as_str()),
-        )
-        .collect();
-    for imp in &program.impls {
-        if !imp.generic_params.is_empty() {
-            continue;
-        }
-        let Ty::Named { name, .. } = &imp.target_type else {
-            continue;
-        };
-        if !public_types.contains(name.as_str()) {
-            continue;
-        }
-        for m in &imp.methods {
-            if m.sig.is_pub && m.sig.generic_params.is_empty() {
-                add_function(m, Some(name));
-            }
-        }
+    for &(target, m) in &iface.methods {
+        add_function(m, Some(target));
     }
     collect_collisions(interface, &mut out);
     out
@@ -400,6 +920,15 @@ pub fn generate_wit(
     program: &MirProgram,
     options: &WitOptions,
 ) -> Result<WitGenerationReport, String> {
+    let iface = WitInterface::from_program(program);
+    let export_errors = iface.export_errors();
+    if !export_errors.is_empty() {
+        return Err(export_errors
+            .into_iter()
+            .map(|e| e.message)
+            .collect::<Vec<_>>()
+            .join("\n"));
+    }
     let collisions = wit_name_collisions(program);
     if !collisions.is_empty() {
         return Err(format!(
@@ -424,6 +953,7 @@ pub fn generate_wit(
     let mut variants = Vec::new();
     let mut functions = Vec::new();
     let mut core_exports = BTreeMap::new();
+    let mut inline_variant_cases = BTreeSet::new();
     let mut record_export = |wit_name: String, core_name: &str| {
         core_exports.insert(
             wit_name.trim_start_matches('%').to_owned(),
@@ -440,82 +970,31 @@ pub fn generate_wit(
     let _ = writeln!(out, "package {package_id};\n");
     let _ = writeln!(out, "interface {iface_name} {{");
 
-    // 1. Export all non-generic `pub struct` declarations as WIT `record`.
-    for s in program.structs.iter().chain(
-        program
-            .imported_structs
-            .iter()
-            .filter(|s| matches!(s.name.as_str(), "std.io.IoError" | "std.url.Url")),
-    ) {
-        if !s.is_pub || !s.generic_params.is_empty() {
-            continue;
-        }
-        validate_component_types(&s.name, s.fields.iter().map(|field| &field.ty))?;
+    // 1. Export all entry-module `pub struct`, direct stdlib records, and reachable foreign structs.
+    for s in iface.exported_structs() {
         emit_wit_record(&mut out, s, &mut records);
     }
 
-    // 2. Export all non-generic `pub enum` declarations as WIT `enum` or `variant`.
-    for e in &program.enums {
-        if !e.is_pub || !e.generic_params.is_empty() {
-            continue;
-        }
-        for variant in &e.variants {
-            match &variant.kind {
-                HirEnumVariantKind::Unit => {}
-                HirEnumVariantKind::Tuple(types) => validate_component_types(&e.name, types)?,
-                HirEnumVariantKind::Struct(fields) => {
-                    validate_component_types(&e.name, fields.iter().map(|field| &field.ty))?
-                }
-            }
-        }
-        emit_wit_enum_or_variant(&mut out, e, &mut records, &mut enums, &mut variants);
+    // 2. Export all entry-module `pub enum` and reachable foreign enums.
+    for e in iface.exported_enums() {
+        emit_wit_enum_or_variant(
+            &mut out,
+            e,
+            &mut records,
+            &mut enums,
+            &mut variants,
+            &mut inline_variant_cases,
+        );
     }
 
     // 3. Export all non-generic `pub fn` declarations (excluding entry-point `main`).
-    for f in &program.functions {
-        if !f.sig.is_pub
-            || !f.sig.generic_params.is_empty()
-            || f.sig.is_default_thunk()
-            || f.sig.name == "main"
-        {
-            continue;
-        }
-        validate_component_function(f)?;
+    for f in &iface.functions {
         record_export(emit_wit_func(&mut out, f), &f.cfg.name);
     }
 
     // 4. Export public inherent methods on `pub struct` / `pub enum` as `<type>-<method>` funcs.
-    let pub_type_names: BTreeSet<&str> = program
-        .structs
-        .iter()
-        .filter(|s| s.is_pub && s.generic_params.is_empty())
-        .map(|s| s.name.as_str())
-        .chain(
-            program
-                .enums
-                .iter()
-                .filter(|e| e.is_pub && e.generic_params.is_empty())
-                .map(|e| e.name.as_str()),
-        )
-        .collect();
-    for imp in &program.impls {
-        if !imp.generic_params.is_empty() {
-            continue;
-        }
-        let target_name = match &imp.target_type {
-            Ty::Named { name, .. } => name.as_str(),
-            _ => continue,
-        };
-        if !pub_type_names.contains(target_name) {
-            continue;
-        }
-        for m in &imp.methods {
-            if !m.sig.is_pub || !m.sig.generic_params.is_empty() {
-                continue;
-            }
-            validate_component_function(m)?;
-            record_export(emit_wit_method(&mut out, target_name, m), &m.cfg.name);
-        }
+    for &(target_name, m) in &iface.methods {
+        record_export(emit_wit_method(&mut out, target_name, m), &m.cfg.name);
     }
 
     out.push_str("}\n\n");
@@ -534,6 +1013,7 @@ pub fn generate_wit(
         variants,
         functions,
         core_exports,
+        inline_variant_cases,
         wit_text: out,
     })
 }
@@ -564,6 +1044,7 @@ fn emit_wit_enum_or_variant(
     records: &mut Vec<String>,
     enums: &mut Vec<String>,
     variants: &mut Vec<String>,
+    inline_variant_cases: &mut BTreeSet<(String, usize)>,
 ) {
     let wname = to_wit_ident(&e.name);
     let all_unit = e
@@ -605,9 +1086,10 @@ fn emit_wit_enum_or_variant(
         }
     }
 
+    let unescaped_variant = wname.trim_start_matches('%').to_owned();
     variants.push(wname.clone());
     let _ = writeln!(out, "    variant {wname} {{");
-    for v in &e.variants {
+    for (case_idx, v) in e.variants.iter().enumerate() {
         let vname = to_wit_ident(&v.name);
         match &v.kind {
             HirEnumVariantKind::Unit => {
@@ -617,10 +1099,12 @@ fn emit_wit_enum_or_variant(
                 let _ = writeln!(out, "        {vname}({}),", ty_to_wit(&tys[0]));
             }
             HirEnumVariantKind::Tuple(tys) => {
+                inline_variant_cases.insert((unescaped_variant.clone(), case_idx));
                 let parts: Vec<String> = tys.iter().map(ty_to_wit).collect();
                 let _ = writeln!(out, "        {vname}(tuple<{}>),", parts.join(", "));
             }
             HirEnumVariantKind::Struct(_) => {
+                inline_variant_cases.insert((unescaped_variant.clone(), case_idx));
                 let rec = struct_variant_records
                     .iter()
                     .find(|(vn, _)| vn == &v.name)
@@ -707,4 +1191,25 @@ pub fn verify_wit(wit: &str) -> Result<(), String> {
         return Err("WIT verify error: missing `world` declaration".to_string());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_wit_ident_preserves_local_and_builtins_and_qualifies_foreign_paths() {
+        assert_eq!(to_wit_ident("Out"), "out");
+        assert_eq!(to_wit_ident("PartA"), "part-a");
+        assert_eq!(to_wit_ident("get_part"), "get-part");
+        assert_eq!(to_wit_ident("result"), "%result");
+        assert_eq!(to_wit_ident("std.io.IoError"), "std-io-error");
+        assert_eq!(to_wit_ident("std.url.Url"), "std-url");
+        assert_eq!(to_wit_ident("lib.Out"), "lib-out");
+        assert_eq!(to_wit_ident("a.Item"), "a-item");
+        assert_eq!(to_wit_ident("b.Item"), "b-item");
+        assert_eq!(to_wit_ident("geo.shapes.Sq"), "geo-shapes-sq");
+        assert_eq!(to_wit_ident("my_pkg.OrderItem"), "my-pkg-order-item");
+        assert_eq!(to_wit_ident("m.result"), "m-result");
+    }
 }

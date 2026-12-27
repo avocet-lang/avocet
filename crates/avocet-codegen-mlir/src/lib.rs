@@ -78,7 +78,10 @@ pub use verifier::{
 };
 pub use wasm_emit::{WasmBinaryOutput, emit_wasm_binaries, wrap_as_wasm_component};
 pub use wasm_lower::{WasmRcStats, emit_wasm32_llvm_ir, lower_wasm_single_thread_rc};
-pub use wit::{WitGenerationReport, WitOptions, generate_wit, to_wit_ident, ty_to_wit, verify_wit};
+pub use wit::{
+    WitExportError, WitGenerationReport, WitOptions, generate_wit, to_wit_ident, ty_to_wit,
+    verify_wit, wit_export_errors,
+};
 
 use avocet_mir::MirProgram;
 
@@ -253,6 +256,7 @@ fn lower_and_emit_wasm_module(
         no_exports.structs.clear();
         no_exports.enums.clear();
         no_exports.imported_structs.clear();
+        no_exports.imported_enums.clear();
         no_exports.impls.clear();
         no_exports.functions.clear();
         &no_exports

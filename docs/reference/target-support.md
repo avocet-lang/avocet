@@ -45,7 +45,7 @@
 | 정수 범위와 `enumerate()` (LANG-5) | ● | ● |
 | `@inline`, `@deprecated`, `@experimental` (LANG-6) | ● | ● |
 | 함수 값과 클로저(`Id<T>`, `Id<T>?` 캡처 포함) | ● | — |
-| 다른 모듈의 함수·메서드·제네릭 호출 | ● | ○ 공개 함수의 시그니처에는 다른 모듈의 타입을 쓸 수 없음([hotfix 계획](../hotfix/2026-12-26-wit-foreign-types.md)) |
+| 다른 모듈의 함수·메서드·제네릭 호출 | ● | ● 진입 모듈 공개 시그니처에서 직접·간접으로 쓰는 다른 모듈의 공개 레코드·enum을 정규 모듈 경로 기반 WIT 이름으로 내보냄([WASM 설계](../design/codegen/wasm.md#interfaces-and-contracts)) |
 | `async fn`과 `await` | ● | ● |
 | `task.scope`, `task.timeout`, `task.sleep_ms` | ● | — |
 | C와 Python FFI | ● | — |
@@ -71,7 +71,7 @@ Map 밖의 값 저장도 같은 방식의 행렬로 검증한다([`storage_matri
 | `std.net`, `std.http`, `std.process`, `std.env` | ● | — |
 | JSON, DB | ● | — |
 
-WASM 열은 0.1.1 이후 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 검증한 결과다. 지원하지 않는 함수 값은 `build --target=wasm32-wasip2`와 `check --target wasm32-wasip2` 모두 정확한 소스 위치에 `E4017`로 보고한다. WIT 공개 이름 충돌은 두 명령에서 `E4027`로 진단한다([WASM 설계](../design/codegen/wasm.md#interfaces-and-contracts)). 나머지 WASI·WASM 미지원 연산과 WIT 오류는 `build --target=wasm32-wasip2`에서 빌드 오류로, `check --target wasm32-wasip2`에서는 빌드 전에 `E4017`(human·AI-JSON)로 보고한다. `--target`을 생략한 `check`는 호스트 네이티브 타깃을 검사한다.
+WASM 열은 0.1.1 이후 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 검증한 결과다. 지원하지 않는 함수 값과 WIT 컴포넌트 ABI가 실을 수 없는 공개 시그니처 타입은 `build --target=wasm32-wasip2`와 `check --target wasm32-wasip2` 모두 해당 선언의 소스 위치에 `E4017`로 보고한다. WIT 공개 이름 충돌은 두 명령에서 `E4027`로 진단한다([WASM 설계](../design/codegen/wasm.md#interfaces-and-contracts)). 나머지 WASI·WASM 미지원 연산은 `build --target=wasm32-wasip2`에서 빌드 오류로, `check --target wasm32-wasip2`에서는 빌드 전에 `E4017`(human·AI-JSON)로 보고한다. `--target`을 생략한 `check`는 호스트 네이티브 타깃을 검사한다.
 
 WASM의 트랩은 소스 위치와 진단 필드 없이 실행을 중단한다. `requires`·`ensures`·`assert` 위반(`E3012`), 구조체 불변식 위반(`E3014`), 0으로 나누기(`E3020`), 정수 오버플로(`E3021`), 경계 초과(`E3023`), 잘못된 시프트 횟수(`E3024`), 잘못된 `clamp` 경계(`E3025`), 없는 Map 키(`E3099`)는 코드 이름을 가진 함수에서 종료하므로 호스트 backtrace로 코드를 확인할 수 있다. `E3014`와 `E3023`은 트랩 코드를 전역에 남기며, `E3023`은 실패한 값과 위치도 남긴다. `old(...)`와 안전하게 하강하지 못하는 불변식 조건은 빌드 전에 거부한다. [기술 부채](../roadmap/technical-debt.md)
 

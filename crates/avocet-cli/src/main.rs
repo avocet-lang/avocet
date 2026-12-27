@@ -4,6 +4,7 @@ mod siblings;
 mod test_isolation;
 mod workspace_modules;
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1730,19 +1731,51 @@ fn run_check_dispatch(
                     .map(|p| p.module_name.as_str());
                 #[cfg(feature = "mlir")]
                 let programs = compiled.programs();
-                #[cfg(feature = "mlir")]
-                if let Some(m) = compiled
+                let module_sources: HashMap<&str, &SourceFile> = compiled
                     .modules
                     .iter()
-                    .find(|m| Some(m.module.name.as_str()) == entry)
+                    .map(|m| (m.module.name.as_str(), &m.source))
+                    .collect();
+                #[cfg(feature = "mlir")]
+                let mut entry_linked: Option<(
+                    usize,
+                    avocet_codegen_mlir::wasm_link::WasmLinked,
+                )> = None;
+                #[cfg(feature = "mlir")]
+                if let Some((entry_idx, m)) = compiled
+                    .modules
+                    .iter()
+                    .enumerate()
+                    .find(|(_, m)| Some(m.module.name.as_str()) == entry)
                 {
-                    let collisions = wit_collision_diagnostics(&m.source, &m.mir);
-                    if !collisions.is_empty() {
-                        diagnostics.extend(collisions);
-                        return emit_report(
-                            &AiJsonReport::from_diagnostics(diagnostics),
-                            error_format,
-                        );
+                    match avocet_codegen_mlir::wasm_link::link_wasm_modules(entry_idx, &programs) {
+                        Ok(linked) => {
+                            let wit_diags = wit_interface_diagnostics(
+                                &m.source,
+                                &module_sources,
+                                &linked.program,
+                            );
+                            if !wit_diags.is_empty() {
+                                diagnostics.extend(wit_diags);
+                                return emit_report(
+                                    &AiJsonReport::from_diagnostics(diagnostics),
+                                    error_format,
+                                );
+                            }
+                            entry_linked = Some((entry_idx, linked));
+                        }
+                        Err(err) => {
+                            diagnostics.extend(wasm_lowering_diagnostics(
+                                &err,
+                                &m.source,
+                                &m.mir,
+                                &[],
+                            ));
+                            return emit_report(
+                                &AiJsonReport::from_diagnostics(diagnostics),
+                                error_format,
+                            );
+                        }
                     }
                 }
                 for (idx, m) in compiled.modules.iter().enumerate() {
@@ -1751,21 +1784,30 @@ fn run_check_dispatch(
                     }
                     let export_interface = entry.is_none() || Some(m.module.name.as_str()) == entry;
                     #[cfg(feature = "mlir")]
-                    let linked =
-                        match avocet_codegen_mlir::wasm_link::link_wasm_modules(idx, &programs) {
-                            Ok(linked) => linked,
-                            Err(err) => {
-                                diagnostics.extend(wasm_lowering_diagnostics(
-                                    &err,
-                                    &m.source,
-                                    &m.mir,
-                                    &[],
-                                ));
-                                continue;
-                            }
-                        };
+                    let owned_linked;
                     #[cfg(feature = "mlir")]
-                    let (mir, imported) = (&linked.program, compiled.linked_bodies(&linked));
+                    let linked = match &entry_linked {
+                        Some((entry_idx, linked)) if *entry_idx == idx => linked,
+                        _ => {
+                            owned_linked = match avocet_codegen_mlir::wasm_link::link_wasm_modules(
+                                idx, &programs,
+                            ) {
+                                Ok(linked) => linked,
+                                Err(err) => {
+                                    diagnostics.extend(wasm_lowering_diagnostics(
+                                        &err,
+                                        &m.source,
+                                        &m.mir,
+                                        &[],
+                                    ));
+                                    continue;
+                                }
+                            };
+                            &owned_linked
+                        }
+                    };
+                    #[cfg(feature = "mlir")]
+                    let (mir, imported) = (&linked.program, compiled.linked_bodies(linked));
                     #[cfg(not(feature = "mlir"))]
                     let (mir, imported) = {
                         let _ = idx;
@@ -1773,6 +1815,7 @@ fn run_check_dispatch(
                     };
                     match wasm_check_diagnostics(
                         &m.source,
+                        &module_sources,
                         mir,
                         &imported,
                         &m.module.name,
@@ -2339,13 +2382,6 @@ fn run_build_dispatch(
                         .join(format!("{}.wasm", entry_pkg.name))
                 });
                 #[cfg(feature = "mlir")]
-                {
-                    let diagnostics = wit_collision_diagnostics(&entry_mod.source, &entry_mod.mir);
-                    if !diagnostics.is_empty() {
-                        return report_failure(warnings, diagnostics, error_format);
-                    }
-                }
-                #[cfg(feature = "mlir")]
                 let linked = {
                     let entry_idx = compiled
                         .modules
@@ -2367,6 +2403,19 @@ fn run_build_dispatch(
                 let (mir, imported) = (&linked.program, compiled.linked_bodies(&linked));
                 #[cfg(not(feature = "mlir"))]
                 let (mir, imported) = (&entry_mod.mir, Vec::new());
+                #[cfg(feature = "mlir")]
+                {
+                    let module_sources: HashMap<&str, &SourceFile> = compiled
+                        .modules
+                        .iter()
+                        .map(|m| (m.module.name.as_str(), &m.source))
+                        .collect();
+                    let diagnostics =
+                        wit_interface_diagnostics(&entry_mod.source, &module_sources, mir);
+                    if !diagnostics.is_empty() {
+                        return report_failure(warnings, diagnostics, error_format);
+                    }
+                }
                 let target_diagnostics =
                     linked_target_diagnostics(&entry_mod.source, mir, &imported);
                 if !target_diagnostics.is_empty() {
@@ -2896,13 +2945,46 @@ fn wasm_error_function(line: &str) -> Option<&str> {
 }
 
 #[cfg(feature = "mlir")]
+fn wit_export_diagnostics(
+    source: &SourceFile,
+    mir: &avocet_mir::MirProgram,
+) -> Vec<avocet_diag::Diagnostic> {
+    use avocet_diag::{Diagnostic, Patch, SpanRole};
+    avocet_codegen_mlir::wit::wit_export_errors(mir)
+        .into_iter()
+        .map(|err| {
+            Diagnostic::builder(
+                avocet_diag::ErrorCode::E4017,
+                format!(
+                    "Target 'wasm32-wasip2' cannot lower this module: {}",
+                    err.message
+                ),
+            )
+            .with_span(source.diagnostic_span(
+                err.span,
+                SpanRole::Primary,
+                Some("not supported by target 'wasm32-wasip2'".to_string()),
+                true,
+            ))
+            .with_patch(Patch::review_unsupported_operation(
+                "Use a native target or supported WASM constructs",
+                "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
+            ))
+            .build()
+        })
+        .collect()
+}
+
+#[cfg(feature = "mlir")]
 fn wit_collision_diagnostics(
     source: &SourceFile,
+    module_sources: &HashMap<&str, &SourceFile>,
     mir: &avocet_mir::MirProgram,
 ) -> Vec<avocet_diag::Diagnostic> {
     use avocet_diag::{Diagnostic, Patch, SpanRole};
     fn span(
         source: &SourceFile,
+        module_sources: &HashMap<&str, &SourceFile>,
         origin: &avocet_codegen_mlir::wit::WitNameOrigin,
         role: SpanRole,
     ) -> avocet_diag::DiagnosticSpan {
@@ -2931,7 +3013,12 @@ fn wit_collision_diagnostics(
                 true,
             );
         }
-        source.diagnostic_span(origin.span, role, label, true)
+        let target_source = origin
+            .module
+            .as_deref()
+            .and_then(|module| module_sources.get(module).copied())
+            .unwrap_or(source);
+        target_source.diagnostic_span(origin.span, role, label, true)
     }
     avocet_codegen_mlir::wit::wit_name_collisions(mir)
         .into_iter()
@@ -2943,8 +3030,8 @@ fn wit_collision_diagnostics(
                     c.wit_name, c.first.name, c.second.name
                 ),
             )
-            .with_span(span(source, &c.second, SpanRole::Primary))
-            .with_span(span(source, &c.first, SpanRole::Conflict))
+            .with_span(span(source, module_sources, &c.second, SpanRole::Primary))
+            .with_span(span(source, module_sources, &c.first, SpanRole::Conflict))
             .with_patch(Patch::review_unsupported_operation(
                 "Rename one declaration",
                 "Choose a name that produces a different WIT identifier.",
@@ -2952,6 +3039,19 @@ fn wit_collision_diagnostics(
             .build()
         })
         .collect()
+}
+
+#[cfg(feature = "mlir")]
+fn wit_interface_diagnostics(
+    source: &SourceFile,
+    module_sources: &HashMap<&str, &SourceFile>,
+    mir: &avocet_mir::MirProgram,
+) -> Vec<avocet_diag::Diagnostic> {
+    let export_errors = wit_export_diagnostics(source, mir);
+    if !export_errors.is_empty() {
+        return export_errors;
+    }
+    wit_collision_diagnostics(source, module_sources, mir)
 }
 
 /// `wasm_target_diagnostics` of a program linked from several modules, each body at its source.
@@ -3033,6 +3133,7 @@ fn wasm_lowering_diagnostics(
 /// the bodies of other modules linked into `mir`.
 fn wasm_check_diagnostics(
     source: &SourceFile,
+    module_sources: &HashMap<&str, &SourceFile>,
     mir: &avocet_mir::MirProgram,
     imported: &[LinkedBody<'_>],
     mod_name: &str,
@@ -3041,7 +3142,7 @@ fn wasm_check_diagnostics(
     #[cfg(feature = "mlir")]
     {
         let diagnostics = if export_interface {
-            wit_collision_diagnostics(source, mir)
+            wit_interface_diagnostics(source, module_sources, mir)
         } else {
             Vec::new()
         };
@@ -3071,7 +3172,7 @@ fn wasm_check_diagnostics(
     }
     #[cfg(not(feature = "mlir"))]
     {
-        let _ = (mod_name, export_interface);
+        let _ = (module_sources, mod_name, export_interface);
         eprintln!(
             "error: WebAssembly target checking requires building `avocet-cli` with `--features mlir`."
         );
@@ -3101,7 +3202,14 @@ fn run_check(path: &Path, wasm: bool, error_format: ErrorFormat, dump_mir: bool)
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("avocet_module");
-                match wasm_check_diagnostics(&source, &mir.program, &[], mod_name, true) {
+                match wasm_check_diagnostics(
+                    &source,
+                    &HashMap::new(),
+                    &mir.program,
+                    &[],
+                    mod_name,
+                    true,
+                ) {
                     Ok(target_diags) => diagnostics.extend(target_diags),
                     Err(code) => return code,
                 }
@@ -3286,7 +3394,7 @@ fn run_wasm_build(
     };
     #[cfg(feature = "mlir")]
     {
-        let diagnostics = wit_collision_diagnostics(&source, &mir);
+        let diagnostics = wit_interface_diagnostics(&source, &HashMap::new(), &mir);
         if !diagnostics.is_empty() {
             return report_failure(warnings, diagnostics, error_format);
         }
@@ -3339,7 +3447,14 @@ fn emit_wasm_artifacts(
                 Ok(source) => source,
                 Err(code) => return code,
             };
-            match wasm_check_diagnostics(&source, mir, imported, &opts.module_name, true) {
+            match wasm_check_diagnostics(
+                &source,
+                &HashMap::new(),
+                mir,
+                imported,
+                &opts.module_name,
+                true,
+            ) {
                 Ok(diagnostics) if !diagnostics.is_empty() => {
                     let warnings = if matches!(error_format, ErrorFormat::Human) {
                         Vec::new() // Already printed by the build caller.

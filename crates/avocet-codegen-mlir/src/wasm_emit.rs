@@ -283,13 +283,19 @@ pub(crate) fn emit_wasm_module(
     }
 
     let (resolve, world) = parse_component_wit(&wit.wit_text, false)?;
-    let wrappers = crate::wasm_canonical::export_wrappers(&resolve, world, imports, |name| {
-        let core_name = wit.core_exports.get(name)?;
-        let function = module.functions.iter().find(|f| &f.name == core_name)?;
-        let (index, _) = fn_index_map.get(core_name)?;
-        let releases = release.export(core_name, &mut data)?;
-        Some((*index, function, releases))
-    })?;
+    let wrappers = crate::wasm_canonical::export_wrappers(
+        &resolve,
+        world,
+        imports,
+        &wit.inline_variant_cases,
+        |name| {
+            let core_name = wit.core_exports.get(name)?;
+            let function = module.functions.iter().find(|f| &f.name == core_name)?;
+            let (index, _) = fn_index_map.get(core_name)?;
+            let releases = release.export(core_name, &mut data)?;
+            Some((*index, function, releases))
+        },
+    )?;
     let mut canonical_exports = Vec::new();
     for (name, sig, code) in wrappers {
         canonical_exports.push((name, user_function_start + code_bodies.len() as u32));

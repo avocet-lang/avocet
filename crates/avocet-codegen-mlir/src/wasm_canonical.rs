@@ -2,6 +2,8 @@
 //! `ValueLayouts` gives it, which also places the fields that guest code reads. WIT's
 //! linear-memory layout, from `SizeAlign`, is independent of it.
 
+use std::collections::BTreeSet;
+
 use crate::dialect::MlirFunc;
 
 use avocet_hir::{BOX_PAYLOAD_OFFSET, MemoryLayout, Ty, ValueLayouts};
@@ -25,6 +27,7 @@ pub(super) fn export_wrappers<'a>(
     resolve: &Resolve,
     world: wit_parser::WorldId,
     imports: u32,
+    inline_variant_cases: &BTreeSet<(String, usize)>,
     mut lookup: impl FnMut(&str) -> Option<(u32, &'a MlirFunc, ExportReleases)>,
 ) -> Result<Vec<ExportBody>, String> {
     let mut size = SizeAlign::default();
@@ -39,7 +42,16 @@ pub(super) fn export_wrappers<'a>(
             let core = lookup(&f.name)
                 .ok_or_else(|| format!("WIT export '{}' has no matching core function", f.name))?;
             let name = f.legacy_core_export_name(Some(&interface)).into_owned();
-            let (sig, code, post) = encode(resolve, &size, f, core.0, core.1, &core.2, imports)?;
+            let (sig, code, post) = encode(
+                resolve,
+                &size,
+                f,
+                core.0,
+                core.1,
+                &core.2,
+                imports,
+                inline_variant_cases,
+            )?;
             if let Some(post) = post {
                 let sig = WasmFuncSig {
                     params: sig.results.clone(),
@@ -65,6 +77,7 @@ fn core_type(ty: WasmType) -> WasmValType {
 /// The signature and body of a wrapper, and the body of its post-return function if it has one.
 type Encoded = (WasmFuncSig, Vec<u8>, Option<Vec<u8>>);
 
+#[allow(clippy::too_many_arguments)]
 fn encode(
     resolve: &Resolve,
     size: &SizeAlign,
@@ -73,6 +86,7 @@ fn encode(
     native: &MlirFunc,
     releases: &ExportReleases,
     imports: u32,
+    inline_variant_cases: &BTreeSet<(String, usize)>,
 ) -> Result<Encoded, String> {
     let sig = resolve.wasm_signature(AbiVariant::GuestExport, function);
     let params = sig.params.into_iter().map(core_type).collect::<Vec<_>>();
@@ -80,6 +94,7 @@ fn encode(
     let mut w = Wrapper {
         size,
         resolve,
+        inline_variant_cases,
         params: params.len() as u32,
         locals: Vec::new(),
         code: Vec::new(),
@@ -208,6 +223,7 @@ fn encode(
 struct Wrapper<'a> {
     resolve: &'a Resolve,
     size: &'a SizeAlign,
+    inline_variant_cases: &'a BTreeSet<(String, usize)>,
     params: u32,
     locals: Vec<WasmValType>,
     code: Vec<u8>,
@@ -229,7 +245,7 @@ struct Variant {
     cases: Vec<Option<Type>>,
     tag: Int,
     optional: bool,
-    inline_fields: bool,
+    inline_cases: Vec<bool>,
 }
 
 impl Variant {
@@ -274,26 +290,36 @@ impl Wrapper<'_> {
                     cases: vec![None, Some(*ty)],
                     tag: Int::U8,
                     optional: true,
-                    inline_fields: false,
+                    inline_cases: Vec::new(),
                 }),
                 TypeDefKind::Result(result) => Variant(self::Variant {
                     cases: vec![result.ok, result.err],
                     tag: Int::U8,
                     optional: false,
-                    inline_fields: false,
+                    inline_cases: Vec::new(),
                 }),
                 TypeDefKind::Enum(en) => Variant(self::Variant {
                     cases: vec![None; en.cases.len()],
                     tag: en.tag(),
                     optional: false,
-                    inline_fields: false,
+                    inline_cases: Vec::new(),
                 }),
-                TypeDefKind::Variant(variant) => Variant(self::Variant {
-                    cases: variant.cases.iter().map(|case| case.ty).collect(),
-                    tag: variant.tag(),
-                    optional: false,
-                    inline_fields: true,
-                }),
+                TypeDefKind::Variant(variant) => {
+                    let name = self.resolve.types[*id].name.as_deref();
+                    let inline_cases = (0..variant.cases.len())
+                        .map(|index| {
+                            name.is_some_and(|n| {
+                                self.inline_variant_cases.contains(&(n.to_owned(), index))
+                            })
+                        })
+                        .collect();
+                    Variant(self::Variant {
+                        cases: variant.cases.iter().map(|case| case.ty).collect(),
+                        tag: variant.tag(),
+                        optional: false,
+                        inline_cases,
+                    })
+                }
                 other => return Err(format!("unsupported Avocet canonical ABI type: {other:?}")),
             },
             Type::ErrorContext => return Err("unsupported canonical ABI error context".into()),
@@ -596,10 +622,16 @@ impl Wrapper<'_> {
     fn inline_variant_fields(
         &self,
         variant: &Variant,
+        case_index: usize,
         ty: &Type,
     ) -> Result<Option<Vec<Type>>, String> {
+        let inline = variant
+            .inline_cases
+            .get(case_index)
+            .copied()
+            .unwrap_or(false);
         Ok(match self.shape(ty)? {
-            Shape::Record(fields) if variant.inline_fields => Some(fields),
+            Shape::Record(fields) if inline => Some(fields),
             _ => None,
         })
     }
@@ -621,7 +653,7 @@ impl Wrapper<'_> {
             self.op(&[0x46, 0x04, 0x40]);
             let fields = ty
                 .as_ref()
-                .map(|ty| self.inline_variant_fields(variant, ty))
+                .map(|ty| self.inline_variant_fields(variant, index, ty))
                 .transpose()?
                 .flatten();
             let layout = self.box_layout(match (&fields, ty) {
@@ -647,6 +679,7 @@ impl Wrapper<'_> {
                         self.avocet_load(field, record.field_offsets[i] as u32)?;
                         self.avocet_store(field, layout.field_offsets[i] as u32)?;
                     }
+                    self.drop_plain(val);
                 } else {
                     self.get(result);
                     self.get(val);
@@ -797,8 +830,9 @@ impl Wrapper<'_> {
                     self.get(tag);
                     self.i32(index as u32);
                     self.op(&[0x46, 0x04, 0x40]);
-                    // The payloads of an enum variant lie in its box, not in a record.
-                    if let Some(fields) = self.inline_variant_fields(&variant, case)? {
+                    // The payloads of a struct or multi-element tuple variant lie in its box,
+                    // while a single-element tuple variant stores a single slot (e.g. record ptr).
+                    if let Some(fields) = self.inline_variant_fields(&variant, index, case)? {
                         let layout = self.box_layout(&fields)?;
                         self.lower_fields(&fields, &layout, value, ptr, offset + payload)?;
                     } else {
