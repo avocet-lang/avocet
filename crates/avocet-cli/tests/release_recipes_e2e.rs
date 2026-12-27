@@ -82,7 +82,8 @@ fn release7_artifacts_are_synced() {
         report.contains("**Language spec**: `v0.4.10`"),
         "{report_rel} must name the shipped language spec"
     );
-    assert!(report.contains("release_recipes_e2e"));
+    // The report keeps the name that this file had at that release.
+    assert!(report.contains("beta4_release_qa_e2e"));
 
     for (doc, needle) in [
         ("README.md", report_rel.as_str()),

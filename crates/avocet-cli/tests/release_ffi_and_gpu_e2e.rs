@@ -272,7 +272,8 @@ fn release6_artifacts_and_served_spec_are_synced() {
         report.contains("**Language spec**: `v0.4."),
         "{report_rel} must name a v0.4.x language spec"
     );
-    assert!(report.contains("release_ffi_and_gpu_e2e"));
+    // The report keeps the name that this file had at that release.
+    assert!(report.contains("beta3_release_qa_e2e"));
     assert!(
         fs::read_to_string(root.join("README.md"))
             .unwrap()
