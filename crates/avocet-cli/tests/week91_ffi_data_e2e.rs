@@ -18,6 +18,30 @@ empty_is_not_null() = 0
 copy_on_write() = -20002
 pinned_update_copies() = 6100
 ";
+/// What C reads from the pinned buffer, then the updated list (hotfix 11l).
+const PINNED_LISTS: &str = "\
+i8_elements = 6 100 3
+i16_elements = 6 100 3
+i64_elements = 6 100 3
+u8_elements = 6 100 3
+u16_elements = 6 100 3
+u32_elements = 6 100 3
+u64_elements = 6 100 3
+f32_elements = 6 100 3
+f64_elements = 6 100 3
+bool_elements = 2 false false
+compound = 6 100 3
+in_a_loop = 6 100 101 102
+mut_argument = 6 101 3
+after_push = 6 100 4 4
+after_pop = 6 100 3 2
+shared = 6 1 200 100 2
+pinned_twice = 6 100 200
+parallel_map = 6 100 20
+record_field = 6 100 200
+after_release = 6 100 200 3
+text_elements = c! b! d!
+";
 const STRUCTS: &str = "11 18\n3 -4 8\n1.75 42 1\n1.5 2.25 3.125 7009\n255 1\n-2 -1 7 8 0\n255 3 -32768\n503 -4\n118.75 543225 31233 8231\n";
 
 fn avocet() -> Command {
@@ -54,8 +78,8 @@ fn compiler() -> Option<&'static str> {
 }
 
 /// Builds the `ffi_data` shared library into a fresh directory.
-fn library(compiler: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("avocet_week91_{}", std::process::id()));
+fn library(compiler: &str, case: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("avocet_week91_{case}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let mut cc = Command::new(compiler);
@@ -98,6 +122,7 @@ fn with_library(mut cmd: Command, lib: &Path) -> Command {
 
 fn avocet_with(lib: &Path, args: &[&str], file: &Path) -> Output {
     let mut cmd = avocet();
+    cmd.env("AVOCET_STRICT_ALLOC_AUDIT", "1");
     cmd.arg("-L")
         .arg(lib)
         .args(["-l", "ffi_data"])
@@ -108,11 +133,20 @@ fn avocet_with(lib: &Path, args: &[&str], file: &Path) -> Output {
 
 #[test]
 fn lists_and_structs_agree_on_every_path() {
+    agree_on_every_path("data", &[("lists", LISTS), ("structs", STRUCTS)]);
+}
+
+#[test]
+fn updating_a_pinned_list_keeps_the_buffer_c_reads() {
+    agree_on_every_path("pinned", &[("pinned_lists", PINNED_LISTS)]);
+}
+
+fn agree_on_every_path(case: &str, programs: &[(&str, &str)]) {
     let Some(compiler) = compiler() else {
         return;
     };
-    let lib = library(compiler);
-    for (name, expected) in [("lists", LISTS), ("structs", STRUCTS)] {
+    let lib = library(compiler, case);
+    for &(name, expected) in programs {
         let file = fixtures().join(format!("{name}.avo"));
         let test = avocet_with(&lib, &["test"], &file);
         assert!(test.status.success(), "{name} test: {}", text(&test));

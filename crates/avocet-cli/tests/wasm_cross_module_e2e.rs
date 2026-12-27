@@ -499,7 +499,7 @@ fn transitive_record_invariant_traps_in_wasm() {
 /// `check` and `build` report an unsupported body that the program reaches, at its own source.
 #[test]
 fn an_unsupported_body_is_reported_in_its_module() {
-    let lib = "pub fn ok() -> i64 { return 1 }\n\npub fn bad(n: i64) -> i64 {\n    let f = |x: i64| x + n\n    return f(1)\n}\n";
+    let lib = "pub fn ok() -> i64 { return 1 }\n\nfn work(m: {u8: i64}) {}\n\npub fn bad(n: i64) -> i64 {\n    let f = work\n    return n\n}\n";
     let main = "use lib\n\npub fn main() { println(lib.ok() + lib.bad(2)) }\n";
     let dir = case("unsupported", &[("lib.avo", lib), ("main.avo", main)]);
     let main = dir.join("main.avo");
@@ -507,9 +507,25 @@ fn an_unsupported_body_is_reported_in_its_module() {
         let (ok, text) = avocet(&[command, "--target", "wasm32-wasip2"], &main);
         assert!(!ok, "{text}");
         assert_eq!(text.matches("error[E4017]").count(), 2, "{text}");
-        assert!(text.contains("lib.avo:4:13"), "{text}");
-        assert!(text.contains("lib.avo:5:12"), "{text}");
+        assert!(text.contains("lib.avo:3:9"), "{text}");
+        assert!(text.contains("lib.avo:6:13"), "{text}");
     }
+    fs::remove_dir_all(dir).unwrap();
+
+    // An operation without a WASM lowering is reported at the function that contains it.
+    let lib = "pub fn ok() -> i64 { return 1 }\n\npub fn bad(n: i64) -> i64 {\n    let ys = std.par.map([n], |x| x * 2)\n    return ys[0]\n}\n";
+    let main = "use lib\n\npub fn main() { println(lib.ok() + lib.bad(2)) }\n";
+    let dir = case(
+        "unsupported_kernel",
+        &[("lib.avo", lib), ("main.avo", main)],
+    );
+    let (ok, text) = avocet(
+        &["check", "--target", "wasm32-wasip2"],
+        &dir.join("main.avo"),
+    );
+    assert!(!ok, "{text}");
+    assert_eq!(text.matches("error[E4017]").count(), 1, "{text}");
+    assert!(text.contains("lib.avo:3:8"), "{text}");
     fs::remove_dir_all(dir).unwrap();
 }
 

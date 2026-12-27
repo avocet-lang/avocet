@@ -61,6 +61,19 @@ pub struct LspServer {
     exit_received: bool,
 }
 
+/// One preparation of dependency inputs ([`LspServer::prepare_deps`]).
+#[derive(Default)]
+struct DepsWalk {
+    /// Files whose dependency input is up to date.
+    prepared: HashMap<VirtualFile, VirtualDeps>,
+    /// Visit number of each file outside a package.
+    visited: HashMap<VirtualFile, usize>,
+    /// Visited files whose group is not complete yet, with their imports.
+    open: Vec<(VirtualFile, Vec<(String, VirtualFile)>)>,
+    /// The manifest key of each directory looked up so far.
+    manifests: HashMap<PathBuf, Option<String>>,
+}
+
 impl Default for LspServer {
     fn default() -> Self {
         Self::new()
@@ -124,13 +137,22 @@ impl LspServer {
 
     /// Resolves the manifest governing `key` (the nearest `Avocet.toml` above it) when it,
     /// or a manifest it reaches, changed since it was last resolved.
-    fn sync_manifest_for(&mut self, key: &str) {
-        let manifest = avocet_pkg::discover_manifest(Path::new(key)).ok();
-        let manifest_key = manifest.as_deref().map(path_to_key);
+    /// Files of one directory share their manifest, which one `walk` looks up on disk once.
+    fn sync_manifest_for(&mut self, key: &str, walk: &mut DepsWalk) {
+        let dir = Path::new(key).parent().unwrap_or(Path::new(""));
+        let manifest_key = if let Some(known) = walk.manifests.get(dir) {
+            known.clone()
+        } else {
+            let manifest = avocet_pkg::discover_manifest(dir).ok();
+            let manifest_key = manifest.as_deref().map(path_to_key);
+            if let Some(manifest) = manifest {
+                self.sync_manifest(&manifest);
+            }
+            walk.manifests
+                .insert(dir.to_path_buf(), manifest_key.clone());
+            manifest_key
+        };
         self.file_manifest.insert(key.to_string(), manifest_key);
-        if let Some(manifest) = manifest {
-            self.sync_manifest(&manifest);
-        }
     }
 
     /// Files each package entry of `manifest` under its package's module name, loading the
@@ -520,8 +542,81 @@ impl LspServer {
         None
     }
 
-    fn deps_for(&mut self, file_key: &str, vfile: VirtualFile) -> VirtualDeps {
-        self.sync_manifest_for(file_key);
+    /// Prepares the dependency input of `vfile` and of every file it reaches through `use`.
+    fn deps_for(&mut self, vfile: VirtualFile) -> VirtualDeps {
+        self.deps_in_walk(vfile, &mut DepsWalk::default())
+    }
+
+    /// [`Self::deps_for`] that prepares each file once for all calls sharing `walk`.
+    fn deps_in_walk(&mut self, vfile: VirtualFile, walk: &mut DepsWalk) -> VirtualDeps {
+        if !walk.prepared.contains_key(&vfile) {
+            self.prepare_deps(vfile, walk);
+        }
+        walk.prepared[&vfile]
+    }
+
+    /// Prepares dependencies before the files that `use` them, so each input is stored once with
+    /// the inputs of its imports. Files that import each other form a group (Tarjan's strongly
+    /// connected components); an import inside a group stores no input, which keeps the inputs
+    /// acyclic and the same whichever file the walk starts from. Returns the lowest visit number
+    /// `file` reaches among the open files.
+    fn prepare_deps(&mut self, file: VirtualFile, walk: &mut DepsWalk) -> usize {
+        let key = file.path(&self.db).clone();
+        if let Some(deps) = self.package_deps_for(&key, file, walk) {
+            walk.prepared.insert(file, deps);
+            return usize::MAX;
+        }
+        let number = walk.visited.len();
+        walk.visited.insert(file, number);
+        let position = walk.open.len();
+        walk.open.push((file, Vec::new()));
+        let imports = self.local_imports(&key, file);
+        let mut lowest = number;
+        for &(_, dep) in &imports {
+            if walk.prepared.contains_key(&dep) {
+                continue;
+            }
+            let reached = match walk.visited.get(&dep) {
+                Some(&open) => open,
+                None => self.prepare_deps(dep, walk),
+            };
+            lowest = lowest.min(reached);
+        }
+        walk.open[position].1 = imports;
+        if lowest == number {
+            let mut group = Vec::new();
+            for (member, imports) in walk.open.split_off(position) {
+                let imports = imports
+                    .into_iter()
+                    .map(|(written, file)| VirtualImport {
+                        written,
+                        file,
+                        deps: walk.prepared.get(&file).copied(),
+                    })
+                    .collect();
+                let deps = update_virtual_deps(
+                    &mut self.db,
+                    &mut self.file_deps,
+                    member,
+                    imports,
+                    Vec::new(),
+                    Vec::new(),
+                );
+                group.push((member, deps));
+            }
+            walk.prepared.extend(group);
+        }
+        lowest
+    }
+
+    /// Prepares the dependencies of a file that belongs to a resolved package.
+    fn package_deps_for(
+        &mut self,
+        file_key: &str,
+        vfile: VirtualFile,
+        walk: &mut DepsWalk,
+    ) -> Option<VirtualDeps> {
+        self.sync_manifest_for(file_key, walk);
         if let Some(Some(manifest_key)) = self.file_manifest.get(file_key)
             && let Some(workspace) = self
                 .manifests
@@ -538,7 +633,7 @@ impl LspServer {
                 vfile.set_module(&mut self.db).to(name);
                 self.index_dirty = true;
             }
-            return prepare_package_deps(
+            return Some(prepare_package_deps(
                 &mut self.db,
                 &mut self.file_deps,
                 workspace,
@@ -563,8 +658,13 @@ impl LspServer {
                     self.index_dirty = true;
                     Ok(file)
                 },
-            );
+            ));
         }
+        None
+    }
+
+    /// The files that `vfile`, which belongs to no resolved package, imports.
+    fn local_imports(&mut self, file_key: &str, vfile: VirtualFile) -> Vec<(String, VirtualFile)> {
         let parsed = parse_virtual_file(&self.db, vfile);
         let outside_package = matches!(self.file_manifest.get(file_key), Some(None));
         let mut resolved = Vec::new();
@@ -583,22 +683,10 @@ impl LspServer {
                 && dep_key != file_key
                 && let Some(&dep_vf) = self.files.get(&dep_key)
             {
-                resolved.push(VirtualImport {
-                    written: imp.clone(),
-                    file: dep_vf,
-                    deps: None,
-                });
+                resolved.push((imp.clone(), dep_vf));
             }
         }
-
-        update_virtual_deps(
-            &mut self.db,
-            &mut self.file_deps,
-            vfile,
-            resolved,
-            Vec::new(),
-            Vec::new(),
-        )
+        resolved
     }
 
     fn check_native_file(
@@ -622,39 +710,10 @@ impl LspServer {
         if !seen.insert(file) {
             return;
         }
-        let deps = match deps {
-            Some(deps) if seen.len() == 1 => deps,
-            _ => {
-                let key = file.path(&self.db).clone();
-                self.deps_for(&key, file)
-            }
-        };
-        let imports = deps.imports(&self.db).clone();
-        for dep in &imports {
+        let deps = deps.unwrap_or_else(|| self.deps_for(file));
+        for dep in deps.imports(&self.db).clone() {
             self.collect_modules(dep.file, dep.deps, seen, modules);
         }
-        let errors = deps.errors(&self.db).clone();
-        let c_include_dirs = deps.c_include_dirs(&self.db).clone();
-        let imports = imports
-            .into_iter()
-            .map(|mut import| {
-                if import.deps.is_none() {
-                    import.deps = modules
-                        .iter()
-                        .find(|(dependency, _)| *dependency == import.file)
-                        .map(|(_, deps)| *deps);
-                }
-                import
-            })
-            .collect();
-        let deps = update_virtual_deps(
-            &mut self.db,
-            &mut self.file_deps,
-            file,
-            imports,
-            errors,
-            c_include_dirs,
-        );
         modules.push((file, deps));
     }
 
@@ -670,9 +729,10 @@ impl LspServer {
         let mut keys: Vec<String> = self.files.keys().cloned().collect();
         keys.sort();
         let mut mods: Vec<Arc<ModuleIndex>> = Vec::with_capacity(keys.len());
+        let mut walk = DepsWalk::default();
         for key in keys {
             if let Some(&vfile) = self.files.get(&key) {
-                let vdeps = self.deps_for(&key, vfile);
+                let vdeps = self.deps_in_walk(vfile, &mut walk);
                 mods.push(index_virtual_file(&self.db, vfile, vdeps));
             }
         }
@@ -708,7 +768,7 @@ impl LspServer {
                 json!({ "uri": uri, "diagnostics": [] }),
             );
         };
-        let vdeps = self.deps_for(&key, vfile);
+        let vdeps = self.deps_for(vfile);
         let checked = self.check_native_file(vfile, vdeps);
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
         let lsp_diags =
@@ -728,7 +788,7 @@ impl LspServer {
         let uri = params.pointer("/textDocument/uri")?.as_str()?;
         let pos: LspPosition = serde_json::from_value(params.get("position")?.clone()).ok()?;
         let (key, vfile) = self.ensure_uri_loaded(uri)?;
-        let vdeps = self.deps_for(&key, vfile);
+        let vdeps = self.deps_for(vfile);
         let analyzed = analyze_virtual_file(&self.db, vfile, vdeps);
         let parsed = parse_virtual_file(&self.db, vfile);
         let mod_index = index_virtual_file(&self.db, vfile, vdeps);
@@ -749,7 +809,7 @@ impl LspServer {
         let uri = params.pointer("/textDocument/uri")?.as_str()?;
         let pos: LspPosition = serde_json::from_value(params.get("position")?.clone()).ok()?;
         let (key, vfile) = self.ensure_uri_loaded(uri)?;
-        let vdeps = self.deps_for(&key, vfile);
+        let vdeps = self.deps_for(vfile);
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
         let offset = lsp_pos_to_byte_offset(&source, pos);
         let deps = vdeps.imports(&self.db);
@@ -819,7 +879,7 @@ impl LspServer {
         let Some((key, vfile)) = self.ensure_uri_loaded(uri) else {
             return Vec::new();
         };
-        let vdeps = self.deps_for(&key, vfile);
+        let vdeps = self.deps_for(vfile);
         let analyzed = analyze_virtual_file(&self.db, vfile, vdeps);
         let mod_index = index_virtual_file(&self.db, vfile, vdeps);
         let project_index = self.project_index();
@@ -850,7 +910,7 @@ impl LspServer {
         let diags = if let Some(cached) = self.last_diagnostics.get(&key) {
             cached.clone()
         } else {
-            let vdeps = self.deps_for(&key, vfile);
+            let vdeps = self.deps_for(vfile);
             let checked = self.check_native_file(vfile, vdeps);
             self.last_diagnostics
                 .insert(key.clone(), checked.diagnostics.clone());
@@ -880,7 +940,7 @@ impl LspServer {
         let Some((key, vfile)) = self.ensure_uri_loaded(uri) else {
             return Vec::new();
         };
-        let vdeps = self.deps_for(&key, vfile);
+        let vdeps = self.deps_for(vfile);
         let parsed = parse_virtual_file(&self.db, vfile);
         let mod_index = index_virtual_file(&self.db, vfile, vdeps);
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
@@ -1045,5 +1105,168 @@ impl LspServer {
                 format!("Cranelift JIT execution error: {err}"),
             )],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(lsp: &mut LspServer, name: &str, text: &str) -> Vec<Value> {
+        lsp.handle_message(&json!({
+            "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": uri(name), "text": text } }
+        }))
+    }
+
+    fn change(lsp: &mut LspServer, name: &str, text: &str) -> Vec<Value> {
+        lsp.handle_message(&json!({
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": uri(name) },
+                "contentChanges": [{ "text": text }]
+            }
+        }))
+    }
+
+    fn hover(lsp: &mut LspServer, name: &str) {
+        lsp.handle_message(&json!({
+            "id": 1,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": uri(name) },
+                "position": { "line": 2, "character": 8 }
+            }
+        }));
+    }
+
+    fn uri(name: &str) -> String {
+        format!("file:///avocet_lsp_inputs/{name}.avo")
+    }
+
+    /// The number of Salsa inputs changed so far: each change starts a revision.
+    fn revision(lsp: &LspServer) -> usize {
+        let revision = salsa::plumbing::current_revision(&lsp.db);
+        format!("{revision:?}")[1..].parse().unwrap()
+    }
+
+    /// The inputs each file imports, by path.
+    fn stored_deps(lsp: &LspServer) -> Vec<(String, Vec<Option<VirtualDeps>>)> {
+        let mut stored: Vec<_> = lsp
+            .file_deps
+            .iter()
+            .map(|(key, deps)| {
+                let imports = deps.imports(&lsp.db).iter().map(|dep| dep.deps).collect();
+                (key.clone(), imports)
+            })
+            .collect();
+        stored.sort_by(|a, b| a.0.cmp(&b.0));
+        stored
+    }
+
+    #[test]
+    fn an_edit_changes_only_the_edited_text_input() {
+        let mut lsp = LspServer::new();
+        let main = "use mid\nuse lib\npub fn main() { println(mid.make().v + lib.N) }\n";
+        open(
+            &mut lsp,
+            "lib",
+            "pub const N: i64 = 1\npub struct Acc { pub v: i64 }\n",
+        );
+        open(
+            &mut lsp,
+            "mid",
+            "use lib\npub fn make() -> lib.Acc { return lib.Acc { v: 1 } }\n",
+        );
+        open(&mut lsp, "main", main);
+        hover(&mut lsp, "main");
+
+        for step in 0..3 {
+            let before = revision(&lsp);
+            change(
+                &mut lsp,
+                "main",
+                &main.replace(".v +", &format!(".v + {step} +")),
+            );
+            hover(&mut lsp, "main");
+            hover(&mut lsp, "mid");
+            lsp.project_index();
+            assert_eq!(revision(&lsp) - before, 1, "only the text of 'main'");
+        }
+        assert!(
+            stored_deps(&lsp)
+                .iter()
+                .all(|(_, imports)| imports.iter().all(Option::is_some)),
+            "every import knows its own dependencies"
+        );
+    }
+
+    /// The CLI rejects these files. The server must neither recurse forever nor store inputs
+    /// that depend on which file was asked about.
+    #[test]
+    fn files_that_import_each_other_have_one_stable_form() {
+        let mut lsp = LspServer::new();
+        open(&mut lsp, "leaf", "pub fn one() -> i64 { return 1 }\n");
+        open(
+            &mut lsp,
+            "a",
+            "use b\nuse leaf\npub fn fa(n: i64) -> i64 { return b.fb(n) + leaf.one() }\n",
+        );
+        open(
+            &mut lsp,
+            "b",
+            "use a\nuse leaf\npub fn fb(n: i64) -> i64 { return a.fa(n) + leaf.one() }\n",
+        );
+        open(
+            &mut lsp,
+            "main",
+            "use a\n\npub fn main() { println(a.fa(1)) }\n",
+        );
+        for name in ["main", "a", "b"] {
+            hover(&mut lsp, name);
+        }
+        let (before, stored) = (revision(&lsp), stored_deps(&lsp));
+        for name in ["b", "main", "a", "leaf", "b"] {
+            hover(&mut lsp, name);
+            let file = lsp.files[&uri_to_normalized_path(&uri(name))];
+            let deps = lsp.deps_for(file);
+            lsp.check_native_file(file, deps);
+        }
+        assert_eq!(revision(&lsp), before);
+        assert_eq!(stored_deps(&lsp), stored);
+        for (key, imports) in stored {
+            let known: Vec<_> = imports.iter().map(Option::is_some).collect();
+            let expected: &[bool] = match key.rsplit('/').next().unwrap() {
+                "a.avo" | "b.avo" => &[false, true],
+                "main.avo" => &[true],
+                _ => &[],
+            };
+            assert_eq!(known, expected, "{key}");
+        }
+    }
+
+    /// An indirectly imported invariant still reaches the diagnostics after an edit.
+    #[test]
+    fn an_edit_of_an_indirect_import_updates_the_importer() {
+        let mut lsp = LspServer::new();
+        let lib = "pub struct Acc { pub v: i64 }\n";
+        let main = "use mid\n\npub fn main() { println(mid.make().v) }\n";
+        let errors = |messages: &[Value]| {
+            messages[0]["params"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        open(&mut lsp, "lib", lib);
+        open(
+            &mut lsp,
+            "mid",
+            "use lib\npub fn make() -> lib.Acc { return lib.Acc { v: 1 } }\n",
+        );
+        assert_eq!(errors(&open(&mut lsp, "main", main)), 0);
+        change(&mut lsp, "lib", &lib.replace("v:", "w:"));
+        assert_ne!(errors(&change(&mut lsp, "main", &format!("{main}\n"))), 0);
+        change(&mut lsp, "lib", lib);
+        assert_eq!(errors(&change(&mut lsp, "main", main)), 0);
     }
 }

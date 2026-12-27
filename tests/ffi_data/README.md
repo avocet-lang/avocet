@@ -8,6 +8,7 @@ C ABI를 통한 **리스트(FFI-5)** 및 **값 전달·반환 구조체(FFI-6)**
 | --- | --- |
 | [`ffi_data.h`](ffi_data.h), [`ffi_data.c`](ffi_data.c) | 테스트용 C 라이브러리 선언 및 구현. 리스트 읽기·쓰기·`ffi.pin` 보관, 8종 `c_layout` 구조체(정수·부동소수점·혼합·32바이트·2바이트·중첩·포인터 필드·패딩), 레지스터 초과 스택 스필 함수, 진단 검증용 비트필드·고정 배열·공용체 구조체를 포함합니다. |
 | [`lists.avo`](lists.avo) | FFI-5 리스트 전달 검증(`const T *` → `[T]`, `T *` → `mut [T]`, 리터럴, `f64`/`bool`, 빈 리스트 non-null, CoW 고유화, `ffi.pin` 고정 후 갱신). |
+| [`pinned_lists.avo`](pinned_lists.avo) | `ffi.pin`으로 고정한 리스트를 바꿔도 C가 보관한 버퍼가 바뀌지 않는지 검증(스칼라 원소 타입 전체, 대입·복합 대입·반복문·`mut` 인자·필드 등 변경 형태). |
 | [`structs.avo`](structs.avo) | FFI-6 `c_layout` 구조체 값 전달·반환 및 스칼라 혼합·레지스터 스필 검증(Windows x64, System V x86-64, AAPCS64 ABI 대상). |
 | [`diagnostics.avo`](diagnostics.avo) | FFI가 컴파일 타임에 거부해야 하는 호출 진단 검증(원소 타입 불일치 `E4001`, 불변 리스트의 `T *` 전달 `E2042`, 비트필드·고정 길이 배열·공용체 멤버). |
 

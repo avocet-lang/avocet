@@ -725,7 +725,10 @@ pub unsafe extern "C" fn avocet_list_remove_bytes(
 /// MVS copy-on-write of a list, for generated code without a list layout of its own (the LLVM
 /// IR of the MLIR pipeline): `list` itself if it is unique, otherwise a copy
 /// ([`avocet_list_copy`]) that takes a reference to each element when `elem_rc` is non-zero,
-/// after releasing the caller's reference to the original, which keeps its other owners.
+/// after releasing the caller's reference to the original, which keeps its other owners. A
+/// pinned list whose only owner is the caller is not changed in place: its elements move to a
+/// fresh list and the original is parked until its final unpin (RFC-0004 rule 2). Generated
+/// code stores elements directly into the returned list, so this is its only pin check.
 ///
 /// # Safety
 /// `list` must be null or a valid list whose elements, when `elem_rc != 0`, are null or live
@@ -736,7 +739,16 @@ pub unsafe extern "C" fn avocet_cow_list(list: *mut u8, elem_rc: i64) -> *mut u8
         return list;
     }
     let hdr = unsafe { &*crate::alloc::header_ptr_const(list) };
+    // Only a thread-local list with one owner and no pin has a zero header: the common case.
+    if hdr.load_raw() == 0 {
+        return list;
+    }
     if hdr.is_unique() {
+        if hdr.is_pinned()
+            && let Some(fresh) = unsafe { move_out_of_pinned_list(list) }
+        {
+            return fresh;
+        }
         return list;
     }
     let copy = unsafe { avocet_list_copy(list) };
@@ -745,6 +757,30 @@ pub unsafe extern "C" fn avocet_cow_list(list: *mut u8, elem_rc: i64) -> *mut u8
     }
     let _ = hdr.drop_ref();
     copy
+}
+
+/// Moves the elements of a pinned list whose caller is its only owner to a fresh list and parks
+/// the original, whose buffer foreign code may still read, until its final unpin. The parked
+/// list frees its buffer without releasing the elements, which the fresh list owns. Returns
+/// `None`, changing nothing, if the list is no longer pinned.
+///
+/// # Safety
+/// `list` must be a live, uniquely owned heap list.
+#[cold]
+#[inline(never)]
+unsafe fn move_out_of_pinned_list(list: *mut u8) -> Option<*mut u8> {
+    let fresh = unsafe { avocet_list_copy(list) };
+    if crate::pin::park_with_dtor(
+        list,
+        size_of::<AvocetList>(),
+        align_of::<AvocetList>(),
+        Some(drop_list_buffer),
+    ) {
+        return Some(fresh);
+    }
+    // Frees the copied words only: `list` still owns the elements.
+    unsafe { avocet_list_drop(fresh) };
+    None
 }
 
 /// Appends a 64-bit value to `list`, growing its backing buffer if necessary.

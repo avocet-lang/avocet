@@ -13,6 +13,23 @@ static const int32_t *kept;
 static size_t kept_n;
 void fd_keep(const int32_t *xs, size_t n) { kept = xs; kept_n = n; }
 int64_t fd_kept_sum(void) { return fd_sum_i32(kept, kept_n); }
+static const void *kept_any;
+static size_t kept_any_n;
+static double (*kept_total)(void);
+#define KEEP(name, type) \
+    static double total_##name(void) { double t = 0; for (size_t i = 0; i < kept_any_n; i++) t += (double)((const type *)kept_any)[i]; return t; } \
+    void fd_keep_##name(const type *xs, size_t n) { kept_any = xs; kept_any_n = n; kept_total = total_##name; }
+KEEP(i8, int8_t)
+KEEP(i16, int16_t)
+KEEP(i64, int64_t)
+KEEP(u8, uint8_t)
+KEEP(u16, uint16_t)
+KEEP(u32, uint32_t)
+KEEP(u64, uint64_t)
+KEEP(f32, float)
+KEEP(f64, double)
+KEEP(bool, _Bool)
+double fd_kept_total(void) { return kept_total(); }
 
 Vec2i fd_v2_add(Vec2i a, Vec2i b) { Vec2i r = { a.x + b.x, a.y + b.y }; return r; }
 Vec3f fd_v3_scale(Vec3f v, float k) { Vec3f r = { v.x * k, v.y * k, v.z * k }; return r; }

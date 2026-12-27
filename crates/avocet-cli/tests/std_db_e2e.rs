@@ -56,14 +56,38 @@ fn postgres_register_user_when_configured() {
 
 #[test]
 fn wasip2_reports_database_access_as_unavailable() {
-    let output = avocet()
-        .args(["build", "--target", "wasm32-wasip2", RECIPE])
-        .output()
-        .unwrap();
-    let text = output_text(&output);
-    assert!(!output.status.success(), "{text}");
+    let build = |path: &Path| {
+        let output = avocet()
+            .args(["build", "--target", "wasm32-wasip2"])
+            .arg(path)
+            .output()
+            .unwrap();
+        let text = output_text(&output);
+        assert!(!output.status.success(), "{text}");
+        text
+    };
+    // A public signature is checked first: the component interface cannot carry a pool.
+    let text = build(Path::new(RECIPE));
     assert!(
-        text.contains("std.db.") && text.contains("not available on wasm32-wasip2"),
+        text.contains("error[E4017]")
+            && text.contains("WIT export 'register_user' uses type 'std.db.Pool'")
+            && text.contains("14-register-user.avo:3:14"),
+        "{text}"
+    );
+
+    // Without that export, the database calls in the bodies are reported.
+    let recipe = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(RECIPE);
+    let source = std::fs::read_to_string(recipe).unwrap();
+    let private = source.replacen("pub async fn register_user", "async fn register_user", 1);
+    assert_ne!(private, source);
+    let path = std::env::temp_dir().join(format!("avocet_std_db_wasm_{}.avo", std::process::id()));
+    std::fs::write(&path, private).unwrap();
+    let text = build(&path);
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        text.contains("'std.db.acquire' (in 'register_user') is not available on wasm32-wasip2"),
         "{text}"
     );
 }

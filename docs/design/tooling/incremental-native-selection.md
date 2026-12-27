@@ -5,7 +5,7 @@ type: design
 status: review
 implementation: partial
 since: pending
-last-reviewed: 2026-12-25
+last-reviewed: 2026-12-27
 related: [RFC-0015, ADR-0015, ARCH-AI-001]
 ---
 
@@ -51,6 +51,8 @@ MCP와 LSP가 공유하는 가상 파일 Salsa 데이터베이스에서 Cranelif
 
 MCP의 `module_closure`는 각 import를 이미 준비된 child `VirtualDeps`에 연결한다. `deps_for`는 `file_deps`의 기존 Salsa dependency 입력을 보존해 매 검사마다 그래프가 불필요하게 다시 바뀌지 않게 한다.
 
+LSP의 `deps_for`는 가져온 파일의 `VirtualDeps`를 먼저 준비하고, 그 입력을 채운 형태로 한 번만 저장한다. 그래서 본문 편집 한 번은 편집한 파일의 텍스트 입력 하나만 바꾼다. 패키지 밖에서 서로를 가져오는 파일들은 강한 연결 요소로 묶고, 묶음 안의 가져오기에는 의존성 입력을 넣지 않는다. 입력 그래프가 비순환으로 유지되고, 어느 파일에서 시작해도 저장하는 형태가 같다. 매니페스트는 한 번의 준비에서 디렉터리마다 한 번 찾는다.
+
 ## Interfaces and Contracts
 
 `native_module_selection`은 dependency-first prepared modules와 해당 dependency exports를 받아 마지막 모듈의 진단 및 native exports를 계산한다. `native_codegen_diagnostics`는 CLI 및 안전한 폴백을 위해 프로젝트 전체 입력을 받는다. `native_codegen_selection`은 같은 계산에서 프로젝트 전체 native exports도 돌려주며, CLI의 작업 공간 빌드가 LLVM 함수 선택과 Cranelift 모듈 병렬 컴파일에 재사용한다. 전체 계산의 고정점 반복은 호출하는 이름들의 입력이 바뀐 모듈만 다시 선택한다.
@@ -66,6 +68,7 @@ MCP의 `module_closure`는 각 import를 이미 준비된 child `VirtualDeps`에
 ## Testing and Verification
 
 - [`mcp_self_healing_tests.rs`](../../../crates/avocet-mcp/tests/mcp_self_healing_tests.rs)는 Salsa의 `WillExecute` 이벤트로 짧은 단일 파일 검사가 앞 단계 질의를 한 번씩만 실행하고, 같은 버퍼를 다시 검사하면 캐시만 쓰는지 검사한다.
+- [`avocet-lsp`의 `server.rs`](../../../crates/avocet-lsp/src/server.rs)와 [`avocet-mcp`의 `server.rs`](../../../crates/avocet-mcp/src/server.rs)의 단위 테스트는 Salsa revision으로 편집 한 번에 바뀌는 입력이 하나인지 검사한다. LSP는 순환 가져오기의 저장 형태도 검사한다.
 - [`mcp_sibling_modules_tests.rs`](../../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)는 imported unsupported body, dependency native export 변경 전파, 편집 후 진단 span 갱신을 검사한다.
 - [`mcp_symbol_and_slice_tests.rs`](../../../crates/avocet-mcp/tests/mcp_symbol_and_slice_tests.rs)는 10k fixture에서 incremental `avocet_check` 지연 게이트를 측정한다.
 - [`week89_generic_inference_e2e.rs`](../../../crates/avocet-cli/tests/week89_generic_inference_e2e.rs)는 라이브러리 generic trait bound가 앱의 구현을 호출하는 경우를 `check`, JIT, Debug 및 Release에서 검사한다.
@@ -78,6 +81,8 @@ MCP의 `module_closure`는 각 import를 이미 준비된 child `VirtualDeps`에
 ## Known Limitations
 
 전체 native diagnostic 결과와 증분 경로를 모든 다이아몬드·export 제거·설정 변경 조합에서 차등 검증하는 테스트가 더 필요하다. Cranelift target/config는 현재 MCP 검사에서 session 내 고정 입력으로 사용되며, DB 입력 변경에 따른 전환은 따로 노출하지 않는다.
+
+MCP는 패키지 밖에서 서로를 가져오는 파일을 거부하지 못하고 패닉을 일으킨다([hotfix 계획](../../hotfix/2026-12-27-mcp-cyclic-import-panic.md)).
 
 ## Related Documents
 

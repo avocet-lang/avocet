@@ -8,11 +8,12 @@ use std::mem::{align_of, size_of};
 
 use avocet_rt::alloc::avocet_cow_bytes;
 use avocet_rt::{
-    AuditReport, AuditScope, avocet_alloc, avocet_alloc_at, avocet_cow_record,
+    AuditReport, AuditScope, avocet_alloc, avocet_alloc_at, avocet_cow_list, avocet_cow_record,
     avocet_deferred_pending, avocet_drop_deferred, avocet_drop_deferred_budget,
-    avocet_drop_reuse_sized, avocet_enqueue_deferred_child, avocet_list_drop_boxed,
-    avocet_list_new, avocet_list_push, avocet_pin_enter, avocet_pin_exit, header_ptr_const,
-    pin_stats, reset_pin_stats,
+    avocet_drop_reuse_sized, avocet_dup, avocet_enqueue_deferred_child, avocet_list_data,
+    avocet_list_drop, avocet_list_drop_boxed, avocet_list_get, avocet_list_len, avocet_list_new,
+    avocet_list_push, avocet_pin_enter, avocet_pin_exit, header_ptr_const, pin_stats,
+    reset_pin_stats,
 };
 
 /// A record `{ child, n }` whose `child` is null or another `Pair`.
@@ -299,4 +300,66 @@ fn release_on_another_thread_frees_the_parked_object_there() {
         1,
         "the parked object was released exactly once"
     );
+}
+
+/// LLVM Release stores elements directly into the list `avocet_cow_list` returns.
+#[test]
+fn copy_on_write_moves_a_pinned_list_to_a_fresh_one() {
+    let audit = AuditScope::enter();
+    let list = avocet_list_new(4);
+    unsafe {
+        avocet_list_push(list, 1);
+        avocet_list_push(list, 2);
+        let foreign = avocet_list_data(list).cast::<i64>();
+        avocet_pin_enter(list);
+        let fresh = avocet_cow_list(list, 0);
+        assert_ne!(fresh, list);
+        assert_eq!(
+            avocet_cow_list(fresh, 0),
+            fresh,
+            "the fresh list is not pinned: later updates are in place"
+        );
+        *avocet_list_data(fresh).cast::<i64>() = 100;
+        assert_eq!((*foreign, *foreign.add(1)), (1, 2));
+        assert_eq!((avocet_list_len(fresh), avocet_list_get(fresh, 1)), (2, 2));
+        avocet_list_drop(fresh);
+        assert_eq!(*foreign, 1, "C still reads the parked list");
+        assert!(avocet_pin_exit(list));
+    }
+    assert_clean(audit.finish());
+}
+
+#[test]
+fn copy_on_write_of_a_pinned_list_moves_its_heap_elements() {
+    let audit = AuditScope::enter();
+    let list = avocet_list_new(1);
+    let element = pair(std::ptr::null_mut(), 1);
+    unsafe {
+        avocet_list_push(list, element as i64);
+        avocet_pin_enter(list);
+        let fresh = avocet_cow_list(list, 1);
+        assert_eq!(owners(element), Some(1), "moved, not shared");
+        assert!(avocet_pin_exit(list));
+        assert_eq!(read(element).1, 1, "the unpin leaves the element alone");
+        avocet_list_drop_boxed(fresh, SIZE, Some(scan_pair));
+    }
+    assert_clean(audit.finish());
+}
+
+#[test]
+fn copy_on_write_of_a_pinned_shared_list_keeps_the_other_owner() {
+    let audit = AuditScope::enter();
+    let list = avocet_list_new(1);
+    unsafe {
+        avocet_list_push(list, 7);
+        avocet_dup(list);
+        avocet_pin_enter(list);
+        let fresh = avocet_cow_list(list, 0);
+        assert_ne!(fresh, list);
+        assert_eq!(owners(list), Some(1));
+        assert!(avocet_pin_exit(list));
+        assert!(avocet_list_drop(list));
+        assert!(avocet_list_drop(fresh));
+    }
+    assert_clean(audit.finish());
 }

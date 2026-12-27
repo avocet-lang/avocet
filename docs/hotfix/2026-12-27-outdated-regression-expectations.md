@@ -1,6 +1,6 @@
 # Hotfix: 지원 범위가 넓어진 뒤 낡은 회귀 기대값
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-27`
+상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-27`
 
 ## 문제
 
@@ -52,18 +52,18 @@ cargo nextest run -p avocet-cli --test simd_benchmarks_e2e --test std_db_e2e --t
 
 ## 수정 계획
 
-1. [ ] `simd_benchmarks_e2e`: `--allow-cranelift-fallback` 없이 빌드하고 모든 함수가 LLVM으로 컴파일됐는지 검사한다. 커널 심볼과 체크섬 검사는 유지하고, 출력 문구의 "Cranelift"를 고친다.
-2. [ ] `std_db_e2e`: 공개 시그니처의 진단과, 공개하지 않은 함수에서 DB를 부를 때의 진단을 각각 검사한다.
-3. [ ] `wasm_cross_module_e2e`: WASM이 아직 지원하지 않는 본문으로 바꾸고, 진단이 진입 파일이 아니라 `lib.avo`의 위치를 가리키는지 검사한다. `std.par` 커널을 쓰는 함수는 `lib.avo`의 함수 선언 위치에 `E4017` 한 건을 내는 것을 확인했다.
+1. [x] `simd_benchmarks_e2e`: `--allow-cranelift-fallback` 없이 빌드하고 모든 함수가 LLVM으로 컴파일됐는지 검사한다. 커널 심볼과 체크섬 검사는 유지하고, 출력 문구의 "Cranelift"를 고친다.
+2. [x] `std_db_e2e`: 공개 시그니처의 진단과, 공개하지 않은 함수에서 DB를 부를 때의 진단을 각각 검사한다.
+3. [x] `wasm_cross_module_e2e`: WASM이 아직 지원하지 않는 본문으로 바꾸고, 진단이 진입 파일이 아니라 `lib.avo`의 위치를 가리키는지 검사한다. `std.par` 커널을 쓰는 함수는 `lib.avo`의 함수 선언 위치에 `E4017` 한 건을 내는 것을 확인했다.
 4. [ ] 최근 hotfix가 바꾼 진단이나 지원 범위에 기대는 다른 테스트가 없는지 전체 회귀로 확인한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 기능 검사 | 위 재현 명령 | 통과 | 미실행 |
-| 속도 측정 | `python tools/run-local-tests.py --speed` | `dot_reduce`와 `scale_add`의 처리량을 출력하고 체크섬이 일치 | 미실행 |
-| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 미실행 |
+| 기능 검사 | 위 재현 명령 | 통과 | 통과 |
+| 속도 측정 | `python tools/run-local-tests.py --speed` | `dot_reduce`와 `scale_add`의 처리량을 출력하고 체크섬이 일치 | 해당 속도 테스트 2건만 실행해 통과. `dot_reduce` 16.37 GB/s(C의 99.6%), `scale_add` 7.87 GB/s(C의 88.8%) |
+| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 통과 |
 
 ## 위험과 복구
 
@@ -72,4 +72,10 @@ cargo nextest run -p avocet-cli --test simd_benchmarks_e2e --test std_db_e2e --t
 
 ## 결과
 
-등록만 했다. 구현과 검증은 수행하지 않았다.
+컴파일러는 바꾸지 않고 테스트만 고쳤다.
+
+- `simd_benchmarks_e2e`: Cranelift 대체 없이 빌드하고 `llvm-fns`의 두 수가 같은지 검사한다. 기존 심볼 검사는 Cranelift가 만드는 `--emit-obj` 오브젝트를 보므로, 측정하는 실행 파일의 LLVM IR도 같은 커널을 호출하는지 함께 검사한다. 시작 시간의 기준 프로그램도 LLVM Release로 빌드한다. 다른 LLVM 테스트처럼, `AVOCET_TEST_REQUIRE_LLVM`이 없고 LLVM 도구도 없으면 건너뛴다.
+- `std_db_e2e`: 공개 시그니처의 `E4017`과 위치, `pub`을 뺀 함수의 `std.db.acquire` 진단을 각각 검사한다.
+- `wasm_cross_module_e2e`: 지원하지 않는 시그니처의 함수 값을 쓰는 본문으로 바꿨다. 원래처럼 `check`와 `build`가 모두 `lib.avo`의 위치에 두 건을 낸다. `std.par` 커널은 `check`만 위치를 알리므로 `check`에서 따로 검사한다. `build`의 차이는 [별도 hotfix](2026-12-27-wasm-build-diagnostic-locations.md)로 등록했다.
+
+수정 계획의 4단계인 전체 회귀는 아직 실행하지 않았다.

@@ -23,6 +23,18 @@ FD_API int64_t fd_count_true(const bool *xs, size_t n);
 /* Keeps `xs` past the call: valid only while the caller holds an `ffi.pin` guard. */
 FD_API void fd_keep(const int32_t *xs, size_t n);
 FD_API int64_t fd_kept_sum(void);
+/* The same for the other element types: `fd_kept_total` sums what the last one kept. */
+FD_API void fd_keep_i8(const int8_t *xs, size_t n);
+FD_API void fd_keep_i16(const int16_t *xs, size_t n);
+FD_API void fd_keep_i64(const int64_t *xs, size_t n);
+FD_API void fd_keep_u8(const uint8_t *xs, size_t n);
+FD_API void fd_keep_u16(const uint16_t *xs, size_t n);
+FD_API void fd_keep_u32(const uint32_t *xs, size_t n);
+FD_API void fd_keep_u64(const uint64_t *xs, size_t n);
+FD_API void fd_keep_f32(const float *xs, size_t n);
+FD_API void fd_keep_f64(const double *xs, size_t n);
+FD_API void fd_keep_bool(const bool *xs, size_t n);
+FD_API double fd_kept_total(void);
 
 /* FFI-6: structs passed and returned by value. */
 typedef struct { int32_t x, y; } Vec2i;            /* 8 bytes, integers */

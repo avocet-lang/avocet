@@ -248,11 +248,7 @@ fn measure_startup_ms(ext: &str, compiler: Option<&str>, runs: usize) -> (f64, O
     let empty_avo_bin = temp_path("empty_avo", ext);
     fs::write(&empty_avo, "pub fn main() {}\n").unwrap();
     let st = Command::new(avocet_bin())
-        .args(["build", "--release", "--allow-cranelift-fallback", "-o"])
-        .env(
-            "AVOCET_LLVM_CLANG",
-            empty_avo.with_extension("missing-llvm"),
-        )
+        .args(["build", "--release", "-o"])
         .arg(&empty_avo_bin)
         .arg(&empty_avo)
         .output()
@@ -281,12 +277,12 @@ fn measure_startup_ms(ext: &str, compiler: Option<&str>, runs: usize) -> (f64, O
         None
     };
 
-    eprintln!("SIMD process startup: Cranelift={avo_base_ms:.2}ms, C={c_base_ms:?}ms");
+    eprintln!("SIMD process startup: Avocet={avo_base_ms:.2}ms, C={c_base_ms:?}ms");
     (avo_base_ms, c_base_ms)
 }
 
-/// Builds one benchmark, checks that it calls `runtime_symbol` and that its checksum matches the
-/// C version. With `measure_throughput` it also takes five samples, corrected for process
+/// Builds one benchmark, checks that LLVM compiles all of it, that both native backends call
+/// `runtime_symbol` and that its checksum matches the C version. With `measure_throughput` it also takes five samples, corrected for process
 /// startup, and prints the throughput for `bytes_per_run`.
 fn run_simd_benchmark(
     name: &str,
@@ -299,26 +295,37 @@ fn run_simd_benchmark(
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let cc = find_c_compiler();
     let runs = if measure_throughput { 5 } else { 1 };
-    let (avo_base_ms, c_base_ms) = if measure_throughput {
-        measure_startup_ms(ext, cc, runs)
-    } else {
-        (0.0, None)
-    };
 
     let avo_src = simd_dir.join(format!("{name}.avo"));
     let avo_bin = temp_path(&format!("{name}_avo"), ext);
+    let ir_path = temp_path(name, ".ll");
     let build = Command::new(avocet_bin())
-        .args(["build", "--release", "--allow-cranelift-fallback", "-o"])
+        .args(["build", "--release", "--emit-llvm-ir"])
+        .arg(&ir_path)
+        .arg("-o")
         .arg(&avo_bin)
         .arg(&avo_src)
         .output()
         .expect("build avocet SIMD bench");
+    if !build.status.success()
+        && std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none()
+        && String::from_utf8_lossy(&build.stderr).contains("LLVM compiler unavailable")
+    {
+        eprintln!("{name}: skipped, no LLVM compiler");
+        return;
+    }
     assert!(
         build.status.success(),
         "avocet build --release {name}.avo failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
+    let (avo_base_ms, c_base_ms) = if measure_throughput {
+        measure_startup_ms(ext, cc, runs)
+    } else {
+        (0.0, None)
+    };
+    // `--emit-obj` compiles with Cranelift, the executable with LLVM.
     let obj_path = temp_path(name, "o");
     let object_build = Command::new(avocet_bin())
         .args(["build", "--release", "--emit-obj", "-o"])
@@ -346,14 +353,20 @@ fn run_simd_benchmark(
         "{name} should reference {runtime_symbol} from generated code"
     );
     fs::remove_file(obj_path).unwrap();
-    // The `std.par` kernels stay on Cranelift; since Week 93 the rest of the program may
-    // compile with LLVM.
+    let stdout = String::from_utf8_lossy(&build.stdout);
+    let (compiled, all) = stdout
+        .split_once("llvm-fns=")
+        .and_then(|(_, rest)| rest.split_whitespace().next()?.split_once('/'))
+        .unwrap_or_else(|| panic!("missing LLVM function count: {build:?}"));
+    assert_eq!(compiled, all, "{build:?}");
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    fs::remove_file(ir_path).unwrap();
     assert!(
-        String::from_utf8_lossy(&build.stdout).contains("Cranelift fallback")
-            || String::from_utf8_lossy(&build.stderr).contains("to Cranelift"),
-        "{build:?}"
+        ir.lines()
+            .any(|line| line.contains(" call ") && line.contains(&format!("@{runtime_symbol}("))),
+        "{name} should call {runtime_symbol} from LLVM code"
     );
-    eprintln!("{name}: Cranelift calls {runtime_symbol}");
+    eprintln!("{name}: LLVM calls {runtime_symbol} (llvm-fns={compiled}/{all})");
     let (avo_out, avo_raw_ms) = measure_median_ms(&avo_bin, runs);
     assert_eq!(avo_out, checksum, "{name}: unexpected Avocet checksum");
     let avo_net_ms = (avo_raw_ms - avo_base_ms).max(0.1);
