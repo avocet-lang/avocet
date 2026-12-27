@@ -452,10 +452,11 @@ def main():
         )
         for name, src in llvm_cases:
             fallback_flag = ["--allow-cranelift-fallback"] if name in mixed_matrix else []
+            clif_env = {"AVOCET_TEST_CRANELIFT_FNS": "clif_*"} if name in mixed_matrix else {}
             ref_exe = work / f"{name}_ref"
             build_ref = run(
                 [str(avocet), "build", "--release", *fallback_flag, "--verbose", "-o", str(ref_exe), str(src)],
-                env=os.environ | {"AVOCET_LLVM_CLANG": args.clang, "AVOCET_TEST_REQUIRE_LLVM": "1"},
+                env=os.environ | clif_env | {"AVOCET_LLVM_CLANG": args.clang, "AVOCET_TEST_REQUIRE_LLVM": "1"},
             )
             combined_ref = (build_ref.stdout + build_ref.stderr).decode(errors="replace")
             m = LLVM_FNS_RE.search(combined_ref)
@@ -482,7 +483,7 @@ def main():
                     str(asan_exe),
                     str(src),
                 ],
-                env=os.environ | {
+                env=os.environ | clif_env | {
                     "AVOCET_CC": str(cc_wrapper),
                     "AVOCET_RT_DIR": str(asan_rt_dir),
                     "AVOCET_LLVM_CLANG": str(clang_ir_wrapper),
@@ -558,7 +559,11 @@ def main():
             ref_exe = work / f"{name}_mix_ref"
             run(
                 [str(avocet), "build", "--release", "--allow-cranelift-fallback", "-o", str(ref_exe), str(src)],
-                env=os.environ | {"AVOCET_LLVM_CLANG": args.clang, "AVOCET_TEST_REQUIRE_LLVM": "1"},
+                env=os.environ | {
+                    "AVOCET_LLVM_CLANG": args.clang,
+                    "AVOCET_TEST_REQUIRE_LLVM": "1",
+                    "AVOCET_TEST_CRANELIFT_FNS": "clif_*",
+                },
             )
             ref_out = run([str(ref_exe)]).stdout.decode(errors="replace")
 
@@ -584,6 +589,7 @@ def main():
                     "AVOCET_ASAN_OBJ_LOG": str(log_path),
                     "AVOCET_MAP_SLOT_CANARY": "1",
                     "AVOCET_TEST_REQUIRE_LLVM": "1",
+                    "AVOCET_TEST_CRANELIFT_FNS": "clif_*",
                 },
             )
             combined = (build_res.stdout + build_res.stderr).decode(errors="replace")
@@ -614,11 +620,20 @@ def main():
             ws_copy = work / f"ws_{name}"
             shutil.copytree(ROOT / ws_rel, ws_copy)
             manifest = ws_copy / "Avocet.toml"
+            ws_clif_fns = (
+                "producer.make,producer.read"
+                if name == "map_mixed"
+                else "producer.make_bool,producer.check_bool,producer.make_float,producer.check_float"
+            )
 
             ref_exe = work / f"ws_{name}_ref"
             run(
                 [str(avocet), "build", "--release", "--allow-cranelift-fallback", "--manifest-path", str(manifest), "-p", pkg, "-o", str(ref_exe)],
-                env=os.environ | {"AVOCET_LLVM_CLANG": args.clang, "AVOCET_TEST_REQUIRE_LLVM": "1"},
+                env=os.environ | {
+                    "AVOCET_LLVM_CLANG": args.clang,
+                    "AVOCET_TEST_REQUIRE_LLVM": "1",
+                    "AVOCET_TEST_CRANELIFT_FNS": ws_clif_fns,
+                },
             )
             ref_out = run([str(ref_exe)]).stdout.decode(errors="replace")
 
@@ -636,6 +651,7 @@ def main():
                     "AVOCET_ASAN_OBJ_LOG": str(log_path),
                     "AVOCET_MAP_SLOT_CANARY": "1",
                     "AVOCET_TEST_REQUIRE_LLVM": "1",
+                    "AVOCET_TEST_CRANELIFT_FNS": ws_clif_fns,
                 },
             )
             combined = (build_res.stdout + build_res.stderr).decode(errors="replace")

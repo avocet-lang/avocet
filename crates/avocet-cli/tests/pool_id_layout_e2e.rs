@@ -48,7 +48,13 @@ fn assert_prints(output: &Output, expected: &str) {
 
 /// Runs `source` with the JIT (also with slot canaries), Debug and Release under the strict
 /// allocation audit. Release must leave exactly `fallbacks` functions to Cranelift.
-fn check_program(name: &str, source: &Path, expected: &str, fallbacks: usize) {
+fn check_program(
+    name: &str,
+    source: &Path,
+    expected: &str,
+    fallbacks: usize,
+    cranelift_fns: Option<&str>,
+) {
     let dir = std::env::temp_dir().join(format!("avocet_pool_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -69,12 +75,18 @@ fn check_program(name: &str, source: &Path, expected: &str, fallbacks: usize) {
             if fallbacks > 0 {
                 build.arg("--allow-cranelift-fallback");
             }
+            if let Some(fns) = cranelift_fns {
+                build.env("AVOCET_TEST_CRANELIFT_FNS", fns);
+            }
         }
         let out = build.arg("-o").arg(&exe).arg(source).output().unwrap();
         assert!(out.status.success(), "{}", text(&out));
         if release {
             if text(&out).contains("LLVM -O3:") {
-                let left = text(&out).matches("' (operation '").count();
+                let left = text(&out)
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with('\'') && l.contains("' ("))
+                    .count();
                 assert_eq!(left, fallbacks, "{}", text(&out));
             } else {
                 assert!(
@@ -95,25 +107,30 @@ fn check_program(name: &str, source: &Path, expected: &str, fallbacks: usize) {
 
 #[test]
 fn pools_of_ids_and_optional_ids_work_in_every_native_mode() {
-    check_program("ids", &fixture("pool_id_values.avo"), ID_VALUES, 0);
+    check_program("ids", &fixture("pool_id_values.avo"), ID_VALUES, 0, None);
 }
 
 #[test]
 fn pools_of_every_storage_class_work_in_every_native_mode() {
-    check_program("kinds", &fixture("pool_value_kinds.avo"), VALUE_KINDS, 0);
+    check_program(
+        "kinds",
+        &fixture("pool_value_kinds.avo"),
+        VALUE_KINDS,
+        0,
+        None,
+    );
 }
 
-/// LLVM leaves the interpolation of a `u32` to Cranelift, so `parent` reads pools that LLVM
-/// code created and filled.
+/// Pin `parent` to Cranelift so it reads pools that LLVM code created and filled.
 #[test]
 fn llvm_and_cranelift_functions_share_a_pool_of_optional_ids() {
-    let source = fs::read_to_string(fixture("pool_id_values.avo")).unwrap();
-    let mixed = source.replace("{i64(id.index)}", "{id.index}");
-    assert_ne!(source, mixed);
-    let path = std::env::temp_dir().join(format!("avocet_pool_mixed_{}.avo", std::process::id()));
-    fs::write(&path, mixed).unwrap();
-    check_program("mixed", &path, ID_VALUES, 1);
-    fs::remove_file(path).unwrap();
+    check_program(
+        "mixed",
+        &fixture("pool_id_values.avo"),
+        ID_VALUES,
+        1,
+        Some("parent"),
+    );
 }
 
 #[test]
@@ -123,6 +140,7 @@ fn discarded_results_keep_their_effects_and_releases() {
         &fixture("discarded_results.avo"),
         "50051\n53\n50050\n",
         0,
+        None,
     );
 }
 

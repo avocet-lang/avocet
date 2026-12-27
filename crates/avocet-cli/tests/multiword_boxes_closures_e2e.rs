@@ -57,7 +57,13 @@ fn assert_prints(output: &Output, expected: &str) {
 
 /// Runs `source` with the JIT (also with slot canaries), Debug and Release under the strict
 /// allocation audit. Release must leave exactly `fallbacks` functions to Cranelift.
-fn check_program(name: &str, source: &str, expected: &str, fallbacks: usize) {
+fn check_program_with_clif(
+    name: &str,
+    source: &str,
+    expected: &str,
+    fallbacks: usize,
+    cranelift_fns: Option<&str>,
+) {
     let dir = scratch(name);
     let path = dir.join("main.avo");
     fs::write(&path, source).unwrap();
@@ -77,12 +83,18 @@ fn check_program(name: &str, source: &str, expected: &str, fallbacks: usize) {
             if fallbacks > 0 {
                 build.arg("--allow-cranelift-fallback");
             }
+            if let Some(fns) = cranelift_fns {
+                build.env("AVOCET_TEST_CRANELIFT_FNS", fns);
+            }
         }
         let out = build.arg("-o").arg(&exe).arg(&path).output().unwrap();
         assert!(out.status.success(), "{}", text(&out));
         if release {
             if text(&out).contains("LLVM -O3:") {
-                let left = text(&out).matches("' (operation '").count();
+                let left = text(&out)
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with('\'') && l.contains("' ("))
+                    .count();
                 assert_eq!(left, fallbacks, "{}", text(&out));
             } else {
                 assert!(
@@ -99,6 +111,10 @@ fn check_program(name: &str, source: &str, expected: &str, fallbacks: usize) {
         assert_prints(&run, expected);
     }
     fs::remove_dir_all(&dir).unwrap();
+}
+
+fn check_program(name: &str, source: &str, expected: &str, fallbacks: usize) {
+    check_program_with_clif(name, source, expected, fallbacks, None);
 }
 
 fn read(name: &str) -> String {
@@ -125,34 +141,18 @@ fn closures_capture_every_width() {
     check_program("closures", &source, CLOSURES, 0);
 }
 
-/// LLVM leaves the interpolation of a `u32` to Cranelift, so the replaced body reads the boxes
-/// that LLVM code built.
+/// Pin `show` to Cranelift so it reads the boxes that LLVM code built.
 #[test]
 fn llvm_and_cranelift_share_boxes() {
     let boxes = read("llvm_values/multiword_boxes.avo");
-    let mixed = boxes.replace(
-        "Msg.Link(id, s) => \"",
-        "Msg.Link(id, s) => if \"{id.index}\" == \"\" { \"\" } else { \"",
-    );
-    let mixed = mixed.replace(
-        "{name(p, Some(id))}/{s}\",\n        Msg.Many",
-        "{name(p, Some(id))}/{s}\" },\n        Msg.Many",
-    );
-    assert_ne!(boxes, mixed);
-    check_program("mixed_boxes", &mixed, BOXES, 1);
+    check_program_with_clif("mixed_boxes", &boxes, BOXES, 1, Some("show"));
 }
 
 /// The same for closure environments.
 #[test]
 fn llvm_and_cranelift_share_closure_environments() {
     let closures = read("llvm_values/closure_captures.avo");
-    let body = "|p: Pool<str>| \"{name(p, Some(a))} {name(p, b)} {s}\"";
-    let mixed = closures.replace(
-        body,
-        "|p: Pool<str>| if \"{a.index}\" == \"\" { \"\" } else { \"{name(p, Some(a))} {name(p, b)} {s}\" }",
-    );
-    assert_ne!(closures, mixed);
-    check_program("mixed_closures", &mixed, CLOSURES, 1);
+    check_program_with_clif("mixed_closures", &closures, CLOSURES, 1, Some("$closure$6"));
 }
 
 /// `pop` and `remove` produce an optional of the element, whatever the enclosing function

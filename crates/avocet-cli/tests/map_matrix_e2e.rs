@@ -850,6 +850,7 @@ fn verify_batch(batch: u8) {
     let release_exe = exe(&dir, "release");
     let ir_path = dir.join(format!("matrix_batch_{batch}.ll"));
     let rel_build = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", "clif_*")
         .args([
             "build",
             "--release",
@@ -1256,6 +1257,7 @@ fn main() {
 
     let rel_exe = exe(&dir, "rel");
     let rel_b = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", "clif_*")
         .args([
             "build",
             "--release",
@@ -1488,6 +1490,7 @@ pub fn main() {
 
     let rel_exe = exe(&dir, "ws_rel");
     let rel_b = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", "clif_pkg.*")
         .args([
             "build",
             "--release",

@@ -75,8 +75,9 @@ fn release(source: &Path, dest: &Path) -> Option<Output> {
 
 /// Builds `source` with `--release --allow-cranelift-fallback`; `None` when no LLVM compiler is
 /// installed and the environment does not require one.
-fn release_mixed(source: &Path, dest: &Path) -> Option<Output> {
+fn release_mixed(source: &Path, dest: &Path, cranelift_fns: &str) -> Option<Output> {
     let out = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", cranelift_fns)
         .args([
             "build",
             "--release",
@@ -443,6 +444,7 @@ pub fn main() {
     assert_eq!(stdout(&run(&debug_exe)), expected);
     let release_exe = exe(&dir, "mixed_release");
     let strict_out = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", "clif_*")
         .args(["build", "--release", "--verbose", "-o"])
         .arg(&release_exe)
         .arg(&source)
@@ -461,16 +463,16 @@ pub fn main() {
         "{}",
         text(&strict_out)
     );
-    if let Some(build) = release_mixed(&source, &release_exe) {
-        let stderr = String::from_utf8_lossy(&build.stderr);
+    if let Some(mixed_out) = release_mixed(&source, &release_exe, "clif_*") {
+        let stderr = String::from_utf8_lossy(&mixed_out.stderr);
         assert!(
             stderr.contains("warning: LLVM Release leaves 2 of 4 functions to Cranelift:")
-                && stderr.contains("'clif_flip' (operation ")
-                && stderr.contains("'clif_part' (operation "),
+                && stderr.contains("'clif_flip' (")
+                && stderr.contains("'clif_part' ("),
             "{}",
-            text(&build)
+            text(&mixed_out)
         );
-        assert_eq!(llvm_fns(&build), (2, 4), "{}", text(&build));
+        assert_eq!(llvm_fns(&mixed_out), (2, 4), "{}", text(&mixed_out));
         let release_run = run(&release_exe);
         assert!(release_run.status.success(), "{}", text(&release_run));
         assert_eq!(stdout(&release_run), expected);

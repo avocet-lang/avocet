@@ -19,9 +19,35 @@ pub use avocet_hir::needs_rc;
 use avocet_hir::{LocalId, Ty};
 
 use crate::cfg::{
-    BlockId, MirCfgBody, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator, ParamOwnership,
+    BlockId, MirCfgArg, MirCfgBody, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator,
+    ParamOwnership,
 };
 use crate::mir::MirProgram;
+use crate::uniqueness::{StructFields, place_ty};
+
+/// Parameter modes for calls from one CFG body. Local `.method` calls use the receiver's
+/// concrete type and the inherent method's qualified CFG name. Trait dispatch borrows heap
+/// arguments, including when the implementing body is not known in this module.
+pub(crate) struct CallOwnership<'a> {
+    pub body: &'a MirCfgBody,
+    pub structs: &'a StructFields<'a>,
+    pub modes: &'a HashMap<String, Vec<ParamOwnership>>,
+}
+
+impl CallOwnership<'_> {
+    pub fn get(&self, callee: &str, args: &[MirCfgArg]) -> Option<&[ParamOwnership]> {
+        let modes = if callee.starts_with('.') {
+            let MirOperand::Place(receiver) = &args.first()?.operand else {
+                return None;
+            };
+            let ty = place_ty(self.body, self.structs, receiver)?;
+            self.modes.get(&format!("{ty}{callee}"))
+        } else {
+            self.modes.get(callee)
+        };
+        modes.map(Vec::as_slice)
+    }
+}
 
 /// Ordered key identifying an RC-tracked local or compiler temporary inside a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -91,12 +117,10 @@ pub(crate) fn run_perceus_with_imports(
                     && !crate::cross_module::is_cross_module_instance(&m.sig.name)
                     && may_promote(&m.contracts),
             );
-            let modes: Vec<ParamOwnership> = m.cfg.params.iter().map(|p| p.ownership).collect();
-            callee_ownership.insert(m.cfg.name.clone(), modes.clone());
-            // Also index by `.method` shorthand emitted in `MirRvalue::Call`
-            callee_ownership
-                .entry(format!(".{}", m.sig.name))
-                .or_insert(modes);
+            callee_ownership.insert(
+                m.cfg.name.clone(),
+                m.cfg.params.iter().map(|p| p.ownership).collect(),
+            );
         }
     }
 
@@ -298,6 +322,11 @@ fn transform_body(
 
     // Keep the old slot reference live until the overwrite, unless the immediately preceding
     // call takes that reference and supplies the replacement (`x = update(x)`).
+    let calls = CallOwnership {
+        body,
+        structs: struct_fields,
+        modes: callee_ownership,
+    };
     let overwrites: Vec<Vec<_>> = body
         .blocks
         .iter()
@@ -320,12 +349,7 @@ fn transform_body(
                         } if previous != Some(*id) => {
                             let key = VarKey::Local(id.0);
                             let consumed = index.checked_sub(1).is_some_and(|prev| {
-                                call_consumes_replaced_local(
-                                    &bb.insts[prev],
-                                    rvalue,
-                                    key,
-                                    callee_ownership,
-                                )
+                                call_consumes_replaced_local(&bb.insts[prev], rvalue, key, &calls)
                             });
                             (vars.get(&key).is_some_and(|v| v.is_owned_var) && !consumed)
                                 .then_some(key)
@@ -372,6 +396,11 @@ fn transform_body(
 
     // Rewrite each basic block with exact `dup(...)` and `drop(...)` insertions.
     for bb_idx in 0..n {
+        let calls = CallOwnership {
+            body,
+            structs: struct_fields,
+            modes: callee_ownership,
+        };
         let bb = &body.blocks[bb_idx];
         let inst_count = bb.insts.len();
 
@@ -398,13 +427,7 @@ fn transform_body(
 
         for (i, inst) in bb.insts.iter().enumerate() {
             // Collect owning-sink transfers (values whose ownership is taken by this instruction).
-            let owning_sources = collect_owning_sources(
-                inst,
-                &body.return_type,
-                callee_ownership,
-                &vars,
-                struct_fields,
-            );
+            let owning_sources = collect_owning_sources(inst, &calls, &vars);
 
             // Count how many times each root owned variable is consumed in this single instruction
             // (e.g. `Pair { a: x, b: x }` consumes `x` twice -> first must `dup(x)`!).
@@ -548,7 +571,7 @@ fn call_consumes_replaced_local(
     previous: &MirInst,
     replacement: &MirRvalue,
     local: VarKey,
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    calls: &CallOwnership<'_>,
 ) -> bool {
     let MirInst::Assign {
         place: MirPlace::Temp(result),
@@ -561,7 +584,7 @@ fn call_consumes_replaced_local(
     if !matches!(replacement, MirRvalue::Use(MirOperand::Place(MirPlace::Temp(t))) if t == result) {
         return false;
     }
-    let Some(modes) = callee_ownership.get(callee) else {
+    let Some(modes) = calls.get(callee, args) else {
         return false;
     };
     let mut uses = args.iter().enumerate().filter_map(|(index, arg)| {
@@ -897,11 +920,10 @@ fn push_if_rc_place(
 /// is **NOT** an owning sink and produces **0** entries here!
 fn collect_owning_sources(
     inst: &MirInst,
-    return_type: &Ty,
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    calls: &CallOwnership<'_>,
     vars: &BTreeMap<VarKey, VarMeta>,
-    struct_fields: &crate::uniqueness::StructFields<'_>,
 ) -> Vec<(MirPlace, Ty)> {
+    let struct_fields = calls.structs;
     let mut out = Vec::new();
     let (dest_place, rvalue) = match inst {
         MirInst::Assign { place, rvalue, .. } => (Some(place), rvalue),
@@ -919,7 +941,7 @@ fn collect_owning_sources(
     }
 
     let dest_needs_rc = dest_place.is_none_or(|p| match p {
-        MirPlace::ReturnSlot => needs_rc(return_type),
+        MirPlace::ReturnSlot => needs_rc(&calls.body.return_type),
         other => resolve_place_ty(other, vars, struct_fields).is_some_and(|t| needs_rc(&t)),
     });
 
@@ -960,7 +982,7 @@ fn collect_owning_sources(
                 for a in args {
                     push_if_rc_place(&a.operand, vars, struct_fields, &mut out);
                 }
-            } else if let Some(modes) = callee_ownership.get(callee) {
+            } else if let Some(modes) = calls.get(callee, args) {
                 for (i, a) in args.iter().enumerate() {
                     if modes.get(i).copied() == Some(ParamOwnership::Owned) {
                         push_if_rc_place(&a.operand, vars, struct_fields, &mut out);

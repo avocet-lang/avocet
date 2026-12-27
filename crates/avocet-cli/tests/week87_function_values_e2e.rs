@@ -479,6 +479,7 @@ pub fn main() {
     );
     let mixed_bin = dir.join(format!("mixed{}", std::env::consts::EXE_SUFFIX));
     let build = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", "clif_*")
         .args([
             "build",
             "--release",

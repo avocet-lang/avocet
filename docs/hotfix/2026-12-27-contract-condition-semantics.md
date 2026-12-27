@@ -67,18 +67,19 @@ Windows x86-64에서 확인한 결과다.
 ## 수정 계획
 
 1. [x] 네 백엔드의 현재 결과와 원인을 확인한다.
-2. [ ] 부호 없는 대소 비교를 타입이 있는 하강으로 보낸다.
-3. [ ] 건너뛴 피연산자의 정수 연산이 트랩하지 않게 한다.
-4. [ ] 통과, 위반, 트랩 사례를 네 백엔드에서 비교하는 회귀 테스트를 추가한다.
+2. [x] 부호 없는 대소 비교를 타입이 있는 하강으로 보낸다.
+3. [x] 건너뛴 피연산자의 정수 연산이 트랩하지 않게 한다.
+4. [x] 통과, 위반, 트랩 사례를 네 백엔드에서 비교하는 회귀 테스트를 추가한다.
+5. [ ] 남은 관련 회귀를 실행한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 계약식 의미 | `cargo nextest run -p avocet-cli --test contract_conditions_e2e` | 네 백엔드에서 통과 | 미실행 |
-| MLIR 크레이트 | `cargo nextest run -p avocet-codegen-mlir` | 모두 통과 | 미실행 |
-| 관련 E2E | 계약, LLVM, WASM 테스트 | 모두 통과 | 미실행 |
-| 정적 검사 | `cargo clippy -p avocet-codegen-mlir -p avocet-cli --all-targets -- -D warnings`, `cargo fmt --all --check` | 경고 0건 | 미실행 |
+| 계약식 의미 | `cargo nextest run -p avocet-cli --test contract_conditions_e2e` | 네 백엔드에서 통과 | 4개 통과. 트랩 12가지. 수정 전 컴파일러에서는 픽스처가 Release에서 `E3020`, WASM에서 빌드 오류로 실패 |
+| MLIR 크레이트 | `cargo nextest run -p avocet-codegen-mlir` | 모두 통과 | 미실행. 전체 회귀에서 확인 |
+| 관련 E2E | 계약, LLVM, WASM 테스트 | 모두 통과 | 일부 실행. 233개 통과, 실패 0건에서 중단. `wasm_*`, `week93`, `week97`, `zip_map_lengths`, `ui_jit_tests` 등은 미실행 |
+| 정적 검사 | `cargo clippy -p avocet-codegen-mlir -p avocet-cli --all-targets -- -D warnings`, `cargo fmt --all --check` | 경고 0건 | 0건 |
 
 ## 위험과 복구
 
@@ -87,4 +88,10 @@ Windows x86-64에서 확인한 결과다.
 
 ## 결과
 
-진행 중이다.
+구현을 마쳤고 남은 회귀를 기다린다. 위 검증은 `8b13f0d`에 이 수정을 더한 격리 worktree에서 Windows x86-64로 실행했다. 이후 `774960b` 위에 합친 상태에서는 테스트하지 않았다.
+
+- 부호 없는 정수의 대소 비교는 텍스트 경로를 쓰지 않고 타입이 있는 하강으로 보낸다.
+- 계약식에서 지원하는 식은 트랩 말고는 부작용이 없다. 그래서 두 피연산자를 계속 한 줄로 하강하고, 건너뛴 쪽의 정수 연산에는 트랩하지 않는 입력(`0 op 0`, 나눗셈은 `0 / 1`)을 넣는다. 실제로 평가하는 피연산자는 원래 코드로 트랩한다.
+- WASM에서 좁은 정수와 리터럴의 비교를 `i64`로 넓힌다. `n > 0 and n < 100`(`i32`)처럼 WASM이 거부하던 계약식도 빌드된다.
+- LLVM Release의 지원 검사가 `bool`을 0이나 1로 넓히는 변환을 허용한다.
+- 회귀 테스트: [`contract_conditions_e2e.rs`](../../crates/avocet-cli/tests/contract_conditions_e2e.rs), [`contract_condition_semantics.avo`](../../tests/ui/pass/contract_condition_semantics.avo)

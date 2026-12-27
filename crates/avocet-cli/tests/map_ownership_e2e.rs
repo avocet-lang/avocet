@@ -807,6 +807,7 @@ fn main() { println(compare(env.args().len * 100 - 100)) }
         // 3. Actual LLVM Release + Mixed Cranelift<->LLVM boundaries.
         let rel_exe = exe(&dir, "rel");
         let rel_build = avocet()
+            .env("AVOCET_TEST_CRANELIFT_FNS", "clif_*")
             .args([
                 "build",
                 "--release",
@@ -1082,6 +1083,7 @@ pub fn main() {
 
         let rel_exe = exe(&dir, "ws_rel");
         let rel_b = avocet()
+            .env("AVOCET_TEST_CRANELIFT_FNS", "clif_pkg.*")
             .args([
                 "build",
                 "--release",
@@ -1759,6 +1761,7 @@ fn check_debug_and_release(
 
     let rel_exe = exe(&dir, "rel");
     let rel_b = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", "clif_*")
         .args([
             "build",
             "--release",

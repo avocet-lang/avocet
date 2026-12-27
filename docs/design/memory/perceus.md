@@ -42,6 +42,8 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 3. **삽입.** 소유가 필요한 위치(`return`, `let`, 구조체·리스트·튜플·맵 초기화, `Ok`/`Err`/`Some`)에 값을 넘길 때, 이후에 쓰지 않으면 옮기고 쓰면 `dup`한다. 참조 카운팅 대상이 아닌 타입의 변수에 옮길 때는 `dup`하지 않는다(비교 함수의 `ffi.Ptr<T>` work stack, [DESIGN-FE-003](../frontend/structural-equality-lowering.md#재귀-record)). 마지막 사용 직후에 `drop`한다.
 4. **상쇄.** 사이에 값을 고치거나 소비하는 명령이 없는 같은 블록의 `dup(x)`…`drop(x)`를 지운다.
 
+참조 계수 삽입과 상쇄는 `.method(receiver, ...)`의 첫 인자에서 구체 수신 타입을 얻어 `Type.method`의 매개변수 방식을 찾는다. 호출이 외부 모듈 메서드의 이름을 이미 알고 있으면 가져온 매개변수 방식을 사용한다. 트레이트 디스패치의 읽기 전용 매개변수는 빌림 규약을 따른다. [공통 조회](../../../crates/avocet-mir/src/perceus.rs) · [실행 검증](../../../crates/avocet-cli/tests/impl_method_ownership_e2e.rs)
+
 ### 스레드 경계
 
 `spawn`과 `task.timeout`이 캡처하는 값 앞에 승격 명령을 넣는다. 런타임은 작업 목록으로 도달 가능한 객체를 순회하며 `kind`를 원자적으로 바꾼다. 재귀하지 않으므로 긴 리스트에서도 스택이 넘치지 않는다.

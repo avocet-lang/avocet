@@ -1032,6 +1032,9 @@ struct FnLowerer<'a> {
     /// The record whose struct `invariant` is being lowered: there, local `i` of the condition
     /// names field `i` (Week 97).
     invariant_record: Option<(MlirValue, Ty)>,
+    /// Within the right operand of a contract's `and`/`or`: the `i1` that holds when that
+    /// operand is evaluated. See [`FnLowerer::guard_contract_int_operands`].
+    contract_guard: Option<MlirValue>,
     /// The Avocet return type, for `result.field` in an `ensures` condition.
     return_avo_ty: Ty,
     /// See [`lower_mir_for_native_release`].
@@ -1337,6 +1340,7 @@ impl<'a> FnLowerer<'a> {
             par_unsupported: Vec::new(),
             contracts: Vec::new(),
             invariant_record: None,
+            contract_guard: None,
             return_avo_ty: cfg.return_type.clone(),
             native_release,
             addr_of_locals,
@@ -2171,6 +2175,16 @@ impl<'a> FnLowerer<'a> {
             MirPlace::Temp(t) => self.avo_tys.get(&SlotKey::Temp(t.0)).cloned(),
             MirPlace::ReturnSlot => Some(self.return_avo_ty.clone()),
             MirPlace::Field { base, field } => match self.place_avo_ty(base)? {
+                // `std.arena.Id` fields (`index`, `generation`) are `u32`, and `Pool.len` is `i64`.
+                Ty::Named { name, .. }
+                    if name == "std.arena.Id"
+                        && matches!(field.as_str(), "index" | "generation") =>
+                {
+                    Some(Ty::U32)
+                }
+                Ty::Named { name, .. } if name == "std.arena.Pool" && field == "len" => {
+                    Some(Ty::I64)
+                }
                 // A field of a generic record has the type of this instance, not `T`.
                 Ty::Named { name, args } if !args.is_empty() => {
                     self.field_avo_ty(&Ty::Named { name, args }, field)
@@ -6315,6 +6329,15 @@ impl<'a> FnLowerer<'a> {
         ops: &mut Vec<MlirOp>,
     ) -> MlirValue {
         let trimmed = expr.trim();
+        // The predicates below are signed; the typed lowering orders unsigned operands.
+        let unsigned_order = matches!(
+            condition.map(|condition| &condition.kind),
+            Some(HirExprKind::Binary {
+                op: BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge,
+                left,
+                ..
+            }) if int_signed(&left.ty) == Some(false)
+        );
         let cmp_ops = [
             ("==", CmpIPred::Eq),
             ("!=", CmpIPred::Ne),
@@ -6328,7 +6351,8 @@ impl<'a> FnLowerer<'a> {
                 let lhs_s = lhs_s.trim();
                 let rhs_s = rhs_s.trim();
                 // Avoid splitting inside compound expressions containing `and`/`or`/`+`/`-`
-                if !lhs_s.contains(' ')
+                if !unsigned_order
+                    && !lhs_s.contains(' ')
                     && !rhs_s.contains(' ')
                     && let Some((lv, lty)) = self.try_lower_simple_contract_atom(lhs_s, ops)
                     && let Some((rv, rty)) = self.try_lower_simple_contract_atom(rhs_s, ops)
@@ -6487,6 +6511,8 @@ impl<'a> FnLowerer<'a> {
                 });
                 if *op == UnaryOp::Neg && (self.native_release || self.wasm) {
                     let signed = int_signed(&operand.ty);
+                    let (konst, value) =
+                        self.guard_contract_int_operands(BinaryOp::Sub, konst, value, ops);
                     let (res, ty) = self.lower_binop(
                         BinaryOp::Sub,
                         (konst, ty.clone()),
@@ -6553,8 +6579,18 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                 }
-                let (lv, lty) = self.lower_hir_contract_expr(left, ops)?;
-                let (rv, rty) = self.lower_hir_contract_expr(right, ops)?;
+                let (mut lv, mut lty) = self.lower_hir_contract_expr(left, ops)?;
+                let outer_guard = self.contract_guard.clone();
+                if matches!(op, BinaryOp::And | BinaryOp::Or)
+                    && lty == MlirType::I1
+                    && contract_int_op_may_trap(right)
+                {
+                    self.contract_guard =
+                        Some(self.contract_right_guard(*op, &lv, outer_guard.clone(), ops));
+                }
+                let lowered_right = self.lower_hir_contract_expr(right, ops);
+                self.contract_guard = outer_guard;
+                let (mut rv, mut rty) = lowered_right?;
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && !avocet_hir::has_primitive_equality(&left.ty)
                 {
@@ -6601,6 +6637,25 @@ impl<'a> FnLowerer<'a> {
                             | MlirType::F64
                     )
                 };
+                let narrow =
+                    |ty: &MlirType| matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32);
+                let comparison = matches!(
+                    op,
+                    BinaryOp::Eq
+                        | BinaryOp::Ne
+                        | BinaryOp::Lt
+                        | BinaryOp::Le
+                        | BinaryOp::Gt
+                        | BinaryOp::Ge
+                );
+                // A literal is an `i64`: compare it with a narrow integer in that width.
+                if comparison && narrow(&lty) && rty == MlirType::I64 {
+                    lv = self.coerce_int(lv, &lty, &rty, int_signed(&left.ty), ops);
+                    lty = MlirType::I64;
+                } else if comparison && narrow(&rty) && lty == MlirType::I64 {
+                    rv = self.coerce_int(rv, &rty, &lty, int_signed(&right.ty), ops);
+                    rty = MlirType::I64;
+                }
                 let supported = match op {
                     BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
                         lty == rty && matches!(lty, MlirType::I64 | MlirType::F32 | MlirType::F64)
@@ -6618,6 +6673,18 @@ impl<'a> FnLowerer<'a> {
                 };
                 if !supported {
                     return None;
+                }
+                if lty == MlirType::I64
+                    && matches!(
+                        op,
+                        BinaryOp::Add
+                            | BinaryOp::Sub
+                            | BinaryOp::Mul
+                            | BinaryOp::Div
+                            | BinaryOp::Mod
+                    )
+                {
+                    (lv, rv) = self.guard_contract_int_operands(*op, lv, rv, ops);
                 }
                 let result = self.lower_binop(
                     *op,
@@ -6640,6 +6707,97 @@ impl<'a> FnLowerer<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The `i1` under which the right operand of a contract's `and`/`or` is evaluated: the
+    /// left operand allows it, and so does the guard of the enclosing operand.
+    fn contract_right_guard(
+        &mut self,
+        op: BinaryOp,
+        left: &MlirValue,
+        outer: Option<MlirValue>,
+        ops: &mut Vec<MlirOp>,
+    ) -> MlirValue {
+        let mut guard = left.clone();
+        if op == BinaryOp::Or {
+            guard = self.contract_not(&guard, ops);
+        }
+        let Some(outer) = outer else {
+            return guard;
+        };
+        let res = self.fresh_val();
+        ops.push(MlirOp::ArithIntBin {
+            result: res.clone(),
+            op: ArithIntBinOp::AndI,
+            lhs: outer,
+            rhs: guard,
+            ty: MlirType::I1,
+        });
+        res
+    }
+
+    fn contract_not(&mut self, value: &MlirValue, ops: &mut Vec<MlirOp>) -> MlirValue {
+        let truth = self.fresh_val();
+        ops.push(MlirOp::ConstBool {
+            result: truth.clone(),
+            value: true,
+        });
+        let res = self.fresh_val();
+        ops.push(MlirOp::ArithIntBin {
+            result: res.clone(),
+            op: ArithIntBinOp::XorI,
+            lhs: value.clone(),
+            rhs: truth,
+            ty: MlirType::I1,
+        });
+        res
+    }
+
+    /// The `i64` operands of an integer operation in a contract, for a check that must not
+    /// trap where `and`/`or` skips it. Both operands of `and`/`or` are lowered in line, which
+    /// is unobservable but for these traps, so a skipped operation computes `0 op 0`, or
+    /// `0 / 1` for `/` and `%`. Outside a right operand the values are unchanged.
+    fn guard_contract_int_operands(
+        &mut self,
+        op: BinaryOp,
+        lhs: MlirValue,
+        rhs: MlirValue,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirValue) {
+        let Some(guard) = self.contract_guard.clone() else {
+            return (lhs, rhs);
+        };
+        let word = |this: &mut Self, bit: MlirValue, ops: &mut Vec<MlirOp>| {
+            this.coerce_int(bit, &MlirType::I1, &MlirType::I64, Some(false), ops)
+        };
+        let binary = |this: &mut Self, op, lhs, rhs, ops: &mut Vec<MlirOp>| {
+            let result = this.fresh_val();
+            ops.push(MlirOp::ArithIntBin {
+                result: result.clone(),
+                op,
+                lhs,
+                rhs,
+                ty: MlirType::I64,
+            });
+            result
+        };
+        // All ones where the operation is evaluated, zero where it is skipped.
+        let zero = self.fresh_val();
+        ops.push(MlirOp::ConstInt {
+            result: zero.clone(),
+            value: 0,
+            ty: MlirType::I64,
+        });
+        let evaluated = word(self, guard.clone(), ops);
+        let mask = binary(self, ArithIntBinOp::SubI, zero, evaluated, ops);
+        let lhs = binary(self, ArithIntBinOp::AndI, lhs, mask.clone(), ops);
+        let mut rhs = binary(self, ArithIntBinOp::AndI, rhs, mask, ops);
+        if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
+            let skipped = self.contract_not(&guard, ops);
+            let skipped = word(self, skipped, ops);
+            rhs = binary(self, ArithIntBinOp::OrI, rhs, skipped, ops);
+        }
+        (lhs, rhs)
     }
 
     /// Field `index` of the record whose invariant is being lowered, read as
@@ -8347,6 +8505,26 @@ fn lower_promote_fn_spec(layouts: &ValueLayouts<'_>, spec: &PromoteFnSpec) -> Ml
         return_ty: None,
         attrs: vec![("avocet.promote_helper".to_string(), MlirAttr::Bool(true))],
         blocks,
+    }
+}
+
+/// Whether a contract condition contains integer arithmetic, whose checks can trap.
+fn contract_int_op_may_trap(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::Unary { op, operand } => {
+            *op == UnaryOp::Neg && int_signed(&operand.ty).is_some()
+                || contract_int_op_may_trap(operand)
+        }
+        HirExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
+            ) && int_signed(&left.ty).is_some()
+                || contract_int_op_may_trap(left)
+                || contract_int_op_may_trap(right)
+        }
+        HirExprKind::Field { base, .. } => contract_int_op_may_trap(base),
+        _ => false,
     }
 }
 

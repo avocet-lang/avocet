@@ -44,7 +44,7 @@ LLVM 픽스처 및 Release 정책의 기존 완료 기록은 [0.1.7-w8~w9](sched
 
 - [LLVM의 계약 old 하강](../hotfix/2026-12-26-llvm-old-contracts.md)
 - [LLVM의 std.par 하강](../hotfix/2026-12-26-llvm-std-par.md)
-- [LLVM의 i32 직접 보간](../hotfix/2026-12-26-llvm-i32-interpolation.md)
+- [LLVM의 i32 직접 보간](../hotfix/completed/2026-12-26-llvm-i32-interpolation.md)
 - [LLVM의 동명 impl 메서드](../hotfix/2026-12-26-llvm-impl-method-names.md)
 - [LLVM의 Python FFI 동적 브리지](../hotfix/2026-12-26-llvm-python-ffi-bridge.md)
 - [LLVM 교차 타깃과 오브젝트 방출](../hotfix/2026-12-26-llvm-cross-target-objects.md)

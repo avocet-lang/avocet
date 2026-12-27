@@ -2145,6 +2145,9 @@ fn build_cache_fingerprint(
     ALLOW_CRANELIFT_FALLBACK
         .load(Ordering::Relaxed)
         .hash(&mut hasher);
+    std::env::var("AVOCET_TEST_CRANELIFT_FNS")
+        .ok()
+        .hash(&mut hasher);
     artifact_kind.hash(&mut hasher);
     gpu.fat.hash(&mut hasher);
     gpu.strict_gpu.hash(&mut hasher);

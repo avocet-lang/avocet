@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-25
+last-reviewed: 2026-12-26
 related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0012, ADR-0026, RFC-0003, RFC-0012]
 ---
 
@@ -44,6 +44,8 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 | 도구 탐색 | `AVOCET_LLVM_CLANG`, `PATH`, Windows 기본 설치 경로 순서 |
 | `--emit-llvm-ir` | LLVM이 컴파일한 IR을 저장한다. 전체가 Cranelift로 빌드되면 분석용 IR을 저장한다. |
 
+이름이 같은 `impl` 메서드는 수신 타입으로 한정한 CFG 본문과 각각의 네이티브 심볼로 컴파일한다. 호출이 참조를 빌리는지 넘기는지는 [Perceus](../memory/perceus.md#algorithms)가 해당 메서드의 매개변수 방식으로 정한다. [실행 검증](../../../crates/avocet-cli/tests/impl_method_ownership_e2e.rs)
+
 `mut` 매개변수는 호출자 변수의 주소를 받는다. 호출된 함수가 대입이나 COW로 힙 객체를 교체해도 호출자가 새 객체를 보아야 하기 때문이다. 예외는 [`direct_list_params`](../../../crates/avocet-codegen-mlir/src/lower.rs)가 교체하지 않음을 증명한 `mut [i64]`다. MIR에는 교체할 수 있는 명령(대입, `make_unique`, 내장 변경 메서드, 교체하는 함수로의 `mut` 전달)이 모두 드러나므로, 프로그램 전체에서 이런 명령이 없는 매개변수만 리스트 포인터를 받는다. 원소 쓰기는 호출자가 단독 소유로 만든 리스트에 남는다. 이 예외가 없으면 `sort_bench`가 0.046초에서 0.062초로 느려지고 경계 검사 제거가 4건에서 0건이 된다(Linux x86-64).
 
 동기 함수에서 `ffi.addr_of`로 주소를 넘기는 지원된 지역 변수는 진입 블록의 8바이트 정렬 슬롯에 두고, 모든 읽기와 쓰기가 그 슬롯을 통한다. 외부 호출이 슬롯을 바꿀 수 있으므로 주소와 슬롯 접근에 `noalias`, `readonly`, `nocapture`, TBAA 또는 invariant 약속을 붙이지 않는다. 좁은 정수는 Cranelift와 같이 한 워드에 저장하며 읽을 때 선언된 폭으로 잘라 부호 또는 0 확장한다. C가 더 좁은 폭으로 쓰면 나머지 바이트는 유지된다. 문자열 리터럴을 C 문자열로 넘길 때 정적 객체의 고정과 해제는 런타임에서 아무 작업도 하지 않는다. 포인터 출력, 반복·분기, 중복 별칭, `defer`와 방출 IR은 [`llvm_ffi_addr_of_e2e.rs`](../../../crates/avocet-cli/tests/llvm_ffi_addr_of_e2e.rs)가 검사한다. 비동기 함수의 `ffi.addr_of`는 아직 명시적으로 거부한다.
@@ -62,7 +64,7 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 리스트 `__slice(start, end)`는 `avocet.list_slice`로 하강하고 `avocet_list_slice`를 호출한다. 상자 목록(`AvocetList`)과 고유 크기로 저장한 스칼라 목록(`[i64]`, `[f64]`, `[bool]`, `[i32]`, `[u8]` 등)을 받으며, 결과는 입력과 같은 목록 타입이다. 런타임이 원소 stride를 보존해 `start..end` 범위를 복사하며 경계는 런타임과 동일하게 입력 길이에 맞춰 제한한다. 원소가 참조 카운트 대상이면 결과 목록의 각 원소에 `avocet_list_dup_elems`를 호출한다. 이는 Cranelift의 `CoreShared` 메서드 호출 규칙과 같다. 이 연산을 포함한 정렬 함수도 함수 전체를 LLVM으로 내릴 수 있다.
 
-`str`, 리스트, Map의 `len` 필드는 `i64`로 타입이 정해진다. 따라서 문자열 보간의 일부나 C 함수의 정수 인자(`ffi { c.f(s.as_c_str(), s.len) }`)로 쓰여도 LLVM이 그대로 하강한다. [보간 검증](../../../tests/llvm_values/len_interpolation.avo)
+`str`, 리스트, Map, `std.arena.Pool`의 `len` 필드는 `i64`로, `std.arena.Id`의 `index`·`generation` 필드는 `u32`로 타입이 정해진다. 좁은 정수(`i8`..`u32`, `Id.index`·`Id.generation` 포함)는 선언된 부호성에 따라 `i64`로 확장되어 문자열 보간(`avocet.str_interp`)이나 C 함수의 정수 인자(`ffi { c.f(s.as_c_str(), s.len) }`)로 쓰여도 LLVM이 그대로 하강한다. [보간 검증](../../../tests/llvm_values/len_interpolation.avo)
 
 내장 `str` 메서드는 `avocet.str_method`로 하강해 Cranelift 네이티브 경로와 같은 런타임 함수를 호출한다. 인자는 빌리고 새 값을 돌려받는다. `chars()`, `split(sep)`, `lines()`는 [`avocet_str_chars`·`avocet_str_split`·`avocet_str_lines`](../../../runtime/avocet-rt/src/core.rs)가 만든 새 문자열들의 소유 `[str]` 목록(`AvocetList`)을 받는다. 빈 구분자는 `chars()`와 같다. `__find`, `__is_int`, `__to_int`, `__is_float`, `__to_float`, `__fmt`도 같은 경로로 하강한다. `[str]`의 `join(sep)`(MIR `__join`)은 `avocet.str_join`으로 하강해 `avocet_str_join`을 호출하고 목록과 구분자를 빌려 새 문자열을 받는다. 받은 값의 해제는 MIR의 규칙을 따른다. [실행 검증](../../../tests/llvm_values/str_split_join.avo)
 
@@ -86,7 +88,6 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 
 - `ensures` 계약의 `old(...)` 스냅샷(`avocet.old`)
 - 인라인 람다 기반 `std.par.*` 데이터 병렬 호출(`avocet.closure`)
-- `i32`(`Id.index` 등) 피연산자의 직접 문자열 보간(`avocet.str_interp`) 및 다중 `impl`에서 이름이 겹치는 메서드
 - 비동기 함수의 `ffi.addr_of`
 - Python FFI(`use py`) 동적 브리지 메서드(`PyValue.as_writable_buffer`·`PyValue.type_name`·`py.eval` 등)
 

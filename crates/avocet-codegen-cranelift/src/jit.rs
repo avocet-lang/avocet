@@ -824,18 +824,6 @@ impl<'a> ProgramMeta<'a> {
                 candidates.push((f.sig.name.clone(), id, f));
             }
         }
-        // Perceus gives every `.m(...)` call site the parameter modes of the first method
-        // named `m`; a method whose own modes differ would be called with the wrong protocol.
-        let mut call_modes: HashMap<&str, Vec<avocet_mir::ParamOwnership>> = HashMap::new();
-        for m in impls
-            .iter()
-            .filter(|imp| imp.generic_params.is_empty())
-            .flat_map(|imp| &imp.methods)
-        {
-            call_modes
-                .entry(m.sig.name.as_str())
-                .or_insert_with(|| m.cfg.params.iter().map(|p| p.ownership).collect());
-        }
         for imp in impls.iter().filter(|imp| imp.generic_params.is_empty()) {
             let tname = target_type_name(&imp.target_type);
             // A specialized impl of a generic type (`Holder<i64>`) is called on receivers that
@@ -849,10 +837,6 @@ impl<'a> ProgramMeta<'a> {
                 .iter()
                 .filter(|m| m.sig.generic_params.is_empty())
             {
-                let modes: Vec<_> = m.cfg.params.iter().map(|p| p.ownership).collect();
-                if call_modes.get(m.sig.name.as_str()) != Some(&modes) {
-                    continue;
-                }
                 if let Some(&(id, ..)) = self.methods.get(&(tname.clone(), m.sig.name.clone())) {
                     candidates.push((jit_ownership::method_key(&key_type, &m.sig.name), id, m));
                 }

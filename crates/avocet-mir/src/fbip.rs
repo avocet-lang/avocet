@@ -25,6 +25,8 @@ use crate::cfg::{
     MirTerminator, ParamOwnership, TempId,
 };
 use crate::mir::MirProgram;
+use crate::perceus::CallOwnership;
+use crate::uniqueness::{StructFields, struct_fields};
 
 pub(crate) fn run_string_append_pass(program: &mut MirProgram) {
     let functions = program.functions.iter_mut().map(|f| &mut f.cfg);
@@ -76,35 +78,32 @@ pub(crate) fn run_fbip_with_imports(
     imported_modes: &HashMap<String, Vec<ParamOwnership>>,
 ) {
     let mut callee_ownership = imported_modes.clone();
-    for f in &program.functions {
+    for f in program
+        .functions
+        .iter()
+        .chain(program.impls.iter().flat_map(|imp| &imp.methods))
+    {
         callee_ownership.insert(
             f.cfg.name.clone(),
             f.cfg.params.iter().map(|p| p.ownership).collect(),
         );
     }
-    for imp in &program.impls {
-        for m in &imp.methods {
-            let modes: Vec<ParamOwnership> = m.cfg.params.iter().map(|p| p.ownership).collect();
-            callee_ownership.insert(m.cfg.name.clone(), modes.clone());
-            callee_ownership
-                .entry(format!(".{}", m.sig.name))
-                .or_insert(modes);
-        }
-    }
+    let mut structs = struct_fields(&program.structs);
+    structs.extend(struct_fields(&program.imported_structs));
 
     for f in &mut program.functions {
         run_fbip_on_body(&mut f.cfg);
-        run_rc_elision_on_body(&mut f.cfg, &callee_ownership);
+        run_rc_elision_on_body(&mut f.cfg, &callee_ownership, &structs);
     }
     for imp in &mut program.impls {
         for m in &mut imp.methods {
             run_fbip_on_body(&mut m.cfg);
-            run_rc_elision_on_body(&mut m.cfg, &callee_ownership);
+            run_rc_elision_on_body(&mut m.cfg, &callee_ownership, &structs);
         }
     }
     for t in &mut program.tests {
         run_fbip_on_body(&mut t.cfg);
-        run_rc_elision_on_body(&mut t.cfg, &callee_ownership);
+        run_rc_elision_on_body(&mut t.cfg, &callee_ownership, &structs);
     }
 }
 
@@ -429,21 +428,26 @@ fn place_read_between(insts: &[MirInst], start: usize, end: usize, target: &MirP
 fn run_rc_elision_on_body(
     body: &mut MirCfgBody,
     callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    structs: &StructFields<'_>,
 ) {
-    for bb in &mut body.blocks {
-        while let Some((dup_idx, drop_idx)) = find_elidable_rc_pair(&bb.insts, callee_ownership) {
+    for block in 0..body.blocks.len() {
+        while let Some((dup_idx, drop_idx)) = find_elidable_rc_pair(
+            &body.blocks[block].insts,
+            &CallOwnership {
+                body,
+                structs,
+                modes: callee_ownership,
+            },
+        ) {
             // Remove higher index first so `dup_idx` stays valid.
-            bb.insts.remove(drop_idx);
-            bb.insts.remove(dup_idx);
+            body.blocks[block].insts.remove(drop_idx);
+            body.blocks[block].insts.remove(dup_idx);
             body.elided_rc_pairs += 1;
         }
     }
 }
 
-fn find_elidable_rc_pair(
-    insts: &[MirInst],
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
-) -> Option<(usize, usize)> {
+fn find_elidable_rc_pair(insts: &[MirInst], calls: &CallOwnership<'_>) -> Option<(usize, usize)> {
     for (dup_idx, inst) in insts.iter().enumerate() {
         let MirInst::Dup {
             place: dup_place, ..
@@ -491,7 +495,7 @@ fn find_elidable_rc_pair(
                 continue;
             }
 
-            if !inst_is_safe_for_rc_elision(cur, dup_place, &aliases, callee_ownership) {
+            if !inst_is_safe_for_rc_elision(cur, dup_place, &aliases, calls) {
                 blocked = true;
                 break;
             }
@@ -589,7 +593,7 @@ fn inst_is_safe_for_rc_elision(
     inst: &MirInst,
     target: &MirPlace,
     aliases: &[MirPlace],
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    calls: &CallOwnership<'_>,
 ) -> bool {
     let touches_tracked =
         |p: &MirPlace| places_overlap(p, target) || aliases.iter().any(|a| places_overlap(p, a));
@@ -612,10 +616,10 @@ fn inst_is_safe_for_rc_elision(
             if touches_tracked(place) {
                 return false;
             }
-            rvalue_is_safe_for_rc_elision(rvalue, target, aliases, callee_ownership)
+            rvalue_is_safe_for_rc_elision(rvalue, target, aliases, calls)
         }
         MirInst::Eval { rvalue, .. } => {
-            rvalue_is_safe_for_rc_elision(rvalue, target, aliases, callee_ownership)
+            rvalue_is_safe_for_rc_elision(rvalue, target, aliases, calls)
         }
     }
 }
@@ -624,7 +628,7 @@ fn rvalue_is_safe_for_rc_elision(
     rvalue: &MirRvalue,
     target: &MirPlace,
     aliases: &[MirPlace],
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    calls: &CallOwnership<'_>,
 ) -> bool {
     let op_touches = |op: &MirOperand| match op {
         MirOperand::Place(p) => {
@@ -689,7 +693,7 @@ fn rvalue_is_safe_for_rc_elision(
                     return false;
                 }
             }
-            let modes = callee_ownership.get(callee);
+            let modes = calls.get(callee, args);
             for (i, a) in args.iter().enumerate() {
                 if op_touches(&a.operand) {
                     if a.pass_by_mut || is_owning_ctor {

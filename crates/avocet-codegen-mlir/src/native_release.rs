@@ -343,7 +343,6 @@ fn prepare(
     let mut cranelift_fns = Vec::new();
     let mut keep_body = HashSet::new();
     let mut generic = HashSet::new();
-    let mut methods = HashSet::new();
     for function in &program.functions {
         if !function.sig.generic_params.is_empty() {
             generic.insert(function.cfg.name.clone());
@@ -376,11 +375,13 @@ fn prepare(
                     .native_exports
                     .contains(&format!("{}.{}", module.name, function.sig.name))
         });
-        let reason = unsupported_types(&ctx, function).or_else(|| {
-            stranded_owned.then(|| {
-                "owned parameter that callers in other modules do not hand over".to_string()
-            })
-        });
+        let reason = forced_cranelift_reason(workspace.map(|m| m.name), &function.cfg.name)
+            .or_else(|| unsupported_types(&ctx, function))
+            .or_else(|| {
+                stranded_owned.then(|| {
+                    "owned parameter that callers in other modules do not hand over".to_string()
+                })
+            });
         match reason {
             Some(reason) => cranelift_fns.push((function.cfg.name.clone(), reason)),
             None => {
@@ -388,39 +389,14 @@ fn prepare(
             }
         }
     }
-    // Methods (Week 94) follow functions, under Cranelift's method symbols. A name two impls
-    // share cannot select one body, and Perceus gives every `.m(...)` call the parameter modes
-    // of the first method named `m`: LLVM calls only a method with those modes.
-    let mut call_modes: HashMap<&str, Vec<ParamOwnership>> = HashMap::new();
-    let mut name_count: HashMap<&str, usize> = HashMap::new();
-    for imp in &program.impls {
-        for m in &imp.methods {
-            call_modes
-                .entry(m.sig.name.as_str())
-                .or_insert_with(|| m.cfg.params.iter().map(|p| p.ownership).collect());
-            *name_count.entry(m.cfg.name.as_str()).or_default() += 1;
-        }
-    }
-    let mut uncallable = HashSet::new();
+    // Methods use their receiver-qualified CFG names and Cranelift's method symbols.
     for (imp_idx, imp) in program.impls.iter().enumerate() {
         for (m_idx, method) in imp.methods.iter().enumerate() {
             if !imp.generic_params.is_empty() || !method.sig.generic_params.is_empty() {
                 generic.insert(method.cfg.name.clone());
                 continue;
             }
-            methods.insert(method.cfg.name.clone());
-            if name_count[method.cfg.name.as_str()] > 1 {
-                cranelift_fns.push((
-                    method.cfg.name.clone(),
-                    "method name shared by several impls".into(),
-                ));
-                continue;
-            }
             let ty = impl_type_name(&imp.target_type);
-            let modes: Vec<_> = method.cfg.params.iter().map(|p| p.ownership).collect();
-            if call_modes.get(method.sig.name.as_str()) != Some(&modes) {
-                uncallable.insert(method.cfg.name.clone());
-            }
             abi.insert(
                 method.cfg.name.clone(),
                 CraneliftAbi {
@@ -446,11 +422,13 @@ fn prepare(
                         .native_exports
                         .contains(&format!("{}.{ty}::{}", module.name, method.sig.name))
             });
-            let reason = unsupported_types(&ctx, method).or_else(|| {
-                stranded_owned.then(|| {
-                    "owned parameter that callers in other modules do not hand over".to_string()
-                })
-            });
+            let reason = forced_cranelift_reason(workspace.map(|m| m.name), &method.cfg.name)
+                .or_else(|| unsupported_types(&ctx, method))
+                .or_else(|| {
+                    stranded_owned.then(|| {
+                        "owned parameter that callers in other modules do not hand over".to_string()
+                    })
+                });
             match reason {
                 Some(reason) => cranelift_fns.push((method.cfg.name.clone(), reason)),
                 None => {
@@ -492,9 +470,7 @@ fn prepare(
     module.functions.retain(|f| !generic.contains(&f.name));
     for func in &mut module.functions {
         // User functions and methods LLVM does not emit keep their signature for calls.
-        if (abi.contains_key(&func.name) || methods.contains(&func.name))
-            && !keep_body.contains(&func.name)
-        {
+        if abi.contains_key(&func.name) && !keep_body.contains(&func.name) {
             func.blocks.clear();
         }
     }
@@ -537,11 +513,10 @@ fn prepare(
                                         && native_ty(&p.ty) == "ptr"
                                 })
                         });
-                        let callable = !uncallable.contains(&callee)
-                            && (target.is_some_and(|f| !f.blocks.is_empty())
-                                || (abi.contains_key(&callee)
-                                    && !replaces_heap
-                                    && import_ok.get(&callee).copied().unwrap_or(true)));
+                        let callable = target.is_some_and(|f| !f.blocks.is_empty())
+                            || (abi.contains_key(&callee)
+                                && !replaces_heap
+                                && import_ok.get(&callee).copied().unwrap_or(true));
                         if callable {
                             Ok(())
                         } else {
@@ -836,6 +811,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         ([(_, from)], Some((_, to)))
                             if int_bits(from).zip(int_bits(to)).is_some_and(|(f, t)| {
                                 t <= f || attrs.iter().any(|(key, _)| key == "signed")
+                            })
+                    ) || matches!(
+                        // A `bool` as the integer 0 or 1, for a skipped contract operand.
+                        (operands.as_slice(), result),
+                        ([(_, MlirType::I1)], Some((_, MlirType::I64)))
+                            if attrs.iter().any(|(key, value)| {
+                                key == "signed" && *value == MlirAttr::Bool(false)
                             })
                     ) || matches!(
                         // A float field value (Week 96).
@@ -1507,6 +1489,33 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Test-only hook (`AVOCET_TEST_CRANELIFT_FNS`) to keep named functions on Cranelift in
+/// mixed-backend ABI tests (`--allow-cranelift-fallback`) without relying on incidental LLVM
+/// limitations. Accepts a comma-separated list of exact names or `*` wildcards (prefix/suffix/
+/// substring), matched against both `name` and `module.name`.
+fn forced_cranelift_reason(module: Option<&str>, name: &str) -> Option<String> {
+    let raw = std::env::var("AVOCET_TEST_CRANELIFT_FNS").ok()?;
+    let qualified = module.map(|m| format!("{m}.{name}"));
+    let matches_pat = |candidate: &str, pat: &str| {
+        if let Some(inner) = pat.strip_prefix('*').and_then(|p| p.strip_suffix('*')) {
+            candidate.contains(inner)
+        } else if let Some(prefix) = pat.strip_suffix('*') {
+            candidate.starts_with(prefix)
+        } else if let Some(suffix) = pat.strip_prefix('*') {
+            candidate.ends_with(suffix)
+        } else {
+            candidate == pat
+        }
+    };
+    raw.split(',')
+        .map(str::trim)
+        .filter(|pat| !pat.is_empty())
+        .any(|pat| {
+            matches_pat(name, pat) || qualified.as_deref().is_some_and(|q| matches_pat(q, pat))
+        })
+        .then(|| "forced to Cranelift by AVOCET_TEST_CRANELIFT_FNS".to_string())
 }
 
 /// Whether every part of a `str_interp` is a part Cranelift's native path formats: a string,

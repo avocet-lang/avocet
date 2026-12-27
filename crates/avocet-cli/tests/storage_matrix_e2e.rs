@@ -642,6 +642,7 @@ fn verify_position(position: &str) {
     build_cmd.args(["build", "--release", "--verbose"]);
     if position == "ret" {
         build_cmd.arg("--allow-cranelift-fallback");
+        build_cmd.env("AVOCET_TEST_CRANELIFT_FNS", "clif_*");
     }
     let build = build_cmd
         .arg("-o")

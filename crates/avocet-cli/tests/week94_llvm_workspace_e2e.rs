@@ -53,16 +53,28 @@ fn exe(dir: &Path, name: &str) -> PathBuf {
     })
 }
 
-/// Builds `args` in Debug, or in Release with `--release`, and returns the build output.
-fn build(args: &[&std::ffi::OsStr], release: bool, dest: &Path) -> Output {
+fn build_with_env(
+    args: &[&std::ffi::OsStr],
+    release: bool,
+    cranelift_fns: Option<&str>,
+    dest: &Path,
+) -> Output {
     let mut cmd = avocet();
     cmd.arg("build");
     if release {
         cmd.arg("--release");
     }
+    if let Some(fns) = cranelift_fns {
+        cmd.env("AVOCET_TEST_CRANELIFT_FNS", fns);
+    }
     let out = cmd.arg("-o").arg(dest).args(args).output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
     out
+}
+
+/// Builds `args` in Debug, or in Release with `--release`, and returns the build output.
+fn build(args: &[&std::ffi::OsStr], release: bool, dest: &Path) -> Output {
+    build_with_env(args, release, None, dest)
 }
 
 /// Whether the Release build used LLVM; without an LLVM compiler it must not be required.
@@ -170,7 +182,12 @@ fn maps_cross_cranelift_and_llvm_workspace_module_boundaries_both_ways() {
     let release_exe = exe(&dir, "map_release");
     let mut release_args = args.to_vec();
     release_args.push("--allow-cranelift-fallback".as_ref());
-    let out = build(&release_args, true, &release_exe);
+    let out = build_with_env(
+        &release_args,
+        true,
+        Some("producer.make,producer.read"),
+        &release_exe,
+    );
     if used_llvm(&out) {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -205,7 +222,8 @@ fn narrow_maps_cross_mixed_workspace_modules() {
     let mut release_args = args.to_vec();
     release_args.push("--allow-cranelift-fallback".as_ref());
     release_args.push("--verbose".as_ref());
-    let out = build(&release_args, true, &release_exe);
+    let clif = "producer.make_bool,producer.check_bool,producer.make_float,producer.check_float";
+    let out = build_with_env(&release_args, true, Some(clif), &release_exe);
     if used_llvm(&out) {
         let stderr = String::from_utf8_lossy(&out.stderr);
         for name in [
@@ -256,7 +274,8 @@ fn old_map_layout_workspace_caches_are_rebuilt() {
         manifest.as_os_str(),
         "--allow-cranelift-fallback".as_ref(),
     ];
-    let first = build(&args, true, &exe(&dir, "first"));
+    let clif = "producer.make_bool,producer.check_bool,producer.make_float,producer.check_float";
+    let first = build_with_env(&args, true, Some(clif), &exe(&dir, "first"));
     if !used_llvm(&first) {
         let _ = fs::remove_dir_all(dir);
         return;
@@ -264,6 +283,7 @@ fn old_map_layout_workspace_caches_are_rebuilt() {
     // ADR-0026: a cached build written with `--allow-cranelift-fallback` must never satisfy a
     // subsequent strict `--release` build without the flag.
     let strict = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", clif)
         .args(["build", "--release", "-o"])
         .arg(exe(&dir, "first"))
         .arg("--manifest-path")

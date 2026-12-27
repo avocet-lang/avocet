@@ -19,13 +19,12 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 
 | 순서 | 등급 | 계획 | 범위 | 상태 |
 | --- | --- | --- | --- | --- |
-| 11d | P1 | [계약식의 단축 평가와 부호 없는 비교 오류](2026-12-27-contract-condition-semantics.md) | LLVM Release와 WASM에서 위반을 놓치거나 올바른 계약에서 트랩 | 진행 중 |
+| 11d | P1 | [계약식의 단축 평가와 부호 없는 비교 오류](2026-12-27-contract-condition-semantics.md) | LLVM Release와 WASM에서 위반을 놓치거나 올바른 계약에서 트랩 | 구현 완료, 회귀 대기 |
 | 11e | P1 | [계약식의 함수·메서드 호출이 빌드에서 실패함](2026-12-26-contract-clause-calls.md) | `check`를 통과한 `requires`·`ensures`의 빌드 실패. 선행 조건: 백로그의 결정 | 초안 |
 | 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 검증 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |
-| 20 | P3 | [LLVM의 i32 직접 보간](2026-12-26-llvm-i32-interpolation.md) | 컴파일러와 백엔드 | 초안 |
-| 21 | P3 | [LLVM의 동명 impl 메서드](2026-12-26-llvm-impl-method-names.md) | 컴파일러와 백엔드 | 초안 |
+| 21 | P3 | [LLVM의 동명 impl 메서드](2026-12-26-llvm-impl-method-names.md) | 동명 메서드 호출의 수신 타입별 소유권과 백엔드 일치 | 구현 완료, 회귀 대기 |
 | 22 | P3 | [LLVM의 계약 old 하강](2026-12-26-llvm-old-contracts.md) | 컴파일러와 백엔드 | 초안 |
 | 23 | P3 | [LLVM의 std.par 하강](2026-12-26-llvm-std-par.md) | 컴파일러와 백엔드 | 초안 |
 | 24 | P3 | [LLVM의 Python FFI 동적 브리지](2026-12-26-llvm-python-ffi-bridge.md) | 컴파일러와 백엔드 | 초안 |

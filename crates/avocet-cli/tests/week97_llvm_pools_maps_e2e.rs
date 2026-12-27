@@ -58,7 +58,13 @@ fn exe(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
-fn build_with_fallback(source: &Path, release: bool, allow_fallback: bool, dest: &Path) -> Output {
+fn build_with_fallback(
+    source: &Path,
+    release: bool,
+    allow_fallback: bool,
+    cranelift_fns: &[&str],
+    dest: &Path,
+) -> Output {
     let mut cmd = avocet();
     cmd.arg("build");
     if release {
@@ -67,6 +73,9 @@ fn build_with_fallback(source: &Path, release: bool, allow_fallback: bool, dest:
         if allow_fallback {
             cmd.arg("--allow-cranelift-fallback");
         }
+        if !cranelift_fns.is_empty() {
+            cmd.env("AVOCET_TEST_CRANELIFT_FNS", cranelift_fns.join(","));
+        }
     }
     let out = cmd.arg("-o").arg(dest).arg(source).output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
@@ -74,7 +83,7 @@ fn build_with_fallback(source: &Path, release: bool, allow_fallback: bool, dest:
 }
 
 fn build(source: &Path, release: bool, dest: &Path) -> Output {
-    build_with_fallback(source, release, false, dest)
+    build_with_fallback(source, release, false, &[], dest)
 }
 
 /// Whether the Release build used LLVM; without an LLVM compiler it must not be required.
@@ -123,16 +132,12 @@ fn debug_and_release(
     }
 
     let release_exe = exe(&dir, "release");
-    let out = build_with_fallback(source, true, !clif.is_empty(), &release_exe);
+    let out = build_with_fallback(source, true, !clif.is_empty(), clif, &release_exe);
     if used_llvm(&out) {
         assert_eq!(count(&out, "llvm-fns"), (llvm, fns), "{}", text(&out));
         let stderr = String::from_utf8_lossy(&out.stderr);
         for f in clif {
-            assert!(
-                stderr.contains(&format!("'{f}' (operation ")),
-                "{}",
-                text(&out)
-            );
+            assert!(stderr.contains(&format!("'{f}' (")), "{}", text(&out));
         }
         if clif.is_empty() {
             assert!(!stderr.contains("leaves"), "{}", text(&out));
@@ -1511,7 +1516,7 @@ fn fallback_warning_groups_functions_by_cause() {
     let source = dir.join("groups.avo");
     fs::write(
         &source,
-        "fn rows(table: str) -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return table.len\n}\n\nfn paragraphs(text: str) -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return text.len\n}\n\nfn main() {\n    println(rows(\"a\\nb\") + paragraphs(\"c\"))\n}\n",
+        "fn rows(table: str) -> i64\n    ensures result == old(table.len)\n{\n    return table.len\n}\n\nfn paragraphs(text: str) -> i64\n    ensures result == old(text.len)\n{\n    return text.len\n}\n\nfn main() {\n    println(rows(\"a\\nb\") + paragraphs(\"c\"))\n}\n",
     )
     .unwrap();
     let strict_out = avocet()
@@ -1525,7 +1530,7 @@ fn fallback_warning_groups_functions_by_cause() {
     let strict_stderr = String::from_utf8_lossy(&strict_out.stderr).replace("\r\n", "\n");
     assert!(
         strict_stderr.contains(
-            "LLVM Release cannot lower 2 of 3 functions:\n  2  operation 'avocet.str_interp': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
+            "LLVM Release cannot lower 2 of 3 functions:\n  2  operation 'avocet.old': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
         ) && strict_stderr.contains("--allow-cranelift-fallback"),
         "{}",
         text(&strict_out)
@@ -1542,7 +1547,7 @@ fn fallback_warning_groups_functions_by_cause() {
         let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
         assert!(
             stderr.contains(
-                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  operation 'avocet.str_interp': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
+                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  operation 'avocet.old': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
             ),
             "{}",
             text(&out)
@@ -1554,11 +1559,11 @@ fn fallback_warning_groups_functions_by_cause() {
     let many = dir.join("many.avo");
     fs::write(
         &many,
-        "fn f1() -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return 1\n}\n\
-         fn f2() -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return 2\n}\n\
-         fn f3() -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return 3\n}\n\
-         fn f4() -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return 4\n}\n\
-         fn main() {\n    println(f1() + f2() + f3() + f4())\n}\n",
+        "fn f1(x: i64) -> i64\n    ensures result == old(x)\n{\n    return x\n}\n\
+         fn f2(x: i64) -> i64\n    ensures result == old(x)\n{\n    return x\n}\n\
+         fn f3(x: i64) -> i64\n    ensures result == old(x)\n{\n    return x\n}\n\
+         fn f4(x: i64) -> i64\n    ensures result == old(x)\n{\n    return x\n}\n\
+         fn main() {\n    println(f1(1) + f2(2) + f3(3) + f4(4))\n}\n",
     )
     .unwrap();
     let out = avocet()
@@ -1571,7 +1576,7 @@ fn fallback_warning_groups_functions_by_cause() {
     if used_llvm(&out) {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("  4  operation 'avocet.str_interp': f1, f2, f3, +1 more"),
+            stderr.contains("  4  operation 'avocet.old': f1, f2, f3, +1 more"),
             "{}",
             text(&out)
         );
@@ -2338,5 +2343,119 @@ pub fn main() {
             "expected contract trap: {stderr}"
         );
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Narrow signed/unsigned integers (`i8`..`u32`, including `i32` and `Id.index` / `Id.generation` /
+/// `Pool.len` directly in string interpolation) compile 100% with LLVM under strict `--release`
+/// (zero Cranelift fallbacks) and match Debug, JIT, and WASM output.
+#[test]
+fn narrow_integer_and_id_direct_interpolation_compiles_with_llvm() {
+    let dir = scratch("narrow_int_interp_src");
+    let source = dir.join("narrow_int_interp.avo");
+    fs::write(
+        &source,
+        r#"struct Rec {
+    a: i8
+    b: u8
+    c: i16
+    d: u16
+    e: i32
+    f: u32
+}
+
+struct Box<T> {
+    v: T
+}
+
+struct Holder {
+    id: std.arena.Id<i64>
+}
+
+fn params(a: i8, b: u8, c: i16, d: u16, e: i32, f: u32) -> str {
+    return "{a} {b} {c} {d} {e} {f}"
+}
+
+fn mut_params(x: mut i32, y: mut u32) -> str {
+    return "{x} {y}"
+}
+
+fn arena_fields() -> str {
+    let mut p = std.arena.Pool.new<i64>()
+    let id0 = p.insert(10)
+    let id1 = p.insert(20)
+    p.remove(id0)
+    let id2 = p.insert(30)
+    let holder = Holder { id: id2 }
+    let ids: [std.arena.Id<i64>] = [id1, id2]
+    return "{id1.index}:{id1.generation}:{id2.index}:{id2.generation}:{holder.id.index}:{ids[1].generation}:{p.len}"
+}
+
+fn containers() -> str {
+    let r = Rec { a: -128, b: 255, c: -32768, d: 65535, e: -2147483648, f: 4294967295 }
+    let b1 = Box { v: i32(-99) }
+    let b2 = Box { v: u32(3000000000) }
+    let xs: [i32] = [-10, 20]
+    let ys: [u32] = [0, 4000000000]
+    let t: (i32, u32) = (-7, 3000000000)
+    let m1: {str: i32} = {"a": -5}
+    let m2: {str: u32} = {"a": 4000000000}
+    return "{r.a} {r.b} {r.c} {r.d} {r.e} {r.f} | {b1.v} {b2.v} | {xs[0]} {ys[1]} {t.0} {t.1} | {m1["a"]} {m2["a"]}"
+}
+
+fn exprs(x: i32, y: u32) -> str {
+    return "{x + 1} {y - 1} {i32(-9)} {x:04} {y:x}"
+}
+
+async fn async_interp(x: i32) -> str {
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(1)
+    return "{x}:{id.index}:{id.generation}:{p.len}"
+}
+
+test "narrow integer and id interpolation" {
+    let mut a: i32 = -3
+    let mut b: u32 = 3000000001
+    assert params(-1, 250, -300, 60000, -70000, 3500000000) == "-1 250 -300 60000 -70000 3500000000"
+    assert mut_params(a, b) == "-3 3000000001"
+    assert arena_fields() == "1:1:0:2:0:2:2"
+    assert containers() == "-128 255 -32768 65535 -2147483648 4294967295 | -99 3000000000 | -10 4000000000 -7 3000000000 | -5 4000000000"
+    assert exprs(7, 255) == "8 254 -9 0007 ff"
+    assert await async_interp(-42) == "-42:0:1:1"
+}
+
+async fn main() {
+    let mut a: i32 = -3
+    let mut b: u32 = 3000000001
+    println(params(-1, 250, -300, 60000, -70000, 3500000000))
+    println(mut_params(a, b))
+    println(arena_fields())
+    println(containers())
+    println(exprs(7, 255))
+    println(await async_interp(-42))
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    let expected = concat!(
+        "-1 250 -300 60000 -70000 3500000000\n",
+        "-3 3000000001\n",
+        "1:1:0:2:0:2:2\n",
+        "-128 255 -32768 65535 -2147483648 4294967295 | -99 3000000000 | -10 4000000000 -7 3000000000 | -5 4000000000\n",
+        "8 254 -9 0007 ff\n",
+        "-42:0:1:1\n",
+    );
+    // Strict `--release` with 0 Cranelift fallbacks: all 7 functions compile with LLVM.
+    debug_and_release("narrow_int_interp", &source, 7, 7, &[], Some(expected));
+
     let _ = fs::remove_dir_all(&dir);
 }
