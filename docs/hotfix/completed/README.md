@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [오프라인 빌드가 소스를 고친 뒤에도 이전 바이너리를 재사용함](2026-12-27-offline-build-cache-stale-source.md) | `--offline`·`--frozen`의 작업 공간 빌드 캐시 지문에 패키지 소스 내용을 반영 | 완료 |
 | [문자열 키 Map의 삽입이 느려짐](2026-12-27-map-string-key-insert.md) | `v0.1.6` 대비 8~9% 저하를 키 복사 제거, 해시 한 번, 묶음 해제로 해소 | 완료 |
 | [LLVM의 i32 직접 보간](2026-12-26-llvm-i32-interpolation.md) | `place_avo_ty`의 `std.arena.Id.{index,generation}`·`Pool.len` 보완으로 좁은 정수·`Id` 직접 보간의 엄격 LLVM Release 100% 하강 및 WASM 부호 없는 확장 일치, 혼합 테스트 `AVOCET_TEST_CRANELIFT_FNS` 분리 | 완료 |
 | [같은 이름의 제네릭 메서드가 충돌함](2026-12-26-generic-method-symbols.md) | 구체 수신 타입으로 본문 심볼을 한정해 LLVM Release와 WASM의 중복 심볼 해결 | 완료 |

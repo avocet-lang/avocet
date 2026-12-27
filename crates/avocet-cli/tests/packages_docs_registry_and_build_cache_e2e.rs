@@ -362,3 +362,122 @@ fn repeated_manifest_build_reuses_cached_output_and_source_edits_invalidate_it()
     assert!(String::from_utf8_lossy(&changed.stdout).contains("Built [debug]"));
     let _ = fs::remove_dir_all(root);
 }
+
+/// Offline resolution leaves package checksums empty, so the build cache has to hash the
+/// sources itself: edits to the entry package, a path dependency or a cached Git snapshot are
+/// misses, unchanged sources are hits, and the lockfile is what offline resolution writes.
+#[test]
+fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
+    let root = temp_dir("offline-build-cache");
+    let app = root.join("app");
+    let write = |path: PathBuf, content: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    };
+    let git_dep = root.join("gitdep");
+    write(
+        git_dep.join("Avocet.toml"),
+        "[package]\nname = \"gitdep\"\nentry = \"src/lib.avo\"\n",
+    );
+    write(
+        git_dep.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 100 }\n",
+    );
+    for args in [
+        &["init", "--quiet", "--initial-branch=main"][..],
+        &["config", "user.email", "ci@avocet.dev"],
+        &["config", "user.name", "Avocet CI"],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "first"],
+    ] {
+        let git = Command::new("git")
+            .args(args)
+            .current_dir(&git_dep)
+            .output()
+            .unwrap();
+        assert_success(&git);
+    }
+    write(
+        root.join("pathdep/Avocet.toml"),
+        "[package]\nname = \"pathdep\"\nentry = \"src/lib.avo\"\n",
+    );
+    let path_source = root.join("pathdep/src/lib.avo");
+    write(path_source.clone(), "pub fn value() -> i64 { return 10 }\n");
+    let manifest = app.join("Avocet.toml");
+    write(
+        manifest.clone(),
+        &format!(
+            "[package]\nname = \"app\"\nentry = \"src/main.avo\"\n\n[dependencies]\npathdep = {{ path = \"../pathdep\" }}\ngitdep = {{ git = \"{}\", branch = \"main\" }}\n",
+            git_dep.to_string_lossy().replace('\\', "/")
+        ),
+    );
+    let main_source = |own: i64| {
+        format!(
+            "use gitdep\nuse pathdep\n\nfn main() {{ println({own} + pathdep.value() + gitdep.value()) }}\n"
+        )
+    };
+    write(app.join("src/main.avo"), &main_source(1));
+    let lock = cli()
+        .args(["pkg", "lock", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert_success(&lock);
+
+    let offline = |command: &str| {
+        let output = cli()
+            .args([command, "--offline", "--manifest-path"])
+            .arg(&manifest)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let exe = app
+        .join("target/debug")
+        .join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    // Builds after a change, checks the program's result, and checks that a repeat is a hit.
+    let assert_rebuilt = |expected: &str| {
+        let built = offline("build");
+        assert!(built.contains("Built [debug]"), "{built}");
+        let program = Command::new(&exe).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&program.stdout).trim(), expected);
+        let again = offline("build");
+        assert!(again.contains("Reused cached [debug]"), "{again}");
+        assert_eq!(offline("run").trim(), expected);
+    };
+
+    assert_rebuilt("111");
+    let lock_before = fs::read(app.join("Avocet.lock")).unwrap();
+
+    write(app.join("src/main.avo"), &main_source(2));
+    assert_rebuilt("112");
+
+    write(path_source.clone(), "pub fn value() -> i64 { return 20 }\n");
+    assert_rebuilt("122");
+
+    let snapshots = app.join(".avocet/deps/snapshots/gitdep");
+    let snapshot = fs::read_dir(&snapshots)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let snapshot_source = snapshot.join("src/lib.avo");
+    // Snapshots are read-only. On Unix that includes the directory that holds the file.
+    for path in [snapshot_source.parent().unwrap(), &snapshot_source] {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+    write(snapshot_source, "pub fn value() -> i64 { return 200 }\n");
+    assert_rebuilt("222");
+
+    // `run` alone also notices an edit.
+    write(path_source, "pub fn value() -> i64 { return 30 }\n");
+    assert_eq!(offline("run").trim(), "232");
+
+    assert_eq!(fs::read(app.join("Avocet.lock")).unwrap(), lock_before);
+    let _ = fs::remove_dir_all(root);
+}
