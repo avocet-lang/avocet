@@ -41,7 +41,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 31 | P3 | [LLVM 교차 타깃과 오브젝트 방출](2026-12-26-llvm-cross-target-objects.md) | 컴파일러와 백엔드 | 초안 |
 | 32 | P4 | [읽기 전용 인라인 호출의 참조 계수](2026-12-26-inline-borrowed-rc.md) | 컴파일러와 백엔드 | 구현 완료, 회귀 대기 |
 | 33 | P4 | [Map COW trivial 값 복제](2026-12-26-map-cow-trivial-clone.md) | 성능 최적화 | 구현 완료, 회귀 대기 |
-| 33a | P4 | [문자열 키 Map의 삽입이 느려짐](2026-12-27-map-string-key-insert.md) | `v0.1.6`보다 Linux·Windows에서 8~9% 느림. 33의 부작용 | 초안 |
 | 34 | P4 | [LLVM Map 빌린 순회](2026-12-26-llvm-map-borrowed-iteration.md) | 성능 최적화 | 구현 완료, 회귀 대기 |
 | 34a | P4 | [편집 뒤 LSP hover가 다섯 배 느려짐](2026-12-27-lsp-hover-latency.md) | LSP의 의존성 입력을 반복해서 무효화함 | 구현 완료, 회귀 대기 |
 | 34b | P4 | [편집 뒤 MCP 증분 검사가 느려짐](2026-12-27-mcp-incremental-check-latency.md) | 1만 줄 프로젝트의 증분 검사가 5.7 → 7.1ms. 상한 10ms 안 | 초안 |
