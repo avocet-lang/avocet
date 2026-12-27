@@ -1,6 +1,7 @@
 """Run the tests that GitHub CI leaves to developers and record the result.
 
     python tools/run-local-tests.py            every test and speed measurement, writes the report
+    python tools/run-local-tests.py --rerun    failed tests of the report only, updates it
     python tools/run-local-tests.py --speed    speed measurements only, prints them
     python tools/run-local-tests.py --verify   check the committed report (CI runs this)
 
@@ -173,16 +174,17 @@ def nextest(profile, *args, env=None):
                 if any(SKIP_MARK in line for line in output):
                     suite["skipped"].append(name)
                 cases.append({"test": name, "seconds": float(case.get("time", 0)), "output": output})
-    if status and not suite["failed"]:
+    # 100 means that tests failed; any other status means that the run itself did not finish.
+    if status and (status != 100 or not suite["failed"]):
         suite["failed"].append(f"cargo nextest exited with {status}")
     return suite, cases
 
 
-def functional(vulkan):
+def functional(vulkan, *args):
     if run(["cargo", "build", "-p", "avocet-cli", "-p", "avocet-rt"]):
         return {"seconds": 0, "passed": 0, "failed": ["build"], "skipped": []}
     env = {"AVOCET_TEST_GPU": "vulkan"} if vulkan and "AVOCET_TEST_GPU" not in os.environ else None
-    suite, cases = nextest("local", env=env)
+    suite, cases = nextest("local", *args, env=env)
     slowest = sorted(cases, key=lambda case: -case["seconds"])[:20]
     suite["slowest"] = [{"test": case["test"], "seconds": case["seconds"]} for case in slowest]
     return suite
@@ -205,7 +207,7 @@ def prototype_parity():
     }
 
 
-def speed():
+def speed(*args):
     """Speed tests are the ignored tests; the `speed` profile runs them one at a time."""
     if run(["cargo", "build", "--release", "-p", "avocet-cli", "-p", "avocet-rt"]):
         return {"seconds": 0, "passed": 0, "failed": ["build"], "skipped": [], "results": []}
@@ -215,8 +217,74 @@ def speed():
     if os.name == "nt" and not shutil.which("clang"):
         llvm = pathlib.Path(os.environ.get("ProgramFiles", "C:/Program Files"), "LLVM", "bin")
         env["PATH"] = os.pathsep.join([os.environ["PATH"], str(llvm)])
-    suite, suite["results"] = nextest("speed", "--release", "--run-ignored", "only", env=env)
+    suite, suite["results"] = nextest("speed", "--release", "--run-ignored", "only", *args, env=env)
     return suite
+
+
+def environment(vulkan):
+    return {
+        "host": f"{platform.system()} {platform.release()} {platform.machine()}, {os.cpu_count()} threads",
+        "tools": {
+            "rustc": version("rustc", "--version"),
+            "nextest": version("cargo", "nextest", "--version"),
+            "wasmtime": version("wasmtime", "--version"),
+            "vulkan": f"Vulkan {vulkan or 'not found'}",
+        },
+    }
+
+
+def rerun(patterns):
+    """Run failed tests of the report again and record those that pass.
+
+    The other results still hold only if the sources and the environment are the same.
+    """
+    if not JSON_REPORT.is_file():
+        print("There is no report to update. Run every test first.")
+        return 1
+    report = json.loads(JSON_REPORT.read_text("utf-8"))
+    before = fingerprint()
+    vulkan = vulkan_device()
+    if report.get("schema") != SCHEMA or report["fingerprint"] != before:
+        print("The sources changed after the report was written. Run every test again.")
+        return 1
+    current = environment(vulkan)
+    if any(report[key] != value for key, value in current.items()):
+        print("The machine or the tools changed after the report was written. Run every test again.")
+        return 1
+    suites = report["suites"]
+    failed = [name for suite in suites.values() for name in suite["failed"]]
+    if not failed:
+        print("The report has no failed tests.")
+        return verify()
+    # A failed build, an unfinished nextest run or a failed prototype script is not a single test.
+    if others := [name for name in failed if not re.fullmatch(r"avocet\S* \S+", name)]:
+        print(f"Only single tests can run again, not: {', '.join(others)}. Run every test again.")
+        return 1
+    if unknown := [p for p in patterns if not any(p in name for name in failed)]:
+        print(f"No failed test in the report matches: {', '.join(unknown)}")
+        return 1
+
+    runs = {"functional": lambda *args: functional(vulkan, *args), "speed": speed}
+    for suite_name, run_suite in runs.items():
+        suite = suites[suite_name]
+        selected = [n for n in suite["failed"] if not patterns or any(p in n for p in patterns)]
+        if not selected:
+            continue
+        tests = [name.split(" ", 1) for name in selected]
+        new = run_suite("-E", " | ".join(f"(binary_id(={binary}) & test(={test}))" for binary, test in tests))
+        if not set(new["failed"]) <= set(selected) or new["passed"] + len(new["failed"]) != len(selected):
+            print(f"{suite_name}: the selected tests did not all run; the report was not changed.")
+            return 1
+        passed = [name for name in selected if name not in new["failed"]]
+        suite["passed"] += len(passed)
+        suite["failed"] = [name for name in suite["failed"] if name not in passed]
+        suite["skipped"] = sorted({*suite["skipped"], *new["skipped"]})
+        if passed:
+            suite["rerun"] = suite.get("rerun", []) + passed
+        if "results" in suite:
+            results = {result["test"]: result for result in new["results"]}
+            suite["results"] = [results.get(result["test"], result) for result in suite["results"]]
+    return write(report)
 
 
 def problems(report, expected):
@@ -254,8 +322,8 @@ def markdown(report):
         lines.append(
             f"| {name} | {suite['passed']} | {len(suite['failed'])} | {len(suite['skipped'])} | {suite['seconds']} |"
         )
-    for title, key in (("실패", "failed"), ("도구가 없어 건너뛴 검사", "skipped")):
-        names = [name for suite in suites.values() for name in suite[key]]
+    for title, key in (("실패", "failed"), ("다시 실행해 통과한 테스트", "rerun"), ("도구가 없어 건너뛴 검사", "skipped")):
+        names = [name for suite in suites.values() for name in suite.get(key, [])]
         if names:
             lines += ["", f"## {title}", "", *(f"- `{name}`" for name in names)]
     lines += ["", "## 속도 측정", "", "```text"]
@@ -283,14 +351,34 @@ def verify():
     return 0
 
 
+def write(report):
+    """Write the report unless the sources changed during the run, then check it."""
+    if fingerprint() != report["fingerprint"]:
+        print("The sources changed while the tests ran; no report was written. Run again.")
+        return 1
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    JSON_REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", "utf-8", newline="\n")
+    MARKDOWN_REPORT.write_text(markdown(report), "utf-8", newline="\n")
+    print(f"\nWrote {MARKDOWN_REPORT.name} and {JSON_REPORT.name} in {REPORTS}")
+    return verify()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--speed", action="store_true", help="run and print only the speed measurements")
+    mode.add_argument(
+        "--rerun",
+        nargs="*",
+        metavar="TEST",
+        help="run the failed tests of the report again and update it; TEST is a part of a test's name",
+    )
     mode.add_argument("--verify", action="store_true", help="check the committed report")
     args = parser.parse_args()
     if args.verify:
         return verify()
+    if args.rerun is not None:
+        return rerun(args.rerun)
     if args.speed:
         suite = speed()
         for result in suite["results"]:
@@ -305,24 +393,11 @@ def main():
         "fingerprint": before,
         "commit": git("rev-parse", "--short", "HEAD").strip(),
         "date": datetime.date.today().isoformat(),
-        "host": f"{platform.system()} {platform.release()} {platform.machine()}, {os.cpu_count()} threads",
-        "tools": {
-            "rustc": version("rustc", "--version"),
-            "nextest": version("cargo", "nextest", "--version"),
-            "wasmtime": version("wasmtime", "--version"),
-            "vulkan": f"Vulkan {vulkan or 'not found'}",
-        },
+        **environment(vulkan),
         # Speed runs last and alone, so nothing else loads the machine.
         "suites": {"functional": functional(vulkan), "prototype-parity": prototype_parity(), "speed": speed()},
     }
-    if fingerprint() != before:
-        print("The sources changed while the tests ran; no report was written. Run again.")
-        return 1
-    REPORTS.mkdir(parents=True, exist_ok=True)
-    JSON_REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", "utf-8", newline="\n")
-    MARKDOWN_REPORT.write_text(markdown(report), "utf-8", newline="\n")
-    print(f"\nWrote {MARKDOWN_REPORT.relative_to(ROOT).as_posix()} and {JSON_REPORT.name}")
-    return verify()
+    return write(report)
 
 
 if __name__ == "__main__":

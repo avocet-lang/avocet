@@ -5,7 +5,7 @@ type: quality
 status: active
 implementation: complete
 since: v0.1.0
-last-reviewed: 2026-12-26
+last-reviewed: 2026-12-27
 related: [QUALITY-CONF-001, QUALITY-MEM-001, QUALITY-PARITY-001, QUALITY-REL-001, QUALITY-PERF-001]
 ---
 
@@ -80,6 +80,15 @@ python tools/run-local-tests.py --speed
 ```sh
 python tools/run-local-tests.py --verify
 ```
+
+부하 때문에 시간 제한을 넘긴 경우처럼 소스를 고치지 않아도 되는 실패는 그 테스트만 다시 실행할 수 있다. 이름의 일부를 주면 실패한 테스트 중 일치하는 것만, 주지 않으면 실패한 테스트를 모두 실행한다.
+
+```sh
+python tools/run-local-tests.py --rerun
+python tools/run-local-tests.py --rerun u64_function_values_trap
+```
+
+통과한 테스트는 실패 목록에서 빠지고 `다시 실행해 통과한 테스트`에 남는다. 나머지 결과를 그대로 쓰므로 소스 지문, PC, 도구 버전이 전체 실행 때와 같아야 한다. 다르거나 빌드·프로토타입 비교가 실패했으면 거부하므로 전체를 다시 실행한다. 다시 실행해야만 통과하는 테스트는 시간 제한이나 부하를 줄이는 방법을 찾는다.
 
 보고서는 다음을 모두 만족할 때 유효하다.
 
