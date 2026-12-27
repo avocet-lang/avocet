@@ -29,7 +29,7 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 11o | P1 | [로컬 Git 저장소를 복사하는 동안 파일이 바뀌면 의존성 해석이 실패함](2026-12-27-local-git-copy-race.md) | 커밋 직후 백그라운드 Git이 파일을 지우면 해석이 간헐적으로 실패. macOS CI에서 발생 | 구현 완료, 회귀 대기 |
 | 13a | P2 | [지원 범위가 넓어진 뒤 낡은 회귀 기대값](2026-12-27-outdated-regression-expectations.md) | 전체 회귀 실패 6건의 테스트 갱신 | 구현 완료, 회귀 대기 |
 | 13b | P2 | [테스트가 매니페스트 이름을 소문자로 써서 Linux에서 실패함](2026-12-27-test-manifest-name-case.md) | Linux CI에서 항상 실패하는 테스트 2건의 파일 이름 | 구현 완료, 회귀 대기 |
-| 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 검증 | 초안 |
+| 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 갓 만든 실행 파일의 실행이나 덮어쓰기가 간헐적으로 실패. Windows CI에서도 발생 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |
 | 21 | P3 | [LLVM의 동명 impl 메서드](2026-12-26-llvm-impl-method-names.md) | 동명 메서드 호출의 수신 타입별 소유권과 백엔드 일치 | 구현 완료, 회귀 대기 |
