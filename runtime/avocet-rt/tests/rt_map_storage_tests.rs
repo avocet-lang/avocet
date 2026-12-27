@@ -14,9 +14,9 @@ use avocet_rt::{
     avocet_map_cow_owned_v1, avocet_map_drop_v1, avocet_map_get_owned_v1,
     avocet_map_insert_owned_v1, avocet_map_iter_begin_v1, avocet_map_iter_end_v1,
     avocet_map_iter_next_v1, avocet_map_iter_state_size_v1, avocet_map_keys_v1, avocet_map_len,
-    avocet_map_lookup_borrowed_v1, avocet_map_new_v1, avocet_map_remove_owned_v1, avocet_str_drop,
-    avocet_str_new, header_ptr_const, map_ownership_stats, map_table_capacity, reset_alloc_stats,
-    reset_map_ownership_stats,
+    avocet_map_lookup_borrowed_v1, avocet_map_new_v1, avocet_map_remove_owned_v1, avocet_pin,
+    avocet_str_drop, avocet_str_new, avocet_unpin, header_ptr_const, map_ownership_stats,
+    map_table_capacity, reset_alloc_stats, reset_map_ownership_stats,
 };
 use proptest::prelude::*;
 
@@ -873,9 +873,10 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
     // 1. Insert OOM injection on both scalar-key and string-key Indirect (32B, align 16) maps.
     // Fails at allocation 0, 1, 2, ... until the insert succeeds, covering:
     //   - IndirectSlot::alloc_uninit OOM (drops incoming value + owned string key)
-    //   - MapStringKey allocation OOM (drops incoming slot + owned string key)
-    //   - HashMap::try_reserve(1) OOM (drops the stored key copy, slot and owned string key)
-    for use_string_key in [false, true] {
+    //   - MapStringKey allocation OOM, for a pinned key only: the map stores the others as they are
+    //     (drops incoming slot + owned string key)
+    //   - HashMap::try_reserve(1) OOM (drops the stored key, slot and owned string key)
+    for (use_string_key, pinned_key) in [(false, false), (true, false), (true, true)] {
         PROP_LIVE.set(0);
         reset_alloc_stats();
         reset_map_ownership_stats();
@@ -900,6 +901,12 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
             } else {
                 42u64
             };
+            if pinned_key {
+                unsafe {
+                    avocet_dup(raw_key as *mut u8);
+                    avocet_pin(raw_key as *mut u8);
+                }
+            }
             let mut val = encode_value(32, 999);
             PROP_LIVE.set(PROP_LIVE.get() + 1);
 
@@ -907,6 +914,13 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
                 let _oom = OomGuard::fail_after(fail_at);
                 unsafe { avocet_map_insert_owned_v1(map, raw_key, val.0.as_mut_ptr()) }
             };
+            if pinned_key {
+                // The insert consumed one reference, so this one is the last.
+                unsafe {
+                    avocet_unpin(raw_key as *mut u8);
+                    assert!(avocet_str_drop(raw_key as *mut u8));
+                }
+            }
             if status == 0 {
                 assert_eq!(unsafe { avocet_map_len(map) }, 1);
                 assert_eq!(PROP_LIVE.get(), live_before + 1);
@@ -928,7 +942,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
             assert_eq!(unsafe { avocet_map_len(map) }, 0);
         }
         assert!(
-            observed_ooms >= if use_string_key { 3 } else { 2 },
+            observed_ooms >= if pinned_key { 3 } else { 2 },
             "expected multiple distinct OOM points on insert (got {observed_ooms})"
         );
         unsafe { avocet_map_drop_v1(map) };

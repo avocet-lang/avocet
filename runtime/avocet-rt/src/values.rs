@@ -15,6 +15,7 @@ use crate::collections::{
     avocet_list_drop, avocet_list_drop_str, avocet_list_new_layout, avocet_list_push_bytes,
     avocet_str_bytes, avocet_str_drop, avocet_str_new,
 };
+use crate::header::HeaderKind;
 
 type HashMap<K, V> = SwissMap<K, V, RandomState>;
 
@@ -630,6 +631,32 @@ impl MapStringKey {
         })
     }
 
+    /// Stores the reference that the caller hands over. Compiled code often keeps another one,
+    /// so the string may be shared: nothing changes a shared or atomic string in place.
+    fn from_owned(key: OwnedKey) -> Result<Self, i32> {
+        let Some(payload) = NonNull::new(key.0 as *mut u8) else {
+            return Self::new(&[]);
+        };
+        let bytes = unsafe { avocet_str_bytes(payload.as_ptr()) };
+        let header = unsafe { &*crate::alloc::header_ptr_const(payload.as_ptr()) };
+        // Static strings can belong to code that is unloaded before the map, and pinned ones to
+        // foreign code.
+        if header.is_pinned()
+            || !matches!(
+                header.kind(),
+                HeaderKind::ThreadLocal | HeaderKind::SharedAtomic
+            )
+        {
+            return Self::new(bytes);
+        }
+        header.promote_to_atomic();
+        std::mem::forget(key);
+        Ok(Self {
+            payload,
+            len: bytes.len(),
+        })
+    }
+
     fn bytes(&self) -> &[u8] {
         // SAFETY: The map owns the immutable payload, including the trailing NUL.
         unsafe { std::slice::from_raw_parts(self.payload.as_ptr().add(size_of::<u64>()), self.len) }
@@ -681,6 +708,28 @@ fn drop_table_values<K, S: RawSlot>(map: &mut HashMap<K, S>, descriptor: &ValueD
     }
 }
 
+/// Tables below this size keep their keys in the processor cache, where batches only add work.
+const BATCHED_KEY_DROP_MIN: usize = 1 << 14;
+
+/// Drops the keys of a large string table in batches. The keys lie scattered in memory, so reading
+/// the headers of a batch first lets the processor load them at the same time.
+fn drop_string_keys<S>(map: &mut HashMap<MapStringKey, S>) {
+    if map.len() < BATCHED_KEY_DROP_MIN {
+        return map.clear();
+    }
+    let mut keys = map.drain().map(|(key, _)| key);
+    loop {
+        let batch: [Option<MapStringKey>; 16] = std::array::from_fn(|_| keys.next());
+        if batch[0].is_none() {
+            return;
+        }
+        let headers = batch.iter().flatten().fold(0, |seen, key| {
+            seen ^ unsafe { (*crate::alloc::header_ptr_const(key.payload.as_ptr())).load_raw() }
+        });
+        std::hint::black_box(headers);
+    }
+}
+
 unsafe fn insert_scalar_entry<S: RawSlot>(
     map: &mut HashMap<u64, S>,
     descriptor: &ValueDescriptorV1,
@@ -713,30 +762,32 @@ unsafe fn insert_string_entry<S: RawSlot>(
     key_word: u64,
     value: *mut u8,
 ) -> i32 {
-    let _owned_key = OwnedKey(key_word);
+    let owned_key = OwnedKey(key_word);
     let incoming = match unsafe { OwnedSlot::<S>::move_from(descriptor, value) } {
         Ok(slot) => slot,
         Err(status) => return status,
     };
     let bytes = unsafe { avocet_str_bytes(key_word as *const u8) };
     // Duplicate string keys preserve the stored key without allocating a new key buffer.
-    if let Some(existing) = map.get_mut(bytes) {
+    let hasher = map.hasher().clone();
+    let hash = hasher.hash_one(bytes);
+    let table = map.raw_table_mut();
+    if let Some((_, existing)) = table.get_mut(hash, |(stored, _)| stored.bytes() == bytes) {
         map_counters::record(|s| s.duplicate_replacements += 1);
         let old = std::mem::replace(existing, incoming.into_raw());
         drop(OwnedSlot::from_initialized(descriptor, old));
         return MAP_OK;
     }
-    let key = match MapStringKey::new(bytes) {
+    let key = match MapStringKey::from_owned(owned_key) {
         Ok(key) => key,
         Err(status) => return status,
     };
-    if map.try_reserve(1).is_err() {
+    let rehash = |(stored, _): &(MapStringKey, S)| hasher.hash_one(stored.bytes());
+    if table.try_reserve(1, rehash).is_err() {
         return MAP_ALLOC;
     }
-    let old = map.insert(key, incoming.into_raw());
-    if let Some(old) = old {
-        drop(OwnedSlot::from_initialized(descriptor, old));
-    }
+    // The key is absent, so the hash of the search above also places the new entry.
+    table.insert(hash, (key, incoming.into_raw()), rehash);
     MAP_OK
 }
 
@@ -883,6 +934,93 @@ mod cow_trivial_tests {
     }
 }
 
+#[cfg(test)]
+mod owned_key_tests {
+    use super::*;
+    use crate::alloc::{StaticBox, avocet_pin, avocet_unpin, header_ptr_const};
+    use crate::collections::avocet_str_append_owned;
+
+    fn owned(bytes: &[u8]) -> *mut u8 {
+        unsafe { avocet_str_new(bytes.as_ptr(), bytes.len()) }
+    }
+
+    fn insert(string: *mut u8) -> MapStringKey {
+        MapStringKey::from_owned(OwnedKey(string as u64)).unwrap()
+    }
+
+    #[test]
+    fn heap_keys_are_stored_without_a_copy() {
+        for bytes in [b"".as_slice(), b"key123", "키\0".as_bytes()] {
+            let string = owned(bytes);
+            let key = insert(string);
+            assert_eq!(key.payload.as_ptr(), string);
+            assert_eq!(key.bytes(), bytes);
+        }
+    }
+
+    #[test]
+    fn dropping_a_large_table_releases_every_key_once() {
+        for len in [BATCHED_KEY_DROP_MIN - 1, BATCHED_KEY_DROP_MIN + 5] {
+            let live = crate::alloc::alloc_stats().live_objects;
+            let mut table = HashMap::default();
+            for i in 0..len {
+                table.insert(insert(owned(i.to_string().as_bytes())), ZeroSizedSlot);
+            }
+            let shared = copy_trivial_table(&table).unwrap();
+            drop_string_keys(&mut table);
+            assert!(table.is_empty());
+            assert_eq!(crate::alloc::alloc_stats().live_objects, live + len as u64);
+            assert!(shared.contains_key(b"7".as_slice()));
+            let mut shared = shared;
+            drop_string_keys(&mut shared);
+            assert_eq!(crate::alloc::alloc_stats().live_objects, live);
+        }
+    }
+
+    #[test]
+    fn appending_to_a_string_stored_as_a_key_leaves_the_key_unchanged() {
+        let string = owned(b"abc");
+        unsafe { avocet_dup(string) };
+        let key = insert(string);
+        // "abc" has room for one more byte, which an unshared string would use in place.
+        let suffix = owned(b"d");
+        let longer = unsafe { avocet_str_append_owned(string, suffix) };
+        assert_ne!(longer, string);
+        assert_eq!(key.bytes(), b"abc");
+        assert_eq!(unsafe { avocet_str_bytes(longer) }, b"abcd");
+        assert_eq!(unsafe { (*header_ptr_const(string)).ref_count() }, 0);
+        drop(key);
+        unsafe {
+            assert!(avocet_str_drop(longer));
+            assert!(avocet_str_drop(suffix));
+        }
+    }
+
+    #[test]
+    fn pinned_static_and_null_keys_are_copied() {
+        let string = owned(b"pinned");
+        unsafe {
+            avocet_dup(string);
+            avocet_pin(string);
+        }
+        let key = insert(string);
+        assert_ne!(key.payload.as_ptr(), string);
+        assert_eq!(key.bytes(), b"pinned");
+        unsafe {
+            avocet_unpin(string);
+            assert!(avocet_str_drop(string));
+        }
+
+        static CONST: StaticBox<(u64, [u8; 8])> = StaticBox::new((3, *b"lit\0\0\0\0\0"));
+        let literal = std::ptr::from_ref(CONST.get()).cast::<u8>().cast_mut();
+        let key = insert(literal);
+        assert_ne!(key.payload.as_ptr(), literal);
+        assert_eq!(key.bytes(), b"lit");
+
+        assert_eq!(insert(std::ptr::null_mut()).bytes(), b"");
+    }
+}
+
 enum MapTable {
     ScalarZero(HashMap<u64, ZeroSizedSlot>),
     ScalarInline8(HashMap<u64, Inline8Slot>),
@@ -963,10 +1101,22 @@ impl MapTable {
             Self::ScalarInline8(m) => drop_table_values(m, descriptor),
             Self::ScalarInline16(m) => drop_table_values(m, descriptor),
             Self::ScalarIndirect(m) => drop_table_values(m, descriptor),
-            Self::StringZero(m) => drop_table_values(m, descriptor),
-            Self::StringInline8(m) => drop_table_values(m, descriptor),
-            Self::StringInline16(m) => drop_table_values(m, descriptor),
-            Self::StringIndirect(m) => drop_table_values(m, descriptor),
+            Self::StringZero(m) => {
+                drop_table_values(m, descriptor);
+                drop_string_keys(m);
+            }
+            Self::StringInline8(m) => {
+                drop_table_values(m, descriptor);
+                drop_string_keys(m);
+            }
+            Self::StringInline16(m) => {
+                drop_table_values(m, descriptor);
+                drop_string_keys(m);
+            }
+            Self::StringIndirect(m) => {
+                drop_table_values(m, descriptor);
+                drop_string_keys(m);
+            }
         }
     }
 }

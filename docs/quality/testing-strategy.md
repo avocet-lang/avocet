@@ -113,6 +113,6 @@ CI의 테스트는 플랫폼에 따라 결과가 달라지는 것(런타임, 네
 | ASAN·LSAN, 최대 메모리 10 MiB | Linux nightly |
 | TSAN | Linux nightly |
 | `mlir-opt` 검증 | Linux |
-| x86_64, ARM64, RISC-V, WASM 교차 컴파일 | Linux |
+| x86_64, ARM64, RISC-V, WASM 교차 컴파일과 구조적 동등 비교의 QEMU 실행 | Linux |
 
 정의는 [`ci.yml`](../../.github/workflows/ci.yml)에 있다. CI는 `main`으로의 push와 PR에서 실행된다.

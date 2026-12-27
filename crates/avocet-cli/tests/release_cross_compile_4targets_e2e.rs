@@ -376,6 +376,69 @@ pub fn main() {
     let _ = fs::remove_file(&src_path);
 }
 
+/// LANG-6: ARM64 and RISC-V executables must print what the host prints for a structural
+/// equality fixture. Without a cross linker there is nothing to compare.
+fn structural_equality_matches_the_host(name: &str) {
+    let targets = [
+        (
+            "aarch64-unknown-linux-gnu",
+            "aarch64-linux-gnu-gcc",
+            "qemu-aarch64",
+            "/usr/aarch64-linux-gnu",
+        ),
+        (
+            "riscv64gc-unknown-linux-gnu",
+            "riscv64-linux-gnu-gcc",
+            "qemu-riscv64",
+            "/usr/riscv64-linux-gnu",
+        ),
+    ];
+    let required = std::env::var("AVOCET_REQUIRE_CROSS_EXECUTION").as_deref() == Ok("1");
+    if !required && !targets.iter().any(|(_, linker, ..)| tool_exists(linker)) {
+        return;
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/llvm_values")
+        .join(format!("{name}.avo"));
+    let host = Command::new(avocet_bin())
+        .arg("run")
+        .arg(&source)
+        .output()
+        .expect("run the fixture on the host");
+    let expected = String::from_utf8_lossy(&host.stdout).trim().to_string();
+    assert!(
+        host.status.success() && !expected.is_empty(),
+        "{name} failed on the host: {}",
+        String::from_utf8_lossy(&host.stderr)
+    );
+    for (target, linker, qemu, sysroot) in targets {
+        verify_cross_executable(&source, &expected, target, linker, qemu, sysroot);
+    }
+}
+
+macro_rules! structural_equality_on_arm64_and_riscv64 {
+    ($($name:ident),* $(,)?) => {
+        mod structural_equality_on_arm64_and_riscv64 {
+            $(
+                #[test]
+                fn $name() {
+                    super::structural_equality_matches_the_host(stringify!($name));
+                }
+            )*
+        }
+    };
+}
+
+structural_equality_on_arm64_and_riscv64!(
+    value_eq_composites,
+    value_eq_evaluation,
+    value_eq_functions,
+    value_eq_identities,
+    value_eq_maps,
+    value_eq_payload_reads,
+    value_eq_recursive,
+);
+
 #[test]
 fn cli_emit_mlir_target_flag_supports_arm64_and_riscv64_llvm_ir() {
     let src_path = temp_file("emit_target", ".avo");
