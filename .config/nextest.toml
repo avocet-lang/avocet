@@ -16,6 +16,7 @@ package(/^avocet-(abi|ffi|hal|rt|wasi|pkg|codegen-cranelift)$/)
 | (package(=avocet-cli) & (
     binary(/^(cli_(aot|lsp|mcp_stdio|vscode_extension)|compute_(fat_binary|tensor_backends))_e2e$/)
     | binary(/^ffi_(callbacks|lists_and_structs|native_dependencies)_e2e$/)
+    | binary(/^language_(generated_equality_functions|scalar_and_variant_equality|structural_equality_llvm)_e2e$/)
     | binary(/^llvm_(c_structs|closures_and_c_calls|release_build|workspace_records)_e2e$/)
     | (binary(=llvm_pools_and_maps_e2e) & test(/_cross_/))
     | binary(/^memory_(ffi_and_closure_snapshots|pinned_release)_e2e$/)
