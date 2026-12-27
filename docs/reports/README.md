@@ -4,7 +4,7 @@
 
 ## 로컬 테스트
 
-[local-tests/](local-tests/README.md)에는 현재 소스의 로컬 테스트 결과가 있다. 다른 보고서와 달리 실행할 때마다 덮어쓴다.
+[local-tests/](local-tests/README.md)에는 0.1.7까지의 로컬 테스트 결과가 있다. 더 갱신하지 않는다.
 
 ## 표준 라이브러리
 

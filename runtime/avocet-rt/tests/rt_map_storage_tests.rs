@@ -208,13 +208,18 @@ fn measurements_ignore_allocations_of_other_threads() {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             step.wait();
+            step.wait();
+            // Kept until the measurement ends, so that this thread holds live memory during it.
+            let mut kept = Vec::new();
             for size in 1..=1_000 {
                 let mut bytes = std::hint::black_box(vec![0u8; size]);
                 bytes.reserve_exact(size + 1);
-                std::mem::forget(std::hint::black_box(Box::new(0u64)));
+                kept.push(std::hint::black_box(Box::new(0u64)));
             }
             step.wait();
         });
+        // The first use of a barrier allocates its lock and condition variable on macOS.
+        step.wait();
         let before = (alloc_calls(), dealloc_calls(), live_bytes());
         step.wait();
         step.wait();

@@ -18,13 +18,10 @@
 
 ```sh
 cargo build -p avocet-cli -p avocet-rt
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-python tools/check-docs.py
 python tools/run-local-tests.py
 ```
 
-마지막 명령은 모든 테스트와 속도 측정을 실행하고 보고서를 만든다. CI는 플랫폼에 의존하는 테스트만 실행하고 나머지는 이 보고서로 확인하므로, `main`에 푸시하기 전에 실행해 보고서를 함께 커밋한다. [로컬 테스트](../../quality/testing-strategy.md#로컬-테스트)
+마지막 명령은 포맷, 문서, Clippy, 전체 테스트처럼 CI가 하는 검사 중 이 PC에서 실행할 수 있는 것을 모두 실행한다. CI에서 날 오류를 푸시하기 전에 찾는 용도이며, 검사나 테스트를 골라 실행할 수도 있다. [로컬 테스트](../../quality/testing-strategy.md#로컬-테스트)
 
 작은 변경은 `cargo test -p <크레이트>`로 관련 테스트부터 실행한다. 선택 도구가 없으면 해당 테스트를 건너뛴다. 건너뛰지 않게 하려면 [필수 검사 변수](../../reference/environment-variables.md#테스트)를 설정한다.
 

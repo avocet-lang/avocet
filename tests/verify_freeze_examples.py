@@ -119,7 +119,7 @@ def public_examples(avocet, work):
                 continue  # The external client drives this executable below.
             check(avocet, source)
             inline_tests(avocet, source)
-            executable = bool(re.search(r"^pub fn main\(", source.read_text(), re.M))
+            executable = bool(re.search(r"^pub (?:async )?fn main\(", source.read_text(), re.M))
             assert executable == (source.stem in OUTPUTS), source
             observed.add(source.stem)
             for profile in PROFILES:
