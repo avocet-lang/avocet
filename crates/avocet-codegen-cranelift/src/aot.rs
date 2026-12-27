@@ -368,6 +368,7 @@ pub(crate) fn compile_to_object(
                     &const_values,
                     &mut TrapTable::default(),
                     StringSource::Aot(&string_data_ids),
+                    &mut map_descriptors,
                     ptr_ty,
                 )?;
             }

@@ -7,10 +7,11 @@ use std::process::{Command, Output};
 
 const EXPECTED: &str = "1141\n";
 const PRECONDITION: &str = "E3012";
+const PROPAGATED: &str = "ensures_propagated";
 
 /// Calls that trap: name, parameter type, clause, argument, and diagnostic code. An empty code
-/// is a violated `ensures`, whose message differs by backend and has no code in executables.
-const TRAPS: [(&str, &str, &str, &str, &str); 12] = [
+/// marks a violated `ensures` so the test can also rule out an arithmetic trap on its skipped arm.
+const TRAPS: [(&str, &str, &str, &str, &str); 13] = [
     // An evaluated right operand still traps with its own code.
     (
         "or_evaluated",
@@ -97,6 +98,8 @@ const TRAPS: [(&str, &str, &str, &str, &str); 12] = [
         "-1",
         PRECONDITION,
     ),
+    // `?` leaves the function like any other return.
+    (PROPAGATED, "i64", "ensures n > 5", "1", ""),
 ];
 
 fn avocet() -> Command {
@@ -119,6 +122,25 @@ fn scratch(name: &str) -> PathBuf {
 
 /// A function `checked_<case>` with the clause and a caller `call_<case>` that passes `argument`.
 fn functions((case, ty, clause, argument, _): (&str, &str, &str, &str, &str)) -> String {
+    if case == PROPAGATED {
+        return format!(
+            r#"fn failing() -> Result<i64, str> {{
+    return Err("stop")
+}}
+
+fn checked_{case}(n: {ty}) -> Result<i64, str>
+    {clause}
+{{
+    let value = failing()?
+    return Ok(value)
+}}
+
+fn call_{case}() -> i64 {{
+    return checked_{case}({argument}) ?? 1
+}}
+"#
+        );
+    }
     format!(
         r#"fn checked_{case}(n: {ty}) -> {ty}
     {clause}

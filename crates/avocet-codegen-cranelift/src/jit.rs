@@ -5,7 +5,10 @@ use avocet_diag::{ByteSpan, SourceFile};
 pub(crate) use avocet_hir::const_eval::{ConstVal, parse_int_literal};
 use avocet_hir::const_eval::{eval_const_expr, parse_float_literal};
 use avocet_hir::{
-    EnumId, FloatUnaryOp, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirStruct, LocalId, Ty,
+    EnumId, FloatUnaryOp, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirStruct, Ty,
+};
+use avocet_mir::par_kernel::{
+    match_map_affine_expr, match_reduce_add_expr, match_scale_add_expr, match_zip_binop_expr,
 };
 use avocet_mir::{
     MirBlock, MirCfgBody, MirExpr, MirExprKind, MirFn, MirInst, MirOperand, MirPlace, MirProgram,
@@ -272,25 +275,45 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
         .functions
         .iter_mut()
         .chain(mir.impls.iter_mut().flat_map(|i| i.methods.iter_mut()))
-        .map(|f| (&f.body, &mut f.cfg))
-        .chain(mir.tests.iter_mut().map(|t| (&t.body, &mut t.cfg)));
+        .map(|f| (&mut f.body, &mut f.cfg))
+        .chain(mir.tests.iter_mut().map(|t| (&mut t.body, &mut t.cfg)));
     for (source_body, cfg) in bodies {
         let mut local_literals = Vec::new();
         collect_local_consts(source_body, &base_env, &mut local_literals);
         jit_py::preserve_buffer_element_kinds(cfg, &structs, &mir.imported_structs);
         jit_ownership::widen_int_types(cfg);
+        let resolve = |name: &str, decl_span: &ByteSpan| {
+            local_literals
+                .iter()
+                .rev()
+                .find(|(n, span, _)| {
+                    n == name && span.start <= decl_span.start && decl_span.end <= span.end
+                })
+                .map(|(_, _, literal)| literal)
+                .or_else(|| literals.get(name))
+        };
         avocet_mir::for_each_operand_mut(cfg, &mut |op| {
             if let avocet_mir::MirOperand::ConstRef { name, decl_span } = op
-                && let Some(literal) = local_literals
-                    .iter()
-                    .rev()
-                    .find(|(n, span, _)| {
-                        n == name && span.start <= decl_span.start && decl_span.end <= span.end
-                    })
-                    .map(|(_, _, literal)| literal)
-                    .or_else(|| literals.get(name.as_str()))
+                && let Some(literal) = resolve(name, decl_span)
             {
                 *op = literal.clone();
+            }
+        });
+        // `std.par` kernels are compiled from the lambdas of the source body.
+        avocet_mir::cross_module::walk_block(source_body, &mut |expr| {
+            if let MirExprKind::ConstRef { name, decl_span } = &expr.kind {
+                expr.kind = match resolve(name, decl_span) {
+                    Some(
+                        avocet_mir::MirOperand::ConstInt(raw)
+                        | avocet_mir::MirOperand::ConstU64(raw),
+                    ) => MirExprKind::IntLit(raw.clone()),
+                    Some(
+                        avocet_mir::MirOperand::ConstFloat(raw)
+                        | avocet_mir::MirOperand::ConstFloat32(raw),
+                    ) => MirExprKind::FloatLit(raw.clone()),
+                    Some(avocet_mir::MirOperand::ConstBool(value)) => MirExprKind::BoolLit(*value),
+                    _ => return,
+                };
             }
         });
     }
@@ -9050,7 +9073,7 @@ fn reload_mut_args(builder: &mut FunctionBuilder<'_>, spills: &[(Variable, Stack
 pub(super) fn emit_native_numeric_cast(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
-    ret_ty: Type,
+    ret_ty: impl Into<NativeTrapExit>,
     val: Value,
     from_ty: &Ty,
     target_ty: &Ty,
@@ -9134,7 +9157,7 @@ pub(super) fn emit_native_numeric_cast(
 fn emit_native_narrow_check(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
-    ret_ty: Type,
+    ret_ty: impl Into<NativeTrapExit>,
     val: Value,
     (operand, min, max): (i64, i64, i64),
 ) {
@@ -9240,10 +9263,22 @@ fn emit_trap_return(builder: &mut FunctionBuilder<'_>, trap: FuncRef, ret_ty: Ty
     builder.ins().return_(&[zero]);
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum NativeTrapExit {
+    Return(Type),
+    Cleanup(Block),
+}
+
+impl From<Type> for NativeTrapExit {
+    fn from(ty: Type) -> Self {
+        Self::Return(ty)
+    }
+}
+
 fn emit_native_check(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
-    ret_ty: Type,
+    exit: impl Into<NativeTrapExit>,
     condition: Value,
     operand: i64,
 ) {
@@ -9254,8 +9289,15 @@ fn emit_native_check(
     builder.switch_to_block(fail);
     let id = builder.ins().iconst(types::I64, operand);
     builder.ins().call(trap, &[id]);
-    let zero = zero_value(builder, ret_ty);
-    builder.ins().return_(&[zero]);
+    match exit.into() {
+        NativeTrapExit::Return(ty) => {
+            let zero = zero_value(builder, ty);
+            builder.ins().return_(&[zero]);
+        }
+        NativeTrapExit::Cleanup(block) => {
+            builder.ins().jump(block, &[]);
+        }
+    }
     builder.switch_to_block(pass);
 }
 
@@ -9266,7 +9308,7 @@ fn emit_checked_integer_binop(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
     riscv64: bool,
-    ret_ty: Type,
+    ret_ty: impl Into<NativeTrapExit>,
     op: BinaryOp,
     lhs: Value,
     rhs: Value,
@@ -9274,6 +9316,7 @@ fn emit_checked_integer_binop(
     overflow: Option<i64>,
     division: Option<i64>,
 ) -> Value {
+    let ret_ty = ret_ty.into();
     if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
         let nonzero = builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
         emit_native_check(
@@ -9766,9 +9809,8 @@ pub(crate) fn compile_user_fn<M: Module>(
                 ptr_ty,
             );
         }
-        // Contracts are HIR expressions that only the tree translator evaluates. It checks
-        // `requires`, snapshots `old(...)` and checks `ensures` around a call to the native
-        // body, which borrows the same arguments and returns the owned result.
+        // The contract wrapper evaluates HIR clauses around the native body,
+        // which borrows the same arguments and returns the owned result.
         // A `mut` parameter is forwarded as the address the wrapper received.
         let mut sig = module.make_signature();
         for p in &mir_fn.sig.params {
@@ -9808,6 +9850,7 @@ pub(crate) fn compile_user_fn<M: Module>(
             const_values,
             traps,
             string_src,
+            map_descriptors,
             ptr_ty,
         );
     }
@@ -9862,40 +9905,6 @@ fn compile_test_fn(
     Ok(true)
 }
 
-fn collect_old_exprs<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
-    match &expr.kind {
-        HirExprKind::Old { inner, .. } => {
-            out.push(inner);
-        }
-        HirExprKind::Unary { operand, .. } | HirExprKind::Try(operand) => {
-            collect_old_exprs(operand, out);
-        }
-        HirExprKind::Binary { left, right, .. } => {
-            collect_old_exprs(left, out);
-            collect_old_exprs(right, out);
-        }
-        HirExprKind::Call { args, .. } => {
-            for arg in args {
-                collect_old_exprs(arg, out);
-            }
-        }
-        HirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            collect_old_exprs(condition, out);
-            if let Some(t) = &then_branch.tail_expr {
-                collect_old_exprs(t, out);
-            }
-            if let Some(e) = else_branch {
-                collect_old_exprs(e, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 pub(crate) fn eval_consts(mir: &MirProgram) -> Result<HashMap<String, ConstVal>, String> {
     let mut map = HashMap::new();
     for c in mir.imported_consts.iter().chain(&mir.consts) {
@@ -9904,93 +9913,6 @@ pub(crate) fn eval_consts(mir: &MirProgram) -> Result<HashMap<String, ConstVal>,
         map.insert(c.name.clone(), val);
     }
     Ok(map)
-}
-
-fn expr_uses_local(expr: &MirExpr, id: LocalId) -> bool {
-    match &expr.kind {
-        MirExprKind::Local(lid) => *lid == id,
-        MirExprKind::Unary { operand, .. } | MirExprKind::Try(operand) => {
-            expr_uses_local(operand, id)
-        }
-        MirExprKind::Binary { left, right, .. } => {
-            expr_uses_local(left, id) || expr_uses_local(right, id)
-        }
-        MirExprKind::Call { args, .. } => args.iter().any(|a| expr_uses_local(&a.expr, id)),
-        MirExprKind::Field { base, .. } => expr_uses_local(base, id),
-        MirExprKind::Index { base, index } => {
-            expr_uses_local(base, id) || expr_uses_local(index, id)
-        }
-        MirExprKind::Block(blk) => blk
-            .tail_expr
-            .as_ref()
-            .is_some_and(|t| expr_uses_local(t, id)),
-        _ => false,
-    }
-}
-
-fn unwrap_tail_expr(expr: &MirExpr) -> &MirExpr {
-    match &expr.kind {
-        MirExprKind::Block(blk) if blk.stmts.is_empty() => blk
-            .tail_expr
-            .as_deref()
-            .map(unwrap_tail_expr)
-            .unwrap_or(expr),
-        _ => expr,
-    }
-}
-
-/// Matches `alpha * x + y` (or any commutative arrangement) returning `(alpha_expr, swapped)`.
-fn match_scale_add_expr<'a>(
-    body: &'a MirExpr,
-    x_id: LocalId,
-    y_id: LocalId,
-) -> Option<(&'a MirExpr, bool)> {
-    let body = unwrap_tail_expr(body);
-    let MirExprKind::Binary {
-        op: BinaryOp::Add,
-        left,
-        right,
-        ..
-    } = &body.kind
-    else {
-        return None;
-    };
-    let check_mul_and_other =
-        |mul_side: &'a MirExpr, add_side: &'a MirExpr| -> Option<(&'a MirExpr, bool)> {
-            let MirExprKind::Local(add_lid) = add_side.kind else {
-                return None;
-            };
-            let MirExprKind::Binary {
-                op: BinaryOp::Mul,
-                left: ml,
-                right: mr,
-                ..
-            } = &mul_side.kind
-            else {
-                return None;
-            };
-            let (target_mul_id, swapped) = if add_lid == y_id {
-                (x_id, false)
-            } else if add_lid == x_id {
-                (y_id, true)
-            } else {
-                return None;
-            };
-            if matches!(mr.kind, MirExprKind::Local(lid) if lid == target_mul_id)
-                && !expr_uses_local(ml, x_id)
-                && !expr_uses_local(ml, y_id)
-            {
-                return Some((ml, swapped));
-            }
-            if matches!(ml.kind, MirExprKind::Local(lid) if lid == target_mul_id)
-                && !expr_uses_local(mr, x_id)
-                && !expr_uses_local(mr, y_id)
-            {
-                return Some((mr, swapped));
-            }
-            None
-        };
-    check_mul_and_other(left, right).or_else(|| check_mul_and_other(right, left))
 }
 
 fn assigns_temp(inst: &MirInst, temp: usize) -> bool {
@@ -10017,112 +9939,6 @@ fn can_run_inside_fused_dot(inst: &MirInst) -> bool {
         ),
         _ => false,
     }
-}
-
-/// Matches `x <op> y` returning `0:add, 1:sub, 2:mul, 3:div`.
-fn match_zip_binop_expr(body: &MirExpr, x_id: LocalId, y_id: LocalId) -> Option<i64> {
-    let body = unwrap_tail_expr(body);
-    let MirExprKind::Binary {
-        op, left, right, ..
-    } = &body.kind
-    else {
-        return None;
-    };
-    let (MirExprKind::Local(l), MirExprKind::Local(r)) = (&left.kind, &right.kind) else {
-        return None;
-    };
-    if *l == x_id && *r == y_id {
-        match op {
-            BinaryOp::Add => Some(0),
-            BinaryOp::Sub => Some(1),
-            BinaryOp::Mul => Some(2),
-            BinaryOp::Div => Some(3),
-            _ => None,
-        }
-    } else if *l == y_id && *r == x_id {
-        match op {
-            BinaryOp::Add => Some(0),
-            BinaryOp::Mul => Some(2),
-            _ => None,
-        }
-    } else {
-        None
-    }
-}
-
-/// Matches `alpha * x + beta`, `alpha * x`, or `x + beta`.
-fn match_map_affine_expr(
-    body: &MirExpr,
-    x_id: LocalId,
-) -> Option<(Option<&MirExpr>, Option<&MirExpr>)> {
-    let body = unwrap_tail_expr(body);
-    match &body.kind {
-        MirExprKind::Binary {
-            op: BinaryOp::Mul,
-            left,
-            right,
-            ..
-        } => {
-            if matches!(right.kind, MirExprKind::Local(lid) if lid == x_id)
-                && !expr_uses_local(left, x_id)
-            {
-                Some((Some(left), None))
-            } else if matches!(left.kind, MirExprKind::Local(lid) if lid == x_id)
-                && !expr_uses_local(right, x_id)
-            {
-                Some((Some(right), None))
-            } else {
-                None
-            }
-        }
-        MirExprKind::Binary {
-            op: BinaryOp::Add,
-            left,
-            right,
-            ..
-        } => {
-            if matches!(left.kind, MirExprKind::Local(lid) if lid == x_id)
-                && !expr_uses_local(right, x_id)
-            {
-                return Some((None, Some(right)));
-            }
-            if matches!(right.kind, MirExprKind::Local(lid) if lid == x_id)
-                && !expr_uses_local(left, x_id)
-            {
-                return Some((None, Some(left)));
-            }
-            if let Some((alpha, None)) = match_map_affine_expr(left, x_id)
-                && !expr_uses_local(right, x_id)
-            {
-                return Some((alpha, Some(right)));
-            }
-            if let Some((alpha, None)) = match_map_affine_expr(right, x_id)
-                && !expr_uses_local(left, x_id)
-            {
-                return Some((alpha, Some(left)));
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-/// Matches `acc + x` or `x + acc`.
-fn match_reduce_add_expr(body: &MirExpr, acc_id: LocalId, x_id: LocalId) -> bool {
-    let body = unwrap_tail_expr(body);
-    matches!(
-        &body.kind,
-        MirExprKind::Binary {
-            op: BinaryOp::Add,
-            left,
-            right,
-            ..
-        } if matches!(
-            (&left.kind, &right.kind),
-            (MirExprKind::Local(l), MirExprKind::Local(r))
-                if (*l == acc_id && *r == x_id) || (*l == x_id && *r == acc_id)
-        )
-    )
 }
 
 #[cfg(test)]

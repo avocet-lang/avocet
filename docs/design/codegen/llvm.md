@@ -36,7 +36,7 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 ## Interfaces and Contracts
 
-`f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 단항 MIR로 하강하며 LLVM은 해당 정밀도의 `llvm.sqrt`를 사용한다. Cranelift와 WASM을 포함한 실행 일치는 [`std_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/std_math_sqrt_e2e.rs)에서 검증한다. `std.par` CPU 커널도 같은 연산을 사용한다. GPU 커널에서 이 연산은 아직 하강하지 못해 `E5010`으로 거부하며, 제곱근을 쓰는 해당 `std.par.map` 픽스처는 클로저 하강이 없어 LLVM Release에서 거부된다.
+`f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 단항 MIR로 하강하며 LLVM은 해당 정밀도의 `llvm.sqrt`를 사용한다. Cranelift와 WASM을 포함한 실행 일치는 [`std_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/std_math_sqrt_e2e.rs)에서 검증한다. `std.par` CPU 커널도 같은 연산을 사용한다. GPU 커널은 아직 이 연산을 `E5010`으로 거부한다.
 
 | 항목 | 내용 |
 | --- | --- |
@@ -74,6 +74,18 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 비호스트 네이티브 교차 타깃(`--target <비호스트>`) 또는 `--emit-obj`는 기존 Cranelift 경로를 사용한다. 호스트 실행 파일 `--release`에서 LLVM 도구가 없거나 미지원 함수가 있으면 기본값으로 실패(종료 코드 2)하고, `--allow-cranelift-fallback`을 지정할 때만 Cranelift 전환을 허용한다.
 
+### 계약의 진입 스냅샷
+
+[`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)는 `requires` 검사 뒤에 `old(expr)`의 타입이 있는 피연산자를 평가하고, 각 발생 위치에 대응하는 임시 값에 보관한다. 비동기 함수는 이 값을 poll 프레임에 보관한다. `ensures`는 정상 반환과 `?` 전파에서 진입 스냅샷을 읽는다. 참조 카운트 값은 스냅샷에 참조 하나를 더 두고 반환 또는 취소 경로에서 공통 해제를 사용한다. [MIR의 유일성 분석](../../../crates/avocet-mir/src/uniqueness.rs)은 관리형 스냅샷이 값을 공유할 수 있음을 반영해 뒤따르는 리스트 쓰기에 필요한 COW 검사를 유지한다.
+
+스냅샷의 정수 연산과 변환은 계약식의 단축 평가와 부호성을 따른다. 네이티브 사후 조건 위반은 `E3013`으로 종료한다. 계약식 범위와 WASM 제한은 [hotfix 기록](../../hotfix/2026-12-26-llvm-old-contracts.md)에 있다. [계약 명세](../../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트) · [백엔드 회귀](../../../crates/avocet-cli/tests/old_contracts_e2e.rs)
+
+### `std.par` CPU 커널
+
+[`native_par.rs`](../../../crates/avocet-codegen-mlir/src/native_par.rs)는 `map`, `zip_map`, `reduce`의 인라인 스칼라 람다를 실행용 MLIR로 하강한다. 지역 값은 호출 시 읽고 람다 객체를 할당하지 않는다. 반복 범위는 첫 리스트의 길이로 한정한다. `zip_map`의 공통 MIR 길이 검사 또는 길이 증명이 두 번째 입력의 경계를 보장한다. 결과 리스트는 원소의 저장 폭으로 한 번 할당하며, 입력과 결과의 수명은 공통 MIR 해제를 따른다. 산술, 변환, 분기는 네이티브 검사와 단축 평가를 사용한다.
+
+양쪽 네이티브 백엔드는 공통 패턴 검사로 affine map, scale-add, 부동소수점 합과 `f64` 내적의 SIMD 런타임을 선택한다. LLVM은 추가로 인접한 map 계열 호출과 `map` 또는 `reduce`가 트랩 없는 부동소수점 커널이고 중간 리스트를 한 번만 쓸 때 융합한다. 제자리에서 계산 순서를 바꿔도 되는 경우에만 중간 리스트를 생략한다. 실행용 모듈의 지원 검사 결과가 호스트 Release 빌드 여부를 결정한다. [언어 명세](../../spec/avocet-spec.ko.md#62-mlir-데이터-병렬화-stdpar--cpu-simd--gpu-오프로드) · [백엔드 회귀](../../../crates/avocet-cli/tests/llvm_std_par_e2e.rs) · [검증 기록](../../hotfix/2026-12-26-llvm-std-par.md)
+
 ## Testing and Verification
 
 Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 연산별로 Debug와 출력을 비교하고 엄격 할당 감사를 실행한다. CI는 세 플랫폼에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 LLVM 사용을 강제한다. [`llvm_noalias_and_release_tests.rs`](../../../crates/avocet-codegen-mlir/tests/llvm_noalias_and_release_tests.rs)의 `list_header_and_element_accesses_carry_distinct_tbaa_tags`는 리스트 헤더와 원소 접근이 각자의 TBAA 태그만 받고 메타데이터 노드가 있는지 확인한다. Nightly ASAN·LSan 감사([`verify-map-asan.py`](../../../tools/verify-map-asan.py))는 `map_narrow_json.avo`·`map_projections_contracts.avo`·`remediation_r4_async_poll.avo`·`remediation_r4_threads.avo`를 포함한 38개 LLVM 픽스처(Cranelift canary 40개, 혼합 4개, `Pool<Msg>` 1M 회 성장 0 KiB)에서 0오류·0누수를 검증한다.
@@ -86,10 +98,10 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 
 `tests/ui/pass` 실행 픽스처의 LLVM 폴백은 0건이다([`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 이를 고정한다). 아래 특수 구문이 포함된 함수는 기본 `--release`에서 실패(종료 코드 2)하며 `--allow-cranelift-fallback` 지정 시 Cranelift로 컴파일된다.
 
-- `ensures` 계약의 `old(...)` 스냅샷(`avocet.old`)
-- 인라인 람다 기반 `std.par.*` 데이터 병렬 호출(`avocet.closure`)
 - 비동기 함수의 `ffi.addr_of`
 - Python FFI(`use py`) 동적 브리지 메서드(`PyValue.as_writable_buffer`·`PyValue.type_name`·`py.eval` 등)
+
+`std.par` 인라인 커널에서 일반 사용자 함수 호출은 네이티브 CPU 하강에서 여전히 제한된다. WASM은 `std.par` 커널 사용을 `E4017`로 진단한다.
 
 ## Related Documents
 

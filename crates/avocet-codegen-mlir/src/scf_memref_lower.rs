@@ -737,6 +737,71 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
 
 fn bufferize_op_types(op: MlirOp) -> MlirOp {
     match op {
+        MlirOp::MemRefDim {
+            result,
+            memref,
+            dim_idx,
+            memref_ty,
+        } => MlirOp::MemRefDim {
+            result,
+            memref,
+            dim_idx,
+            memref_ty: bufferize_ty(&memref_ty),
+        },
+        MlirOp::MemRefLoad {
+            result,
+            memref,
+            indices,
+            elem_ty,
+            memref_ty,
+        } => MlirOp::MemRefLoad {
+            result,
+            memref,
+            indices,
+            elem_ty,
+            memref_ty: bufferize_ty(&memref_ty),
+        },
+        MlirOp::MemRefStore {
+            value,
+            memref,
+            indices,
+            elem_ty,
+            memref_ty,
+        } => MlirOp::MemRefStore {
+            value,
+            memref,
+            indices,
+            elem_ty,
+            memref_ty: bufferize_ty(&memref_ty),
+        },
+        MlirOp::ScfFor {
+            results,
+            iv,
+            lower,
+            upper,
+            step,
+            iter_args,
+            body_ops,
+            yield_vals,
+        } => MlirOp::ScfFor {
+            results,
+            iv,
+            lower,
+            upper,
+            step,
+            iter_args,
+            body_ops: body_ops.into_iter().map(bufferize_op_types).collect(),
+            yield_vals,
+        },
+        MlirOp::ScfIf {
+            cond,
+            then_ops,
+            else_ops,
+        } => MlirOp::ScfIf {
+            cond,
+            then_ops: then_ops.into_iter().map(bufferize_op_types).collect(),
+            else_ops: else_ops.into_iter().map(bufferize_op_types).collect(),
+        },
         MlirOp::FuncCall {
             result,
             callee,

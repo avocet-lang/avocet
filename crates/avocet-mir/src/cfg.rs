@@ -11,9 +11,47 @@
 use std::fmt::{self, Write};
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{EnumId, FloatUnaryOp, FnId, LocalId, StructId, Ty};
+use avocet_hir::{EnumId, FloatUnaryOp, FnId, HirExpr, HirExprKind, LocalId, StructId, Ty};
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
+
+/// Visits entry snapshots in contract evaluation order. An `old` expression is one
+/// snapshot, so its operand is evaluated by the contract emitter at entry.
+pub fn visit_old_snapshots<'a>(expr: &'a HirExpr, visit: &mut impl FnMut(&'a HirExpr)) {
+    match &expr.kind {
+        HirExprKind::Old { .. } => visit(expr),
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Try(operand)
+        | HirExprKind::Field { base: operand, .. } => visit_old_snapshots(operand, visit),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index {
+            base: left,
+            index: right,
+        } => {
+            visit_old_snapshots(left, visit);
+            visit_old_snapshots(right, visit);
+        }
+        HirExprKind::Call { args, .. } => {
+            for arg in args {
+                visit_old_snapshots(arg, visit);
+            }
+        }
+        HirExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            visit_old_snapshots(condition, visit);
+            if let Some(tail) = &then_branch.tail_expr {
+                visit_old_snapshots(tail, visit);
+            }
+            if let Some(other) = else_branch {
+                visit_old_snapshots(other, visit);
+            }
+        }
+        _ => {}
+    }
+}
 
 /// Identifier of a basic block within a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

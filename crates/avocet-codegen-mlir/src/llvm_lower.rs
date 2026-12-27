@@ -1037,6 +1037,7 @@ const INVARIANT_TRAP: i64 = 3014 << 32;
 
 /// Runtime trap code of an unmet `requires` (`E3012`), as `AotTrapKind::Precondition`.
 const PRECONDITION_TRAP: i64 = 3012 << 32;
+const POSTCONDITION_TRAP: i64 = 3013 << 32;
 
 pub(crate) fn numeric_cast_target(attrs: &[(String, MlirAttr)]) -> Option<avocet_hir::Ty> {
     use avocet_hir::Ty;
@@ -2595,16 +2596,16 @@ impl LlvmIrEmitter {
                     let align = llvm_align_for_ty(elem_ty);
                     if let Some(idx) = indices.first() {
                         let iv = self.resolve_val(idx, remap);
-                        if *elem_ty == MlirType::I64 {
+                        if self.executable || *elem_ty == MlirType::I64 {
                             let data_offset = avocet_rt::AVOCET_LIST_DATA_OFFSET;
-                            let stride = std::mem::size_of::<i64>();
+                            let stride = llvm_size_for_ty(elem_ty).max(align);
                             let data_field = self.fresh("list_data_ptr");
                             let data = self.fresh("list_data");
                             let offset = self.fresh("list_offset");
                             let elem = self.fresh("list_elem");
                             let _ = writeln!(
                                 out,
-                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {v}, ptr {elem}, align 8{LIST_ELEM_TBAA}"
+                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store {ety} {v}, ptr {elem}, align {align}{LIST_ELEM_TBAA}"
                             );
                         } else {
                             self.decls.insert(
@@ -2653,6 +2654,7 @@ impl LlvmIrEmitter {
                         "integer_overflow" => INTEGER_OVERFLOW_TRAP,
                         "division_by_zero" => DIVISION_BY_ZERO_TRAP,
                         "requires" => PRECONDITION_TRAP | 1,
+                        "ensures" => POSTCONDITION_TRAP | 1,
                         kind if kind.starts_with("invariant:") => INVARIANT_TRAP | 1,
                         _ => 1,
                     };
@@ -2899,7 +2901,7 @@ impl LlvmIrEmitter {
                     );
                     for (idx, (arg_v, _, ty)) in iter_args.iter().enumerate() {
                         let lty = mlir_ty_to_llvm_ir(ty);
-                        let yv = format_llvm_val(&yield_vals[idx].0);
+                        let yv = format!("%for_yield_{id}_{idx}");
                         let _ = writeln!(
                             out,
                             "  {} = phi {lty} [ {}, %{entry_pred} ], [ {yv}, %{latch_lbl} ]",
@@ -2917,6 +2919,14 @@ impl LlvmIrEmitter {
                     let _ = writeln!(out, "  br label %{latch_lbl}");
 
                     let _ = writeln!(out, "{latch_lbl}:");
+                    for (idx, (value, ty)) in yield_vals.iter().enumerate() {
+                        let value = self.resolve_val(value, remap);
+                        let ty = mlir_ty_to_llvm_ir(ty);
+                        let _ = writeln!(
+                            out,
+                            "  %for_yield_{id}_{idx} = select i1 true, {ty} {value}, {ty} {value}"
+                        );
+                    }
                     let _ = writeln!(out, "  {iv_next} = add nsw i64 {iv_name}, {st}");
                     let _ = writeln!(out, "  br label %{hdr_lbl}");
 
@@ -3709,6 +3719,21 @@ impl LlvmIrEmitter {
                             self.bounds_trap_count += 2;
                         }
                     }
+                    "arith.select" if self.executable => {
+                        if let (Some((res, ty)), [(cond, _), (yes, _), (no, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            let cond = self.resolve_val(cond, remap);
+                            let yes = self.resolve_val(yes, remap);
+                            let no = self.resolve_val(no, remap);
+                            let ty = mlir_ty_to_llvm_ir(ty);
+                            let _ = writeln!(
+                                out,
+                                "  {} = select i1 {cond}, {ty} {yes}, {ty} {no}",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
                     "avocet.numeric_convert"
                         if self.executable && numeric_cast_target(attrs).is_some() =>
                     {
@@ -4085,6 +4110,33 @@ impl LlvmIrEmitter {
                     }
                     "avocet.rt_call" if self.executable => {
                         self.emit_rt_call(out, result, operands, attrs, remap);
+                    }
+                    "avocet.par_runtime" if self.executable => {
+                        let (res, ty) = result.as_ref().expect("validated par runtime result");
+                        let symbol =
+                            string_attr(attrs, "symbol").expect("validated par runtime symbol");
+                        let ret = mlir_ty_to_llvm_ir(ty);
+                        let param_types: Vec<_> = operands
+                            .iter()
+                            .map(|(_, ty)| mlir_ty_to_llvm_ir(ty))
+                            .collect();
+                        self.decls.insert(format!(
+                            "declare {ret} @{symbol}({})",
+                            param_types.join(", ")
+                        ));
+                        let args: Vec<_> = operands
+                            .iter()
+                            .zip(param_types)
+                            .map(|((value, _), ty)| {
+                                format!("{ty} {}", self.resolve_val(value, remap))
+                            })
+                            .collect();
+                        let _ = writeln!(
+                            out,
+                            "  {} = call {ret} @{symbol}({})",
+                            format_llvm_val(res),
+                            args.join(", ")
+                        );
                     }
                     "avocet.async_exit_none" if self.in_async_poll => {
                         self.async_exit_none = true;

@@ -665,12 +665,72 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 check_ops(else_ops, module)?;
                 true
             }
+            MlirOp::ScfFor { body_ops, .. } => {
+                check_ops(body_ops, module)?;
+                true
+            }
             MlirOp::AvocetGeneric {
                 op_name,
                 operands,
                 result,
                 attrs,
             } => match op_name.as_str() {
+                "avocet.par_runtime" => {
+                    let list = |ty: &MlirType, elem| {
+                        is_scalar_list(ty) && ty.element_type() == Some(&elem)
+                    };
+                    match (string_attr(attrs, "symbol"), operands.as_slice(), result) {
+                        (
+                            Some("avocet_par_alloc_list_layout"),
+                            [(_, MlirType::Index), (_, MlirType::I64)],
+                            Some((_, ty)),
+                        ) => is_scalar_list(ty),
+                        (
+                            Some("avocet_par_dot_f64"),
+                            [(_, a), (_, b), (_, MlirType::F64)],
+                            Some((_, MlirType::F64)),
+                        ) => list(a, MlirType::F64) && a == b,
+                        (
+                            Some("avocet_par_zip_binop_f64"),
+                            [(_, a), (_, b), (_, MlirType::I64)],
+                            Some((_, out)),
+                        ) => list(a, MlirType::F64) && a == b && a == out,
+                        (
+                            Some("avocet_par_map_affine_f64"),
+                            [(_, a), (_, MlirType::F64), (_, MlirType::F64)],
+                            Some((_, out)),
+                        ) => list(a, MlirType::F64) && a == out,
+                        (
+                            Some("avocet_par_scale_add_f32" | "avocet_par_scale_add_f64"),
+                            [(_, a), (_, b), (_, alpha)],
+                            Some((_, out)),
+                        ) => {
+                            let elem = if string_attr(attrs, "symbol")
+                                == Some("avocet_par_scale_add_f32")
+                            {
+                                MlirType::F32
+                            } else {
+                                MlirType::F64
+                            };
+                            *alpha == elem && list(a, elem) && a == b && a == out
+                        }
+                        (
+                            Some("avocet_par_reduce_sum_f32" | "avocet_par_reduce_sum_f64"),
+                            [(_, a), (_, init)],
+                            Some((_, out)),
+                        ) => {
+                            let elem = if string_attr(attrs, "symbol")
+                                == Some("avocet_par_reduce_sum_f32")
+                            {
+                                MlirType::F32
+                            } else {
+                                MlirType::F64
+                            };
+                            *init == elem && init == out && list(a, elem)
+                        }
+                        _ => false,
+                    }
+                }
                 "avocet.float_neg" => matches!(
                     (operands.as_slice(), result),
                     ([(_, MlirType::F32)], Some((_, MlirType::F32)))
@@ -1049,6 +1109,12 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 .zip(params.iter())
                                 .all(|((_, ty), param)| *ty == arg_ty(param))
                     }),
+                "arith.select" => matches!(
+                    (result, operands.as_slice()),
+                    (Some((_, ty)), [(_, MlirType::I1), (_, yes), (_, no)])
+                        if ty == yes && ty == no
+                            && matches!(ty, MlirType::I64 | MlirType::F32 | MlirType::F64)
+                ),
                 "avocet.numeric_convert"
                     if crate::llvm_lower::numeric_cast_target(attrs).is_some() =>
                 {

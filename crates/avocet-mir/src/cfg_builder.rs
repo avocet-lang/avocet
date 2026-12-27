@@ -440,7 +440,11 @@ impl<'a> CfgFnBuilder<'a> {
         let mut old_exprs = Vec::new();
         for contract in self.contracts {
             if contract.kind == ContractKind::Ensures {
-                collect_old_exprs(&contract.condition, &mut old_exprs);
+                crate::visit_old_snapshots(&contract.condition, &mut |expr| {
+                    if let HirExprKind::Old { raw_text, .. } = &expr.kind {
+                        old_exprs.push((raw_text.clone(), expr.ty.clone(), expr.span));
+                    }
+                });
             }
         }
         for (raw_text, ty, span) in old_exprs {
@@ -2749,7 +2753,7 @@ impl<'a> CfgFnBuilder<'a> {
                 });
 
                 // Early-return error/none path: unwind all active `defer`s in LIFO order
-                // and verify invariants of mutated struct parameters before returning!
+                // and verify invariants of mutated struct parameters and `ensures` before returning!
                 self.switch_to(err_bb);
                 self.push_inst(MirInst::Assign {
                     place: MirPlace::ReturnSlot,
@@ -2758,6 +2762,7 @@ impl<'a> CfgFnBuilder<'a> {
                 });
                 self.emit_all_active_defers_lifo();
                 self.emit_exit_invariants(false);
+                self.emit_ensures_contracts();
                 self.set_terminator(MirTerminator::Return {
                     value: Some(MirOperand::Place(MirPlace::ReturnSlot)),
                 });
@@ -3447,45 +3452,6 @@ fn strip_contract_keyword(raw: &str, keyword: &str) -> String {
     raw.trim()
         .strip_prefix(keyword)
         .map_or_else(|| raw.trim().to_string(), |rest| rest.trim().to_string())
-}
-
-fn collect_old_exprs(expr: &HirExpr, out: &mut Vec<(String, Ty, ByteSpan)>) {
-    match &expr.kind {
-        HirExprKind::Old { raw_text, .. } => {
-            if !out.iter().any(|(r, _, _)| r == raw_text) {
-                out.push((raw_text.clone(), expr.ty.clone(), expr.span));
-            }
-        }
-        HirExprKind::Unary { operand, .. } => collect_old_exprs(operand, out),
-        HirExprKind::Binary { left, right, .. } => {
-            collect_old_exprs(left, out);
-            collect_old_exprs(right, out);
-        }
-        HirExprKind::Call { args, .. } => {
-            for a in args {
-                collect_old_exprs(a, out);
-            }
-        }
-        HirExprKind::Field { base, .. } => collect_old_exprs(base, out),
-        HirExprKind::Index { base, index } => {
-            collect_old_exprs(base, out);
-            collect_old_exprs(index, out);
-        }
-        HirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            collect_old_exprs(condition, out);
-            if let Some(tail) = &then_branch.tail_expr {
-                collect_old_exprs(tail, out);
-            }
-            if let Some(eb) = else_branch {
-                collect_old_exprs(eb, out);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Whether `pat` introduces any variable.

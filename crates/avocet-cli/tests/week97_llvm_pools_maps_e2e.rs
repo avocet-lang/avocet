@@ -1520,6 +1520,7 @@ fn fallback_warning_groups_functions_by_cause() {
     )
     .unwrap();
     let strict_out = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", "rows,paragraphs")
         .args(["build", "--release", "-o"])
         .arg(exe(&dir, "groups_strict"))
         .arg(&source)
@@ -1530,13 +1531,14 @@ fn fallback_warning_groups_functions_by_cause() {
     let strict_stderr = String::from_utf8_lossy(&strict_out.stderr).replace("\r\n", "\n");
     assert!(
         strict_stderr.contains(
-            "LLVM Release cannot lower 2 of 3 functions:\n  2  operation 'avocet.old': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
+            "LLVM Release cannot lower 2 of 3 functions:\n  2  forced to Cranelift by AVOCET_TEST_CRANELIFT_FNS: rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
         ) && strict_stderr.contains("--allow-cranelift-fallback"),
         "{}",
         text(&strict_out)
     );
 
     let out = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", "rows,paragraphs")
         .args(["build", "--release", "--allow-cranelift-fallback", "-o"])
         .arg(exe(&dir, "groups"))
         .arg(&source)
@@ -1547,7 +1549,7 @@ fn fallback_warning_groups_functions_by_cause() {
         let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
         assert!(
             stderr.contains(
-                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  operation 'avocet.old': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
+                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  forced to Cranelift by AVOCET_TEST_CRANELIFT_FNS: rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
             ),
             "{}",
             text(&out)
@@ -1567,6 +1569,7 @@ fn fallback_warning_groups_functions_by_cause() {
     )
     .unwrap();
     let out = avocet()
+        .env("AVOCET_TEST_CRANELIFT_FNS", "f1,f2,f3,f4")
         .args(["build", "--release", "--allow-cranelift-fallback", "-o"])
         .arg(exe(&dir, "many"))
         .arg(&many)
@@ -1576,7 +1579,9 @@ fn fallback_warning_groups_functions_by_cause() {
     if used_llvm(&out) {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("  4  operation 'avocet.old': f1, f2, f3, +1 more"),
+            stderr.contains(
+                "  4  forced to Cranelift by AVOCET_TEST_CRANELIFT_FNS: f1, f2, f3, +1 more"
+            ),
             "{}",
             text(&out)
         );

@@ -25,8 +25,8 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |
 | 21 | P3 | [LLVM의 동명 impl 메서드](2026-12-26-llvm-impl-method-names.md) | 동명 메서드 호출의 수신 타입별 소유권과 백엔드 일치 | 구현 완료, 회귀 대기 |
-| 22 | P3 | [LLVM의 계약 old 하강](2026-12-26-llvm-old-contracts.md) | 컴파일러와 백엔드 | 초안 |
-| 23 | P3 | [LLVM의 std.par 하강](2026-12-26-llvm-std-par.md) | 컴파일러와 백엔드 | 초안 |
+| 22 | P3 | [LLVM의 계약 old 하강](2026-12-26-llvm-old-contracts.md) | 진입 스냅샷, 힙 값 소유권과 네이티브 트랩 일치 | 구현 완료, 회귀 대기 |
+| 23 | P3 | [LLVM의 std.par 하강](2026-12-26-llvm-std-par.md) | 인라인 CPU 커널, 융합, 트랩과 소유권 일치 | 구현 완료, 회귀 대기 |
 | 24 | P3 | [LLVM의 Python FFI 동적 브리지](2026-12-26-llvm-python-ffi-bridge.md) | 컴파일러와 백엔드 | 초안 |
 | 26a | P3 | [WASM 공개 함수가 다른 모듈의 타입을 쓰지 못함](2026-12-26-wit-foreign-types.md) | 컴파일러와 백엔드 | 초안 |
 | 27 | P3 | [WASM 함수 값](2026-12-26-wasm-function-values.md) | 컴파일러와 백엔드 | 초안 |

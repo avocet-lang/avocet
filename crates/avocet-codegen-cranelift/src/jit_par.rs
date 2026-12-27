@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use avocet_diag::ByteSpan;
 use avocet_hir::{HirLambdaParam, LocalId, Ty};
+use avocet_mir::par_kernel::float_kernel_without_traps;
 use avocet_mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirStmt};
 use avocet_parser::{BinaryOp, UnaryOp};
 use cranelift_codegen::ir::{
@@ -16,10 +17,10 @@ use cranelift_frontend::FunctionBuilder;
 
 use super::{
     LocalRtRefs, ProgramMeta, TrapTable, clif_val_ty, emit_checked_integer_binop,
-    emit_native_narrow_check, list_elem_addr as elem_addr, list_element_stride, load_elem_word,
-    load_layout_value, match_map_affine_expr, match_reduce_add_expr, match_scale_add_expr,
-    match_zip_binop_expr, parse_float_literal, parse_int_literal, sign_extend_narrow,
-    store_elem_word, target_type_name, unsigned_order,
+    emit_native_narrow_check, emit_native_numeric_cast, list_elem_addr as elem_addr,
+    list_element_stride, load_elem_word, load_layout_value, match_map_affine_expr,
+    match_reduce_add_expr, match_scale_add_expr, match_zip_binop_expr, parse_float_literal,
+    parse_int_literal, sign_extend_narrow, store_elem_word, target_type_name, unsigned_order,
 };
 
 /// Collects every inline lambda in `block`, indexed by source span, so CFG `MirRvalue::Lambda`
@@ -265,6 +266,15 @@ struct KernelEnv<'a> {
 }
 
 impl KernelEnv<'_> {
+    fn overflow_trap(&mut self, ty: &Ty, span: ByteSpan) -> i64 {
+        let id = self.traps.register_integer_overflow(span, ty.to_string());
+        if self.is_aot {
+            self.traps.aot_operand(id)
+        } else {
+            i64::from(id)
+        }
+    }
+
     fn checked(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
@@ -274,12 +284,7 @@ impl KernelEnv<'_> {
         ty: &Ty,
         span: ByteSpan,
     ) -> Value {
-        let id = self.traps.register_integer_overflow(span, ty.to_string());
-        let overflow = if self.is_aot {
-            self.traps.aot_operand(id)
-        } else {
-            i64::from(id)
-        };
+        let overflow = self.overflow_trap(ty, span);
         let division = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
             let id = self.traps.register_division_by_zero(span);
             Some(if self.is_aot {
@@ -523,18 +528,18 @@ impl KernelEnv<'_> {
                     .first()
                     .ok_or("cast in std.par kernel requires 1 arg")?;
                 let v = self.eval(builder, &arg.expr)?;
-                Ok(match (arg.expr.ty.is_float(), target_ty) {
-                    (false, Ty::F64) => builder.ins().fcvt_from_sint(types::F64, v),
-                    (false, Ty::F32) => builder.ins().fcvt_from_sint(types::F32, v),
-                    (true, Ty::F64) if arg.expr.ty == Ty::F32 => {
-                        builder.ins().fpromote(types::F64, v)
-                    }
-                    (true, Ty::F32) if arg.expr.ty == Ty::F64 => {
-                        builder.ins().fdemote(types::F32, v)
-                    }
-                    (true, t) if t.is_int() => builder.ins().fcvt_to_sint_sat(types::I64, v),
-                    _ => v,
-                })
+                let overflow = target_ty
+                    .is_int()
+                    .then(|| self.overflow_trap(target_ty, expr.span));
+                Ok(emit_native_numeric_cast(
+                    builder,
+                    self.trap,
+                    self.ret_clif_ty,
+                    v,
+                    &arg.expr.ty,
+                    target_ty,
+                    overflow,
+                ))
             }
             MirExprKind::If {
                 condition,
@@ -654,6 +659,7 @@ pub(super) fn emit_std_par_call(
                 && a_elem == out_elem
                 && matches!(a_elem, Ty::F64 | Ty::F32)
                 && let Some((alpha_expr, swapped)) = match_scale_add_expr(body, x_id, y_id)
+                && float_kernel_without_traps(alpha_expr)
             {
                 let mut env = KernelEnv {
                     meta,
@@ -779,6 +785,10 @@ pub(super) fn emit_std_par_call(
             if in_elem == Ty::F64
                 && out_elem == Ty::F64
                 && let Some((alpha_opt, beta_opt)) = match_map_affine_expr(body, x_id)
+                && alpha_opt
+                    .into_iter()
+                    .chain(beta_opt)
+                    .all(float_kernel_without_traps)
                 && (gpu.is_none() || (alpha_opt.is_some() && beta_opt.is_some()))
             {
                 let mut env = KernelEnv {

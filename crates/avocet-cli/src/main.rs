@@ -3958,31 +3958,31 @@ fn build_with_profile(
         }
         None => avocet_codegen_mlir::emit_llvm_release(mir, &opts),
     });
-    let rel = match analysis {
-        Ok(report) => report,
-        Err(err) if strict_release => {
-            return Err(format!(
-                "LLVM Release unavailable: {err}\n  = help: pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
-            ));
-        }
-        Err(err) if emit_llvm_ir.is_none() => {
+    // Host Release compiles a separate, ownership-aware module. The optional inspection
+    // pipeline cannot decide whether that module has executable lowering.
+    if (!release || exempt_reason.is_some())
+        && let Err(err) = &analysis
+    {
+        if emit_llvm_ir.is_none() {
             eprintln!("warning: LLVM Release unavailable: {err}; falling back to Cranelift");
             return Ok((cranelift_stage(fallback)?, vec![cranelift_fallback()]));
         }
-        Err(err) => return Err(err),
-    };
-    let summary: SummaryLine = (
-        "MLIR->LLVM",
-        format!(
-            "noalias={}, bce={}/{}, assumes={}, inline={}, folded={}",
-            rel.llvm.noalias_stats.total_noalias_params,
-            rel.contract_opt.eliminated_bounds_checks,
-            rel.contract_opt.total_bounds_checks,
-            rel.llvm.assume_intrinsics,
-            rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
-            rel.hot_opt.folded_arith_ops,
-        ),
-    );
+        return Err(err.clone());
+    }
+    let summary = analysis.as_ref().ok().map(|rel| {
+        (
+            "MLIR->LLVM",
+            format!(
+                "noalias={}, bce={}/{}, assumes={}, inline={}, folded={}",
+                rel.llvm.noalias_stats.total_noalias_params,
+                rel.contract_opt.eliminated_bounds_checks,
+                rel.contract_opt.total_bounds_checks,
+                rel.llvm.assume_intrinsics,
+                rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
+                rel.hot_opt.folded_arith_ops,
+            ),
+        )
+    });
     let write_ir = |ir: &str| -> Result<(), String> {
         if let Some(path) = emit_llvm_ir {
             if let Some(parent) = path.parent()
@@ -4174,18 +4174,14 @@ fn build_with_profile(
                         })?
                     }
                 };
-                return Ok((
-                    report,
-                    vec![
-                        summary,
-                        (
-                            "LLVM -O3",
-                            format!(
-                                "{tool}, cfg-bce={eliminated}/{checks}, {cache_use}llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}"
-                            ),
-                        ),
-                    ],
+                let mut lines: Vec<_> = summary.into_iter().collect();
+                lines.push((
+                    "LLVM -O3",
+                    format!(
+                        "{tool}, cfg-bce={eliminated}/{checks}, {cache_use}llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}"
+                    ),
                 ));
+                return Ok((report, lines));
             }
             Err(reason) => {
                 let report = if reason == NO_LLVM_LOWERING {
@@ -4199,8 +4195,10 @@ fn build_with_profile(
             }
         }
     }
-    write_ir(&rel.llvm.llvm_ir)?;
-    let mut lines = vec![summary];
+    if emit_llvm_ir.is_some() {
+        write_ir(&analysis?.llvm.llvm_ir)?;
+    }
+    let mut lines: Vec<_> = summary.into_iter().collect();
     if release {
         lines.push(cranelift_fallback());
     }

@@ -527,7 +527,8 @@ pub(crate) fn rewrite_imported_generic_calls(
     requests
 }
 
-fn walk_block(block: &mut MirBlock, visit: &mut dyn FnMut(&mut MirExpr)) {
+/// Visits every expression in `block`, operands first.
+pub fn walk_block(block: &mut MirBlock, visit: &mut dyn FnMut(&mut MirExpr)) {
     for stmt in &mut block.stmts {
         match stmt {
             MirStmt::Let { value, .. }

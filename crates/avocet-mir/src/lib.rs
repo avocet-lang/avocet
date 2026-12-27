@@ -17,6 +17,7 @@ pub mod map_value;
 pub mod mir;
 pub mod monomorph;
 mod mvs;
+pub mod par_kernel;
 pub mod perceus;
 pub mod project_types;
 pub mod promote;

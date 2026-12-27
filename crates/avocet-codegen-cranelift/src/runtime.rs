@@ -193,6 +193,7 @@ impl TrapTable {
             TrapEntry::Precondition { .. } | TrapEntry::BuiltinPrecondition { .. } => {
                 AotTrapKind::Precondition.with_id(id)
             }
+            TrapEntry::Postcondition { .. } => AotTrapKind::Postcondition.with_id(id),
             TrapEntry::CallbackReleased { .. } => AotTrapKind::CallbackReleased.with_id(id),
             _ => i64::from(id),
         }

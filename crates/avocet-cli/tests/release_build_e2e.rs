@@ -323,39 +323,27 @@ pub fn main() {
 "#;
     fs::write(&src_path, code).unwrap();
 
-    // 1. Strict `--release` fails closed because `withdraw` uses `old(...)` (`avocet.old`).
-    let strict_out = Command::new(avocet_bin())
-        .args([
-            "build",
-            "--release",
-            &src_path.to_string_lossy(),
-            "-o",
-            &exe_path.to_string_lossy(),
-        ])
-        .output()
-        .expect("failed to execute strict avocet build --release");
-    assert_eq!(strict_out.status.code(), Some(2), "{strict_out:?}");
-    assert!(!exe_path.exists(), "strict failure must not write output");
-    let strict_stderr = String::from_utf8_lossy(&strict_out.stderr);
-    assert!(
-        strict_stderr.contains("withdraw") && strict_stderr.contains("--allow-cranelift-fallback"),
-        "{strict_out:?}"
-    );
-
-    // 2. Build Release binary with `--allow-cranelift-fallback` AND dump verified LLVM IR (`.ll`)
-    let build_out = Command::new(avocet_bin())
-        .args([
-            "build",
-            "--release",
-            "--allow-cranelift-fallback",
-            &src_path.to_string_lossy(),
-            "-o",
-            &exe_path.to_string_lossy(),
-            "--emit-llvm-ir",
-            &ll_path.to_string_lossy(),
-        ])
-        .output()
-        .expect("failed to execute avocet build --release --allow-cranelift-fallback");
+    // 1. Strict Release includes the entry snapshot in withdraw's executable LLVM IR.
+    let build = |fallback| {
+        let mut command = Command::new(avocet_bin());
+        command.args(["build", "--release"]);
+        if fallback {
+            command.arg("--allow-cranelift-fallback");
+        }
+        command
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&exe_path)
+            .arg("--emit-llvm-ir")
+            .arg(&ll_path)
+            .output()
+            .expect("failed to execute avocet build --release")
+    };
+    let strict_out = build(false);
+    let fallback = std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none()
+        && !strict_out.status.success()
+        && String::from_utf8_lossy(&strict_out.stderr).contains("LLVM compiler unavailable");
+    let build_out = if fallback { build(true) } else { strict_out };
 
     assert!(
         build_out.status.success(),
@@ -369,11 +357,13 @@ pub fn main() {
         "expected Release MLIR->LLVM summary in build output, got:\n{build_stdout}"
     );
 
-    // The Release IR holds the functions LLVM compiles: `withdraw` uses `old`, so Cranelift
-    // compiles it (Week 93); `main` builds an enum, which LLVM lowers since Week 94.
     let ll = fs::read_to_string(&ll_path).expect("expected emitted .ll file");
-    if build_stdout.contains("LLVM -O3:") {
-        assert!(build_stdout.contains("llvm-fns=3/4"), "{build_stdout}");
+    if !fallback {
+        assert!(build_stdout.contains("llvm-fns=4/4"), "{build_stdout}");
+        assert!(
+            ll.contains("define internal i64 @avocet_native_withdraw("),
+            "{ll}"
+        );
         assert!(
             ll.contains("define internal ptr @avocet_native_increment_head(ptr %arg0)"),
             "{ll}"
@@ -393,16 +383,16 @@ pub fn main() {
     let run_stdout = String::from_utf8_lossy(&run_out.stdout).replace("\r\n", "\n");
     assert_eq!(run_stdout.trim(), "rem=650, node=42, sum=45");
 
-    // 3. Verify `avocet run --release --allow-cranelift-fallback` works directly too!
-    let run_cli = Command::new(avocet_bin())
-        .args([
-            "run",
-            "--release",
-            "--allow-cranelift-fallback",
-            &src_path.to_string_lossy(),
-        ])
+    // 3. Run the same Release build directly.
+    let mut run_cli = Command::new(avocet_bin());
+    run_cli.args(["run", "--release"]);
+    if fallback {
+        run_cli.arg("--allow-cranelift-fallback");
+    }
+    let run_cli = run_cli
+        .arg(&src_path)
         .output()
-        .expect("failed to execute avocet run --release --allow-cranelift-fallback");
+        .expect("failed to execute avocet run --release");
     assert!(
         run_cli.status.success(),
         "avocet run --release failed:\nstderr={}",
