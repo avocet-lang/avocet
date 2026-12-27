@@ -24,22 +24,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Tests that do not depend on the platform run on the developer's machine; see
-  # docs/quality/testing-strategy.md.
-  local-test-report:
-    if: github.event_name != 'workflow_dispatch'
-    name: Local test report matches the sources
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Verify the committed local test report
-        run: python3 tools/run-local-tests.py --verify
-
   check-and-test:
     if: github.event_name != 'workflow_dispatch'
-    name: Build, Lint & Test (${{ matrix.os }})
+    name: Build, Lint & Test (${{ matrix.os }}, ${{ matrix.part }}/3)
     runs-on: ${{ matrix.os }}
     # Only this job installs sccache; the other jobs build without a wrapper.
     env:
@@ -49,6 +36,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # Each part runs a third of the tests. Checks that are not split run in part 1.
+        part: [1, 2, 3]
 
     steps:
       - name: Checkout
@@ -65,28 +54,37 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
-      - name: Set up framework CPython for macOS FFI tests
-        if: runner.os == 'macOS'
+      # macOS needs a framework CPython for the FFI tests.
+      - name: Set up CPython
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
+      - name: Install Wasmtime and NumPy for Python
+        run: python -m pip install wasmtime numpy
+
+      - name: Install Wasmtime CLI
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: "48.0.11"
+
       - name: Check formatting
+        if: matrix.part == 1
         run: cargo fmt --all -- --check
 
       - name: Check documentation links and metadata
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.part == 1
         run: python3 tools/check-docs.py
 
       - name: Verify the extension preserves existing MCP settings
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.part == 1
         run: node tools/vscode-avocet/test/mcp-config.test.js
 
       - name: Run Clippy
+        if: matrix.part == 1
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      # C libraries, C callbacks and mixed LLVM/Cranelift Release builds must run on every
-      # platform, so the tests may not skip for a missing C compiler or LLVM.
+      # The tests may not skip for a missing C compiler, LLVM or Wasmtime.
       - name: Install LLVM for mixed Release builds (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -100,12 +98,30 @@ jobs:
           brew install llvm@19
           echo "AVOCET_LLVM_CLANG=$(brew --prefix llvm@19)/bin/clang" >> "$GITHUB_ENV"
 
-      - name: Run platform-dependent and release-critical tests (nextest `ci` profile)
+      - name: Run every test (nextest `ci` profile, includes strict UI allocation audit and parser fuzzing)
         env:
           INSTA_UPDATE: "no"
           AVOCET_TEST_REQUIRE_NATIVE: "1"
           AVOCET_TEST_REQUIRE_LLVM: "1"
-        run: cargo nextest run --workspace --profile ci
+          AVOCET_REQUIRE_WASMTIME: "1"
+        run: cargo nextest run --workspace --profile ci --partition slice:${{ matrix.part }}/3
+
+      - name: Run the parser fuzz suite in Release
+        if: matrix.part == 1
+        run: cargo test -p avocet-parser --test fuzz_proptest --release
+
+      - name: Require native C callbacks and CPython finalization
+        if: runner.os == 'Linux' && matrix.part == 1
+        env:
+          AVOCET_TEST_REQUIRE_CALLBACK: "1"
+          AVOCET_TEST_REQUIRE_PYTHON: "1"
+        run: |
+          cargo build -p avocet-rt
+          cargo test -p avocet-cli --test memory_ffi_and_closure_snapshots_e2e
+
+      - name: Run Python prototype regression parity
+        if: matrix.part == 1
+        run: python tools/run-local-tests.py parity
 
       - name: Verify sccache stats
         run: sccache --show-stats
@@ -183,17 +199,7 @@ jobs:
           components: rust-src
 
       - name: Run runtime, MIR, FFI, HAL and Cranelift JIT audits under ASAN and LSAN
-        env:
-          RUSTFLAGS: "-Z sanitizer=address"
-          ASAN_OPTIONS: "detect_leaks=1:strict_string_checks=1:detect_stack_use_after_return=1"
-          LSAN_OPTIONS: "suppressions=${{ github.workspace }}/.github/lsan-suppressions.txt"
-          AVOCET_TEST_SANITIZER: "address"
-          INSTA_UPDATE: "no"
-        run: |
-          cargo test -Z build-std --target x86_64-unknown-linux-gnu \
-            -p avocet-rt -p avocet-mir -p avocet-ffi -p avocet-hal --tests
-          cargo test -Z build-std --target x86_64-unknown-linux-gnu -p avocet-codegen-cranelift \
-            --lib --test ffi_c_tests --test ffi_py_tests --test incremental_10k_bench --test ui_jit_tests
+        run: python3 tools/run-local-tests.py asan
 
       - name: Run compiled Avocet memory probe with ASAN and LSAN
         env:
@@ -406,4 +412,4 @@ jobs:
             echo "test_name must be a Rust test function name" >&2
             exit 2
           fi
-          cargo nextest run --workspace --profile ci --ignore-default-filter -E "test(=$TEST_NAME)"
+          cargo nextest run --workspace --profile ci -E "test(=$TEST_NAME)"

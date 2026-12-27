@@ -53,60 +53,52 @@ AVOCET_UPDATE_STDLIB_COVERAGE=1 cargo test -p avocet-cli --test stdlib_api_cover
 
 ## 로컬 테스트
 
-플랫폼과 무관한 테스트와 속도 측정은 개발자의 PC에서 실행하고, CI는 그 결과만 확인한다. `main`에 푸시하기 전에 저장소 루트에서 실행한다.
+원격 CI가 모든 검사를 실행하고 통과 여부를 정한다. 로컬 테스트는 CI를 대신하지 않는다. CI에서 날 오류를 푸시하기 전에 찾는 것이 목적이며, CI는 로컬 결과를 확인하지 않는다. `main`에 푸시하기 전에 저장소 루트에서 실행한다.
 
 ```sh
 python tools/run-local-tests.py
 ```
 
-이 명령 하나가 다음을 차례로 실행한다.
+CI의 검사 중 그 PC에서 실행할 수 있는 것을 차례로 실행한다. 한 검사가 실패해도 나머지를 계속하고, 끝에 결과와 실행하지 못한 검사를 요약한다.
 
-1. CI에서 실행하는 것을 포함한 워크스페이스의 모든 테스트(Debug)
-2. Python 프로토타입과의 진단 비교
-3. 속도 측정(Release, 한 번에 하나씩)
+| 검사 | 내용 | 실행 환경 |
+| --- | --- | --- |
+| `format`, `docs`, `extension`, `clippy` | 포맷, 문서, VS Code 확장 설정, Clippy | 모두 |
+| `tests` | 워크스페이스의 모든 테스트(Debug) | 모두 |
+| `fuzz` | 파서 퍼징(Release) | 모두 |
+| `parity` | Python 프로토타입과의 진단 비교 | 모두 |
+| `examples` | 공개 예제와 데모 | Linux x86_64 |
+| `asan` | 런타임, MIR, FFI, HAL, JIT의 ASAN·LSAN | Linux x86_64, Rust nightly |
 
-`cargo-nextest`, LLVM `clang`, Wasmtime이 필요하고, 없으면 건너뛰지 않고 실패한다. Vulkan 1.1 이상의 GPU가 있으면 GPU 테스트도 실행하고, 장치 이름을 보고서에 남긴다. GPU를 쓰는 백엔드를 직접 고르려면 `AVOCET_TEST_GPU`를 설정한다. 속도 측정 중에는 다른 무거운 작업을 하지 않는다. 상한을 넘은 속도 테스트는 두 번까지 다시 측정하고, 재시도한 사실을 보고서에 남긴다.
+Windows에서는 WSL에서 `examples`와 `asan`을 실행할 수 있다. 다른 플랫폼, 교차 타깃, PostgreSQL, TSAN, `mlir-opt`, 최대 메모리 검사는 CI에서만 확인한다.
 
-속도만 측정할 때는 다음을 실행한다. 결과를 화면에 출력하고 보고서는 바꾸지 않는다.
+문제가 되는 검사만 골라 실행할 수 있다.
+
+```sh
+python tools/run-local-tests.py clippy tests         # 이름을 준 검사만
+python tools/run-local-tests.py --test rt_map_storage  # 테스트나 파일 이름에 이 문자열이 있는 테스트만
+python tools/run-local-tests.py --failed             # 지난번에 실패한 테스트만
+```
+
+`cargo-nextest`, C 컴파일러, LLVM `clang`, Wasmtime(CLI와 Python 패키지)이 필요하고, 없으면 건너뛰지 않고 실패한다. Vulkan 1.1 이상의 GPU가 있으면 GPU 테스트도 실행한다. GPU를 쓰는 백엔드를 직접 고르려면 `AVOCET_TEST_GPU`를 설정한다.
+
+### 속도 측정
+
+CI는 속도를 측정하지 않는다. 다음 명령은 속도 테스트를 Release로 한 번에 하나씩 실행하고 결과를 화면에 출력한다. 상한을 넘은 테스트는 두 번까지 다시 측정하고 재시도한 사실을 출력한다. 측정하는 동안 다른 무거운 작업을 하지 않는다.
 
 ```sh
 python tools/run-local-tests.py --speed
 ```
 
-### 결과 보고서
-
-결과는 [`docs/reports/local-tests/`](../reports/local-tests/README.md)에 생긴다. 실패가 있어도 보고서를 만들므로, 실패 목록을 보고 고친 뒤 다시 실행한다. 모두 통과한 보고서를 소스와 함께 커밋한다. 푸시 전에 CI와 같은 검사를 실행할 수 있다.
-
-```sh
-python tools/run-local-tests.py --verify
-```
-
-부하 때문에 시간 제한을 넘긴 경우처럼 소스를 고치지 않아도 되는 실패는 그 테스트만 다시 실행할 수 있다. 이름의 일부를 주면 실패한 테스트 중 일치하는 것만, 주지 않으면 실패한 테스트를 모두 실행한다.
-
-```sh
-python tools/run-local-tests.py --rerun
-python tools/run-local-tests.py --rerun u64_function_values_trap
-```
-
-통과한 테스트는 실패 목록에서 빠지고 `다시 실행해 통과한 테스트`에 남는다. 나머지 결과를 그대로 쓰므로 소스 지문, PC, 도구 버전이 전체 실행 때와 같아야 한다. 다르거나 빌드·프로토타입 비교가 실패했으면 거부하므로 전체를 다시 실행한다. 다시 실행해야만 통과하는 테스트는 시간 제한이나 부하를 줄이는 방법을 찾는다.
-
-보고서는 다음을 모두 만족할 때 유효하다.
-
-- 보고서의 소스 지문이 현재 소스와 같다. 지문은 테스트에 영향을 주는 파일의 경로와 내용으로 계산한다. `docs/spec/`을 뺀 `docs/`, `.github/`, 루트의 Markdown은 제외하므로 문서만 고치면 다시 실행하지 않아도 된다.
-- 세 검사에 통과한 테스트가 있고 실패가 없다.
-
-병합하면 소스가 달라질 수 있다. PR의 CI는 `main`과 병합한 결과를 검사하므로, `main`이 앞서 있으면 먼저 병합하고 다시 실행한다. 이 검사는 실행을 빠뜨리거나 오래된 결과를 올리는 실수를 막는다. 보고서를 손으로 고치는 것까지 막지는 못한다.
-
 ## CI 작업
 
-CI의 테스트는 플랫폼에 따라 결과가 달라지는 것(런타임, 네이티브 코드와 링크, C ABI, 파일, 프로세스, 네트워크)과 배포 품질에 핵심적인 것(릴리스 게이트, 배포하는 CLI·LSP·MCP)으로 제한한다. 목록은 [`nextest.toml`](../../.config/nextest.toml)의 `ci` 프로필에 있다. 새 테스트가 이 조건에 맞으면 그 목록에 추가한다.
+CI는 Linux, macOS, Windows에서 모든 테스트를 실행한다. 시간을 줄이려고 플랫폼마다 테스트를 세 작업으로 나눈다. 나누지 않는 검사(포맷, 문서, Clippy, 퍼징, 프로토타입 비교)는 첫 작업에서 실행한다.
 
-같은 테스트를 같은 조건으로 두 작업에서 실행하지 않는다. `ci` 프로필에 있는 테스트를 다른 작업에서 다시 실행하는 것은 조건이 다를 때뿐이다. 예를 들면 Sanitizer, 교차 타깃, Release 빌드, 또는 `ci` 작업에 없는 의존성(PostgreSQL, Vulkan, PyTorch)이 필요한 경우다.
+같은 테스트를 같은 조건으로 두 작업에서 실행하지 않는다. 다시 실행하는 것은 조건이 다를 때뿐이다. 예를 들면 Sanitizer, 교차 타깃, Release 빌드, 또는 기본 작업에 없는 의존성(PostgreSQL, Vulkan, PyTorch)이 필요한 경우다.
 
 | 작업 | 플랫폼 |
 | --- | --- |
-| [로컬 테스트 보고서](#결과-보고서)의 유무와 유효성 | Linux |
-| 포맷, Clippy, `ci` 프로필 테스트(C 라이브러리와 LLVM 필수) | Linux, macOS, Windows |
+| 포맷, Clippy, 모든 테스트(C 라이브러리, LLVM, Wasmtime 필수), 파서 퍼징, 프로토타입 비교 | Linux, macOS, Windows |
 | 문서 검사 | Linux |
 | 공개 예제와 데모, Wasmtime | Linux |
 | PostgreSQL 통합 | Linux |

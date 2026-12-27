@@ -10,7 +10,7 @@ Avocet은 **AI-JSON 우선 개발(Diagnostic-First)** 원칙에 따라 컴파일
 
 ## 실행
 
-푸시하기 전에 `python tools/run-local-tests.py`로 모든 테스트와 속도 측정을 실행합니다. CI와 나눈 기준과 보고서는 [테스트 전략](../docs/quality/testing-strategy.md#로컬-테스트)에 있습니다.
+푸시하기 전에 `python tools/run-local-tests.py`로 CI에서 날 오류를 미리 찾습니다. 검사를 골라 실행하는 방법은 [테스트 전략](../docs/quality/testing-strategy.md#로컬-테스트)에 있습니다.
 
 ## CI 검증 도구
 

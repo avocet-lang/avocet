@@ -4,29 +4,14 @@ status-level = "pass"
 # No test should take 20 s or more: nextest marks it SLOW. It ends after a multiple of that time.
 slow-timeout = { period = "20s", terminate-after = 3 }
 
-# CI runs only what depends on the platform (runtime, native code, linking, C ABI, files,
-# processes, network) or decides whether a release works. `tools/run-local-tests.py` runs every
-# test, and CI checks its report. The rules are in docs/quality/testing-strategy.md.
+# CI runs every test on every platform. Its runners are slower than a developer's machine.
 [profile.ci]
 fail-fast = false
 retries = 0
 status-level = "all"
-default-filter = """
-package(/^avocet-(abi|ffi|hal|rt|wasi|pkg|codegen-cranelift)$/)
-| (package(=avocet-cli) & (
-    binary(/^(cli_(aot|lsp|mcp_stdio|vscode_extension)|compute_(fat_binary|tensor_backends))_e2e$/)
-    | binary(/^ffi_(callbacks|lists_and_structs|native_dependencies)_e2e$/)
-    | binary(/^language_(generated_equality_functions|scalar_and_variant_equality|structural_equality_llvm)_e2e$/)
-    | binary(/^llvm_(c_structs|closures_and_c_calls|release_build|workspace_records)_e2e$/)
-    | (binary(=llvm_pools_and_maps_e2e) & test(/_cross_/))
-    | binary(/^memory_(ffi_and_closure_snapshots|pinned_release)_e2e$/)
-    | binary(/^packages_(docs_registry_and_build_cache|modules_and_imported_invariants|object_cache|workspace)_e2e$/)
-    | binary(/^release_(editor_servers_and_vsix|ffi_and_gpu|recipes|version_and_workspace)_e2e$/)
-    | binary(/^stdlib_(db|fs_time|net_http|process|stdin|subprocess)_e2e$/)
-))
-"""
+slow-timeout = { period = "20s", terminate-after = 6 }
 
-# Every test, on a developer's machine.
+# The same tests on a developer's machine: `tools/run-local-tests.py`.
 [profile.local]
 status-level = "slow"
 

@@ -55,13 +55,11 @@ jobs:
         uses: bytecodealliance/actions/wasmtime/setup@v1
         with:
           version: "48.0.11"
-      - name: Verify the committed local test report
-        run: python3 tools/run-local-tests.py --verify
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy check
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: Platform-dependent and release-critical tests (Debug)
+      - name: Full workspace test suite (Debug)
         env:
           INSTA_UPDATE: "no"
           AVOCET_REQUIRE_E2E: "1"
