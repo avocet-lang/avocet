@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-22
+last-reviewed: 2026-12-27
 related: [DESIGN-RT-001, ARCH-COMP-001]
 ---
 
@@ -32,6 +32,8 @@ related: [DESIGN-RT-001, ARCH-COMP-001]
 
 경로, Git(브랜치·태그·커밋), [로컬 디렉터리 레지스트리](../../reference/local-package-registry.md)를 지원한다. 레지스트리는 인덱스의 이름, 버전, 체크섬을 확인한 뒤 경로 의존성으로 추가한다.
 
+로컬 경로의 Git 저장소도 파일을 복사하지 않고 `git fetch`로 가져온다. 다른 Git 프로세스가 원본의 `.git`에서 파일을 만들거나 지우는 중일 수 있기 때문이다. 잠긴 전체 SHA가 캐시에 있으면 원본을 읽지 않는다. 그 밖에는 캐시 저장소를 새로 만들어 원본의 모든 ref와 `HEAD`를 한 번에 받고, `pkg update`도 그 ref에서 커밋을 고른다. 요청한 커밋을 가리키는 ref가 없으면 원본에서 그 커밋을 찾아 따로 받는다. 그래서 브랜치를 강제로 옮긴 뒤에도 커밋이 원본에 남아 있으면 잠긴 SHA를 쓸 수 있다.
+
 ### 공개 모듈
 
 패키지는 여러 파일의 모듈을 가질 수 있다. 다른 패키지에는 `[package].exports`에 적은 하위 모듈만 보인다. 규칙은 [명세](../../spec/avocet-spec.ko.md#패키지-모듈과-공개-범위)에 있다.
@@ -55,7 +57,7 @@ related: [DESIGN-RT-001, ARCH-COMP-001]
 
 ## Known Limitations
 
-원격 레지스트리, 인증, 버전 범위 해석, 동시 게시를 지원하지 않는다.
+원격 레지스트리, 인증, 버전 범위 해석, 동시 게시를 지원하지 않는다. 소유자가 현재 사용자와 다른 로컬 Git 저장소는 Git이 거부하며, 사용자의 `safe.directory` 설정은 적용되지 않는다.
 
 ## Related Documents
 
