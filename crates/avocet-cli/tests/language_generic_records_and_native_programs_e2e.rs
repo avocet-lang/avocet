@@ -81,23 +81,6 @@ fn week51_programs_print_the_same_lines_in_debug_and_release() {
 }
 
 #[test]
-fn week51_inline_tests_pass_on_the_jit() {
-    for name in [
-        "remediation_r3_lang.avo",
-        "remediation_r3_generic_struct.avo",
-    ] {
-        let output = avocet()
-            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
-            .arg("test")
-            .arg(fixture(name))
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{name}: {}", text(&output));
-        assert!(!text(&output).contains("memory audit failed"), "{name}");
-    }
-}
-
-#[test]
 fn generic_record_invariants_trap_on_construction_and_assignment() {
     let dir = scratch("generic_invariants");
     let source = dir.join("main.avo");

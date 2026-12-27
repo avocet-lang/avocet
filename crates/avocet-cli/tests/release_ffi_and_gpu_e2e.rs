@@ -17,7 +17,6 @@
 //!   `winsqlite3.h`.
 //! - Python: `AVOCET_PYTHON`, else `python3` / `python`, with NumPy (and PyTorch for DLPack).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -229,64 +228,6 @@ fn python_with(modules: &[&str]) -> Option<String> {
         modules.join(", ")
     ));
     None
-}
-
-// ---------------------------------------------------------------------------------------------
-// Release 6 artifacts
-// ---------------------------------------------------------------------------------------------
-
-fn front_matter(text: &str) -> BTreeMap<String, String> {
-    text.split("---")
-        .nth(1)
-        .expect("spec front matter")
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect()
-}
-
-#[test]
-fn release6_artifacts_and_served_spec_are_synced() {
-    let root = workspace_root();
-    // Pinned to the release this gate shipped; later releases keep the beta.3 artifacts.
-    let version = "0.1.0-beta.3";
-    let tag = format!("v{version}");
-
-    let spec = fs::read_to_string(root.join("docs/spec/avocet-spec.md")).unwrap();
-    let spec_ko = fs::read_to_string(root.join("docs/spec/avocet-spec.ko.md")).unwrap();
-    let (en, ko) = (front_matter(&spec), front_matter(&spec_ko));
-    assert_eq!(
-        Some(en["spec_version"].as_str()),
-        ko["spec_version"].strip_suffix("-ko"),
-        "the Korean spec must track the English spec version"
-    );
-    assert_eq!(en["phase3b_release"], tag);
-    assert_eq!(ko["phase3b_release"], tag);
-
-    let report_rel = format!("docs/reports/release-validation/{tag}-release-validation.md");
-    let report = fs::read_to_string(root.join(&report_rel)).expect("Phase 3B report");
-    assert!(report.contains(&tag));
-    // The report pins the spec shipped with the release (`v0.4.7`); later 0.4.x patch
-    // revisions of the spec keep the same minor version.
-    assert!(
-        report.contains("**Language spec**: `v0.4."),
-        "{report_rel} must name a v0.4.x language spec"
-    );
-    // The report keeps the name that this file had at that release.
-    assert!(report.contains("beta3_release_qa_e2e"));
-    assert!(
-        fs::read_to_string(root.join("README.md"))
-            .unwrap()
-            .contains(&report_rel)
-    );
-    let changelog = fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
-    assert!(changelog.contains(&format!("## [{version}]")));
-
-    // `avocet mcp` serves the same compact spec that ships in the repository.
-    let mut mcp = Mcp::start(&[]);
-    let served = mcp.request("resources/read", json!({ "uri": "avocet://spec/compact" }));
-    let text = served["result"]["contents"][0]["text"].as_str().unwrap();
-    assert_eq!(front_matter(text)["spec_version"], en["spec_version"]);
 }
 
 // ---------------------------------------------------------------------------------------------

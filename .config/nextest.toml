@@ -1,7 +1,8 @@
 [profile.default]
 fail-fast = false
 status-level = "pass"
-slow-timeout = { period = "30s", terminate-after = 2 }
+# No test should take 20 s or more: nextest marks it SLOW. It ends after a multiple of that time.
+slow-timeout = { period = "20s", terminate-after = 3 }
 
 # CI runs only what depends on the platform (runtime, native code, linking, C ABI, files,
 # processes, network) or decides whether a release works. `tools/run-local-tests.py` runs every
@@ -26,7 +27,7 @@ package(/^avocet-(abi|ffi|hal|rt|wasi|pkg|codegen-cranelift)$/)
 
 # Every test, on a developer's machine.
 [profile.local]
-status-level = "fail"
+status-level = "slow"
 
 [profile.local.junit]
 path = "junit.xml"
@@ -61,7 +62,7 @@ threads-required = "num-test-threads"
 # close to a minute for the longest one.
 [[profile.default.overrides]]
 filter = "binary(memory_heap_value_release_e2e)"
-slow-timeout = { period = "60s", terminate-after = 3 }
+slow-timeout = { period = "20s", terminate-after = 9 }
 
 # The C library and LLVM value tests build their fixtures in Debug and Release, some of
 # them several times, which takes over a minute on a busy Linux runner.
@@ -72,16 +73,11 @@ package(=avocet-cli) & (
     | binary(/^llvm_(values_and_traps|workspace_records|closures_and_c_calls|c_structs|pools_and_maps)_e2e$/)
 )
 """
-slow-timeout = { period = "60s", terminate-after = 3 }
+slow-timeout = { period = "20s", terminate-after = 9 }
 
 # These cases start a native linker several times. Cap their concurrent linking
 # and give them the same bounded budget in both the default and CI profiles.
 [[profile.default.overrides]]
-filter = """
-package(=avocet-cli) & (
-    test(/^sized_integer_(addition|compound_assignment|subtraction|negation)_overflow_traps_in_executables$/)
-    | test(/^sized_integer_conversion_and_field_overflow_trap_in_executables/)
-)
-"""
+filter = "package(=avocet-cli) & test(/^sized_integer_conversion_and_field_overflow_trap_in_executables/)"
 test-group = "link-heavy"
-slow-timeout = { period = "60s", terminate-after = 3 }
+slow-timeout = { period = "20s", terminate-after = 9 }

@@ -28,28 +28,58 @@ fn build(source: &Path, out: &Path, flags: &[&str]) -> Output {
     assert!(result.status.success(), "{}", text(&result));
     result
 }
-fn check_case(
+/// Checks that `expression` traps with `code` on every backend.
+fn check_trap(dir: &Path, ty: &str, name: &str, function: &str, expression: &str, code: &str) {
+    // Observe the result without requiring WASM's unrelated u64 formatting support.
+    let body = format!("let value = {expression}\n    println(value == 0)");
+    let program = format!(
+        "{function}\npub fn main() {{\n    {body}\n}}\ntest \"boundary\" {{\n    {body}\n}}\n"
+    );
+    run_everywhere(dir, ty, name, &program, "", Some(code));
+}
+
+/// A case without a trap: its name, its function `calc`, the call and the expected value.
+type ValidCase = (&'static str, &'static str, &'static str, &'static str);
+
+/// Checks the cases that do not trap. They share one program, so that all of them need only one
+/// build per backend. The JIT runs one test per case, named after it; the executables print one
+/// line per case.
+fn check_valid(ty: &str, group: &str, cases: &[ValidCase]) {
+    let dir = boundary_dir(ty, group);
+    let (mut functions, mut body, mut tests) = (String::new(), String::new(), String::new());
+    for (name, function, call, expected) in cases {
+        let function = function.replacen("fn calc(", &format!("fn {name}("), 1);
+        let call = call.replacen("calc(", &format!("{name}("), 1);
+        functions.push_str(&format!("{function}\n"));
+        body.push_str(&format!("    println({call} == {expected})\n"));
+        tests.push_str(&format!(
+            "test \"{name}\" {{\n    assert {call} == {expected}\n}}\n"
+        ));
+    }
+    let program = format!("{functions}pub fn main() {{\n{body}}}\n{tests}");
+    run_everywhere(
+        &dir,
+        ty,
+        group,
+        &program,
+        &"true\n".repeat(cases.len()),
+        None,
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Runs `program` with the JIT, Debug, LLVM Release and WASM. It prints `stdout`, or traps with
+/// `code`.
+fn run_everywhere(
     dir: &Path,
     ty: &str,
     name: &str,
-    function: &str,
-    expression: &str,
-    expected: Option<&str>,
+    program: &str,
+    stdout: &str,
     code: Option<&str>,
 ) {
     let source = dir.join(format!("{name}.avo"));
-    let body = if let Some(expected) = expected {
-        format!("let value = {expression}\n    println(value == {expected})")
-    } else {
-        // Observe the result without requiring WASM's unrelated u64 formatting support.
-        format!("let value = {expression}\n    println(value == 0)")
-    };
-    let test_body = if let Some(expected) = expected {
-        format!("assert {expression} == {expected}")
-    } else {
-        format!("let value = {expression}\n    println(value == 0)")
-    };
-    fs::write(&source, format!("{function}\npub fn main() {{\n    {body}\n}}\ntest \"boundary\" {{\n    {test_body}\n}}\n")).unwrap();
+    fs::write(&source, program).unwrap();
     let jit = avocet()
         .args(["test", "--error-format=ai-json"])
         .arg(&source)
@@ -101,7 +131,12 @@ fn check_case(
             );
         } else {
             assert!(run.status.success(), "{ty} {name}: {}", text(&run));
-            assert_eq!(run.stdout, b"true\n", "{ty} {name}: {}", text(&run));
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                stdout,
+                "{ty} {name}: {}",
+                text(&run)
+            );
         }
     }
     let wasm = dir.join("case.wasm");
@@ -135,30 +170,14 @@ fn check_case(
             );
         } else {
             assert!(run.status.success(), "{ty} {name}: {}", text(&run));
-            assert_eq!(run.stdout, b"true\nok\n", "{ty} {name}: {}", text(&run));
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                format!("{stdout}ok\n"),
+                "{ty} {name}: {}",
+                text(&run)
+            );
         }
     }
-}
-
-fn check_binop(
-    dir: &Path,
-    ty: &str,
-    name: &str,
-    expr: (&str, &str, &str),
-    expected: Option<&str>,
-    code: Option<&str>,
-) {
-    let (op, lhs, rhs) = expr;
-    let function = format!("fn calc(a: {ty}, b: {ty}) -> {ty} {{ return a {op} b }}");
-    check_case(
-        dir,
-        ty,
-        name,
-        &function,
-        &format!("calc({lhs}, {rhs})"),
-        expected,
-        code,
-    );
 }
 
 fn boundary_dir(ty: &str, group: &str) -> std::path::PathBuf {
@@ -167,49 +186,50 @@ fn boundary_dir(ty: &str, group: &str) -> std::path::PathBuf {
     dir
 }
 
-/// One test per case: a case builds Debug, LLVM Release and WASM programs, so several of them
-/// in one test come close to the time limit on a CI runner.
-macro_rules! binop_tests {
-    ($ty:literal: $($name:ident($lhs:literal $op:literal $rhs:literal) => $expected:expr, $code:expr;)*) => {$(
+macro_rules! binop {
+    ($ty:literal, $op:literal) => {
+        concat!(
+            "fn calc(a: ",
+            $ty,
+            ", b: ",
+            $ty,
+            ") -> ",
+            $ty,
+            " { return a ",
+            $op,
+            " b }"
+        )
+    };
+}
+
+/// One test per trap: a trap ends the program, so each case needs its own Debug, LLVM Release and
+/// WASM program, and several of them in one test come close to the time limit on a CI runner.
+macro_rules! trap_tests {
+    ($ty:literal: $($name:ident($function:expr, $call:expr) => $code:literal;)*) => {$(
         #[test]
         fn $name() {
             let dir = boundary_dir($ty, stringify!($name));
-            check_binop(&dir, $ty, stringify!($name), ($op, $lhs, $rhs), $expected, $code);
+            check_trap(&dir, $ty, stringify!($name), $function, $call, $code);
             fs::remove_dir_all(dir).unwrap();
         }
     )*};
 }
 
-macro_rules! case_tests {
-    ($ty:literal: $($name:ident($function:expr, $expression:expr) => $expected:expr, $code:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            let dir = boundary_dir($ty, stringify!($name));
-            check_case(&dir, $ty, stringify!($name), $function, $expression, $expected, $code);
-            fs::remove_dir_all(dir).unwrap();
-        }
-    )*};
-}
-
-macro_rules! boundary_tests {
+macro_rules! boundary_traps {
     ($ty:literal, $min:literal, $max:literal) => {
-        binop_tests! { $ty:
-            add_max($max "+" "0") => Some($max), None;
-            add_over($max "+" "1") => None, Some("E3021");
-            sub_under($min "-" "1") => None, Some("E3021");
-            mul_over($max "*" "2") => None, Some("E3021");
-            div_zero($max "/" "0") => None, Some("E3020");
-            div_valid($max "/" "1") => Some($max), None;
-            rem_zero($max "%" "0") => None, Some("E3020");
-        }
-        case_tests! { $ty:
+        trap_tests! { $ty:
+            add_over(binop!($ty, "+"), concat!("calc(", $max, ", 1)")) => "E3021";
+            sub_under(binop!($ty, "-"), concat!("calc(", $min, ", 1)")) => "E3021";
+            mul_over(binop!($ty, "*"), concat!("calc(", $max, ", 2)")) => "E3021";
+            div_zero(binop!($ty, "/"), concat!("calc(", $max, ", 0)")) => "E3020";
+            rem_zero(binop!($ty, "%"), concat!("calc(", $max, ", 0)")) => "E3020";
             compound_over(
                 concat!(
                     "fn calc(a: ", $ty, ", b: ", $ty, ") -> ", $ty,
                     " {\n    let mut value = a\n    value += b\n    return value\n}"
                 ),
                 concat!("calc(", $max, ", 1)")
-            ) => None, Some("E3021");
+            ) => "E3021";
         }
     };
 }
@@ -219,16 +239,41 @@ macro_rules! signed_boundary_tests {
         mod $mod_name {
             use super::*;
 
-            boundary_tests!($ty, $min, $max);
-            binop_tests! { $ty:
-                div_over($min "/" "-1") => None, Some("E3021");
-                rem_min($min "%" "-1") => Some("0"), None;
-            }
-            case_tests! { $ty:
+            boundary_traps!($ty, $min, $max);
+            trap_tests! { $ty:
+                div_over(binop!($ty, "/"), concat!("calc(", $min, ", -1)")) => "E3021";
                 neg_min(
                     concat!("fn calc(a: ", $ty, ") -> ", $ty, " { return -a }"),
                     concat!("calc(", $min, ")")
-                ) => None, Some("E3021");
+                ) => "E3021";
+            }
+
+            #[test]
+            fn valid_boundaries() {
+                check_valid(
+                    $ty,
+                    "valid",
+                    &[
+                        (
+                            "add_max",
+                            binop!($ty, "+"),
+                            concat!("calc(", $max, ", 0)"),
+                            $max,
+                        ),
+                        (
+                            "div_valid",
+                            binop!($ty, "/"),
+                            concat!("calc(", $max, ", 1)"),
+                            $max,
+                        ),
+                        (
+                            "rem_min",
+                            binop!($ty, "%"),
+                            concat!("calc(", $min, ", -1)"),
+                            "0",
+                        ),
+                    ],
+                );
             }
         }
     };
@@ -239,20 +284,58 @@ macro_rules! unsigned_boundary_tests {
         mod $mod_name {
             use super::*;
 
-            boundary_tests!($ty, "0", $max);
-            binop_tests! { $ty:
-                div_high($max "/" "2") => Some($half), None;
-                rem_high($max "%" "2") => Some("1"), None;
-            }
-            case_tests! { $ty:
-                unsigned_order(
-                    concat!("fn calc(a: ", $ty, ", b: ", $ty, ") -> bool { return a > b }"),
-                    concat!("calc(", $max, ", 1)")
-                ) => Some("true"), None;
+            boundary_traps!($ty, "0", $max);
+            trap_tests! { $ty:
                 negation(
                     concat!("fn calc(a: ", $ty, ") -> ", $ty, " { return -a }"),
                     "calc(1)"
-                ) => None, Some("E3021");
+                ) => "E3021";
+            }
+
+            #[test]
+            fn valid_boundaries() {
+                check_valid(
+                    $ty,
+                    "valid",
+                    &[
+                        (
+                            "add_max",
+                            binop!($ty, "+"),
+                            concat!("calc(", $max, ", 0)"),
+                            $max,
+                        ),
+                        (
+                            "div_valid",
+                            binop!($ty, "/"),
+                            concat!("calc(", $max, ", 1)"),
+                            $max,
+                        ),
+                        (
+                            "div_high",
+                            binop!($ty, "/"),
+                            concat!("calc(", $max, ", 2)"),
+                            $half,
+                        ),
+                        (
+                            "rem_high",
+                            binop!($ty, "%"),
+                            concat!("calc(", $max, ", 2)"),
+                            "1",
+                        ),
+                        (
+                            "unsigned_order",
+                            concat!(
+                                "fn calc(a: ",
+                                $ty,
+                                ", b: ",
+                                $ty,
+                                ") -> bool { return a > b }"
+                            ),
+                            concat!("calc(", $max, ", 1)"),
+                            "true",
+                        ),
+                    ],
+                );
             }
         }
     };
@@ -334,14 +417,13 @@ fn llvm_checked_integer_ir_keeps_all_arithmetic_functions() {
 fn contract_arithmetic_overflow_is_checked_before_the_condition() {
     let dir = std::env::temp_dir().join(format!("avocet_cor6_contract_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    check_case(
+    check_trap(
         &dir,
         "i64",
         "requires_overflow",
         "fn calc(a: i64) -> i64\n    requires a + 1 > 0\n{ return a }",
         "calc(9223372036854775807)",
-        None,
-        Some("E3021"),
+        "E3021",
     );
     fs::remove_dir_all(dir).unwrap();
 }
@@ -390,38 +472,38 @@ test "overflow" { println(sum()) }
 mod i64_compound_traps {
     use super::*;
 
-    case_tests! { "i64":
+    trap_tests! { "i64":
         sub(
             "fn calc(a: i64, b: i64) -> i64 {\n    let mut value = a\n    value -= b\n    return value\n}",
             "calc(-9223372036854775808, 1)"
-        ) => None, Some("E3021");
+        ) => "E3021";
         mul(
             "fn calc(a: i64, b: i64) -> i64 {\n    let mut value = a\n    value *= b\n    return value\n}",
             "calc(9223372036854775807, 2)"
-        ) => None, Some("E3021");
+        ) => "E3021";
         div(
             "fn calc(a: i64, b: i64) -> i64 {\n    let mut value = a\n    value /= b\n    return value\n}",
             "calc(-9223372036854775808, -1)"
-        ) => None, Some("E3021");
+        ) => "E3021";
     }
 }
 
 mod u64_compound_traps {
     use super::*;
 
-    case_tests! { "u64":
+    trap_tests! { "u64":
         sub(
             "fn calc(a: u64, b: u64) -> u64 {\n    let mut value = a\n    value -= b\n    return value\n}",
             "calc(0, 1)"
-        ) => None, Some("E3021");
+        ) => "E3021";
         mul(
             "fn calc(a: u64, b: u64) -> u64 {\n    let mut value = a\n    value *= b\n    return value\n}",
             "calc(18446744073709551615, 2)"
-        ) => None, Some("E3021");
+        ) => "E3021";
         div(
             "fn calc(a: u64, b: u64) -> u64 {\n    let mut value = a\n    value /= b\n    return value\n}",
             "calc(1, 0)"
-        ) => None, Some("E3020");
+        ) => "E3020";
     }
 }
 
@@ -522,89 +604,111 @@ pub fn main() {
 mod u64_conversions {
     use super::*;
 
-    case_tests! { "u64":
-        from_i64_ok(
-            "fn calc(x: i64) -> u64 { return u64(x) }",
-            "calc(9223372036854775807)"
-        ) => Some("9223372036854775807"), None;
+    trap_tests! { "u64":
         from_i64_neg(
             "fn calc(x: i64) -> u64 { return u64(x) }",
             "calc(-1)"
-        ) => None, Some("E3021");
+        ) => "E3021";
         from_i8_neg(
             "fn calc(x: i8) -> u64 { return u64(x) }",
             "calc(-1)"
-        ) => None, Some("E3021");
-        from_u8_ok(
-            "fn calc(x: u8) -> u64 { return u64(x) }",
-            "calc(255)"
-        ) => Some("255"), None;
-        from_f64_neg_zero(
-            "fn calc(x: f64) -> u64 { return u64(x) }",
-            "calc(-0.0)"
-        ) => Some("0"), None;
-        from_f64_large_ok(
-            "fn calc(x: f64) -> u64 { return u64(x) }",
-            "calc(18446744073709549568.0)"
-        ) => Some("18446744073709549568"), None;
-        from_f32_large_ok(
-            "fn calc(x: f32) -> u64 { return u64(x) }",
-            "calc(f32(18446742974197923840.0))"
-        ) => Some("18446742974197923840"), None;
+        ) => "E3021";
         from_f64_neg(
             "fn calc(x: f64) -> u64 { return u64(x) }",
             "calc(-0.5)"
-        ) => None, Some("E3021");
+        ) => "E3021";
         from_f64_nan(
             "fn calc(x: f64) -> u64 { return u64(x) }",
             "calc(0.0 / 0.0)"
-        ) => None, Some("E3021");
+        ) => "E3021";
         from_f64_inf(
             "fn calc(x: f64) -> u64 { return u64(x) }",
             "calc(1.0 / 0.0)"
-        ) => None, Some("E3021");
+        ) => "E3021";
         from_f64_two_pow_64(
             "fn calc(x: f64) -> u64 { return u64(x) }",
             "calc(18446744073709551616.0)"
-        ) => None, Some("E3021");
+        ) => "E3021";
         from_f32_two_pow_64(
             "fn calc(x: f32) -> u64 { return u64(x) }",
             "calc(f32(18446744073709551616.0))"
-        ) => None, Some("E3021");
+        ) => "E3021";
     }
-    case_tests! { "i64":
-        i64_from_u64_max_ok(
-            "fn calc(x: u64) -> i64 { return i64(x) }",
-            "calc(9223372036854775807)"
-        ) => Some("9223372036854775807"), None;
+    trap_tests! { "i64":
         i64_from_u64_over(
             "fn calc(x: u64) -> i64 { return i64(x) }",
             "calc(9223372036854775808)"
-        ) => None, Some("E3021");
+        ) => "E3021";
     }
-    case_tests! { "i32":
+    trap_tests! { "i32":
         i32_from_u64_max_over(
             "fn calc(x: u64) -> i32 { return i32(x) }",
             "calc(18446744073709551615)"
-        ) => None, Some("E3021");
+        ) => "E3021";
     }
-    case_tests! { "u8":
+    trap_tests! { "u8":
         u8_from_u64_over(
             "fn calc(x: u64) -> u8 { return u8(x) }",
             "calc(256)"
-        ) => None, Some("E3021");
+        ) => "E3021";
     }
-    case_tests! { "f64":
-        f64_from_u64_max(
-            "fn calc(x: u64) -> f64 { return f64(x) }",
-            "calc(18446744073709551615)"
-        ) => Some("18446744073709551616.0"), None;
-    }
-    case_tests! { "f32":
-        f32_from_u64_max(
-            "fn calc(x: u64) -> f32 { return f32(x) }",
-            "calc(18446744073709551615)"
-        ) => Some("f32(18446744073709551616.0)"), None;
+
+    #[test]
+    fn valid_conversions() {
+        check_valid(
+            "u64",
+            "valid_conversions",
+            &[
+                (
+                    "from_i64_ok",
+                    "fn calc(x: i64) -> u64 { return u64(x) }",
+                    "calc(9223372036854775807)",
+                    "9223372036854775807",
+                ),
+                (
+                    "from_u8_ok",
+                    "fn calc(x: u8) -> u64 { return u64(x) }",
+                    "calc(255)",
+                    "255",
+                ),
+                (
+                    "from_f64_neg_zero",
+                    "fn calc(x: f64) -> u64 { return u64(x) }",
+                    "calc(-0.0)",
+                    "0",
+                ),
+                (
+                    "from_f64_large_ok",
+                    "fn calc(x: f64) -> u64 { return u64(x) }",
+                    "calc(18446744073709549568.0)",
+                    "18446744073709549568",
+                ),
+                (
+                    "from_f32_large_ok",
+                    "fn calc(x: f32) -> u64 { return u64(x) }",
+                    "calc(f32(18446742974197923840.0))",
+                    "18446742974197923840",
+                ),
+                (
+                    "i64_from_u64_max_ok",
+                    "fn calc(x: u64) -> i64 { return i64(x) }",
+                    "calc(9223372036854775807)",
+                    "9223372036854775807",
+                ),
+                (
+                    "f64_from_u64_max",
+                    "fn calc(x: u64) -> f64 { return f64(x) }",
+                    "calc(18446744073709551615)",
+                    "18446744073709551616.0",
+                ),
+                (
+                    "f32_from_u64_max",
+                    "fn calc(x: u64) -> f32 { return f32(x) }",
+                    "calc(18446744073709551615)",
+                    "f32(18446744073709551616.0)",
+                ),
+            ],
+        );
     }
 }
 

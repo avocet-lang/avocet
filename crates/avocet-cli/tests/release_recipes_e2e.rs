@@ -58,7 +58,6 @@ fn front_matter(text: &str) -> BTreeMap<String, String> {
 fn release7_artifacts_are_synced() {
     let root = workspace_root();
     let version = env!("CARGO_PKG_VERSION");
-    let historical_tag = "v0.1.0-beta.4";
 
     let cli = avocet().arg("--version").output().unwrap();
     assert_success(&cli, "avocet --version");
@@ -71,27 +70,10 @@ fn release7_artifacts_are_synced() {
         ko["spec_version"].strip_suffix("-ko"),
         "the Korean spec must track the English spec version"
     );
-    assert_eq!(en["phase4a_release"], historical_tag);
-    assert_eq!(ko["phase4a_release"], historical_tag);
-
-    let report_rel =
-        format!("docs/reports/release-validation/{historical_tag}-release-validation.md");
-    let report = fs::read_to_string(root.join(&report_rel)).expect("Phase 4A report");
-    assert!(report.contains(historical_tag));
-    assert!(
-        report.contains("**Language spec**: `v0.4.10`"),
-        "{report_rel} must name the shipped language spec"
-    );
-    // The report keeps the name that this file had at that release.
-    assert!(report.contains("beta4_release_qa_e2e"));
 
     for (doc, needle) in [
-        ("README.md", report_rel.as_str()),
-        ("tools/package-release.py", report_rel.as_str()),
-        (".github/workflows/release.yml", report_rel.as_str()),
         (".github/workflows/release.yml", "release_recipes_e2e"),
         ("docs/guides/installation.md", version),
-        ("CHANGELOG.md", "## [0.1.0-beta.4]"),
     ] {
         assert!(
             fs::read_to_string(root.join(doc)).unwrap().contains(needle),

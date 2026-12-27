@@ -1,4 +1,5 @@
-//! Overflow of sized integers traps in Debug and Release and is diagnosed by the JIT.
+//! Conversions, record fields and tuple elements of sized integers trap on overflow in Debug and
+//! Release. `numerics_integer_boundary_matrix_e2e` covers the arithmetic operators of every type.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,36 +42,8 @@ fn run_native(source: &Path, dir: &Path) -> Vec<(&'static str, Output)> {
     runs
 }
 
-const OVERFLOW_HELPERS: &str = "fn add(a: u8, b: u8) -> u8 {\n    a + b\n}\n\nfn narrow(n: i64) -> i8 {\n    i8(n)\n}\n\nstruct Px {\n    x: u8\n}\n\n";
-
-#[test]
-fn sized_integer_addition_overflow_traps_in_executables() {
-    assert_sized_integer_traps(
-        "addition",
-        &["let x: u8 = 250\n    print(\"{add(x, 10)}\")"],
-    );
-}
-
-#[test]
-fn sized_integer_compound_assignment_overflow_traps_in_executables() {
-    assert_sized_integer_traps(
-        "compound_assignment",
-        &["let mut c: u16 = 65000\n    c += 536\n    print(\"{c}\")"],
-    );
-}
-
-#[test]
-fn sized_integer_subtraction_overflow_traps_in_executables() {
-    assert_sized_integer_traps(
-        "subtraction",
-        &["let a: u8 = 3\n    let b: u8 = 4\n    print(\"{a - b}\")"],
-    );
-}
-
-#[test]
-fn sized_integer_negation_overflow_traps_in_executables() {
-    assert_sized_integer_traps("negation", &["let k: i8 = -128\n    print(\"{-k}\")"]);
-}
+const OVERFLOW_HELPERS: &str =
+    "fn narrow(n: i64) -> i8 {\n    i8(n)\n}\n\nstruct Px {\n    x: u8\n}\n\n";
 
 #[test]
 fn sized_integer_conversion_and_field_overflow_trap_in_executables() {
@@ -109,28 +82,5 @@ fn assert_sized_integer_traps(group: &str, bodies: &[&str]) {
         }
     }
 
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn sized_integer_overflow_reports_the_jit_diagnostic() {
-    let dir = scratch("overflow_jit");
-    let source = dir.join("main.avo");
-    // The JIT reports the operation that overflowed.
-    fs::write(
-        &source,
-        format!(
-            "{OVERFLOW_HELPERS}test \"overflow\" {{\n    let x: u8 = 250\n    assert add(x, 10) == 4\n}}\n"
-        ),
-    )
-    .unwrap();
-    let output = avocet()
-        .args(["test", "--error-format", "ai-json"])
-        .arg(&source)
-        .output()
-        .unwrap();
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{report}");
-    assert_eq!(report["diagnostics"][0]["code"], "E3021", "{report}");
     fs::remove_dir_all(dir).unwrap();
 }

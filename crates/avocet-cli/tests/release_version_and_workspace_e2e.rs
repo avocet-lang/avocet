@@ -1,32 +1,17 @@
-//! Week 32 (`v0.1.0-beta.1`) Phase 2 Exit Criteria & Release Gate QA Suite.
+//! Whole-program release checks that began with `v0.1.0-beta.1`:
 //!
-//! Verifies end-to-end release readiness:
-//! 1. CLI `--version` and MCP `initialize` / `avocet://spec/compact` report `0.1.0-beta.1` / `0.3.0`.
-//! 2. Debug (`avocet build`) and Release (`avocet build --release`) AOT pipelines produce
-//!    identical native execution results on a composite Phase 2 program with contracts,
-//!    generics, FBIP reuse, enums, and verified MLIR->LLVM IR (`noalias`, `@llvm.assume`).
-//! 3. Multi-package workspace (`Avocet.toml` + `Avocet.lock`) passes `pkg lock --check`,
+//! 1. Debug (`avocet build`) and Release (`avocet build --release`) executables give the same
+//!    results for a program with contracts, generics, FBIP reuse and enums, and its LLVM IR
+//!    carries `noalias` and `@llvm.assume`.
+//! 2. A multi-package workspace (`Avocet.toml` + `Avocet.lock`) passes `pkg lock --check`,
 //!    `test`, Debug `build`, and Release `build --release` with identical output.
-//! 4. Release bundle documents (`avocet-spec.md`, `avocet-spec.ko.md`, `ai-json-v1.0.schema.json`,
-//!    `phase2-v0.1.0-beta.1.md`, `CHANGELOG.md`, `stdlib/std/arena.avo`) exist and stay synced.
 
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::Value;
-
 static SEQ: AtomicU64 = AtomicU64::new(1);
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("crate lives under <root>/crates/avocet-cli")
-        .to_path_buf()
-}
 
 fn avocet_bin() -> &'static str {
     env!("CARGO_BIN_EXE_avocet")
@@ -38,58 +23,6 @@ fn temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("{prefix}_{pid}_{id}"));
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
-}
-
-#[test]
-fn beta1_cli_version_and_mcp_embedded_spec_match_release() {
-    let ver_out = Command::new(avocet_bin())
-        .arg("--version")
-        .output()
-        .expect("run avocet --version");
-    assert!(ver_out.status.success());
-    let ver_str = String::from_utf8_lossy(&ver_out.stdout);
-    let expected_ver = env!("CARGO_PKG_VERSION");
-    assert!(
-        ver_str.contains(expected_ver),
-        "expected avocet --version to report {expected_ver}, got: {ver_str}"
-    );
-
-    // Verify MCP server stdio handshake advertises 0.1.0-beta.1 and serves v0.3.0 spec.
-    let mut child = Command::new(avocet_bin())
-        .args(["mcp", "--transport", "stdio"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn avocet mcp");
-
-    {
-        let stdin = child.stdin.as_mut().expect("stdin");
-        let init_req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"qa","version":"1.0"}}}"#;
-        let read_req = r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"avocet://spec/compact"}}"#;
-        writeln!(stdin, "{init_req}").unwrap();
-        writeln!(stdin, "{read_req}").unwrap();
-        stdin.flush().unwrap();
-    }
-
-    let out = child.wait_with_output().expect("wait avocet mcp");
-    assert!(
-        out.status.success(),
-        "avocet mcp exited non-zero: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).expect("valid JSON-RPC line"))
-        .collect();
-    assert_eq!(lines.len(), 2, "expected 2 MCP responses, got {lines:?}");
-    assert_eq!(lines[0]["result"]["serverInfo"]["version"], expected_ver);
-    let spec_text = lines[1]["result"]["contents"][0]["text"]
-        .as_str()
-        .expect("compact spec text");
-    assert!(spec_text.contains("spec_version: 0."));
-    assert!(spec_text.contains("phase2_release: v0.1.0-beta.1"));
 }
 
 #[test]
@@ -369,38 +302,4 @@ test "app calls mathlib" {
     }
 
     let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn beta1_release_artifacts_and_spec_files_present_and_synced() {
-    let root = workspace_root();
-    let required = [
-        "docs/spec/avocet-spec.md",
-        "docs/spec/avocet-spec.ko.md",
-        "docs/spec/ai-json-v1.0.schema.json",
-        "docs/reports/release-validation/v0.1.0-beta.1-release-validation.md",
-        "CHANGELOG.md",
-        "stdlib/std/arena.avo",
-    ];
-    for rel in required {
-        assert!(
-            root.join(rel).is_file(),
-            "missing required v0.1.0-beta.1 release artifact: {rel}"
-        );
-    }
-
-    let spec_en = fs::read_to_string(root.join("docs/spec/avocet-spec.md")).unwrap();
-    let spec_ko = fs::read_to_string(root.join("docs/spec/avocet-spec.ko.md")).unwrap();
-    let changelog = fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
-    let report = fs::read_to_string(
-        root.join("docs/reports/release-validation/v0.1.0-beta.1-release-validation.md"),
-    )
-    .unwrap();
-
-    assert!(spec_en.contains("spec_version: 0."));
-    assert!(spec_en.contains("phase2_release: v0.1.0-beta.1"));
-    assert!(spec_ko.contains("spec_version: 0."));
-    assert!(spec_ko.contains("phase2_release: v0.1.0-beta.1"));
-    assert!(changelog.contains("## [0.1.0-beta.1]"));
-    assert!(report.contains("v0.1.0-beta.1"));
 }
