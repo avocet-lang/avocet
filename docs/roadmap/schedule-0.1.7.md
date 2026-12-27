@@ -105,7 +105,8 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 - [ ] **Linux·Windows·타 플랫폼 통합 게이트:** 전체 워크스페이스 회귀, Wasmtime 필수 검증, Nightly ASAN·LSan, `0.1.6` 대비 성능 비교, 원격 CI 및 배포 아카이브 스모크를 통과하고 `v0.1.7` 릴리스 게이트 보고서를 기록한다.
   - [x] Linux ASAN·LSan, `v0.1.6` 대비 성능 비교, macOS를 뺀 배포 아카이브 실행을 마쳤다([게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md)).
-  - [ ] 버전을 올린 최종 소스에서 Windows와 Linux의 전체 회귀를 실행한다.
+  - [x] 버전을 올린 최종 소스에서 Windows 전체 회귀를 실행한다([보고서](../reports/local-tests/latest.md)).
+  - [ ] 같은 소스에서 Linux 전체 회귀를 실행한다.
   - [ ] 원격 CI 전체와 macOS 아카이브를 확인한다.
 
 ## Acceptance Criteria
@@ -123,4 +124,4 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ## Status
 
-진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리, `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`), `LLVM-1`(`w8`~`w9`, 동기·`async` 코루틴 전체 LLVM 하강, `tests/ui/pass` 폴백 0건, 호스트 Release 기본 fail-closed + `--allow-cranelift-fallback`)과 `WASM-1` 1단계(`w10`, `?`·`defer`·전역/지역 `const`·트레이트 메서드·네이티브 `str` 메서드 전체), `WASM-1` 2단계(`w11`, 공통 메모리 관리와 Map)를 Linux x86-64에서 마쳤다. `w6`의 Windows 검증도 마쳤고 macOS·ARM64·RISC-V와 원격 CI 검증이 남아 있다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`cli_check_target_e2e.rs`](../../crates/avocet-cli/tests/cli_check_target_e2e.rs), [ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md), [WASM 설계](../design/codegen/wasm.md)). `w12`의 로컬 검증은 [게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md)에 기록했다. 남은 작업은 최종 소스의 전체 회귀와, 푸시해야 확인할 수 있는 원격 CI·macOS 검증이다.
+진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리, `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`), `LLVM-1`(`w8`~`w9`, 동기·`async` 코루틴 전체 LLVM 하강, `tests/ui/pass` 폴백 0건, 호스트 Release 기본 fail-closed + `--allow-cranelift-fallback`)과 `WASM-1` 1단계(`w10`, `?`·`defer`·전역/지역 `const`·트레이트 메서드·네이티브 `str` 메서드 전체), `WASM-1` 2단계(`w11`, 공통 메모리 관리와 Map)를 Linux x86-64에서 마쳤다. `w6`의 Windows 검증도 마쳤고 macOS·ARM64·RISC-V와 원격 CI 검증이 남아 있다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`cli_check_target_e2e.rs`](../../crates/avocet-cli/tests/cli_check_target_e2e.rs), [ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md), [WASM 설계](../design/codegen/wasm.md)). `w12`의 로컬 검증은 [게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md)에 기록했다. 남은 작업은 Linux 전체 회귀와, 푸시해야 확인할 수 있는 원격 CI·macOS 검증이다.
