@@ -546,10 +546,10 @@ fn a_workspace_package_with_its_own_module() {
         "package",
         &[
             (
-                "avocet.toml",
+                "Avocet.toml",
                 "[workspace]\nmembers = [\"app\", \"geo\"]\ndefault-member = \"app\"\n",
             ),
-            ("geo/avocet.toml", &geo),
+            ("geo/Avocet.toml", &geo),
             (
                 "geo/src/lib.avo",
                 "use shapes\n\npub fn area(w: i64) -> i64 { return shapes.sq(w).area() }\n",
@@ -558,7 +558,7 @@ fn a_workspace_package_with_its_own_module() {
                 "geo/src/shapes.avo",
                 "pub struct Sq { pub w: i64 }\n\nimpl Sq { pub fn area(self) -> i64 { return self.w * self.w } }\n\npub fn sq(w: i64) -> Sq { return Sq { w: w } }\n",
             ),
-            ("app/avocet.toml", &app),
+            ("app/Avocet.toml", &app),
             (
                 "app/src/main.avo",
                 "use geo\n\npub fn main() { println(geo.area(6)) }\n",
