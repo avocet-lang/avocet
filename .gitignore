@@ -20,3 +20,4 @@ tests/**/target/
 examples/**/target/
 tests/**/*.so
 /**/Avocet.lock
+examples/elm/Avocet.lock

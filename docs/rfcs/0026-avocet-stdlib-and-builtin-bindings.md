@@ -76,7 +76,7 @@ pub fn read_trimmed(path: str) -> Result<str, str> {
 
 비동기 호출은 인자를 호출 시 평가하고, `requires`와 `old(...)` 확보는 작업이 처음 실행될 때 내장 구현보다 먼저 수행한다. `ensures`는 작업이 정상 완료되어 결과를 전달하기 전에 검사한다. 실행 전 또는 실행 중 취소되어 정상 완료하지 않으면 `ensures`는 실행하지 않는다. 취소 시 계약 검사와 `old(...)`를 위해 보유한 값도 기존 비동기 정리 규칙에 따라 해제하며 내장 작업의 취소·정리 보장을 바꾸지 않는다. 구체적인 프레임과 소유권 하강은 상세 설계에서 정한다.
 
-따라서 `zip_map`에 길이가 다른 리스트를 넘기면 `E3012`로 트랩한다.
+따라서 `zip_map`에 길이가 다른 리스트를 넘기면 `E3012`로 트랩한다. 이 검사는 [hotfix](../hotfix/completed/2026-12-26-par-zip-map-length-contract.md)로 먼저 구현했다.
 
 ### 내장 타입: `extern struct`
 
@@ -131,7 +131,7 @@ pub extern struct Id<T> {
 
 내부 상태를 숨기는 Avocet 구조체는 [RFC-0028](0028-struct-field-visibility.md)이 구현된 뒤에 쓴다. 그전에는 다른 모듈이 비공개 필드를 읽고 위조할 수 있으므로 `extern struct`를 쓴다.
 
-WASM의 일반 구조체 `invariant` 검사는 현재 누락되어 있다([결함 기록](../hotfix/2026-12-25-imported-struct-invariant.md)). 이 RFC를 구현했다고 해당 검사가 이미 지원된 것으로 간주하지 않는다. 일반 구조체에 `invariant`가 있는 내장 생성 API를 어떤 타깃에 제공하려면 그 타깃에서 생성 검사가 실제로 작동해야 한다. 기존 WASM API를 없애거나 조용히 검사를 생략하는 것으로 완료 조건을 충족할 수 없으며, 필요한 백엔드 수정을 선행한다.
+WASM의 일반 구조체 `invariant` 검사는 현재 누락되어 있다([결함 기록](../hotfix/completed/2026-12-25-imported-struct-invariant.md)). 이 RFC를 구현했다고 해당 검사가 이미 지원된 것으로 간주하지 않는다. 일반 구조체에 `invariant`가 있는 내장 생성 API를 어떤 타깃에 제공하려면 그 타깃에서 생성 검사가 실제로 작동해야 한다. 기존 WASM API를 없애거나 조용히 검사를 생략하는 것으로 완료 조건을 충족할 수 없으며, 필요한 백엔드 수정을 선행한다.
 
 ### 내장 카탈로그
 

@@ -20,7 +20,7 @@ COR-5(0.1.2-w2)에서 트리 방출기를 제거해 Cranelift의 모든 본문�
 기존 사전 검사는 클로저·맵·태스크와 비동기 본문만 `E4017`로 보고하고 나머지 거부 본문은 엄격 할당 감사에서 `W4019`로 경고했다. 트리 방출기 제거 후에도 이 구분이 남아 `check`를 통과한 프로그램이 `run`·`build`에서 실패할 수 있었다.
 
 - 구현: [네이티브 사전 검사](../../crates/avocet-codegen-cranelift/src/jit_project.rs)
-- 검증: [CLI 진단 일치 테스트](../../crates/avocet-cli/tests/week85_check_build_parity_e2e.rs), [LSP 테스트](../../crates/avocet-lsp/tests/lsp_protocol_tests.rs), [MCP 테스트](../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)
+- 검증: [CLI 진단 일치 테스트](../../crates/avocet-cli/tests/cli_check_build_parity_e2e.rs), [LSP 테스트](../../crates/avocet-lsp/tests/lsp_protocol_tests.rs), [MCP 테스트](../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)
 
 ## Decision
 

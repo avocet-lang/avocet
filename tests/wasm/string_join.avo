@@ -1,0 +1,27 @@
+fn report(parts: [str], separator: str) {
+    let result = parts.join(separator)
+    println("[{result}]")
+    println(parts.len)
+}
+
+pub fn main() {
+    let empty: [str] = []
+    report(empty, "::")
+    report(["one"], "::")
+    report(["", "a", "한", ""], ":")
+    report(["é", "😀", "x"], "")
+    let source = "a::b::".split("::")
+    let copy = source
+    println(source.join("-") == "a-b-")
+    println(copy[2] == "")
+    let dynamic = ["{12}", "{34}"]
+    println(dynamic.join("\0") == "12\034")
+}
+
+test "join leaves input intact" {
+    let source = ["가", "", "😀"]
+    assert(source.join("|") == "가||😀")
+    assert(source[0] == "가")
+    let empty: [str] = []
+    assert(empty.join(",") == "")
+}

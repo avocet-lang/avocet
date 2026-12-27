@@ -1,15 +1,22 @@
 //! Reference-counted map and closure payloads shared by native code generators.
 
 use std::alloc::{Layout, alloc, dealloc};
-use std::collections::{HashMap, hash_map::Iter as HashMapIter};
+use std::borrow::Borrow;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ptr::NonNull;
 
-use crate::alloc::{alloc_typed, avocet_alloc, avocet_drop_with_dtor, avocet_dup, drop_typed};
+use hashbrown::{HashMap as SwissMap, hash_map::Iter as HashMapIter, raw::RawTable};
+
+use crate::alloc::{
+    alloc_typed, avocet_alloc, avocet_drop_with_dtor, avocet_dup, drop_typed, try_alloc_typed,
+};
 use crate::collections::{
     avocet_list_drop, avocet_list_drop_str, avocet_list_new_layout, avocet_list_push_bytes,
     avocet_str_bytes, avocet_str_drop, avocet_str_new,
 };
+
+type HashMap<K, V> = SwissMap<K, V, RandomState>;
 
 #[repr(u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,8 +174,14 @@ mod map_counters {
     #[cfg(feature = "map-counters")]
     use std::sync::{
         Once, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     };
+
+    // A cancelled task may end its iterator on a worker, while the CLI dumps on the main thread.
+    #[cfg(feature = "map-counters")]
+    pub static ITER_BEGINS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(feature = "map-counters")]
+    pub static ITER_ENDS: AtomicU64 = AtomicU64::new(0);
 
     #[cfg(feature = "map-counters")]
     static DUMP_REQUESTED: OnceLock<bool> = OnceLock::new();
@@ -218,7 +231,7 @@ mod map_counters {
             \"cow_failed_copies\":{},\"map_drop_calls\":{},\"map_final_drops\":{},\
             \"duplicate_replacements\":{},\"get_hits\":{},\"get_misses\":{},\
             \"remove_hits\":{},\"remove_misses\":{},\"contains_calls\":{},\"borrowed_lookups\":{},\
-            \"indirect_allocs\":{},\"indirect_frees\":{},\
+            \"iter_begins\":{},\"iter_ends\":{},\"indirect_allocs\":{},\"indirect_frees\":{},\
             \"alloc_count\":{},\"free_count\":{},\"live_objects\":{},\"live_bytes\":{}}}",
             m.clone_callbacks,
             m.trivial_clones,
@@ -238,6 +251,8 @@ mod map_counters {
             m.remove_misses,
             m.contains_calls,
             m.borrowed_lookups,
+            ITER_BEGINS.load(Ordering::Relaxed),
+            ITER_ENDS.load(Ordering::Relaxed),
             m.indirect_allocs,
             m.indirect_frees,
             a.alloc_count,
@@ -251,6 +266,8 @@ mod map_counters {
     pub fn prepare_for_jit_test() {
         if dump_requested() {
             reset();
+            ITER_BEGINS.store(0, Ordering::Relaxed);
+            ITER_ENDS.store(0, Ordering::Relaxed);
             crate::alloc::reset_alloc_stats();
             ALREADY_DUMPED.store(true, Ordering::SeqCst);
         }
@@ -350,6 +367,7 @@ pub(crate) trait RawSlot: Sized {
     unsafe fn dealloc_storage(self, descriptor: ValueDescriptorV1);
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct ZeroSizedSlot;
 
 impl RawSlot for ZeroSizedSlot {
@@ -369,6 +387,7 @@ impl RawSlot for ZeroSizedSlot {
 }
 
 #[repr(align(8))]
+#[derive(Clone, Copy)]
 pub(crate) struct Inline8Slot([MaybeUninit<u8>; 8]);
 
 impl RawSlot for Inline8Slot {
@@ -388,6 +407,7 @@ impl RawSlot for Inline8Slot {
 }
 
 #[repr(align(8))]
+#[derive(Clone, Copy)]
 pub(crate) struct Inline16Slot([MaybeUninit<u8>; 16]);
 
 impl RawSlot for Inline16Slot {
@@ -580,14 +600,76 @@ unsafe fn copy_value_out<S: RawSlot>(
     MAP_OK
 }
 
-fn alloc_owned_bytes(bytes: &[u8]) -> Result<Box<[u8]>, i32> {
-    let mut owned = Vec::new();
-    // Reserve exact length so `into_boxed_slice()` performs zero secondary reallocations.
-    owned
-        .try_reserve_exact(bytes.len())
-        .map_err(|_| MAP_ALLOC)?;
-    owned.extend_from_slice(bytes);
-    Ok(owned.into_boxed_slice())
+#[inline]
+fn lookup_entry<'a, K, S, Q>(table: &'a HashMap<K, S>, key: &Q) -> Option<&'a S>
+where
+    K: Borrow<Q>,
+    Q: Hash + Eq + ?Sized,
+{
+    // Use the standard RandomState one-shot path, also used by std::collections::HashMap.
+    let hash = table.hasher().hash_one(key);
+    table
+        .raw_table()
+        .get(hash, |(stored, _)| key == stored.borrow())
+        .map(|(_, slot)| slot)
+}
+
+/// Immutable, atomically shared string payload owned by the native Map.
+struct MapStringKey {
+    payload: NonNull<u8>,
+    len: usize,
+}
+
+impl MapStringKey {
+    fn new(bytes: &[u8]) -> Result<Self, i32> {
+        let payload = crate::collections::try_str_new(bytes).ok_or(MAP_ALLOC)?;
+        unsafe { crate::alloc::avocet_promote_atomic(payload.as_ptr()) };
+        Ok(Self {
+            payload,
+            len: bytes.len(),
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: The map owns the immutable payload, including the trailing NUL.
+        unsafe { std::slice::from_raw_parts(self.payload.as_ptr().add(size_of::<u64>()), self.len) }
+    }
+}
+
+impl Clone for MapStringKey {
+    fn clone(&self) -> Self {
+        unsafe { crate::alloc::avocet_dup(self.payload.as_ptr()) };
+        Self {
+            payload: self.payload,
+            len: self.len,
+        }
+    }
+}
+
+impl Drop for MapStringKey {
+    fn drop(&mut self) {
+        unsafe { crate::collections::avocet_str_drop(self.payload.as_ptr()) };
+    }
+}
+
+impl Borrow<[u8]> for MapStringKey {
+    fn borrow(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
+impl PartialEq for MapStringKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes() == other.bytes()
+    }
+}
+
+impl Eq for MapStringKey {}
+
+impl Hash for MapStringKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.bytes().hash(state);
+    }
 }
 
 fn drop_table_values<K, S: RawSlot>(map: &mut HashMap<K, S>, descriptor: &ValueDescriptorV1) {
@@ -626,7 +708,7 @@ unsafe fn insert_scalar_entry<S: RawSlot>(
 }
 
 unsafe fn insert_string_entry<S: RawSlot>(
-    map: &mut HashMap<Box<[u8]>, S>,
+    map: &mut HashMap<MapStringKey, S>,
     descriptor: &ValueDescriptorV1,
     key_word: u64,
     value: *mut u8,
@@ -644,14 +726,14 @@ unsafe fn insert_string_entry<S: RawSlot>(
         drop(OwnedSlot::from_initialized(descriptor, old));
         return MAP_OK;
     }
-    let key_box = match alloc_owned_bytes(bytes) {
+    let key = match MapStringKey::new(bytes) {
         Ok(key) => key,
         Err(status) => return status,
     };
     if map.try_reserve(1).is_err() {
         return MAP_ALLOC;
     }
-    let old = map.insert(key_box, incoming.into_raw());
+    let old = map.insert(key, incoming.into_raw());
     if let Some(old) = old {
         drop(OwnedSlot::from_initialized(descriptor, old));
     }
@@ -677,15 +759,15 @@ fn copy_scalar_table<S: RawSlot>(
 }
 
 fn copy_string_table<S: RawSlot>(
-    src: &HashMap<Box<[u8]>, S>,
-    dst: &mut HashMap<Box<[u8]>, S>,
+    src: &HashMap<MapStringKey, S>,
+    dst: &mut HashMap<MapStringKey, S>,
     descriptor: &ValueDescriptorV1,
 ) -> i32 {
     if dst.try_reserve(src.len()).is_err() {
         return MAP_ALLOC;
     }
     for (key, slot) in src {
-        let key_copy = match alloc_owned_bytes(key) {
+        let key_copy = match MapStringKey::new(key.bytes()) {
             Ok(key) => key,
             Err(status) => return status,
         };
@@ -698,29 +780,155 @@ fn copy_string_table<S: RawSlot>(
     MAP_OK
 }
 
+fn copy_trivial_table<K: Clone, S: Copy>(src: &HashMap<K, S>) -> Result<HashMap<K, S>, i32> {
+    // For the pinned SwissTable version, requesting half the bucket count gives exactly
+    // that bucket count (including the 1-bucket empty singleton and the 4/8-bucket tables).
+    // Using src.capacity() here would lose buckets when tombstones consume capacity.
+    let buckets = src.raw_table().buckets();
+    let mut table = RawTable::try_with_capacity(buckets / 2).map_err(|_| MAP_ALLOC)?;
+    if table.buckets() != buckets {
+        return Err(MAP_ALLOC);
+    }
+    // Equal bucket counts make clone_from allocation-free. It copies control bytes and
+    // clones initialized entries at their original indices. Key Clone only retains.
+    table.clone_from(src.raw_table());
+    let mut dst = HashMap::with_hasher(src.hasher().clone());
+    *dst.raw_table_mut() = table;
+    map_counters::record(|s| s.trivial_clones += src.len() as u64);
+    Ok(dst)
+}
+
+#[cfg(test)]
+mod cow_trivial_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn cow_trivial_preserves_buckets_order_and_seed_without_hashing() {
+        #[derive(Clone, PartialEq, Eq)]
+        struct Key<'a>(u64, &'a Cell<bool>);
+
+        impl Hash for Key<'_> {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                assert!(!self.1.get(), "COW must not hash keys");
+                self.0.hash(state);
+            }
+        }
+
+        let cloning = Cell::new(false);
+        for len in [0, 1, 3, 4, 7, 8, 256, 2048] {
+            let mut source = HashMap::default();
+            for i in 0..len {
+                source.insert(Key(i, &cloning), i * 17);
+            }
+            if len == 2048 {
+                for i in 0..len {
+                    if i % 16 != 0 {
+                        source.remove(&Key(i, &cloning));
+                    }
+                }
+            }
+            if len == 256 {
+                for i in 0..len {
+                    source.remove(&Key(i, &cloning));
+                }
+            }
+            cloning.set(true);
+            let mut fork = copy_trivial_table(&source).unwrap();
+            cloning.set(false);
+            assert_eq!(source.raw_table().buckets(), fork.raw_table().buckets());
+            assert_eq!(source.capacity(), fork.capacity());
+            assert_eq!(
+                source.hasher().hash_one(19u64),
+                fork.hasher().hash_one(19u64)
+            );
+            assert!(source.iter().eq(fork.iter()));
+            if !source.is_empty() {
+                assert_eq!(fork.insert(Key(0, &cloning), 91), Some(0));
+                assert_eq!(source.remove(&Key(0, &cloning)), Some(0));
+                assert_eq!(fork.get(&Key(0, &cloning)), Some(&91));
+            }
+        }
+    }
+
+    #[test]
+    fn cow_trivial_string_keys_are_retained_until_the_last_table_drops() {
+        assert_eq!(
+            crate::collections::checked_str_alloc_size(usize::MAX).ok_or(MAP_ALLOC),
+            Err(MAP_ALLOC)
+        );
+        assert_eq!(
+            crate::collections::checked_str_alloc_size(isize::MAX as usize).ok_or(MAP_ALLOC),
+            Err(MAP_ALLOC)
+        );
+        for bytes in [b"".as_slice(), "키\0".as_bytes()] {
+            let mut source = HashMap::default();
+            source.insert(
+                MapStringKey::new(bytes).unwrap(),
+                Inline8Slot([MaybeUninit::new(0); 8]),
+            );
+            let fork = copy_trivial_table(&source).unwrap();
+            let original = source.keys().next().unwrap();
+            let copy = fork.keys().next().unwrap();
+            assert_eq!(copy.payload, original.payload);
+            // SAFETY: copy owns a live reference for both reads of the refcount.
+            let header = unsafe { &*crate::alloc::header_ptr_const(copy.payload.as_ptr()) };
+            assert_eq!(header.ref_count(), 1);
+            drop(source);
+            assert_eq!(header.ref_count(), 0);
+            assert_eq!(copy.bytes(), bytes);
+            assert!(fork.contains_key(bytes));
+            drop(fork);
+        }
+    }
+}
+
 enum MapTable {
     ScalarZero(HashMap<u64, ZeroSizedSlot>),
     ScalarInline8(HashMap<u64, Inline8Slot>),
     ScalarInline16(HashMap<u64, Inline16Slot>),
     ScalarIndirect(HashMap<u64, IndirectSlot>),
-    StringZero(HashMap<Box<[u8]>, ZeroSizedSlot>),
-    StringInline8(HashMap<Box<[u8]>, Inline8Slot>),
-    StringInline16(HashMap<Box<[u8]>, Inline16Slot>),
-    StringIndirect(HashMap<Box<[u8]>, IndirectSlot>),
+    StringZero(HashMap<MapStringKey, ZeroSizedSlot>),
+    StringInline8(HashMap<MapStringKey, Inline8Slot>),
+    StringInline16(HashMap<MapStringKey, Inline16Slot>),
+    StringIndirect(HashMap<MapStringKey, IndirectSlot>),
 }
 
 impl MapTable {
     fn empty_for(key_kind: MapKeyKind, descriptor: ValueDescriptorV1) -> Self {
         match (key_kind, descriptor.storage_policy()) {
-            (MapKeyKind::Scalar, StoragePolicy::ZeroSized) => Self::ScalarZero(HashMap::new()),
-            (MapKeyKind::Scalar, StoragePolicy::Inline8) => Self::ScalarInline8(HashMap::new()),
-            (MapKeyKind::Scalar, StoragePolicy::Inline16) => Self::ScalarInline16(HashMap::new()),
-            (MapKeyKind::Scalar, StoragePolicy::Indirect) => Self::ScalarIndirect(HashMap::new()),
-            (MapKeyKind::String, StoragePolicy::ZeroSized) => Self::StringZero(HashMap::new()),
-            (MapKeyKind::String, StoragePolicy::Inline8) => Self::StringInline8(HashMap::new()),
-            (MapKeyKind::String, StoragePolicy::Inline16) => Self::StringInline16(HashMap::new()),
-            (MapKeyKind::String, StoragePolicy::Indirect) => Self::StringIndirect(HashMap::new()),
+            (MapKeyKind::Scalar, StoragePolicy::ZeroSized) => Self::ScalarZero(HashMap::default()),
+            (MapKeyKind::Scalar, StoragePolicy::Inline8) => Self::ScalarInline8(HashMap::default()),
+            (MapKeyKind::Scalar, StoragePolicy::Inline16) => {
+                Self::ScalarInline16(HashMap::default())
+            }
+            (MapKeyKind::Scalar, StoragePolicy::Indirect) => {
+                Self::ScalarIndirect(HashMap::default())
+            }
+            (MapKeyKind::String, StoragePolicy::ZeroSized) => Self::StringZero(HashMap::default()),
+            (MapKeyKind::String, StoragePolicy::Inline8) => Self::StringInline8(HashMap::default()),
+            (MapKeyKind::String, StoragePolicy::Inline16) => {
+                Self::StringInline16(HashMap::default())
+            }
+            (MapKeyKind::String, StoragePolicy::Indirect) => {
+                Self::StringIndirect(HashMap::default())
+            }
         }
+    }
+
+    fn try_copy_trivial(&self, descriptor: &ValueDescriptorV1) -> Result<Option<Self>, i32> {
+        if descriptor.clone_into.is_some() || descriptor.drop_at.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(match self {
+            Self::ScalarZero(src) => Self::ScalarZero(copy_trivial_table(src)?),
+            Self::ScalarInline8(src) => Self::ScalarInline8(copy_trivial_table(src)?),
+            Self::ScalarInline16(src) => Self::ScalarInline16(copy_trivial_table(src)?),
+            Self::StringZero(src) => Self::StringZero(copy_trivial_table(src)?),
+            Self::StringInline8(src) => Self::StringInline8(copy_trivial_table(src)?),
+            Self::StringInline16(src) => Self::StringInline16(copy_trivial_table(src)?),
+            Self::ScalarIndirect(_) | Self::StringIndirect(_) => return Ok(None),
+        }))
     }
 
     fn len(&self) -> usize {
@@ -794,13 +1002,16 @@ enum NativeMapIter {
     ScalarInline8(HashMapIter<'static, u64, Inline8Slot>),
     ScalarInline16(HashMapIter<'static, u64, Inline16Slot>),
     ScalarIndirect(HashMapIter<'static, u64, IndirectSlot>),
-    StringZero(HashMapIter<'static, Box<[u8]>, ZeroSizedSlot>),
-    StringInline8(HashMapIter<'static, Box<[u8]>, Inline8Slot>),
-    StringInline16(HashMapIter<'static, Box<[u8]>, Inline16Slot>),
-    StringIndirect(HashMapIter<'static, Box<[u8]>, IndirectSlot>),
+    StringZero(HashMapIter<'static, MapStringKey, ZeroSizedSlot>),
+    StringInline8(HashMapIter<'static, MapStringKey, Inline8Slot>),
+    StringInline16(HashMapIter<'static, MapStringKey, Inline16Slot>),
+    StringIndirect(HashMapIter<'static, MapStringKey, IndirectSlot>),
 }
 
-const _: () = assert!(std::mem::size_of::<NativeMapIter>() <= AVOCET_MAP_ITER_STATE_BYTES);
+const _: () = {
+    assert!(size_of::<NativeMapIter>() <= AVOCET_MAP_ITER_STATE_BYTES);
+    assert!(align_of::<NativeMapIter>() <= align_of::<u64>());
+};
 
 /// Returns the required size for stack storage passed to `avocet_map_iter_begin_v1`.
 #[unsafe(no_mangle)]
@@ -851,30 +1062,32 @@ pub unsafe extern "C" fn avocet_map_iter_begin_v1(map: *const u8, state: *mut u8
         }),
         MapTable::StringZero(m) => NativeMapIter::StringZero(unsafe {
             std::mem::transmute::<
-                HashMapIter<'_, Box<[u8]>, ZeroSizedSlot>,
-                HashMapIter<'static, Box<[u8]>, ZeroSizedSlot>,
+                HashMapIter<'_, MapStringKey, ZeroSizedSlot>,
+                HashMapIter<'static, MapStringKey, ZeroSizedSlot>,
             >(m.iter())
         }),
         MapTable::StringInline8(m) => NativeMapIter::StringInline8(unsafe {
             std::mem::transmute::<
-                HashMapIter<'_, Box<[u8]>, Inline8Slot>,
-                HashMapIter<'static, Box<[u8]>, Inline8Slot>,
+                HashMapIter<'_, MapStringKey, Inline8Slot>,
+                HashMapIter<'static, MapStringKey, Inline8Slot>,
             >(m.iter())
         }),
         MapTable::StringInline16(m) => NativeMapIter::StringInline16(unsafe {
             std::mem::transmute::<
-                HashMapIter<'_, Box<[u8]>, Inline16Slot>,
-                HashMapIter<'static, Box<[u8]>, Inline16Slot>,
+                HashMapIter<'_, MapStringKey, Inline16Slot>,
+                HashMapIter<'static, MapStringKey, Inline16Slot>,
             >(m.iter())
         }),
         MapTable::StringIndirect(m) => NativeMapIter::StringIndirect(unsafe {
             std::mem::transmute::<
-                HashMapIter<'_, Box<[u8]>, IndirectSlot>,
-                HashMapIter<'static, Box<[u8]>, IndirectSlot>,
+                HashMapIter<'_, MapStringKey, IndirectSlot>,
+                HashMapIter<'static, MapStringKey, IndirectSlot>,
             >(m.iter())
         }),
     };
     unsafe { state.cast::<NativeMapIter>().write(iter) };
+    #[cfg(feature = "map-counters")]
+    map_counters::ITER_BEGINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     MAP_OK
 }
 
@@ -937,23 +1150,33 @@ pub unsafe extern "C" fn avocet_map_iter_next_v1(
             None => unsafe { found.write(0) },
         },
         NativeMapIter::StringZero(it) => match it.next() {
-            Some((k, s)) => write_string(k, s.as_ptr()),
+            Some((k, s)) => write_string(k.bytes(), s.as_ptr()),
             None => unsafe { found.write(0) },
         },
         NativeMapIter::StringInline8(it) => match it.next() {
-            Some((k, s)) => write_string(k, s.as_ptr()),
+            Some((k, s)) => write_string(k.bytes(), s.as_ptr()),
             None => unsafe { found.write(0) },
         },
         NativeMapIter::StringInline16(it) => match it.next() {
-            Some((k, s)) => write_string(k, s.as_ptr()),
+            Some((k, s)) => write_string(k.bytes(), s.as_ptr()),
             None => unsafe { found.write(0) },
         },
         NativeMapIter::StringIndirect(it) => match it.next() {
-            Some((k, s)) => write_string(k, s.as_ptr()),
+            Some((k, s)) => write_string(k.bytes(), s.as_ptr()),
             None => unsafe { found.write(0) },
         },
     }
     MAP_OK
+}
+
+/// Projects the UTF-8 byte output of a string-key iterator as a borrowed Avocet string.
+///
+/// # Safety
+/// `bytes` must be the non-null string-key output of a successful `avocet_map_iter_next_v1`,
+/// and the source map must remain live and unmodified while the returned string is borrowed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_map_iter_str_key_v1(bytes: *const u8) -> *const u8 {
+    unsafe { bytes.sub(size_of::<u64>()) }
 }
 
 /// Ends a successfully initialized borrowed map iterator.
@@ -965,6 +1188,8 @@ pub unsafe extern "C" fn avocet_map_iter_next_v1(
 pub unsafe extern "C" fn avocet_map_iter_end_v1(state: *mut u8) {
     if !state.is_null() && (state as usize) % std::mem::align_of::<NativeMapIter>() == 0 {
         unsafe { std::ptr::drop_in_place(state.cast::<NativeMapIter>()) };
+        #[cfg(feature = "map-counters")]
+        map_counters::ITER_ENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1001,18 +1226,18 @@ pub unsafe extern "C" fn avocet_map_lookup_borrowed_v1(
             unsafe { std::slice::from_raw_parts(key_bytes, key_len) }
         };
         match &map.table {
-            MapTable::StringZero(m) => m.get(bytes).map(RawSlot::as_ptr),
-            MapTable::StringInline8(m) => m.get(bytes).map(RawSlot::as_ptr),
-            MapTable::StringInline16(m) => m.get(bytes).map(RawSlot::as_ptr),
-            MapTable::StringIndirect(m) => m.get(bytes).map(RawSlot::as_ptr),
+            MapTable::StringZero(m) => lookup_entry(m, bytes).map(RawSlot::as_ptr),
+            MapTable::StringInline8(m) => lookup_entry(m, bytes).map(RawSlot::as_ptr),
+            MapTable::StringInline16(m) => lookup_entry(m, bytes).map(RawSlot::as_ptr),
+            MapTable::StringIndirect(m) => lookup_entry(m, bytes).map(RawSlot::as_ptr),
             _ => unreachable!("string map uses a string-keyed table"),
         }
     } else {
         match &map.table {
-            MapTable::ScalarZero(m) => m.get(&key_word).map(RawSlot::as_ptr),
-            MapTable::ScalarInline8(m) => m.get(&key_word).map(RawSlot::as_ptr),
-            MapTable::ScalarInline16(m) => m.get(&key_word).map(RawSlot::as_ptr),
-            MapTable::ScalarIndirect(m) => m.get(&key_word).map(RawSlot::as_ptr),
+            MapTable::ScalarZero(m) => lookup_entry(m, &key_word).map(RawSlot::as_ptr),
+            MapTable::ScalarInline8(m) => lookup_entry(m, &key_word).map(RawSlot::as_ptr),
+            MapTable::ScalarInline16(m) => lookup_entry(m, &key_word).map(RawSlot::as_ptr),
+            MapTable::ScalarIndirect(m) => lookup_entry(m, &key_word).map(RawSlot::as_ptr),
             _ => unreachable!("scalar map uses a scalar-keyed table"),
         }
     };
@@ -1028,9 +1253,9 @@ pub unsafe extern "C" fn avocet_map_lookup_borrowed_v1(
 }
 
 enum StringMapEntries<'a> {
-    Zero(HashMapIter<'a, Box<[u8]>, ZeroSizedSlot>),
+    Zero(HashMapIter<'a, MapStringKey, ZeroSizedSlot>),
     Inline8 {
-        iter: HashMapIter<'a, Box<[u8]>, Inline8Slot>,
+        iter: HashMapIter<'a, MapStringKey, Inline8Slot>,
         descriptor: ValueDescriptorV1,
     },
 }
@@ -1040,10 +1265,10 @@ impl<'a> Iterator for StringMapEntries<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Self::Zero(iter) => iter.next().map(|(key, _)| (key.as_ref(), 0)),
+            Self::Zero(iter) => iter.next().map(|(key, _)| (key.bytes(), 0)),
             Self::Inline8 { iter, descriptor } => iter
                 .next()
-                .map(|(key, slot)| (key.as_ref(), read_slot_word(slot, descriptor))),
+                .map(|(key, slot)| (key.bytes(), read_slot_word(slot, descriptor))),
         }
     }
 }
@@ -1256,23 +1481,35 @@ pub unsafe extern "C" fn avocet_map_get_owned_v1(
     if (out as usize) % desc.align != 0 {
         return MAP_INVALID;
     }
+    // SAFETY: The caller supplies a live borrowed string for a string table and an
+    // uninitialized output slot matching this descriptor. Preflight checked its alignment.
     let result = match &map.table {
-        MapTable::ScalarZero(m) => m.get(&key).map(|s| unsafe { copy_value_out(s, desc, out) }),
-        MapTable::ScalarInline8(m) => m.get(&key).map(|s| unsafe { copy_value_out(s, desc, out) }),
-        MapTable::ScalarInline16(m) => m.get(&key).map(|s| unsafe { copy_value_out(s, desc, out) }),
-        MapTable::ScalarIndirect(m) => m.get(&key).map(|s| unsafe { copy_value_out(s, desc, out) }),
-        MapTable::StringZero(m) => m
-            .get(unsafe { avocet_str_bytes(key as *const u8) })
+        MapTable::ScalarZero(m) => {
+            lookup_entry(m, &key).map(|s| unsafe { copy_value_out(s, desc, out) })
+        }
+        MapTable::ScalarInline8(m) => {
+            lookup_entry(m, &key).map(|s| unsafe { copy_value_out(s, desc, out) })
+        }
+        MapTable::ScalarInline16(m) => {
+            lookup_entry(m, &key).map(|s| unsafe { copy_value_out(s, desc, out) })
+        }
+        MapTable::ScalarIndirect(m) => {
+            lookup_entry(m, &key).map(|s| unsafe { copy_value_out(s, desc, out) })
+        }
+        MapTable::StringZero(m) => lookup_entry(m, unsafe { avocet_str_bytes(key as *const u8) })
             .map(|s| unsafe { copy_value_out(s, desc, out) }),
-        MapTable::StringInline8(m) => m
-            .get(unsafe { avocet_str_bytes(key as *const u8) })
-            .map(|s| unsafe { copy_value_out(s, desc, out) }),
-        MapTable::StringInline16(m) => m
-            .get(unsafe { avocet_str_bytes(key as *const u8) })
-            .map(|s| unsafe { copy_value_out(s, desc, out) }),
-        MapTable::StringIndirect(m) => m
-            .get(unsafe { avocet_str_bytes(key as *const u8) })
-            .map(|s| unsafe { copy_value_out(s, desc, out) }),
+        MapTable::StringInline8(m) => {
+            lookup_entry(m, unsafe { avocet_str_bytes(key as *const u8) })
+                .map(|s| unsafe { copy_value_out(s, desc, out) })
+        }
+        MapTable::StringInline16(m) => {
+            lookup_entry(m, unsafe { avocet_str_bytes(key as *const u8) })
+                .map(|s| unsafe { copy_value_out(s, desc, out) })
+        }
+        MapTable::StringIndirect(m) => {
+            lookup_entry(m, unsafe { avocet_str_bytes(key as *const u8) })
+                .map(|s| unsafe { copy_value_out(s, desc, out) })
+        }
     };
     match result {
         Some(MAP_OK) => {
@@ -1364,19 +1601,24 @@ pub unsafe extern "C" fn avocet_map_remove_owned_v1(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_contains_v1(map: *const u8, key: u64) -> i64 {
     map_counters::record(|s| s.contains_calls += 1);
+    // SAFETY: The caller supplies a live map and a live borrowed string for a string table.
     let map = unsafe { &*map.cast::<NativeMap>() };
     let present = match &map.table {
-        MapTable::ScalarZero(m) => m.contains_key(&key),
-        MapTable::ScalarInline8(m) => m.contains_key(&key),
-        MapTable::ScalarInline16(m) => m.contains_key(&key),
-        MapTable::ScalarIndirect(m) => m.contains_key(&key),
-        MapTable::StringZero(m) => m.contains_key(unsafe { avocet_str_bytes(key as *const u8) }),
-        MapTable::StringInline8(m) => m.contains_key(unsafe { avocet_str_bytes(key as *const u8) }),
+        MapTable::ScalarZero(m) => lookup_entry(m, &key).is_some(),
+        MapTable::ScalarInline8(m) => lookup_entry(m, &key).is_some(),
+        MapTable::ScalarInline16(m) => lookup_entry(m, &key).is_some(),
+        MapTable::ScalarIndirect(m) => lookup_entry(m, &key).is_some(),
+        MapTable::StringZero(m) => {
+            lookup_entry(m, unsafe { avocet_str_bytes(key as *const u8) }).is_some()
+        }
+        MapTable::StringInline8(m) => {
+            lookup_entry(m, unsafe { avocet_str_bytes(key as *const u8) }).is_some()
+        }
         MapTable::StringInline16(m) => {
-            m.contains_key(unsafe { avocet_str_bytes(key as *const u8) })
+            lookup_entry(m, unsafe { avocet_str_bytes(key as *const u8) }).is_some()
         }
         MapTable::StringIndirect(m) => {
-            m.contains_key(unsafe { avocet_str_bytes(key as *const u8) })
+            lookup_entry(m, unsafe { avocet_str_bytes(key as *const u8) }).is_some()
         }
     };
     i64::from(present)
@@ -1410,10 +1652,10 @@ pub unsafe extern "C" fn avocet_map_keys_v1(map: *const u8, key_stride: usize) -
         MapTable::ScalarInline8(m) => m.keys().for_each(push_scalar),
         MapTable::ScalarInline16(m) => m.keys().for_each(push_scalar),
         MapTable::ScalarIndirect(m) => m.keys().for_each(push_scalar),
-        MapTable::StringZero(m) => m.keys().for_each(|k| push_string(k)),
-        MapTable::StringInline8(m) => m.keys().for_each(|k| push_string(k)),
-        MapTable::StringInline16(m) => m.keys().for_each(|k| push_string(k)),
-        MapTable::StringIndirect(m) => m.keys().for_each(|k| push_string(k)),
+        MapTable::StringZero(m) => m.keys().for_each(|k| push_string(k.bytes())),
+        MapTable::StringInline8(m) => m.keys().for_each(|k| push_string(k.bytes())),
+        MapTable::StringInline16(m) => m.keys().for_each(|k| push_string(k.bytes())),
+        MapTable::StringIndirect(m) => m.keys().for_each(|k| push_string(k.bytes())),
     }
     keys
 }
@@ -1460,35 +1702,49 @@ pub unsafe extern "C" fn avocet_map_copy_v1(map: *const u8, out_copy: *mut *mut 
     let desc = source.value_descriptor;
     // Build inside a `NativeMap` owner from the start so any partial copy failure drops all
     // already-cloned entries through `NativeMap::drop`.
+    let table = match source.table.try_copy_trivial(&desc) {
+        Ok(table) => table,
+        Err(status) => return status,
+    };
+    let copied_trivially = table.is_some();
     let mut copy = NativeMap {
-        table: MapTable::empty_for(source.key_kind, desc),
+        table: table.unwrap_or_else(|| MapTable::empty_for(source.key_kind, desc)),
         key_kind: source.key_kind,
         value_descriptor: desc,
     };
-    let status = match (&source.table, &mut copy.table) {
-        (MapTable::ScalarZero(s), MapTable::ScalarZero(d)) => copy_scalar_table(s, d, &desc),
-        (MapTable::ScalarInline8(s), MapTable::ScalarInline8(d)) => copy_scalar_table(s, d, &desc),
-        (MapTable::ScalarInline16(s), MapTable::ScalarInline16(d)) => {
-            copy_scalar_table(s, d, &desc)
+    if !copied_trivially {
+        let status = match (&source.table, &mut copy.table) {
+            (MapTable::ScalarZero(s), MapTable::ScalarZero(d)) => copy_scalar_table(s, d, &desc),
+            (MapTable::ScalarInline8(s), MapTable::ScalarInline8(d)) => {
+                copy_scalar_table(s, d, &desc)
+            }
+            (MapTable::ScalarInline16(s), MapTable::ScalarInline16(d)) => {
+                copy_scalar_table(s, d, &desc)
+            }
+            (MapTable::ScalarIndirect(s), MapTable::ScalarIndirect(d)) => {
+                copy_scalar_table(s, d, &desc)
+            }
+            (MapTable::StringZero(s), MapTable::StringZero(d)) => copy_string_table(s, d, &desc),
+            (MapTable::StringInline8(s), MapTable::StringInline8(d)) => {
+                copy_string_table(s, d, &desc)
+            }
+            (MapTable::StringInline16(s), MapTable::StringInline16(d)) => {
+                copy_string_table(s, d, &desc)
+            }
+            (MapTable::StringIndirect(s), MapTable::StringIndirect(d)) => {
+                copy_string_table(s, d, &desc)
+            }
+            _ => unreachable!("copy table matches source policy"),
+        };
+        if status != MAP_OK {
+            return status;
         }
-        (MapTable::ScalarIndirect(s), MapTable::ScalarIndirect(d)) => {
-            copy_scalar_table(s, d, &desc)
-        }
-        (MapTable::StringZero(s), MapTable::StringZero(d)) => copy_string_table(s, d, &desc),
-        (MapTable::StringInline8(s), MapTable::StringInline8(d)) => copy_string_table(s, d, &desc),
-        (MapTable::StringInline16(s), MapTable::StringInline16(d)) => {
-            copy_string_table(s, d, &desc)
-        }
-        (MapTable::StringIndirect(s), MapTable::StringIndirect(d)) => {
-            copy_string_table(s, d, &desc)
-        }
-        _ => unreachable!("copy table matches source policy"),
-    };
-    if status != MAP_OK {
-        return status;
     }
-    let copy = alloc_typed(copy);
+    let Ok(copy) = try_alloc_typed(copy) else {
+        return MAP_ALLOC;
+    };
     map_counters::record(|s| s.map_copies += 1);
+    // SAFETY: Preflight validated out_copy, and copy has a fully initialized payload.
     unsafe { out_copy.write(copy.as_ptr().cast()) };
     MAP_OK
 }
@@ -2531,10 +2787,10 @@ mod map_descriptor_tests {
         assert_eq!(std::mem::size_of::<(u64, Inline16Slot)>(), 24);
         assert_eq!(std::mem::size_of::<(u64, IndirectSlot)>(), 16);
 
-        assert_eq!(std::mem::size_of::<(Box<[u8]>, ZeroSizedSlot)>(), 16);
-        assert_eq!(std::mem::size_of::<(Box<[u8]>, Inline8Slot)>(), 24);
-        assert_eq!(std::mem::size_of::<(Box<[u8]>, Inline16Slot)>(), 32);
-        assert_eq!(std::mem::size_of::<(Box<[u8]>, IndirectSlot)>(), 24);
+        assert_eq!(std::mem::size_of::<(MapStringKey, ZeroSizedSlot)>(), 16);
+        assert_eq!(std::mem::size_of::<(MapStringKey, Inline8Slot)>(), 24);
+        assert_eq!(std::mem::size_of::<(MapStringKey, Inline16Slot)>(), 32);
+        assert_eq!(std::mem::size_of::<(MapStringKey, IndirectSlot)>(), 24);
 
         assert!(std::mem::size_of::<NativeMapIter>() <= AVOCET_MAP_ITER_STATE_BYTES);
     }

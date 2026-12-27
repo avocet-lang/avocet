@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, SourceFile, SpanRole, build_type_mismatch};
 use avocet_parser as ast;
@@ -15,12 +15,14 @@ use crate::hir::{
     HirStructLitField, HirTest, HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId,
 };
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
-use crate::modules::ModuleRegistry;
+use crate::modules::{ModuleExport, ModuleRegistry};
 use crate::ty::Ty;
 use avocet_parser::attributes::AttrTarget;
 
+mod async_calls;
 mod core_methods;
 mod ffi;
+mod public_api;
 mod py;
 mod std_json;
 mod std_sys;
@@ -613,24 +615,8 @@ impl<'a> Lowerer<'a> {
                             format!("cannot import '{written_path}'"),
                         );
                         self.unresolved_imports.insert(alias.clone());
-                    } else if let Some(export) = reg.get(full_path) {
-                        for (ty_name, trait_name) in &export.trait_impls {
-                            self.trait_impls
-                                .insert((ty_name.clone(), trait_name.clone()));
-                        }
-                        for (ty_name, methods) in &export.methods_by_type {
-                            let entry = self.type_methods.entry(ty_name.clone()).or_default();
-                            for m in methods {
-                                entry.push(MethodMeta {
-                                    is_pub: m.is_pub,
-                                    module: Some(export.module_path.clone()),
-                                    trait_name: m.trait_name.clone(),
-                                    impl_generic_params: m.impl_generic_params.clone(),
-                                    target_type: m.target_type.clone(),
-                                    sig: m.sig.clone(),
-                                });
-                            }
-                        }
+                    } else if reg.get(full_path).is_some() {
+                        // Direct and transitive exports are loaded once below after Pass 0.
                     } else if !full_path.starts_with("std.") && full_path != "std" {
                         let file = segments.join("/");
                         self.emit_error(
@@ -671,6 +657,32 @@ impl<'a> Lowerer<'a> {
                     span: u.span,
                     foreign: None,
                 });
+            }
+        }
+
+        // Load methods and trait impls for directly and transitively imported modules so values
+        // whose types originate in transitive dependencies resolve their methods and trait bounds.
+        let reachable: Vec<ModuleExport> = self
+            .reachable_exports()
+            .into_iter()
+            .map(|(_, export)| export.clone())
+            .collect();
+        for export in reachable {
+            for (ty_name, trait_name) in export.trait_impls {
+                self.trait_impls.insert((ty_name, trait_name));
+            }
+            for (ty_name, methods) in export.methods_by_type {
+                let entry = self.type_methods.entry(ty_name).or_default();
+                for m in methods {
+                    entry.push(MethodMeta {
+                        is_pub: m.is_pub,
+                        module: Some(export.module_path.clone()),
+                        trait_name: m.trait_name,
+                        impl_generic_params: m.impl_generic_params,
+                        target_type: m.target_type,
+                        sig: m.sig,
+                    });
+                }
             }
         }
 
@@ -895,6 +907,8 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        self.check_public_signatures(program);
+
         // Check globals in declaration order before any body can refer to them.
         let mut consts = Vec::new();
         for item in &program.items {
@@ -996,6 +1010,7 @@ impl<'a> Lowerer<'a> {
         self.diagnostics
             .extend(attributes::api_use_diagnostics(self.source, api_uses));
         HirProgram {
+            imported_consts: self.imported_consts(),
             api_status: self.api_status.clone(),
             imports: self.imports.clone(),
             consts,
@@ -1012,20 +1027,45 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The structs and enums of the modules this program imports, under the qualified names
-    /// it spells them by (`module.Type`); the registry already qualified their field types.
+    /// Exports of modules directly or transitively imported by this module, following
+    /// `ModuleExport::imports`, in deterministic breadth-first order without duplicates.
+    fn reachable_exports(&self) -> Vec<(&str, &ModuleExport)> {
+        let Some(reg) = self.registry else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        for import in self
+            .imports
+            .iter()
+            .filter(|u| u.foreign.is_none() && !self.unresolved_imports.contains(&u.alias))
+        {
+            let module = import.path.join(".");
+            if seen.insert(module.clone()) {
+                queue.push_back(module);
+            }
+        }
+        while let Some(module) = queue.pop_front() {
+            let Some(export) = reg.get(&module) else {
+                continue;
+            };
+            for dep in &export.imports {
+                if seen.insert(dep.clone()) {
+                    queue.push_back(dep.clone());
+                }
+            }
+            out.push((export.module_path.as_str(), export));
+        }
+        out
+    }
+
+    /// The structs and enums of modules this program directly or transitively imports, under
+    /// their qualified names (`module.Type`); the registry already qualified their field types.
     fn imported_types(&self) -> (Vec<HirStruct>, Vec<HirEnum>) {
         let mut structs = Vec::new();
         let mut enums = Vec::new();
-        let Some(reg) = self.registry else {
-            return (structs, enums);
-        };
-        let mut seen = HashSet::new();
-        for import in self.imports.iter().filter(|u| u.foreign.is_none()) {
-            let module = import.path.join(".");
-            let Some(export) = reg.get(&module).filter(|_| seen.insert(module.clone())) else {
-                continue;
-            };
+        for (module, export) in self.reachable_exports() {
             let mut names: Vec<&String> = export.structs.keys().collect();
             names.sort();
             for name in names {
@@ -1042,6 +1082,49 @@ impl<'a> Lowerer<'a> {
             }
         }
         (structs, enums)
+    }
+
+    /// The public constants of the modules this program imports, under the names
+    /// `HirExprKind::ConstRef` spells them by, with the values their modules evaluated.
+    fn imported_consts(&self) -> Vec<HirConst> {
+        let Some(reg) = self.registry else {
+            return Vec::new();
+        };
+        let modules: BTreeSet<String> = self
+            .imports
+            .iter()
+            .filter(|u| u.foreign.is_none())
+            .map(|u| u.path.join("."))
+            .collect();
+        let mut consts = Vec::new();
+        for module in modules {
+            let Some(export) = reg.get(&module) else {
+                continue;
+            };
+            let mut exported: Vec<&HirConst> = export
+                .consts
+                .values()
+                .filter(|c| c.is_pub && !matches!(c.value.kind, HirExprKind::Error))
+                .collect();
+            exported.sort_by(|a, b| a.name.cmp(&b.name));
+            consts.extend(exported.into_iter().map(|c| HirConst {
+                name: format!("{module}.{}", c.name),
+                span: ByteSpan::default(),
+                ..c.clone()
+            }));
+        }
+        consts
+    }
+
+    /// The value of the constant a `ConstRef` names: one of this module, found by its
+    /// declaration, or one an imported module exports (`module.NAME`).
+    fn const_value(&self, name: &str, decl_span: ByteSpan) -> Option<ConstVal> {
+        // The declaration span of an imported constant is a position in another file.
+        let Some((module, name)) = name.rsplit_once('.') else {
+            return self.const_values.get(&decl_span).cloned();
+        };
+        let exported = self.registry?.get(module)?.consts.get(name)?;
+        eval_const_expr(&exported.value, &|_, _| None).ok()
     }
 
     fn build_fn_sig(&mut self, id: FnId, f: &ast::FnDecl) -> FnSig {
@@ -1436,6 +1519,24 @@ impl<'a> Lowerer<'a> {
                         format!("expected return type '{expected_ret}'"),
                     );
                 }
+
+                // A call through the trait checks `await` against the trait's signature.
+                if m.sig.is_async != req.is_async {
+                    let (found, expected) = if req.is_async {
+                        ("is not async", "expected 'async fn'")
+                    } else {
+                        ("is async", "expected 'fn' without 'async'")
+                    };
+                    self.emit_error(
+                        ErrorCode::E4001,
+                        format!(
+                            "Method '{}' in 'impl {tname} for {target_type}' {found}, unlike its declaration in trait '{tname}'.",
+                            m.sig.name
+                        ),
+                        m.sig.span,
+                        expected,
+                    );
+                }
             }
 
             for req in req_methods {
@@ -1824,6 +1925,8 @@ impl<'a> Lowerer<'a> {
 
     fn lower_test(&mut self, t: &ast::TestDecl) -> HirTest {
         let mut ctx = BodyChecker::new(self, Ty::Unit, false);
+        // A test runs outside every task, so its `await` waits for the call.
+        ctx.async_depth = 1;
         ctx.push_scope();
         let body = ctx.check_block(&t.body, None);
         ctx.pop_scope();
@@ -2302,6 +2405,12 @@ struct BodyChecker<'a, 'b> {
     local_consts: Vec<HashMap<String, ConstSymbol>>,
     /// Nesting depth of `async fn` bodies and `async { }` blocks; `await` needs it above 0.
     async_depth: usize,
+    /// The async function the call being checked resolved to (see `lower/async_calls.rs`).
+    async_callee: Option<String>,
+    /// The call that is the operand of the `await` being checked.
+    awaited_call: Option<ByteSpan>,
+    /// The call that is the whole body of the task closure being checked.
+    task_body_call: Option<ByteSpan>,
     active_defaults: Vec<ByteSpan>,
     /// `let cb = ffi.callback(f, user_data: N)` locals with their `N` (FFI-7).
     callback_user_data: HashMap<LocalId, u32>,
@@ -2325,6 +2434,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             scopes: Vec::new(),
             local_consts: Vec::new(),
             async_depth: 0,
+            async_callee: None,
+            awaited_call: None,
+            task_body_call: None,
             active_defaults: Vec::new(),
             callback_user_data: HashMap::new(),
             list_shapes: HashMap::new(),
@@ -2426,13 +2538,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
     fn validate_const_initializer(&mut self, decl_span: ByteSpan, expr: &HirExpr) {
         self.validate_const_expr(expr);
-        match eval_const_expr(expr, &|name, span| {
-            // Imported declarations use another file's byte offsets.
-            if name.contains('.') {
-                return None;
-            }
-            self.lowerer.const_values.get(&span).cloned()
-        }) {
+        match eval_const_expr(expr, &|name, span| self.lowerer.const_value(name, span)) {
             Ok(value) => {
                 self.lowerer.const_values.insert(decl_span, value);
             }
@@ -2487,7 +2593,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
             HirExprKind::Call {
-                callee: HirCallee::BuiltinFloatAbs(receiver),
+                callee: HirCallee::BuiltinFloatUnary(_, receiver),
                 args,
             } if args.is_empty() => self.validate_const_expr(receiver),
             HirExprKind::Call {
@@ -2525,6 +2631,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             decl_span,
             origin,
             borrowed: false,
+            inline_arg: false,
         });
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, id);
@@ -2811,12 +2918,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         if let HirExprKind::Local(id) = &expr.kind {
             return self.integer_values.get(id).copied();
         }
-        match eval_const_expr(expr, &|name, span| {
-            if name.contains('.') {
-                return None;
-            }
-            self.lowerer.const_values.get(&span).cloned()
-        }) {
+        match eval_const_expr(expr, &|name, span| self.lowerer.const_value(name, span)) {
             Ok(ConstVal::Int(n)) => Some(n),
             _ => None,
         }
@@ -3076,7 +3178,13 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::Stmt::Assign(a) => {
                 let target = self.check_expr(&a.target, None);
-                let mut value = self.check_expr(&a.value, Some(&target.ty));
+                let rhs_hint =
+                    if matches!(a.op, ast::AssignOp::ShlAssign | ast::AssignOp::ShrAssign) {
+                        None
+                    } else {
+                        Some(&target.ty)
+                    };
+                let mut value = self.check_expr(&a.value, rhs_hint);
                 match a.op {
                     ast::AssignOp::Assign => {
                         self.expect_assignable(&target.ty, &value.ty, value.span, "assignment");
@@ -3528,11 +3636,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     if self.async_depth == 0 {
                         self.lowerer.emit_error(
                             ErrorCode::E4018,
-                            "'await' is only allowed inside an 'async fn' or an 'async { }' block.",
+                            "'await' is only allowed inside an 'async fn', an 'async { }' block or a 'test' block.",
                             expr.span,
                             "await outside async code",
                         );
                     }
+                    self.awaited_call = Some(match &operand.kind {
+                        ast::ExprKind::Try(inner) => inner.span,
+                        _ => operand.span,
+                    });
                     // `await expr?` applies `await` first (unwrapping `TaskHandle<Result<T, E>>` ->
                     // `Result<T, E>`) and then propagates `?` on the awaited result!
                     if let ast::ExprKind::Try(inner_try) = &operand.kind {
@@ -3577,7 +3689,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 callee,
                 generic_args,
                 args,
-            } => self.check_call(callee, generic_args, args, expect_ty, expr.span),
+            } => self.check_awaited_call(callee, generic_args, args, expect_ty, expr.span),
             ast::ExprKind::Instantiate { base, generic_args } => {
                 self.check_instantiate(base, generic_args, expr.span)
             }
@@ -3876,6 +3988,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 ret: Box::new(sig.return_type.clone()),
             };
             let decl_span = sig.span;
+            if sig.is_async {
+                self.report_async_value(&id.name, id.span);
+            }
             self.lowerer.record_definition(id.span, None, decl_span);
             self.lowerer
                 .record_api_use(id.span, None, &ApiKey::Fn(id.name.clone()));
@@ -4008,8 +4123,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             if let Some(export) = self.lowerer.registry.and_then(|r| r.get(&mod_path)) {
                 self.lowerer
                     .record_definition(base_id.span, Some(&mod_path), ByteSpan::default());
-                if let Some((is_pub, ty, decl_span)) = export.consts.get(&field.name).cloned() {
-                    if !is_pub {
+                if let Some(exported) = export.consts.get(&field.name) {
+                    let (ty, decl_span) = (exported.ty.clone(), exported.span);
+                    if !exported.is_pub {
                         self.lowerer.emit_error(
                             ErrorCode::E4011,
                             format!(
@@ -5020,7 +5136,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             ast::BinaryOp::Eq | ast::BinaryOp::Ne => {
                 let mut l = self.check_expr(left, None);
                 let mut r = self.check_expr(right, Some(&l.ty));
-                if l.ty.is_assignable_from(&r.ty) {
+                // Assignment permits implicit optional wrapping; equality has no such
+                // conversion. Require compatibility in both directions, while retaining
+                // Error placeholders for `none` and uninferred constructor payloads.
+                let compatible = l.ty.is_assignable_from(&r.ty) && r.ty.is_assignable_from(&l.ty);
+                if compatible {
                     let compares_none = matches!(&l.kind, HirExprKind::NoneLit)
                         || matches!(&r.kind, HirExprKind::NoneLit);
                     let err_span = if matches!(l.kind, HirExprKind::NoneLit) {
@@ -5090,7 +5210,19 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 } else {
                     r.ty.clone()
                 };
-                self.expect_assignable(&expected_ty, &actual_ty, r.span, "equality comparison");
+                if !compatible && expected_ty.is_assignable_from(&actual_ty) {
+                    let diag = build_type_mismatch(
+                        self.lowerer.source,
+                        "equality comparison",
+                        &expected_ty.to_string(),
+                        &actual_ty.to_string(),
+                        r.span,
+                        classify_type_mismatch_fix(&expected_ty, &actual_ty, &self.return_type),
+                    );
+                    self.lowerer.diagnostics.push(diag);
+                } else {
+                    self.expect_assignable(&expected_ty, &actual_ty, r.span, "equality comparison");
+                }
                 HirExpr {
                     kind: HirExprKind::Binary {
                         op,
@@ -5280,6 +5412,20 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
+    fn is_std_math_expr(&self, expr: &ast::Expr) -> bool {
+        match &expr.kind {
+            ast::ExprKind::Field { base, field } if field.name == "math" => {
+                matches!(&base.kind, ast::ExprKind::Ident(s) if s.name == "std" && self.lookup_local("std").is_none())
+            }
+            ast::ExprKind::Ident(alias) if self.lookup_local(&alias.name).is_none() => self
+                .lowerer
+                .import_aliases
+                .get(&alias.name)
+                .is_some_and(|(m, _)| m == "std.math"),
+            _ => false,
+        }
+    }
+
     /// Returns `true` if `expr` refers to the built-in `std.arena.Pool` type
     /// (`Pool`, `arena.Pool`, or `std.arena.Pool`) and is not shadowed locally.
     fn is_arena_pool_type_expr(&self, expr: &ast::Expr) -> bool {
@@ -5325,6 +5471,78 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             // 0. RFC-0004 built-in `ffi.*` namespace and `use c` / `use py` foreign calls.
             if let Some(ffi_call) = self.try_check_ffi_call(base, field, args, expect_ty, span) {
                 return ffi_call;
+            }
+            if self.is_std_math_expr(base) && field.name == "sqrt" {
+                if resolved_generic_args.len() > 1 {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4003,
+                        "'std.math.sqrt' accepts at most one type argument.",
+                        callee.span,
+                        "expected at most one type argument",
+                    );
+                }
+                let explicit_ty = resolved_generic_args.first();
+                if let Some(ty) = explicit_ty
+                    && !ty.is_float()
+                    && !ty.is_error()
+                {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!("'std.math.sqrt' requires f32 or f64, found '{ty}'."),
+                        callee.span,
+                        "expected f32 or f64",
+                    );
+                }
+                if args.len() != 1 {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4003,
+                        format!("'std.math.sqrt' expects 1 argument, found {}.", args.len()),
+                        span,
+                        "expected 1 argument",
+                    );
+                }
+                let mut checked = args
+                    .iter()
+                    .map(|arg| {
+                        self.check_expr(arg, explicit_ty.or(expect_ty.filter(|ty| ty.is_float())))
+                    })
+                    .collect::<Vec<_>>();
+                if checked.is_empty() {
+                    return HirExpr {
+                        kind: HirExprKind::Error,
+                        ty: Ty::Error,
+                        span,
+                    };
+                }
+                let value = checked.remove(0);
+                if let Some(ty) = explicit_ty {
+                    self.expect_assignable(ty, &value.ty, value.span, "sqrt argument");
+                }
+                if !value.ty.is_float() && !value.ty.is_error() {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!("'std.math.sqrt' requires f32 or f64, found '{}'.", value.ty),
+                        value.span,
+                        "expected f32 or f64",
+                    );
+                    return HirExpr {
+                        kind: HirExprKind::Error,
+                        ty: Ty::Error,
+                        span,
+                    };
+                }
+                let ty = value.ty.clone();
+                return HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: HirCallee::BuiltinFloatUnary(
+                            crate::hir::FloatUnaryOp::Sqrt,
+                            Box::new(value),
+                        ),
+                        args: Vec::new(),
+                    },
+                    ty,
+                    span,
+                };
             }
             // 0b. Intrinsic standard library modules.
             if let Some(call) =
@@ -5630,6 +5848,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             {
                 match field.name.as_str() {
                     "scope" => {
+                        self.async_callee = Some("task.scope".to_string());
                         let scope_ty = Ty::Named {
                             name: "TaskScope".to_string(),
                             args: Vec::new(),
@@ -5653,7 +5872,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         let mut ret_ty = expect_ty.cloned().unwrap_or(Ty::Unit);
                         for (i, arg) in args.iter().enumerate() {
                             let hint = if i == 0 { Some(&fn_hint) } else { None };
-                            let checked = self.check_expr(arg, hint);
+                            let checked = self.check_task_body(arg, hint);
                             if i == 0
                                 && let Ty::Fn { ret, .. } = &checked.ty
                                 && !ret.is_error()
@@ -5676,6 +5895,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         };
                     }
                     "timeout" => {
+                        self.async_callee = Some("task.timeout".to_string());
                         let mut lowered_args = Vec::with_capacity(args.len());
                         if args.len() != 2 {
                             self.lowerer.emit_error(
@@ -5704,7 +5924,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     params: Vec::new(),
                                     ret: Box::new(Ty::Error),
                                 };
-                                let checked = self.check_expr(arg, Some(&fn_hint));
+                                let checked = self.check_task_body(arg, Some(&fn_hint));
                                 match &checked.ty {
                                     Ty::Fn { ret, .. } => inner_ret = ret.as_ref().clone(),
                                     other => inner_ret = other.clone(),
@@ -6004,7 +6224,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         let mut inner_ty = Ty::Unit;
                         for (i, arg) in args.iter().enumerate() {
                             let hint = if i == 0 { Some(&fn_hint) } else { None };
-                            let checked = self.check_expr(arg, hint);
+                            let checked = self.check_task_body(arg, hint);
                             if i == 0 {
                                 match &checked.ty {
                                     Ty::Fn { ret, .. } => inner_ty = ret.as_ref().clone(),
@@ -6778,6 +6998,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         expect_ty: Option<&Ty>,
         callee_span: ByteSpan,
     ) -> (Vec<HirExpr>, Ty, Vec<bool>) {
+        if sig.is_async {
+            self.async_callee = Some(sig.name.clone());
+        }
         if !explicit_generic_args.is_empty() {
             if explicit_generic_args.len() != sig.generic_params.len() {
                 self.lowerer.emit_error(

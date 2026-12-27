@@ -16,7 +16,7 @@ expression: report
       "code": "E4018",
       "severity": "error",
       "category": "await_outside_async",
-      "message": "'await' is only allowed inside an 'async fn' or an 'async { }' block.",
+      "message": "'await' is only allowed inside an 'async fn', an 'async { }' block or a 'test' block.",
       "spans": [
         {
           "role": "primary",

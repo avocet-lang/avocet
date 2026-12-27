@@ -340,7 +340,7 @@ impl<'a> KernelCx<'a> {
                 MirExprKind::Call {
                     callee:
                         MirCallee::Method { receiver, .. }
-                        | MirCallee::BuiltinFloatAbs(receiver)
+                        | MirCallee::BuiltinFloatUnary(_, receiver)
                         | MirCallee::BuiltinFloatMinMax { receiver, .. },
                     args,
                 } if args.is_empty() => cur = receiver,
@@ -595,7 +595,7 @@ impl<'a> KernelCx<'a> {
                 }
             }
             MirCallee::BuiltinCast(_) => {}
-            MirCallee::BuiltinFloatAbs(receiver)
+            MirCallee::BuiltinFloatUnary(_, receiver)
             | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.visit(receiver),
         }
         if !is_device_scalar(ty) {
@@ -615,7 +615,7 @@ impl<'a> KernelCx<'a> {
             return;
         }
         if let MirCallee::Method { receiver, .. }
-        | MirCallee::BuiltinFloatAbs(receiver)
+        | MirCallee::BuiltinFloatUnary(_, receiver)
         | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
         {
             self.visit(receiver);
@@ -713,7 +713,7 @@ fn children(expr: &MirExpr) -> Vec<Child<'_>> {
         MirExprKind::Call { callee, args } => {
             let mut out = match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => vec![E(receiver.as_ref())],
                 MirCallee::Dynamic(inner) => vec![E(inner.as_ref())],
                 _ => Vec::new(),

@@ -375,8 +375,9 @@ fn hash_mir_expr(expr: &MirExpr, h: &mut u64) {
                     fnv1a_bytes(h, &[u8::from(*is_mut_self)]);
                 }
                 MirCallee::BuiltinCast(ty) => fnv1a_str(h, &ty.to_string()),
-                MirCallee::BuiltinFloatAbs(receiver) => {
-                    fnv1a_bytes(h, b"FLOAT_ABS");
+                MirCallee::BuiltinFloatUnary(op, receiver) => {
+                    fnv1a_str(h, "FLOAT_UNARY");
+                    fnv1a_str(h, op.name());
                     hash_mir_expr(receiver, h);
                 }
                 MirCallee::BuiltinFloatMinMax { receiver, is_max } => {

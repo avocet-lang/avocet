@@ -1,0 +1,8 @@
+pub fn main() {
+    let mut t = 0
+    for i in 0.. 500000 {
+        let s = "a{i}b"
+        t += s.len + "{s}{i}".len
+    }
+    println(t)
+}

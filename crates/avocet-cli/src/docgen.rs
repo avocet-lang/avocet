@@ -204,7 +204,7 @@ type IntrinsicModuleDoc = (
     &'static str,
 );
 
-fn intrinsic_module_docs() -> [IntrinsicModuleDoc; 2] {
+fn intrinsic_module_docs() -> [IntrinsicModuleDoc; 3] {
     [
         (
             "std.core",
@@ -215,10 +215,10 @@ fn intrinsic_module_docs() -> [IntrinsicModuleDoc; 2] {
                 ),
                 (
                     "numbers",
-                    "to_str, abs, min, max, clamp; floats also provide to_fixed",
+                    "to_str, abs, min, max, clamp; floats also provide to_fixed, sqrt",
                 ),
             ],
-            "Built-in receiver methods (no `use` required).\n\n- `str`: `len`, `trim`, `split`, `parse_int`, `parse_float`, and related string methods.\n- Numbers: `to_str`, `abs`, `min`, `max`, `clamp`; floats also provide `to_fixed`.",
+            "Built-in receiver methods (no `use` required).\n\n- `str`: `len`, `trim`, `split`, `parse_int`, `parse_float`, and related string methods.\n- Numbers: `to_str`, `abs`, `min`, `max`, `clamp`; floats also provide `to_fixed` and `sqrt`.",
         ),
         (
             "std.collections",
@@ -227,6 +227,11 @@ fn intrinsic_module_docs() -> [IntrinsicModuleDoc; 2] {
                 "len, is_empty, push, get, first, last, contains, index_of, slice, concat, reversed, sorted, sort_by, sum, min, max, join, map, filter, any, all, count, find, fold",
             )],
             "Built-in list receiver methods (no `use` required). Every list method returns a new value except `push`, which mutates the receiver. Sorting and closure restrictions are described in the language specification.",
+        ),
+        (
+            "std.math",
+            &[("f32, f64", "sqrt(x) -> same type")],
+            "`std.math.sqrt(x)` returns the IEEE square root of an `f32` or `f64`; `x.sqrt()` is equivalent.",
         ),
     ]
 }

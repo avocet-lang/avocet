@@ -1,7 +1,7 @@
 // Parse "name:points" records, rank them, and print an aligned report with
 // `std.core` string methods, `std.collections` list methods, and format specs.
 
-struct Score {
+pub struct Score {
     name: str
     points: i64
 }

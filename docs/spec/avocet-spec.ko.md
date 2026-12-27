@@ -43,9 +43,9 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 | Optional | `T?` (`Option<T>` 축약), 값은 `none` | `null`/`nil`/`None` 금지. `T?`를 기대하는 자리(바인딩, 인자, 필드, 반환, 분기)의 `T` 값은 `Some(value)`가 된다. 옵션 함수 값은 `(fn(i64) -> i64)?`로 쓴다 |
 | Result | `Result<T, E>` (`Ok(v)` / `Err(e)`) | 모든 실패 경로 명시 (`.map`, `.map_err`) |
 | 람다 | `\|a, b\| a + b`, `\|\| expr`, `\|x\| { ... }` | 양방향 타입 추론 지원 |
-| 함수 값 | `fn(State, Msg) -> State`; `update`, `ident<i64>`, `ui.text<Msg>`, `Msg.Set`, `\|x\| x + k` | 함수, 타입 인자를 명시한 제네릭 함수, 다른 모듈의 공개 함수, 튜플 variant 생성자, 람다를 값으로 쓴다. 인자·반환·캡처에는 `u64`를 제외한 모든 값 타입을 쓸 수 있고, 간접 호출의 소유권 규칙은 직접 호출과 같다. 레코드(제네릭 레코드 포함), enum 페이로드, 리스트, 맵, 튜플, 옵션에 함수 값을 저장할 수 있다. 필드에 저장한 함수 값은 `app.update(s, m)`이나 `(app.update)(s, m)`으로 호출한다. 같은 타입에서 함수 값 필드와 이름이 같은 메서드는 `E4004`다. 함수 값은 동등 비교와 출력을 지원하지 않는다 |
+| 함수 값 | `fn(State, Msg) -> State`; `update`, `ident<i64>`, `ui.text<Msg>`, `Msg.Set`, `\|x\| x + k` | 함수, 타입 인자를 명시한 제네릭 함수, 다른 모듈의 공개 함수, 튜플 variant 생성자, 람다를 값으로 쓴다. 인자·반환·캡처에는 모든 값 타입을 쓸 수 있고, 간접 호출의 소유권 규칙은 직접 호출과 같다. 레코드(제네릭 레코드 포함), enum 페이로드, 리스트, 맵, 튜플, 옵션에 함수 값을 저장할 수 있다. 필드에 저장한 함수 값은 `app.update(s, m)`이나 `(app.update)(s, m)`으로 호출한다. 같은 타입에서 함수 값 필드와 이름이 같은 메서드는 `E4004`다. 함수 값은 동등 비교와 출력을 지원하지 않는다 |
 | 모듈·가시성 | `use std.http` / `use std.json as j` | 모듈 간 접근에는 `pub`이 필요하다(`E4011`). CLI에 `.avo` 경로를 직접 넘기면 `use geo.shapes`는 진입 파일 디렉터리를 기준으로 `geo/shapes.avo`를 찾는다. 현재 매니페스트 빌드에서 `use geo`는 의존 패키지의 진입 모듈을 가리킨다. 다른 모듈의 타입은 모듈 이름이나 별칭으로 한정한다(`sh.Box`, `sh.Shape.Dot(p)`). 해석할 수 없는 `use`는 `E4002`다 |
-| 빌드·실행 | `avocet build [--release]` / `avocet run [--release] [-- ARGS]` | Debug는 Cranelift AOT를 사용한다. Release는 하강할 수 있는 호스트 함수를 MLIR과 LLVM `-O3`로, 나머지 함수를 Cranelift로 컴파일해 하나의 실행 파일로 링크한다. 빌드는 Cranelift에 남긴 함수와 사유를 경고하고 `llvm-modules=i/m`(전체 모듈 중 LLVM이 전부 컴파일한 모듈 수)와 `llvm-fns=k/n`을 보고한다. 하강할 수 있는 함수가 없으면 경고와 함께 프로그램 전체를 Cranelift로 빌드한다. 작업 공간에서는 모듈마다 LLVM 오브젝트를 만들고, LLVM 함수는 다른 모듈의 함수와 메서드를 모듈 ABI로 호출한다. 경고는 Cranelift에 남긴 함수를 `모듈.함수`로 표시한다. |
+| 빌드·실행 | `avocet build [--release] [--allow-cranelift-fallback]` / `avocet run [--release] [--allow-cranelift-fallback] [-- ARGS]` | Debug는 Cranelift AOT를 사용한다. 호스트 네이티브 실행 파일 Release는 `async` 코루틴과 `task.scope`를 포함한 모든 함수를 MLIR과 LLVM `-O3`로 컴파일하고 `llvm-modules=i/m`과 `llvm-fns=k/n`을 보고한다. LLVM 컴파일러가 없거나 하강할 수 없는 함수가 있으면 기본값으로 실패(종료 코드 2)하며 원인 목록과 설치·설정 안내를 출력한다. `--allow-cranelift-fallback`을 지정하면 경고와 함께 혼합 LLVM/Cranelift 또는 전체 Cranelift 대체를 허용한다(작업 공간에서는 모듈마다 LLVM 오브젝트를 만들고 미지원 함수를 `모듈.함수`로 표시한다). 비호스트 `--target`, `--emit-obj`, `--fat`/`--strict-gpu`는 기존 Cranelift 경로를 유지한다. |
 | 진입점 | `pub fn main()` / `pub fn main() -> i32` | 매개변수 없음: 인자는 `std.env.args()`로 읽는다. 반환한 `i32`가 종료 코드이며, `std.process.exit(code)`로 일찍 끝낼 수 있다 |
 | API 시그니처 | `pub extern fn read_text(path: str) -> Result<str, str>` | 최상위 메타데이터 선언. `avocet doc`은 `pub` 선언을 포함한다 |
 | 패키지 관리 | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | 로컬 및 Git 의존성, 멀티 패키지 워크스페이스, 네이티브 C 라이브러리 설정 |
@@ -59,7 +59,7 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 
 `[dependencies]`의 값은 버전 문자열 또는 `path`, `git`, `branch`, `tag`, `rev`를 갖는 테이블이다. `path`나 `git` 중 하나는 필요하고 의존 패키지의 `name`은 키와 같아야 한다. Git 참조는 `rev`, `tag`, `branch` 순서로 우선하며 registry가 활성화되기 전에는 버전만 지정한 의존성을 거부한다. 경로는 선언 매니페스트 디렉토리 기준이고 Git 소스는 workspace의 `.avocet/deps/<name>`에 체크아웃한다.
 
-`[native]`와 `[native.windows]`, `[native.linux]`, `[native.macos]`는 `libs`, `lib-dirs`, `include-dirs`, `runtime-files`를 받는다. 각 경로는 선언 매니페스트를 기준으로 하며 타겟이 Windows·Linux·macOS이면 타겟 테이블을 선택한다(`check`·`test`·`run`은 host 타겟). 목록은 기본 테이블 뒤에 플랫폼 테이블 순서로 붙으며 중복은 처음 위치를 유지한다. `libs`를 지정하면 C 헤더에서 추론한 라이브러리 이름을 대체한다. 각 패키지의 설정은 전이적으로 합성되고 정적 링크를 위해 의존 패키지 순서를 따른다. `-l`, `-L`, `-I` 명령줄 옵션은 매니페스트 설정 뒤에 더해지고 `-l`은 헤더 기본값도 대체한다. `build`는 runtime 파일을 출력 옆에 복사하고 `run`·JIT는 설정된 라이브러리 경로에서 찾는다. 의존 패키지 외로 나가는 native 경로는 금지하고 활성 타겟 경로는 존재해야 한다. 다른 패키지가 같은 runtime 파일 이름을 제공하면 내용이 같아야 한다. WASM은 native linking과 C import를 지원하지 않는다. 잘못된 키·타입·패키지 이름·없는 경로·충돌하는 동일 이름 runtime 파일은 진단 오류다.
+`[native]`와 `[native.windows]`, `[native.linux]`, `[native.macos]`는 `libs`, `lib-dirs`, `include-dirs`, `runtime-files`를 받는다. 각 경로는 선언 매니페스트를 기준으로 하며 타겟이 Windows·Linux·macOS이면 타겟 테이블을 선택한다(`check --target <TRIPLE>`과 `build --target <TRIPLE>`은 지정 타겟, `--target` 없는 `check`·`test`·`run`은 host 타겟). 목록은 기본 테이블 뒤에 플랫폼 테이블 순서로 붙으며 중복은 처음 위치를 유지한다. `libs`를 지정하면 C 헤더에서 추론한 라이브러리 이름을 대체한다. 각 패키지의 설정은 전이적으로 합성되고 정적 링크를 위해 의존 패키지 순서를 따른다. `-l`, `-L`, `-I` 명령줄 옵션은 매니페스트 설정 뒤에 더해지고 `-l`은 헤더 기본값도 대체한다. `build`는 runtime 파일을 출력 옆에 복사하고 `run`·JIT는 설정된 라이브러리 경로에서 찾는다. 의존 패키지 외로 나가는 native 경로는 금지하고 활성 타겟 경로는 존재해야 한다. 다른 패키지가 같은 runtime 파일 이름을 제공하면 내용이 같아야 한다. WASM은 native linking과 C import를 지원하지 않는다. 잘못된 키·타입·패키지 이름·없는 경로·충돌하는 동일 이름 runtime 파일은 진단 오류다.
 
 ### 문서 주석
 
@@ -87,7 +87,9 @@ Attribute는 `@name` 또는 `@name(key: value, ...)` 형식으로 선언과 그 
 /// Parses a value.
 @deprecated(since: "0.2.0", replacement: "parse_fast", note: "Use the faster parser")
 @inline
-pub fn parse(input: str) -> Value { ... }
+pub fn parse(input: str) -> i64? {
+    return input.trim().parse_int()
+}
 ```
 
 ### 첫 줄 shebang
@@ -110,6 +112,16 @@ exports = ["amounts"]
 진입 파일이 `src/lib.avo`라면 외부 패키지는 `use pricing.amounts`로 `src/amounts.avo`를 가져올 수 있다. `src/internal.avo` 같은 파일은 해당 모듈 경로를 공개 목록에 추가하기 전까지 `pricing` 패키지 내부에서만 접근할 수 있다.
 
 `use` 경로의 첫 부분이 가져오는 쪽에서 참조할 수 있는 의존 패키지 이름과 일치하면, 전체 경로를 그 패키지에서 해석한다. `use pricing.amounts`는 `pricing` 패키지의 공개 목록에서 `amounts`를 찾는다. 하위 모듈이 없거나 비공개이면 오류를 내며, 가져오는 쪽에 로컬 `pricing/amounts.avo`가 있어도 탐색하지 않는다. 일치하는 패키지 이름이 없을 때 로컬 경로를 탐색한다. 표준 라이브러리와 FFI import는 기존 규칙을 적용한다.
+
+공개 시그니처에는 비공개 타입을 쓸 수 없다(`E4028`). `pub fn`, `pub` 메서드, `pub trait`의 모든 메서드에서 매개변수와 반환 타입을 검사하며, 리스트·맵·튜플·옵션·`Result`·함수 타입·타입 인자 안에 있는 타입도 포함한다. 대상 타입이 비공개이거나 비공개 타입 인자를 가진 `impl`의 메서드는 다른 모듈이 호출할 수 없으므로 제외한다. 타입 매개변수는 비공개 타입이 아니며, `pub extern fn` 메타데이터는 검사하지 않는다. 이 규칙은 모든 타깃에서 같다. 타입을 `pub`으로 공개하거나 함수에서 `pub`을 뺀다.
+
+```avocet error=E4028
+struct Row { id: i64 }
+
+pub fn first(rows: [Row]) -> i64 {   // E4028: `Row`가 비공개
+    return rows[0].id
+}
+```
 
 패키지 모듈 간 함수 호출은 네이티브 빌드에서 지원한다. 현재 WebAssembly 빌드는 이런 호출을 만나면 하향 변환 오류를 보고한다.
 
@@ -156,9 +168,6 @@ pub enum Maybe<T> {              // 제네릭 enum: `Maybe.Just(5)`의 타입은
 pub struct Box<T> {
     value: T
 }
-let b = Box<str> { value: "a" } // 구조체 리터럴의 명시적 타입 인자
-let mut t = (1, "one")
-t.0 = 2                          // 튜플 원소 대입(공유 중이면 copy-on-write)
 
 pub trait Display {
     fn show(self) -> str
@@ -169,33 +178,39 @@ impl Display for User {
         return "{self.name} (#{self.id})"
     }
 }
+```
+
+```avocet fragment=statements
+let b = Box<str> { value: "a" } // 구조체 리터럴의 명시적 타입 인자
+let mut t = (1, "one")
+t.0 = 2                          // 튜플 원소 대입(공유 중이면 copy-on-write)
 
 // if와 match는 값을 반환하는 표현식
-let label = match status {
+let msg = match status {
     Status.Active       => "ok"
     Status.Suspended(r) => "blocked: {r}"
 }
 
-for item in items { ... }
-for i in start..end by step { ... } // 끝을 포함하지 않는 정수 범위
-while cond { ... }
+for item in items { println(item) }
+for i in start..end by step { println(i) } // 끝을 포함하지 않는 정수 범위
+while n > 0 { n -= 1 }
 ```
 
-정수 범위는 반열림 범위이며 `step` 방향에서 `end`에 도달하기 전의 값을 포함한다. `start`, `end`, 명시적 `step`은 같은 구체 정수 타입이어야 하고 기본 step은 `1`이다. 리터럴 0 step은 타입 검사 오류이며 동적 0 step은 반복 시작 시 트랩한다. 음수 step은 부호 있는 정수에서만 허용한다. 방향이 맞지 않거나 양 끝이 같으면 빈 범위다. `enumerate()`는 인덱스 0부터 시작하는 `(i64, item)` 쌍의 소유 목록을 즉시 만든다. 리스트와 범위는 각 원소를, 네이티브 Map은 순서가 보장되지 않는 방문 순서의 `(key, value)`를 `item`으로 사용한다. Map 순회가 지원되지 않는 WASM에서는 Map `enumerate()`도 지원하지 않는다.
+정수 범위는 반열림 범위이며 `step` 방향에서 `end`에 도달하기 전의 값을 포함한다. `start`, `end`, 명시적 `step`은 같은 구체 정수 타입이어야 하고 기본 step은 `1`이다. 리터럴 0 step은 타입 검사 오류이며 동적 0 step은 반복 시작 시 트랩한다. 음수 step은 부호 있는 정수에서만 허용한다. 방향이 맞지 않거나 양 끝이 같으면 빈 범위다. `enumerate()`는 인덱스 0부터 시작하는 `(i64, item)` 쌍의 소유 목록을 즉시 만든다. 리스트와 범위는 각 원소를, Map은 순서가 보장되지 않는 방문 순서의 `(key, value)`를 `item`으로 사용한다.
 
 ### 기본 라이브러리 (`std.core`, `std.collections`, `std.arena`, `std.fs`, `std.path`, `std.time`, `std.env`, `std.io`, `std.process`)
 
-내장 메서드는 `use` 없이 쓴다. 리스트 `push`, `pop`, `insert`, `remove`, `clear`는 copy-on-write로 수신자를 변경한다. 요소를 제거한 `pop()`과 `remove(index)`는 `Some(value)`를 반환하고, 빈 리스트이거나 범위 밖 index면 `none`을 반환한다. `insert(index, value)`는 `0..=len`를 허용하며 범위 밖에서는 트랩을 발생시킨다. `clear()`는 unit을 반환한다. 0.1.4에서 이 변경 메서드는 Cranelift JIT, Cranelift Debug/AOT, 실제 LLVM Release 백엔드의 필수 지원 범위다. WASM 지원은 0.1.4 범위에 포함하지 않으며 WASM 빌드에서는 메서드 호출 위치에 `E4017`을 낸다. 다른 리스트 메서드는 새 값을 반환한다. `map`·`filter` 등에 넘기는 클로저는 지역 변수를 캡처할 수 있지만 `return`이나 `?`는 쓸 수 없습니다(`E4015`). 없는 메서드를 호출하면 `E4008`이 나며, 다른 언어에서 흔히 쓰는 이름(`length` → `len`, `to_uppercase` → `to_upper`)에는 안전한 이름 변경 패치가 붙습니다.
+내장 메서드는 `use` 없이 쓴다. 리스트 `push`, `pop`, `insert`, `remove`, `clear`는 copy-on-write로 수신자를 변경한다. 요소를 제거한 `pop()`과 `remove(index)`는 `Some(value)`를 반환하고, 빈 리스트이거나 범위 밖 index면 `none`을 반환한다. `insert(index, value)`는 `0..=len`를 허용하며 범위 밖에서는 트랩을 발생시킨다. `clear()`는 unit을 반환한다. 이 메서드는 Cranelift JIT, Cranelift Debug/AOT, LLVM Release와 WASM에서 지원한다. 다른 리스트 메서드는 새 값을 반환한다. `map`·`filter` 등에 넘기는 클로저는 지역 변수를 캡처할 수 있지만 `return`이나 `?`는 쓸 수 없습니다(`E4015`). 없는 메서드를 호출하면 `E4008`이 나며, 다른 언어에서 흔히 쓰는 이름(`length` → `len`, `to_uppercase` → `to_upper`)에는 안전한 이름 변경 패치가 붙습니다.
 
 | 수신자 | 메서드 |
 | :--- | :--- |
 | `str` | `len`, `is_empty`, `contains`, `starts_with`, `ends_with`, `find(s) -> i64?`, `trim`, `trim_start`, `trim_end`, `to_upper`, `to_lower`, `replace(from, to)`, `repeat(n)`, `split(sep) -> [str]`, `lines`, `chars`, `slice(start, end)`(바이트 오프셋), `compare(s) -> i64`, `parse_int() -> i64?`, `parse_float() -> f64?`, `pad_left(width, fill)`, `pad_right(width, fill)`. `<`/`<=`/`>`/`>=`로 문자열을 비교합니다 |
-| 숫자 | `to_str`, `abs`, `min(x)`, `max(x)`, `clamp(lo, hi)`. 부동소수점은 `to_fixed(digits)`도 지원합니다 |
+| 숫자 | `to_str`, `abs`, `min(x)`, `max(x)`, `clamp(lo, hi)`. 부동소수점은 `to_fixed(digits)`와 `sqrt()`도 지원합니다 |
 | `[T]` | `len`, `is_empty`, `push`, `pop() -> T?`, `insert(index, value)`, `remove(index) -> T?`, `clear()`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted`(숫자·`bool`·`str`), `sort_by(\|a, b\| a < b)`(안정 정렬), `sum`, `min`/`max -> T?`, `join(sep)`(`[str]`), `enumerate() -> [(i64, T)]`, `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
 | `{K: V}` | `contains(key) -> bool`: 값을 읽거나 복사하지 않고 키 존재 여부를 확인합니다. `get(key) -> V?`: 키가 있으면 소유 값을, 없으면 `none`을 반환합니다. `remove(key) -> V?`: 키를 삭제하고 소유 값을 반환하거나, 키가 없으면 `none`을 반환합니다. `keys() -> [K]`: 순서가 보장되지 않는 소유 키 목록을 반환합니다. `enumerate() -> [(i64, (K, V))]`: 순서가 보장되지 않는 방문 순서로 항목과 0 기반 인덱스를 담은 소유 목록을 반환합니다 |
 | `Pool<T>` | `Pool.new<T>()`, `Pool.with_capacity<T>(n)`, `insert(v) -> Id<T>`, `get(id) -> T?`, `set(id, v) -> bool`, `remove(id) -> T?`, `contains`, `len`, `is_empty`, `clear` |
-| `Id<T>` | 불투명 핸들의 읽기 전용 `index`, `generation`(`u32`), 풀 식별자를 포함한 `==`. 풀에서만 생성할 수 있습니다. 내부 핸들은 비공개 풀 식별자 `u64`와 `(generation << 32) | index` 워드로 이루어진 128비트 값입니다. `Id<T>?`는 같은 크기의 무할당 값입니다 |
-| `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir`(상위 디렉터리 포함), `list_dir`(정렬됨), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. 실패할 수 있는 호출은 `Result<T, str>`를 반환하며 오류 문자열은 `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: ` 같은 고정된 종류 이름으로 시작합니다. `write_text`와 `rename`은 기존 대상을 덮어쓰고, `write_new`와 `rename_new`는 기존 목적지를 보존하며 `AlreadyExists: `를 반환합니다 |
+| `Id<T>` | 불투명 핸들의 읽기 전용 `index`, `generation`(`u32`), 풀 식별자를 포함한 `==`. 풀에서만 생성할 수 있습니다. 내부 핸들은 비공개 풀 식별자 `u64`와 `(generation << 32) \| index` 워드로 이루어진 128비트 값입니다. `Id<T>?`는 같은 크기의 무할당 값입니다 |
+| `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir`(상위 디렉터리 포함), `list_dir`(정렬됨), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. 실패할 수 있는 호출은 `Result<T, str>`를 반환하며 오류 문자열은 `NotFound:`, `PermissionDenied:`, `AlreadyExists:`, `DirectoryNotEmpty:` 같은 고정된 종류 이름으로 시작합니다. `write_text`와 `rename`은 기존 대상을 덮어쓰고, `write_new`와 `rename_new`는 기존 목적지를 보존하며 `AlreadyExists:`를 반환합니다 |
 | `std.path` | 디스크를 읽지 않는 문자열 연산이며 모든 OS에서 `/`를 씁니다: `join`, `parent -> str?`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `normalize`, `components`, `to_native`, `separator` |
 | `std.env` | `args() -> [str]`(프로그램 경로와 각 인자를 UTF-8로 담으며, JIT `test`에서는 `[소스 파일]`), `var(name) -> str?` |
 | `std.io` | `eprint(text)`, `eprintln(text)`: 버퍼 없이 표준 오류에 씁니다. `print(value)`와 `println(value)`는 표준 출력에 씁니다. `println`은 LF를 덧붙입니다. `read_line() -> Result<str?, std.io.IoError>`는 표준 입력을 읽습니다 |
@@ -254,9 +269,9 @@ Pool identity 공간이 소진되면 `Pool.new` 또는 `Pool.with_capacity`는 `
 
 구조체 필드는 선언 순서대로 인코딩하고 맵 키는 바이트 순서대로 정렬한다. 역직렬화할 때는 기본값이 선언된 필드도 입력에 포함되어야 한다. 알 수 없는 필드, 중복 필드나 맵 키, 잘못된 JSON, 범위를 벗어난 숫자는 `Err(JsonError)`를 반환한다. `JsonError`의 `msg: str`, `line: i64`, `column: i64`는 파서의 메시지와 위치를 담는다. 유한하지 않은 부동소수점은 `null`로 인코딩한다. 디코딩으로 생성한 구조체에는 생성 불변식을 적용하며, 위반 시 기존 계약 오류 `E3014`를 발생시킨다.
 
-코어 WebAssembly의 `print`와 `println`은 WASI Preview 1 `fd_write`로 출력한다. WASI Preview 2 컴포넌트는 그 출력을 Preview 2 표준 출력 스트림에 연결하며, 공개 함수를 canonical ABI로 내보낸다. 두 함수는 WebAssembly에서 문자열, `u64`를 제외한 정수, 불리언을 지원한다. 게스트는 리스트·문자열·열거형 페이로드·풀을 확장 가능한 선형 메모리에 저장한다. 일반 힙 회수, 부동소수점과 `u64` 출력, 명시적 보간 포맷, WASM `std.par` 커널은 후속 작업이다.
+코어 WebAssembly의 `print`와 `println`은 WASI Preview 1 `fd_write`로 출력한다. WASI Preview 2 컴포넌트는 그 출력을 Preview 2 표준 출력 스트림에 연결하며, 공개 함수를 canonical ABI로 내보낸다. 두 함수는 WebAssembly에서 문자열, `u64`를 제외한 정수, 불리언을 지원한다. 게스트는 리스트·문자열·열거형 페이로드·풀·맵을 확장 가능한 선형 메모리에 저장하고, 마지막 참조가 사라지면 해제해 재사용한다. 부동소수점과 `u64` 출력, 명시적 보간 포맷, WASM `std.par` 커널은 후속 작업이다.
 
-```avocet
+```avocet fragment=collections
 let names = scores.filter(|s| s.points > 5).sort_by(|a, b| a.points > b.points).map(|s| s.name)
 let line = names.join(", ")
 println("{line} | {total:>6} | {ratio:.2} | {code:04x}")
@@ -276,9 +291,12 @@ Avocet은 **가변 값 의미론(Mutable Value Semantics)** 과 컴파일러 자
 2. **값 전달 + `mut` 매개변수:**
    - 일반 매개변수(`x: User`)는 읽기 전용 빌림으로 전달되며 복사 비용이 없다.
    - 호출자의 변수를 직접 수정할 때만 `mut`를 붙인다(`fn inc(x: mut i64)`).
+   - `mut` 인자는 가변 변수이거나 그 안의 필드·튜플 원소·리스트 원소·맵 항목이다(`swap(ps[i].x, ps[j].y)`). 호출은 그 자리만 갱신한다. 수신자·인덱스·키는 인자 순서에서 한 번 평가해 고정하고, 나머지 인자를 모두 평가한 뒤 경계와 키를 검사한다. 검사에서 트랩하면 호출하지 않는다. C·Python 함수와 `ffi.addr_of`에는 변수만 넘길 수 있다.
 3. **배타적 가변 접근 (Aliasing 금지 — `E2041`):**
    - 동일 변수를 한 함수 호출의 두 개 이상 `mut` 인자로 동시에 넘길 수 없다.
    - `transfer(acc, acc, 100)` → 컴파일 에러. 독립 사본이 필요하면 `acc.clone()`을 명시한다.
+   - 겹치는 자리도 같다. 레코드와 그 필드(`f(p, p.x)`), 같을 수 있는 두 인덱스의 원소(`swap(xs[i], xs[j])`)는 거부한다. 서로 다른 필드는 인덱스가 같을 수 있어도 허용한다(`swap(ps[i].x, ps[j].y)`).
+   - 같은 변수를 `mut` 인자와 일반 인자로 함께 넘길 수 있다(`f(xs, xs)`). 일반 인자는 평가한 시점의 값을 유지하며, 호출 중의 갱신은 보이지 않는다.
 4. **독립된 값 (copy-on-write):** 값을 대입·전달·저장하면(`let b = a`, 인자, 필드, 원소, `Some(a)`) 하나의 객체를 공유하며 복사하지 않는다. 제자리 갱신은 그 갱신이 지칭하는 바인딩에만 반영된다. 제자리 갱신은 다음과 같다.
    - 필드·원소 대입(복합 대입과 중첩 대입 포함, `o.inner.items[i] += 1`)
    - `push`
@@ -291,7 +309,7 @@ Avocet은 **가변 값 의미론(Mutable Value Semantics)** 과 컴파일러 자
 7. **외부 경계:** 네이티브 `py.Object` 래퍼는 Python 참조 하나를 소유한다. 마지막 Perceus 참조를 해제할 때 GIL을 잡고 `Py_DecRef`를 호출한다. C 핸들은 `defer ffi { ... }`로 해제한다. 외부 경계를 넘는 값은 사본 또는 호출·뷰가 끝날 때까지 고정된 빌림이다. 고정된 값은 갱신 전에 복사한다.
 8. **스코프 한정 값 (`E6010`, `E2044`):** `ffi.View<T>`, `ffi.PinGuard<T>`, `TaskHandle<T>`, `TaskScope`는 일반 지역 변수와 매개변수로만 쓸 수 있다. 값이 실제로 스코프를 벗어나는지와 관계없이 옵션, `Result`, 튜플, 레코드, enum, 리스트, 맵, 풀, 제네릭 값 안에 어느 깊이로도 저장할 수 없다. `check`는 이런 타입을 매개변수, 바인딩, 필드, enum payload, 반환 타입과 값을 담는 생성식(`Some(h)`, `[h]`, `(v, 1)`, `wrap(v)`)에서 거부하며, 그런 타입으로 구체화된 제네릭 코드(`Holder<TaskHandle<i64>>`)도 거부한다. FFI 타입은 `E6010`, 태스크 타입은 `E2044`다. 백엔드의 제약이 아니라 언어 규칙이므로 모든 타깃에서 같게 보고한다. 핸들 자신의 타입 인자는 저장이 아니다. `TaskHandle<i64?>`는 결과가 옵션인 태스크다. `ffi.Ptr<T>?`와 `Id<T>?`는 일반 값이다. 그 자체로 반환한 `ffi.PinGuard<T>`는 호출자에게 이동한다.
 
-네이티브 맵의 키는 `i64`, `bool`, `str`이다. 리터럴에서 키가 중복되면 마지막 값을 보관한다. `m[key]`는 키가 없을 때 트랩을 발생시킨다. `m.contains(key)`는 값을 복제하지 않고 키가 존재하는지 반환하며 빈 맵에서는 모든 키에 `false`다. `m.get(key)`는 키가 있으면 소유 `Some(value)`를, 없으면 트랩 없이 `none`을 반환한다. `Id<T>?`를 포함한 옵션 값 타입에서 없는 키는 `none`, `none`이 저장된 키는 `Some(none)`으로 구분된다. `m.remove(key)`는 가변 맵을 요구하고 copy-on-write로 항목을 삭제한 뒤 추가 복제 없이 값을 `Some(value)`로 이동해 반환한다. 키가 없으면 맵을 바꾸지 않고 `none`을 반환한다. `m.keys()`는 순서를 보장하지 않는 소유 키 목록을 반환하므로 결정적인 결과가 필요하면 리스트를 정렬한다. 네이티브 `for (key, value) in map`은 source를 한 번 평가하고 보존한 snapshot의 각 항목을 정확히 한 번 방문하며 방문 순서는 정하지 않는다. 루프 본문에서 source 바인딩을 변경해도 copy-on-write로 분기하므로 방문 중인 snapshot은 바뀌지 않는다. `wasm32-wasip2`는 Map 순회를 지원하지 않으며 iterable 표현식 위치에 `E4017`을 낸다. 가변 맵의 원소에 대입하면 copy-on-write로 삽입하거나 교체한다. `m.len`은 항목 수다.
+맵의 키는 `i64`, `bool`, `str`이다. 리터럴에서 키가 중복되면 마지막 값을 보관한다. `m[key]`는 키가 없을 때 트랩을 발생시킨다. `m.contains(key)`는 값을 복제하지 않고 키가 존재하는지 반환하며 빈 맵에서는 모든 키에 `false`다. `m.get(key)`는 키가 있으면 소유 `Some(value)`를, 없으면 트랩 없이 `none`을 반환한다. `Id<T>?`를 포함한 옵션 값 타입에서 없는 키는 `none`, `none`이 저장된 키는 `Some(none)`으로 구분된다. `m.remove(key)`는 가변 맵을 요구하고 copy-on-write로 항목을 삭제한 뒤 추가 복제 없이 값을 `Some(value)`로 이동해 반환한다. 키가 없으면 맵을 바꾸지 않고 `none`을 반환한다. `m.keys()`는 순서를 보장하지 않는 소유 키 목록을 반환하므로 결정적인 결과가 필요하면 리스트를 정렬한다. `for (key, value) in map`은 source를 한 번 평가하고 보존한 snapshot의 각 항목을 정확히 한 번 방문하며 방문 순서는 정하지 않는다. 루프 본문에서 source 바인딩을 변경해도 copy-on-write로 분기하므로 방문 중인 snapshot은 바뀌지 않는다. 가변 맵의 원소에 대입하면 copy-on-write로 삽입하거나 교체한다. `m.len`은 항목 수다.
 
 ---
 
@@ -302,8 +320,8 @@ Avocet은 **가변 값 의미론(Mutable Value Semantics)** 과 컴파일러 자
 - **`??` 기본값 연산자:** `let port = opt_port ?? 8080`
 - **완전성 검사:** `match`는 모든 `enum` 분기(또는 `_`)를 빠짐없이 처리해야 한다. `E4012`는 빠진 경우를 중첩 패턴까지 적는다(예: `Some(Ev.Key(_))`).
 
-```avocet
-pub fn read_port(path: str) -> Result<i32, AppError> {
+```avocet fragment=read_port
+pub fn read_port(path: str) -> Result<i64, AppError> {
     let raw = std.fs.read_text(path).map_err(|_| AppError.Io)?
     let cfg = std.json.decode<Config>(raw).map_err(|e| AppError.Parse(e.msg))?
     return Ok(cfg.port)
@@ -320,14 +338,17 @@ pub fn read_port(path: str) -> Result<i32, AppError> {
 
 - `requires <expr>`: 함수 진입 전 호출자가 보장해야 하는 사전 조건 (MLIR 루프 경계 검사 제거에도 활용).
 - `ensures <expr>`: 함수 종료 시 보장되는 사후 조건. `old(expr)`로 진입 시점 값, `result`로 반환값 참조.
+- 피연산자는 연산에 쓰기 전에 왼쪽부터 한 번씩 평가한다. 이항 연산자의 양쪽, 수신자와 인자, 리터럴과 보간 문자열의 구성 요소, 범위의 경계, `match`의 대상 값이 모두 그렇다. 각 피연산자는 평가한 시점의 값을 유지하며, 뒤의 피연산자가 원래 변수를 바꿔도 달라지지 않는다. `n = 1`일 때 `n < bump(n)`은 `1`과 `bump`의 결과를 비교한다. `mut` 인자와 수신자는 값이 아니라 변수 자체를 가리킨다. `and`, `or`, `??`는 필요할 때만 오른쪽을 평가한다. 피연산자가 트랩하면 뒤의 피연산자와 연산을 실행하지 않는다.
+- `target += value` 같은 복합 대입은 대상의 위치(수신자와 인덱스를 왼쪽부터) 확정, 기존 값 읽기, 우변 평가, 연산, 결과 저장을 차례로 한 번씩 한다. 우변이 대상을 바꿔도 읽어 둔 기존 값을 쓴다. `n = 1`일 때 `n += bump(n)`과 `n = n + bump(n)`은 모두 `1`과 `bump`의 결과를 더한다. 위치 확정이나 읽기에서 트랩하면 우변을 실행하지 않고, 연산에서 트랩하면 저장하지 않는다.
+- 필드나 원소에 대한 대입과 수신자를 갱신하는 호출은 그 부분만 바꾼다. `m["a"].n = f(m)`, `m["a"].n += f(m)`, `m["a"].xs.push(f(m))`는 리스트 원소에서와 같이 `f`가 그 항목에서 바꾼 나머지를 유지한다. 경계와 키는 우변이나 인자를 실행한 뒤 저장할 때 검사하며, 복합 대입은 기존 값을 읽을 때도 검사한다. 우변이 키를 없앴으면 저장할 때 `E3099`로 트랩한다.
 - 리스트 인덱스 읽기와 쓰기는 모두 수신자와 인덱스를 순서대로 한 번씩 평가하고 `0 <= i < xs.len()`을 요구한다. 쓰기는 그 뒤 RHS를 한 번 평가한다. 프런트엔드에서 위반을 확정하면 컴파일 오류로 보고하며, 동적 위반은 원소 접근 전에 `E3023`(`index_out_of_bounds`)으로 트랩한다. 읽기와 쓰기는 같은 진단 코드, 인덱스, 길이, 원본 대괄호 위치를 제공한다. 안전성이 증명된 검사만 제거할 수 있다. `xs.get(i)`는 유효하면 `Some(value)`, 음수를 포함한 범위 밖에서는 `none`을 반환한다. 슬라이스와 맵 조회에는 이 규칙을 적용하지 않는다.
-- `invariant <expr>`: 네이티브 실행 시 구조체 생성과 직접 필드 대입에서 검사한다. 메서드 내부의 대입도 검사 대상이며, 위반 시 `E3014`가 발생한다.
-- 모든 부호 있는·없는 정수 타입에서 `+`, `-`, `*`, `/`, `%`, 대응 복합 대입과 부호 있는 정수의 단항 부호 반전은 수학적 결과가 타입 범위를 벗어나면 `E3021`(`integer_overflow`)이다. 모든 정수 간 변환(부호 있는 정수에서 `u64(x)`로, `u64`에서 `i64(x)` 또는 좁은 정수로 변환 포함)은 원본 값이 목적 타입 범위에 들지 않으면 `E3021`이다. `f32(u64)`와 `f64(u64)`는 부호 없는 64비트 IEEE 754 최근접 짝수 반올림 변환을 수행한다(예: `f64(18446744073709551615)`는 `18446744073709551616.0`). `u64(f32)`와 `u64(f64)`는 NaN, 음수(`< 0.0`), `2^64`(`18446744073709551616.0`) 이상 입력에서 `E3021`을 발생시키며 `[0.0, 2^64)` 범위의 유한 실수는 0 방향으로 절삭해 변환한다(`-0.0` → `0` 포함). 부호 있는 최솟값을 `-1`로 나누면 `E3021`이고 나머지는 `0`이다. `/`와 `%`에 0을 사용하면 `E3020`이다.
+- `invariant <expr>`: 구조체 생성과 직접 필드 대입에서 검사한다. 메서드 내부의 대입도 검사 대상이다. 필드를 `mut` 인자로 넘기면 호출이 끝난 뒤 검사한다. 위반 시 `E3014`가 발생한다. WASM에서 안전하게 하강하지 못하는 조건은 `E4017`로 거부한다.
+- 모든 부호 있는·없는 정수 타입에서 `+`, `-`, `*`, `/`, `%`, 대응 복합 대입과 부호 있는 정수의 단항 부호 반전은 수학적 결과가 타입 범위를 벗어나면 `E3021`(`integer_overflow`)이다. 모든 정수 간 변환(부호 있는 정수에서 `u64(x)`로, `u64`에서 `i64(x)` 또는 좁은 정수로 변환 포함)은 원본 값이 목적 타입 범위에 들지 않으면 `E3021`이다. `f32(u64)`와 `f64(u64)`는 부호 없는 64비트 IEEE 754 최근접 짝수 반올림 변환을 수행한다(예: `f64(18446744073709551615)`는 `18446744073709551616.0`). `u64(f32)`와 `u64(f64)`는 NaN, 음수(`< 0.0`), `2^64`(`18446744073709551616.0`) 이상 입력에서 `E3021`을 발생시키며 `[0.0, 2^64)` 범위의 유한 실수는 0 방향으로 절삭해 변환한다(`-0.0` → `0` 포함). 부호 있는 최솟값을 `-1`로 나누면 `E3021`이고 나머지는 `0`이다. `/`와 `%`에 0을 사용하면 `E3020`이다. `Duration.div(k)`는 같은 부호 있는 64비트 규칙으로 나노초를 임의의 `i64` 값으로 나눈다. 몫은 0 방향으로 자르고, `k = 0`이면 `E3020`, 최소 `Duration`을 `-1`로 나누면 `E3021`이다.
 - 정수 비트 연산 `~`, `&`, `^`, `|`, `<<`, `>>`는 왼쪽 피연산자의 선언된 폭으로 동작한다. `>>`는 부호 있는 값에서 산술 시프트, 부호 없는 값에서 논리 시프트다. 시프트 횟수는 모든 정수 타입을 허용하며 한 번 평가한다. 음수이거나 왼쪽 피연산자 폭 이상이면 시프트 전에 `E3024`(`invalid_shift_count`)로 트랩한다. 진단에는 피연산자 타입, 폭, 횟수 타입과 값이 포함되며 시프트 연산자를 가리킨다. 복합 대입도 같은 검사를 적용한다. 이항 연산자는 왼쪽 결합이다. 시프트는 덧셈보다 우선하고, 비트 `&`, `^`, `|`는 시프트보다 차례로 낮은 우선순위이며 세 연산 모두 비교보다 우선한다. 단항 `~`는 단항 `-`, `not`과 같은 우선순위다.
-- 수치 메서드는 `to_str`, `abs`, `min`, `max`, `clamp`이며 `to_fixed`는 `f32`, `f64`에만 제공한다. 부동소수점 `abs`는 어느 부호의 0이든 양의 0을 반환한다. 부동소수점 `min`, `max`는 NaN을 전파하며 두 피연산자가 0이면 순서와 무관하게 `min`은 음의 0, `max`는 양의 0을 반환한다. `clamp(lo, hi)`는 수신자, `lo`, `hi`를 이 순서로 한 번씩 평가한다. 경계는 NaN이 아니고 `lo <= hi`여야 하며, 아니면 `E3025`(`invalid_clamp_bounds`)로 트랩한다. 경계 검사를 통과하면 NaN 수신자는 그대로 반환한다.
+- 수치 메서드는 `to_str`, `abs`, `min`, `max`, `clamp`이며 `to_fixed`와 `sqrt`는 `f32`, `f64`에만 제공한다. `std.math.sqrt(x)`와 `x.sqrt()`는 피연산자를 한 번 평가하고 같은 타입의 제곱근을 IEEE 754 최근접 짝수 반올림으로 반환한다. 음의 유한값과 음의 무한대는 NaN이고 양의 무한대와 부호 있는 0은 그대로이며 NaN은 NaN이다. NaN의 payload와 부호는 정하지 않는다. 부동소수점 `abs`는 어느 부호의 0이든 양의 0을 반환한다. 부동소수점 `min`, `max`는 NaN을 전파하며 두 피연산자가 0이면 순서와 무관하게 `min`은 음의 0, `max`는 양의 0을 반환한다. `clamp(lo, hi)`는 수신자, `lo`, `hi`를 이 순서로 한 번씩 평가한다. 경계는 NaN이 아니고 `lo <= hi`여야 하며, 아니면 `E3025`(`invalid_clamp_bounds`)로 트랩한다. 경계 검사를 통과하면 NaN 수신자는 그대로 반환한다.
 - 모듈과 지역의 `const` 초기화식을 평가할 때 잘못된 시프트 횟수를 포함해 같은 정수 검사를 적용한다. 상수 초기화식의 잘못된 `clamp` 경계는 컴파일 타임 `E3025`로 보고하며, 유효한 경계에서는 런타임과 같은 clamp 및 NaN 수신자 규칙을 적용한다. 실패한 연산자 또는 호출 위치를 진단한다.
   이 검사 규칙은 모든 부호 있는·없는 정수 폭과 모듈·지역 `const` 초기화식에 적용한다. 네이티브와 WASM은 오버플로를 조용히 허용하지 않고, 백엔드가 검사를 보존할 수 없으면 해당 코드를 진단한다.
-- 수치 scalar 비교는 [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)의 IEEE 754 계약을 따른다. `NaN != NaN`, `+0.0 == -0.0`이며 NaN이 포함된 대소 비교는 거짓이다. 구조적 동등 비교는 [RFC-0019](../rfcs/0019-structural-value-comparison.md)에 따라 각 활성 멤버와 원소의 scalar 비교를 재귀 적용한다. 따라서 NaN을 포함한 복합 값은 두 피연산자가 같은 객체, 주소 또는 COW 저장소를 공유해도 자기 자신과 같지 않으며 `!=`는 `==`의 반대 결과다. 컴파일러는 해당 타입과 값의 의미론적 동등성을 증명한 경우에만 비교를 생략할 수 있다. 옵션과 `none`의 비교(`x == none`, `none == x` 및 `!=`)는 존재 여부만 확인하며 payload 타입의 동등 비교 가능성을 요구하지 않는다. `Result` 식의 비교는 양쪽 피연산자에서 `Result<T, E>`를 함께 추론하며(`Ok(1) == Err("e")`와 `Err("e") == Ok(1)`은 `Result<i64, str>`로 비교한다), 기대 타입 없이 한쪽 variant만 양변에 나타나는 경우(`Ok(a) == Ok(b)`, `Err(a) == Err(b)`) 도달하지 않는 반대쪽 payload는 `()`로 본다.
+- 수치 scalar 비교는 [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)의 IEEE 754 계약을 따른다. `NaN != NaN`, `+0.0 == -0.0`이며 NaN이 포함된 대소 비교는 거짓이다. 구조적 동등 비교(`==`, `!=`)는 [RFC-0019](../rfcs/0019-structural-value-comparison.md)에 따라 레코드, 튜플, enum(모든 variant payload가 비교 가능할 때), 옵션, `Result`, 리스트, 맵과 직접 자기 재귀 레코드(`T?` 필드, 네이티브 호출 스택 증가 없이 비교)에 재귀 적용한다. 리스트는 길이 뒤 인덱스 순서로, 레코드·튜플은 선언 순서로, enum·옵션·`Result`는 태그 뒤 활성 payload만 관찰(비활성 payload·padding 비관찰)해 비교한다. 맵은 크기, 키 존재 여부(키 부재와 저장된 `none` 구분), 값을 삽입·순회 순서와 무관하게 비교한다. 비교는 피연산자를 빌려 읽으며 변경·복제·COW 분리를 만들지 않는다. NaN을 포함한 복합 값은 두 피연산자가 같은 객체, 주소 또는 COW 저장소를 공유해도 자기 자신과 같지 않으며 `!=`는 `==`의 반대 결과다. 컴파일러는 해당 타입과 값의 의미론적 동등성을 증명한 경우에만 비교를 생략할 수 있다. 제네릭 동등 비교는 구체 타입 인자로 단형화할 때 검사하며(함수·클로저 값이나 상호 재귀 타입 등은 `E4001`), 복합 타입의 순서 비교(`<`, `<=`, `>`, `>=`)는 제공하지 않는다. 옵션과 `none`의 비교(`x == none`, `none == x` 및 `!=`)는 존재 여부만 확인하며 payload 타입의 동등 비교 가능성을 요구하지 않는다. `Result` 식의 비교는 양쪽 피연산자에서 `Result<T, E>`를 함께 추론하며(`Ok(1) == Err("e")`와 `Err("e") == Ok(1)`은 `Result<i64, str>`로 비교한다), 기대 타입 없이 한쪽 variant만 양변에 나타나는 경우(`Ok(a) == Ok(b)`, `Err(a) == Err(b)`) 도달하지 않는 반대쪽 payload는 `()`로 본다.
 - C가 `release()`한 보관 콜백을 호출하면 `E3022`(`callback_released`)가 발생한다(§7.1).
 - `test "<설명>" { ... }`: 소스 파일 내부에 작성하며 `assert <expr>`로 검증. 컴파일되지 않는 테스트(블록 안의 오류, 코드 생성이 지원하지 않는 구문)는 진단과 함께 그 테스트만 실패하고 나머지 테스트는 실행된다. 테스트 밖의 오류는 실행을 멈춘다.
 
@@ -342,7 +363,7 @@ pub fn withdraw(balance: mut i64, amount: i64) -> i64
     return balance
 }
 
-test "출금 검증" {
+test "withdraw updates balance" {
     let mut b = 1000
     assert withdraw(b, 400) == 600
     assert b == 600
@@ -355,8 +376,11 @@ test "출금 검증" {
 
 ### 6.1. 구조적 동시성 & `defer`
 
-네이티브 백엔드는 정수, 불리언, 문자열과 지원되는 힙 레이아웃 등 한 워드에 담을 수 있는 값으로 코루틴 프레임을 생성한다. `await f()`는 호출한 스레드에서 피호출 함수를 폴링한다. 양수 `n`의 `task.sleep_ms(n)`는 프레임을 일시 중단하고, `task.is_cancelled()`는 현재 작업의 취소 토큰을 읽는다. 네이티브 태스크 호출은 불변 캡처를 사용하는 인라인 클로저와 실행을 중단하지 않는 `defer` 본문을 지원한다. 지원 범위 밖의 네이티브 타입과 연산은 `check`에서 `E4017`로 진단한다.
+네이티브 백엔드는 `u64`, 부동소수점, 맵, 함수 값, `Id<T>`를 포함해 동기 네이티브 함수가 지원하는 모든 타입으로 코루틴 프레임을 생성한다. 비동기 함수도 `mut` 매개변수를 받을 수 있다. 호출한 쪽은 호출이 끝날 때까지 기다리므로 배타성 규칙(`E2041`, `E2042`)은 동기 호출과 같고, 피호출 함수가 오류를 반환하거나 중단된 채 취소되어도 호출이 끝나면 인자는 마지막 값을 가진다. `await f()`는 호출한 스레드에서 피호출 함수를 폴링하고, 호출한 태스크가 취소되었으면 그 자리에서 태스크를 끝낸다. 양수 `n`의 `task.sleep_ms(n)`는 프레임을 일시 중단하고, `task.is_cancelled()`는 현재 작업의 취소 토큰을 읽는다. 네이티브 태스크 호출은 불변 캡처를 사용하는 인라인 클로저와 실행을 중단하지 않는 `defer` 본문을 지원한다. 태스크 본문은 `Id<T>`를 그대로 `await`나 `task.timeout`에 돌려줄 수 없다. 지원 범위 밖의 네이티브 타입과 연산은 `check`에서 `E4017`로 진단한다.
 
+- **비동기 호출에는 항상 `await`를 쓴다(`E4029`).** `async fn`, 표준 라이브러리의 비동기 함수, `task.scope`, `task.timeout`을 `await` 없이 호출하면 오류이며, 비동기 함수를 값으로 쓸 수 없다. 취소된 태스크는 호출한 본문을 실행하지 않으므로 `await`가 없으면 읽을 결과가 없다. 동기 함수는 비동기 함수를 호출할 수 없다. `main`을 포함해 호출하는 함수를 `async`로 선언한다. 트레이트 메서드와 그 구현은 둘 다 `async`이거나 둘 다 아니어야 한다(`E4001`).
+- `await`를 생략하는 호출은 태스크 클로저의 본문 전체인 호출뿐이다. `s.spawn(|| f(x))`, `task.scope(|s| f(s))`, `task.timeout(ms, || f(x))`에서는 태스크가 `f(x)`를 기다린다.
+- `await`는 `async fn`, `async { }` 블록, `test` 블록에서 쓴다(그 밖에서는 `E4018`). `test` 블록과 WebAssembly 컴포넌트는 태스크 밖에서 실행되므로 `await`가 취소되지 않는다.
 - **구조적 동시성:** 비동기 병렬 실행은 반드시 `task.scope` 블록 내에서 `s.spawn(...)`으로 생성한다. 스코프를 탈출하는 고아 태스크는 컴파일 타임에 차단(`E2044`)된다. `TaskHandle<T>`와 `TaskScope`는 일반 지역 변수와 매개변수로만 쓰며, 옵션·컬렉션 등 다른 값 안에 저장하면 `E2044`다([3장 규칙 8](#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus)).
 - **자동 원자적 RC 승격:** `s.spawn(...)` 경계를 통과하는 객체 트리는 비원자적(`kind=00`)에서 원자적(`kind=01`) 참조 카운팅으로 자동 승격된다.
 - `s.cancel()`은 모든 자식 태스크에 취소를 요청한다. 자식이 `Err`를 반환하면 형제 태스크에도 취소를 요청한다. 스코프가 끝나면 진행 중인 태스크를 취소하고 정리가 끝날 때까지 기다린다. 태스크는 실행 중단 지점에서 취소에 응답한다.
@@ -366,10 +390,10 @@ test "출금 검증" {
 - 네이티브 `std.net`은 TCP/TLS `connect`, `connect_tls`, `accept`, `read`, `write`와 `listen`, `listen_tls`, `address`를 제공하며 실패 가능한 호출은 `Result<_, str>`이다. 네이티브 `std.http`는 HTTP/1.1·HTTP/2 클라이언트와 서버 API를 제공한다: `get_text`, `request(method, url, body)`, `request_with_options`, 바이너리 `request_bytes` 및 옵션 변형, 서버의 `listen`, `listen_tls`, `accept`, `address`, 요청 접근용 `method`, `target`, `protocol`, `headers`, `body`, `body_bytes`, `respond` 변형이 있다. 텍스트 요청은 (상태 코드, 본문)을, 바이너리 요청은 `Result<(i64, [(str, str)], [u8]), str>`를 반환한다. 옵션 형식은 CA 파일과 HTTP/2 prior-knowledge 선택을 받는다. `body`의 잘못된 UTF-8은 오류이고 `body_bytes`는 원본 바이트를 유지한다. 소켓 대기는 태스크 취소에 반응한다. 이 네트워킹 API는 WASM 타겟에서 제공되지 않는다.
 
 ```avocet
-pub async fn fetch_pair(url_a: str, url_b: str) -> Result<(str, str), str> {
+pub async fn fetch_pair(u1: str, u2: str) -> Result<(str, str), str> {
     return await task.scope(|s| async {
-        let t1 = s.spawn(|| std.http.get_text(url_a))
-        let t2 = s.spawn(|| std.http.get_text(url_b))
+        let t1 = s.spawn(|| std.http.get_text(u1))
+        let t2 = s.spawn(|| std.http.get_text(u2))
         return Ok((await t1?, await t2?))
     })
 }
@@ -405,7 +429,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
 
 ### 현재 백엔드 제한 사항
 
-호스트 네이티브 타깃의 `check`, `run`, `build`는 미지원 맵·클로저 레이아웃, 가변 캡처, 미지원 비동기 실행 구문에 `E4017`을 표시한다. 맵 값은 네이티브 백엔드가 저장과 해제를 기술할 수 있는 구체 타입을 지원한다. 모든 폭의 스칼라, 문자열, 네이티브 레코드와 튜플, enum, 옵션, `Result`, 스칼라·문자열·호출 가능한 값·레코드·태그 값과 스칼라·문자열 리스트의 리스트, 맵, 호출 가능한 값, 런타임 핸들, 128비트 `Id<T>` 값이 여기에 속한다. 옵션, `Result`, enum의 상자는 두 워드 이하 payload(`Id<T>??`, `Result<Id<T>, E>`, `Id<T>`를 담은 enum 포함)를 지원하며, 미지원 값은 구조적 사유와 함께 보고한다. 클로저는 맵 값으로 쓸 수 있는 모든 타입을 캡처할 수 있다. `E4017` 메시지는 지원하지 않는 값이나 연산, 그 위치, 타깃을 표시한다. `wasm32-wasip2`는 아직 함수 값을 지원하지 않으며, 빌드는 방출 전에 함수 값을 만들거나 호출하는 각 위치에 `E4017`을 보고한다. 지원되는 맵 레이아웃의 맵 순회는 네이티브 코드로 생성된다. 컬렉션 어댑터와 인라인 `std.par` 커널은 명세에 정의된 람다 형태를 지원한다. 비동기 함수나 블록 외부의 `await`는 `E4018`이다. 코어 WebAssembly는 스칼라 함수를 내보내며 미지원 연산이 있으면 빌드에 실패한다.
+호스트 네이티브 타깃의 `check`, `run`, `build`는 미지원 맵·클로저 레이아웃, 가변 캡처, 미지원 비동기 실행 구문에 `E4017`을 표시한다. 맵 값은 네이티브 백엔드가 저장과 해제를 기술할 수 있는 구체 타입을 지원한다. 모든 폭의 스칼라, 문자열, 네이티브 레코드와 튜플, enum, 옵션, `Result`, 스칼라·문자열·호출 가능한 값·레코드·태그 값과 스칼라·문자열 리스트의 리스트, 맵, 호출 가능한 값, 런타임 핸들, 128비트 `Id<T>` 값이 여기에 속한다. 옵션, `Result`, enum의 상자는 두 워드 이하 payload(`Id<T>??`, `Result<Id<T>, E>`, `Id<T>`를 담은 enum 포함)를 지원하며, 미지원 값은 구조적 사유와 함께 보고한다. 클로저는 맵 값으로 쓸 수 있는 모든 타입을 캡처할 수 있다. `E4017` 메시지는 지원하지 않는 값이나 연산, 그 위치, 타깃을 표시한다. `wasm32-wasip2`는 게스트 내부의 함수 값을 지원한다. 이 타깃의 `check`와 `build`는 미지원 호출 배치와 공개 WIT 시그니처의 함수 값을 `E4017`로 보고한다. [타깃 지원표](../reference/target-support.md#언어-기능)를 참고한다. 지원되는 맵 레이아웃의 맵 순회는 네이티브 코드로 생성된다. 컬렉션 어댑터와 인라인 `std.par` 커널은 명세에 정의된 람다 형태를 지원한다. 비동기 함수나 블록 외부의 `await`는 `E4018`이다. 코어 WebAssembly는 스칼라 함수를 내보내며 미지원 연산이 있으면 빌드에 실패하고, `avocet check --target wasm32-wasip2`는 빌드 전에 이를 `E4017`로 진단한다.
 
 네이티브 호스트에서 `check`, `run`, `build`는 모든 구체화된 함수·메서드·테스트 본문에 소유권 CFG 선택 분석을 수행한다. 거부된 본문은 `AVOCET_STRICT_ALLOC_AUDIT` 설정과 관계없이 `E4017` 오류로 보고한다. 소유권 분석 경로에서는 `u64` 지역 변수, 매개변수, 반환값을 힙 값과 함께 다룰 수 있다.
 
@@ -461,6 +485,20 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
   비트필드, 공용체 멤버, 고정 길이 배열, 함수 포인터 필드가 있는 구조체나 불투명한 구조체는 만들 수 없고(`E4002`) 값으로 전달할 수도 없다(`E4001`). 진단은 해당 필드를 밝힌다. Week 95부터 Release 빌드는 C 스칼라와 리스트를 C에 넘기는 함수를 LLVM으로 컴파일한다. Week 96부터는 구조체를 값으로 넘기거나 돌려받는 함수와 `ffi.Ptr` 값을 가진 함수도 LLVM으로 컴파일한다. 두 백엔드는 위 표의 규칙을 하나의 공통 구현(`avocet-abi`)에서 가져오므로 Debug와 Release 빌드가 구조체를 같은 방식으로 넘긴다. Week 97부터는 `ffi.View`·`ffi.PinGuard` 값을 가진 함수도 LLVM으로 컴파일한다.
 - **MCP:** `avocet_query_symbol("c:sqlite3.h:sqlite3_open")`은 C 원형, 투영된 Avocet 시그니처(리스트·구조체·콜백 포함, 숨은 사용자 데이터 매개변수 제외), null 가능 여부, 짝을 이루는 `defer` 해제 함수를 반환한다. 가변 인자 함수에는 `unsupported` 사유가 붙고, C++ 선언은 사유와 함께 `cpp_function`으로 답한다. `c::sqlite3.h::sqlite3_open`(`py::numpy::mean`도)도 같은 조회로 받는다.
 
+```avocet fragment=sqlite
+use c "sqlite3.h" as sqlite
+
+pub fn sqlite_ver(path: str) -> Result<str, DbError> {
+    let mut db: ffi.Ptr<sqlite.sqlite3>? = none
+    let rc = ffi { sqlite.sqlite3_open(path.as_c_str(), ffi.addr_of(db)) }
+    let handle = db ?? return Err(DbError.OpenFailed(rc))
+    defer ffi { sqlite.sqlite3_close(handle) }
+
+    let raw = ffi { sqlite.sqlite3_libversion() } ?? return Err(DbError.Unknown)
+    return Ok(ffi.c_str_view(raw).to_owned())
+}
+```
+
 ### 7.2. Python FFI (`use py`)
 
 CPython을 프로세스 내 C-API로 직접 호출하며, 모든 Python 예외는 `Result<T, PyError>`로 매핑된다.
@@ -472,6 +510,28 @@ CPython을 프로세스 내 C-API로 직접 호출하며, 모든 Python 예외�
 - **값 변환:** 인자는 정적 Avocet 타입에 따라 변환된다. 숫자, `bool`, `str`, 이들의 리스트(Python 리스트로 복사), `py.Object`를 전달할 수 있다. `py.Object` 메서드: `attr(name)`, `to_f64()`, `to_f32()`, `to_i64()`, `to_bool()`, `to_str()`, `to_f64_list()`, `to_i64_list()`, `len()`이며 모두 `Result<_, PyError>`를 반환한다. `PyError`는 `type_name()`, `message()`를 제공한다. 내장 함수: `py.as_buffer(xs)`, `py.eval(src)`, `py.available()`, `py.free_threaded()`, `py.version()`.
 - **런타임.** CPython은 실행 시 `AVOCET_PYTHON_LIB` 또는 `AVOCET_PYTHON` / `python3` / `python`으로 찾아 로드한다. 호출과 네이티브 객체 해제는 CPython에 스레드를 연결하고, GIL이 켜진 빌드에서는 GIL을 획득한다. `memoryview`는 열려 있는 동안 버퍼의 리스트를 고정한다. 네이티브 CFG로 하강할 수 있는 본문에는 `py.Object`와 `PyError`의 Perceus 해제를 삽입한다. 키워드 인수와 `py.Object`의 메서드 호출은 아직 지원하지 않는다.
 - **MCP:** `avocet_query_symbol("py:numpy:mean")`은 스텁 오버로드와 투영된 Avocet 호출 시그니처를 반환한다.
+
+```avocet
+use py "numpy" as np
+use py "torch" as torch
+
+pub fn z_score(data: [f32]) -> Result<[f32], PyError>
+    requires data.len > 0
+{
+    let arr = py.as_buffer(data)?
+    let mean: f32 = np.mean(arr)?
+    let sd: f32 = np.std(arr)?
+    if sd == 0.0 { return Ok(data) }
+    return Ok(std.par.map(data, |x| (x - mean) / sd))
+}
+
+pub fn torch_gelu(data: [f32]) -> Result<py.Object, PyError> {
+    let input = py.to_dlpack(data)?
+    let tensor: py.Object = torch.from_dlpack(input)?
+    let output: py.Object = torch.nn.functional.gelu(tensor)?
+    return py.from_dlpack(output)
+}
+```
 
 ---
 
@@ -488,7 +548,8 @@ CPython을 프로세스 내 C-API로 직접 호출하며, 모든 Python 예외�
 | `class Child extends Base` | `struct` + `trait` + `impl` | 상속 없음, 조합만 허용 |
 | `let f: f64 = int_val` | `let f: f64 = f64(int_val)` | 암묵적 형변환 금지 |
 | `return ffi.c_str_view(p)` | `return ffi.c_str_view(p).to_owned()` | `E6010` 뷰 탈출 금지 |
-| `let hs = [s.spawn(f), s.spawn(g)]` / `h: TaskHandle<T>?` | 핸들마다 지역 변수(`let a = s.spawn(f)`)를 두고 스코프 안에서 `await a` | `E2044`(`ffi.View`/`ffi.PinGuard`는 `E6010`): 스코프 한정 값은 다른 값에 저장하지 않는다 |
+| `async fn f`를 `let x = f()`로 호출 | `let x = await f()` | `E4029`. `main`을 포함해 호출하는 함수도 `async`다 |
+| `let hs = [s.spawn(\|\| f()), s.spawn(\|\| g())]` / `h: TaskHandle<T>?` | 핸들마다 지역 변수(`let a = s.spawn(\|\| f())`)를 두고 스코프 안에서 `await a` | `E2044`(`ffi.View`/`ffi.PinGuard`는 `E6010`): 스코프 한정 값은 다른 값에 저장하지 않는다 |
 | 정수 두 값의 나눗셈으로 실수 비율 계산 | `f64(a) / f64(b)` | 나눈 뒤 형변환하면 이미 소수부가 잘린다 |
 | 불변 매개변수에 대입 | `let mut local = input`으로 지역 값을 만든 뒤 변경 | `E2042`. `mut` 매개변수로 바꾸면 호출자의 값이 변경된다 |
 | `T?` 또는 `Result<T, E>`를 `T`로 사용 | 요구사항에 맞는 기본값을 `??`로 지정하거나 반환 타입이 허용할 때 `?`로 전파 | `E4001`. 패치에 제시된 기본값은 검토가 필요한 예시 |

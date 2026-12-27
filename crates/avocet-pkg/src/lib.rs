@@ -520,22 +520,30 @@ impl ResolvedWorkspace {
             .collect();
         const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
         const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-        // SAFETY: both paths are NUL-terminated UTF-16 and point to live buffers.
-        let ok = unsafe {
-            MoveFileExW(
-                from.as_ptr(),
-                to.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok == 0 {
+        // Windows can report access denied for a destination held without delete sharing.
+        // Retry that and sharing/lock violations without removing the destination.
+        for attempt in 0..=4 {
+            // SAFETY: both paths are NUL-terminated UTF-16 and point to live buffers.
+            let ok = unsafe {
+                MoveFileExW(
+                    from.as_ptr(),
+                    to.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if ok != 0 {
+                return Ok(());
+            }
             let error = std::io::Error::last_os_error();
-            return Err(format!(
-                "failed to atomically replace '{}': {error}",
-                destination.display()
-            ));
+            if attempt == 4 || !matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+                return Err(format!(
+                    "failed to atomically replace '{}': {error}",
+                    destination.display()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        Ok(())
+        unreachable!()
     }
 
     /// Formats a human-readable ASCII dependency tree for `avocet pkg tree`.
@@ -1929,11 +1937,11 @@ fn resolve_workspace_with(
             let entry_file = resolve_entry_file(&pkg_dir, meta.entry.as_deref())?;
             let entry_src = fs::read_to_string(&entry_file)
                 .map_err(|e| format!("failed to read '{}': {e}", entry_file.display()))?;
-            let has_main_entry = entry_src.contains("fn main(") || entry_src.contains("fn main (");
+            let has_main_entry = source_has_main_entry(&entry_src);
             let checksum = match self.mode {
                 Resolve::Fetch | Resolve::Update | Resolve::UpdateDryRun => match &source {
-                    PackageSource::Git { url, rev, .. } => {
-                        let repository = repository_path(&self.workspace_root, url);
+                    PackageSource::Git { rev, .. } => {
+                        let repository = repository_path(&self.workspace_root, &pkg_name);
                         compute_git_tree_checksum(
                             &repository,
                             &pkg_dir,
@@ -1945,8 +1953,8 @@ fn resolve_workspace_with(
                 },
                 Resolve::Offline | Resolve::OfflineStrict | Resolve::LockCheck => String::new(),
                 Resolve::VerifySources => match &source {
-                    PackageSource::Git { url, rev, .. } => {
-                        let repository = repository_path(&self.workspace_root, url);
+                    PackageSource::Git { rev, .. } => {
+                        let repository = repository_path(&self.workspace_root, &pkg_name);
                         compute_git_tree_checksum(&repository, &pkg_dir, rev, true)?
                     }
                     PackageSource::Path(_) => compute_package_checksum(&pkg_dir)?,
@@ -2209,7 +2217,7 @@ fn resolve_dependency_source(
                     Ok(resolved) => resolved,
                     Err(error) => {
                         let unavailable_legacy_rev = legacy_locked_rev.is_some_and(|legacy_rev| {
-                            let repository = repository_path(workspace_root, git_url);
+                            let repository = repository_path(workspace_root, dep_name);
                             repository.join(".git").exists()
                                 && !git_has_commit(&repository, legacy_rev)
                         });
@@ -2261,7 +2269,7 @@ fn resolve_dependency_source(
             | Resolve::LockCheck
             | Resolve::VerifySources => {
                 let checkout = if let Some(lock) = locked.filter(|l| l.source == requested_source) {
-                    snapshot_path(workspace_root, git_url, lock.rev.as_deref().unwrap_or(""))
+                    snapshot_path(workspace_root, dep_name, lock.rev.as_deref().unwrap_or(""))
                 } else {
                     if matches!(mode, Resolve::LockCheck | Resolve::OfflineStrict) {
                         return Err(format!(
@@ -2331,14 +2339,20 @@ fn checkout_git_dependency(
     update: bool,
     publish_snapshot: bool,
 ) -> Result<(PathBuf, String), String> {
-    let checkout_dir = repository_path(workspace_root, git_url);
+    validate_cache_package_name(dep_name)?;
+    let checkout_dir = repository_path(workspace_root, dep_name);
     let cache_root = checkout_dir
         .parent()
         .expect("repository cache path has parent");
     fs::create_dir_all(cache_root)
         .map_err(|e| format!("failed to create '{}': {e}", cache_root.display()))?;
 
-    if !checkout_dir.join(".git").exists() {
+    let remote_changed = checkout_dir.join(".git").exists()
+        && !Path::new(git_url).is_dir()
+        && git_origin_url(&checkout_dir).is_some_and(|existing| {
+            normalize_git_cache_url(&existing) != normalize_git_cache_url(git_url)
+        });
+    if !checkout_dir.join(".git").exists() || remote_changed {
         if checkout_dir.exists() {
             remove_dir_all_force(&checkout_dir);
         }
@@ -2455,7 +2469,7 @@ fn checkout_git_dependency(
     }
     let rev = String::from_utf8_lossy(&rev_out.stdout).trim().to_string();
     let repo = canonicalize_clean(&checkout_dir)?;
-    let snapshot = snapshot_path(workspace_root, git_url, &rev);
+    let snapshot = snapshot_path(workspace_root, dep_name, &rev);
     if !snapshot.exists() && publish_snapshot {
         let parent = snapshot.parent().expect("snapshot has parent");
         fs::create_dir_all(parent).map_err(|e| format!("failed to create snapshot cache: {e}"))?;
@@ -2495,17 +2509,47 @@ fn git_has_commit(checkout_dir: &Path, reference: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-/// Clones a local Git repository (regular or bare) by copying its `.git` object/ref database
-/// and materializing the working tree with native `git checkout`, avoiding MSYS `sh.exe`
-/// upload-pack transport issues on restricted Windows environments.
-fn repository_path(workspace_root: &Path, url: &str) -> PathBuf {
-    let mut hash = Sha256::new();
-    hash.update(sanitize_git_url(url).replace('\\', "/").as_bytes());
+fn validate_cache_package_name(pkg_name: &str) -> Result<(), String> {
+    if pkg_name.is_empty()
+        || pkg_name == "."
+        || pkg_name == ".."
+        || pkg_name.contains(['/', '\\', ':', '\0'])
+        || pkg_name.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "invalid package name '{pkg_name}' for dependency cache directory"
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_git_cache_url(url: &str) -> String {
+    sanitize_git_url(url).replace('\\', "/")
+}
+
+fn git_origin_url(checkout_dir: &Path) -> Option<String> {
+    let out = git_command()
+        .arg("-C")
+        .arg(checkout_dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|url| !url.is_empty())
+}
+
+fn short_rev_segment(rev: &str) -> &str {
+    rev.get(..12).unwrap_or(rev)
+}
+
+fn repository_path(workspace_root: &Path, pkg_name: &str) -> PathBuf {
     workspace_root
         .join(".avocet")
         .join("deps")
         .join("repositories")
-        .join(hash.finalize_hex())
+        .join(pkg_name)
 }
 
 /// Creates a Git process with user/system config injection and external credential helpers
@@ -2514,7 +2558,10 @@ fn repository_path(workspace_root: &Path, url: &str) -> PathBuf {
 fn git_command() -> Command {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
+        let name = key.to_string_lossy();
+        if name.starts_with("GIT_")
+            || cfg!(windows) && name.to_ascii_uppercase().starts_with("GIT_")
+        {
             command.env_remove(key);
         }
     }
@@ -2542,16 +2589,13 @@ fn git_command() -> Command {
     command
 }
 
-fn snapshot_path(workspace_root: &Path, url: &str, rev: &str) -> PathBuf {
-    let mut hash = Sha256::new();
-    hash.update(sanitize_git_url(url).as_bytes());
-    let repo_id = hash.finalize_hex();
+fn snapshot_path(workspace_root: &Path, pkg_name: &str, rev: &str) -> PathBuf {
     workspace_root
         .join(".avocet")
         .join("deps")
         .join("snapshots")
-        .join(repo_id)
-        .join(rev)
+        .join(pkg_name)
+        .join(short_rev_segment(rev))
 }
 
 fn validate_git_source(url: &str) -> Result<(), String> {
@@ -2685,6 +2729,7 @@ fn validate_git_source_relative_path(rel: &str) -> Result<&Path, String> {
     if rel.starts_with('/')
         || rel.contains('\0')
         || rel.as_bytes().get(1) == Some(&b':') && rel.as_bytes()[0].is_ascii_alphabetic()
+        || cfg!(windows) && rel.contains(':')
         || rel.contains('\\')
         || rel.split('/').any(|part| part == "..")
     {
@@ -2804,6 +2849,13 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn source_has_main_entry(src: &str) -> bool {
+    src.lines().any(|line| {
+        let code = line.split("//").next().unwrap_or("");
+        code.contains("fn main(") || code.contains("fn main (")
+    })
 }
 
 fn resolve_entry_file(pkg_dir: &Path, explicit: Option<&str>) -> Result<PathBuf, String> {
@@ -3798,6 +3850,24 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::git_config_environment_child",
+                    "--nocapture",
+                ])
+                .env("AVOCET_TEST_GIT_CONFIG_ENV", "1")
+                .env("Git_Config_Count", "1")
+                .env("Git_Config_Key_0", "alias.codex-injected")
+                .env("Git_Config_Value_0", "status")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "mixed-case Git environment was inherited");
+        }
         let _ = fs::remove_dir_all(root);
     }
 
@@ -3874,12 +3944,27 @@ mod tests {
                 .unwrap();
             assert!(!child.success(), "child did not crash at {point}");
 
+            let interrupted_lock = fs::read(root.join(LOCKFILE_NAME)).unwrap();
+            if point != "after-lock-replace" {
+                assert_eq!(interrupted_lock, old_lock, "{point}");
+            } else {
+                let parsed =
+                    Lockfile::parse(std::str::from_utf8(&interrupted_lock).unwrap()).unwrap();
+                assert!(parsed.packages.iter().any(|package| package.name == "dep"));
+                assert_eq!(parsed.to_toml_string().as_bytes(), interrupted_lock);
+            }
+            assert!(
+                ensure_transaction_complete(&root.join(MANIFEST_FILE))
+                    .unwrap_err()
+                    .contains("TRANSACTION_INCOMPLETE")
+            );
             recover_transaction(&root.join(MANIFEST_FILE)).unwrap();
             let manifest = fs::read_to_string(root.join(MANIFEST_FILE)).unwrap();
             let lock = fs::read(root.join(LOCKFILE_NAME)).unwrap();
             if point == "after-lock-replace" {
                 assert!(manifest.contains("dep = { path = \"dep\" }"));
                 assert!(String::from_utf8_lossy(&lock).contains("name = \"dep\""));
+                assert_eq!(lock, interrupted_lock);
             } else {
                 assert_eq!(manifest.as_bytes(), old_manifest);
                 assert_eq!(lock, old_lock);
@@ -4241,6 +4326,53 @@ mod tests {
         );
         assert!(validate_git_source_relative_path("src/main.avo").is_ok());
         assert!(validate_git_source_relative_path("lib/numeric/math.avo").is_ok());
+        #[cfg(windows)]
+        for path in ["src/file:stream", "src/file::$DATA", "src/C:escape"] {
+            assert!(validate_git_source_relative_path(path).is_err(), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_tree_alternate_data_stream_is_rejected_before_materialization_or_verification() {
+        use std::process::Stdio;
+
+        let root = std::env::temp_dir().join(format!("avocet_git_ads_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        git_fixture(&repo);
+        fs::write(repo.join("blob"), b"stream content").unwrap();
+        let blob = git_fixture_run(&repo, &["hash-object", "-w", "blob"]);
+        let tree = |input: String| {
+            let mut child = git_command()
+                .arg("-C")
+                .arg(&repo)
+                .arg("mktree")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "git mktree: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let child_tree = tree(format!("100644 blob {blob}\tfile:stream\n"));
+        let root_tree = tree(format!("040000 tree {child_tree}\tsrc\n"));
+        let commit = git_fixture_run(&repo, &["commit-tree", &root_tree, "-m", "ADS fixture"]);
+        let snapshot = root.join("snapshot");
+        let error = materialize_git_snapshot(&repo, &commit, &snapshot).unwrap_err();
+        assert!(error.contains("escapes package root"), "{error}");
+        assert!(!snapshot.join("src/file").exists());
+        let error = compute_git_tree_checksum(&repo, &snapshot, &commit, false).unwrap_err();
+        assert!(error.contains("escapes package root"), "{error}");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -4289,17 +4421,15 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn git_materialization_rejects_symlinks() {
-        use std::os::unix::fs::symlink;
-
         let root = std::env::temp_dir().join(format!("avocet_git_symlink_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         git_fixture(&root);
-        fs::write(root.join("target"), b"target\n").unwrap();
-        symlink("target", root.join("link")).unwrap();
-        git_fixture_run(&root, &["add", "."]);
+        fs::write(root.join("target"), b"target").unwrap();
+        let oid = git_fixture_run(&root, &["hash-object", "-w", "target"]);
+        let entry = format!("120000,{oid},link");
+        git_fixture_run(&root, &["update-index", "--add", "--cacheinfo", &entry]);
         git_fixture_run(&root, &["commit", "--quiet", "-m", "symlink"]);
         let rev = git_fixture_run(&root, &["rev-parse", "HEAD"]);
         let error = materialize_git_snapshot(&root, &rev, &root.join("stage")).unwrap_err();
@@ -4315,6 +4445,56 @@ mod tests {
         let path = dir.join("Avocet.lock");
         fs::write(&path, b"old complete lock").unwrap();
         ResolvedWorkspace::atomic_replace_file(&path, b"new complete lock").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new complete lock");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    // The lint concerns Unix modes; here this only clears the Windows read-only attribute.
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn atomic_replace_retries_windows_sharing_conflicts_and_preserves_old_on_failure() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("avocet_atomic_sharing_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(LOCKFILE_NAME);
+        fs::write(&path, b"old complete lock").unwrap();
+        let blocker = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let error =
+            ResolvedWorkspace::atomic_replace_file(&path, b"new complete lock").unwrap_err();
+        assert!(error.contains("failed to atomically replace"), "{error}");
+        drop(blocker);
+        assert_eq!(fs::read(&path).unwrap(), b"old complete lock");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        let blocker = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(75));
+            drop(blocker);
+        });
+        ResolvedWorkspace::atomic_replace_file(&path, b"new complete lock").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new complete lock");
+
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        assert!(ResolvedWorkspace::atomic_replace_file(&path, b"another lock").is_err());
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new complete lock");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let _ = fs::remove_dir_all(dir);
@@ -4456,7 +4636,20 @@ greeter = { git = "https://example.com/greeter.git", tag = "v0.1.0" }
         commit("third");
         assert_eq!(checkout(Some("v1")), first);
         assert_eq!(checkout(None), first);
-        let dep = workspace.join(".avocet/deps/dep");
+        let dep = workspace.join(".avocet/deps/repositories/dep");
+        assert!(dep.join(".git").exists(), "expected repository at {dep:?}");
+        assert!(
+            workspace
+                .join(".avocet/deps/snapshots/dep")
+                .join(&first[..12])
+                .is_dir()
+        );
+        assert!(
+            workspace
+                .join(".avocet/deps/snapshots/dep")
+                .join(&second[..12])
+                .is_dir()
+        );
         let tracked = git_command()
             .arg("-C")
             .arg(&dep)
@@ -4464,8 +4657,28 @@ greeter = { git = "https://example.com/greeter.git", tag = "v0.1.0" }
             .output()
             .unwrap();
         let tracked = String::from_utf8_lossy(&tracked.stdout);
-        assert!(tracked.lines().all(|rev| rev == second), "{tracked}");
+        assert!(
+            tracked.lines().any(|rev| rev == second) && tracked.lines().all(|rev| rev == second),
+            "{tracked}"
+        );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repository_and_snapshot_paths_use_package_name_and_short_commit_sha() {
+        let root = PathBuf::from("/workspace");
+        let rev = "275727ce091ffc4fb6e852bd9b4d37051b8011a7";
+        assert_eq!(
+            repository_path(&root, "terminal"),
+            root.join(".avocet/deps/repositories/terminal")
+        );
+        assert_eq!(
+            snapshot_path(&root, "terminal", rev),
+            root.join(".avocet/deps/snapshots/terminal/275727ce091f")
+        );
+        assert!(validate_cache_package_name("terminal").is_ok());
+        assert!(validate_cache_package_name("../escape").is_err());
+        assert!(validate_cache_package_name("a/b").is_err());
     }
 }

@@ -434,3 +434,42 @@ fn maybe(a: Cell?, b: Cell?) -> bool { a == b }
         [avocet_mir::value_eq_glue::eq_function_name(&named("Cell")).as_str()]
     );
 }
+
+/// The CFG of the first function of `source`.
+fn first_cfg(source: &str) -> MirCfgBody {
+    let source = SourceFile::new("operands.avo", source);
+    let parsed = avocet_parser::parse(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let mir = avocet_mir::lower_and_check(&source, &hir.program);
+    assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+    mir.program.functions[0].cfg.clone()
+}
+
+/// A comparison borrows the variables it names: it copies, moves and retains neither of them.
+/// Only an operand that a later one can change is read into a temporary first.
+#[test]
+fn only_an_operand_that_can_change_is_read_early() {
+    let takes_reference = |cfg: &MirCfgBody| {
+        cfg.blocks.iter().flat_map(|block| &block.insts).any(|inst| {
+            matches!(inst, MirInst::Dup { .. })
+                || matches!(inst, MirInst::Assign { rvalue: MirRvalue::Use(MirOperand::Place(_)), place, .. }
+                    if !matches!(place, avocet_mir::MirPlace::ReturnSlot))
+        })
+    };
+    let grow = "fn grow(xs: mut [i64]) -> [i64] {\n    xs.push(9)\n    return xs\n}\n";
+    for borrowed in [
+        "fn f(a: [i64], b: [i64]) -> bool { return a == b }\n",
+        "fn f(a: [i64]) -> bool { return a == a }\n",
+        "fn f(a: mut [i64], b: mut [i64]) -> bool { return a == grow(b) }\n",
+    ] {
+        let cfg = first_cfg(&format!("{borrowed}{grow}"));
+        assert!(!takes_reference(&cfg), "{}", cfg.dump());
+        assert_eq!(equality_calls(&cfg).len(), 1, "{}", cfg.dump());
+    }
+    let cfg = first_cfg(&format!(
+        "fn f(a: mut [i64]) -> bool {{ return a == grow(a) }}\n{grow}"
+    ));
+    assert!(takes_reference(&cfg), "{}", cfg.dump());
+}

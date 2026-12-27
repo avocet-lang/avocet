@@ -837,10 +837,13 @@ impl McpServer {
             if !seen.insert(file) {
                 return;
             }
-            let deps = deps.unwrap_or_else(|| {
-                let key = file.path(&server.db).clone();
-                server.deps_for(&key, file)
-            });
+            let deps = match deps {
+                Some(deps) if seen.len() == 1 => deps,
+                _ => {
+                    let key = file.path(&server.db).clone();
+                    server.deps_for(&key, file)
+                }
+            };
             let imports = deps.imports(&server.db).clone();
             for dep in &imports {
                 visit(server, dep.file, dep.deps, seen, out);
@@ -1338,6 +1341,8 @@ impl McpServer {
             };
 
             let vdeps = self.deps_for(&key, vfile);
+            let closure = self.module_closure(vfile, vdeps);
+            let vdeps = closure.last().map_or(vdeps, |&(_, deps)| deps);
             let checked = check_virtual_file(&self.db, vfile, vdeps);
             if !checked.diagnostics.is_empty() {
                 let report = AiJsonReport::from_diagnostics(checked.diagnostics);
@@ -1360,7 +1365,6 @@ impl McpServer {
                 .mir_program
                 .ok_or_else(|| format!("MIR unavailable for '{key}'"))?;
             let source = SourceFile::new(&key, vfile.text(&self.db).clone());
-            let closure = self.module_closure(vfile, vdeps);
             let run = if closure.len() > 1 {
                 // Only the target file's tests run, even when it imports other modules.
                 let mut programs = Vec::with_capacity(closure.len());
@@ -1873,4 +1877,51 @@ fn native_link_libraries(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(server: &mut McpServer, files: &[(&str, &str)]) -> Value {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(path, content)| json!({ "path": path, "content": content }))
+            .collect();
+        server.tool_check(json!({ "files": files })).unwrap()
+    }
+
+    /// The number of Salsa inputs changed so far: each change starts a revision.
+    fn revision(server: &McpServer) -> usize {
+        let revision = salsa::plumbing::current_revision(&server.db);
+        format!("{revision:?}")[1..].parse().unwrap()
+    }
+
+    #[test]
+    fn an_edit_changes_only_the_edited_text_input() {
+        let mut server = McpServer::new();
+        let main = "use mid\nuse lib\npub fn main() { println(mid.make().v + lib.N) }\n";
+        let checked = check(
+            &mut server,
+            &[
+                ("main.avo", main),
+                (
+                    "mid.avo",
+                    "use lib\npub fn make() -> lib.Acc { return lib.Acc { v: 1 } }\n",
+                ),
+                (
+                    "lib.avo",
+                    "pub const N: i64 = 1\npub struct Acc { pub v: i64 }\n",
+                ),
+            ],
+        );
+        assert_eq!(checked["status"], "ok", "{checked:#}");
+        for step in 0..3 {
+            let before = revision(&server);
+            let edited = main.replace(".v +", &format!(".v + {step} +"));
+            check(&mut server, &[("main.avo", &edited)]);
+            check(&mut server, &[("main.avo", &edited)]);
+            assert_eq!(revision(&server) - before, 1, "only the text of 'main'");
+        }
+    }
 }

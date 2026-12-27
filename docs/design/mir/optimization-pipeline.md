@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-27
 related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005, DESIGN-MIR-002, ADR-0011, RFC-0011, RFC-0013]
 ---
 
@@ -17,7 +17,22 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 
 ## 리스트 읽기
 
-[ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)에 따라 [CFG](../../../crates/avocet-mir/src/cfg_builder.rs)의 리스트 인덱스 읽기·쓰기 검사는 원본 대괄호 위치를 갖는다. Cranelift는 부호 없는 비교로 하한과 상한을 함께 검사한다. MLIR은 같은 조건을 명시적 검사로 내리고 동일한 리스트와 인덱스의 양쪽 경계가 모든 유입 경로에서 증명될 때만 중복 검사를 제거한다. 검사와 저장 사이에는 사용자 호출이 없고, 인덱스 대입의 기존 순서대로 수신자·인덱스, RHS, 검사, 저장을 실행한다. 실패 경로는 `avocet_trap_list_bounds(i64 index, i64 len, i32 line, i32 col)`로 전달한다. 위치 미상은 (0, 0)이다. [실행 검증](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
+[ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)에 따라 [CFG](../../../crates/avocet-mir/src/cfg_builder.rs)의 리스트 인덱스 읽기·쓰기 검사는 원본 대괄호 위치를 갖는다. Cranelift는 부호 없는 비교로 하한과 상한을 함께 검사한다. MLIR은 같은 조건을 명시적 검사로 내리고 동일한 리스트와 인덱스의 양쪽 경계가 모든 유입 경로에서 증명될 때만 중복 검사를 제거한다. 검사와 저장 사이에는 사용자 호출이 없고, 인덱스 대입의 기존 순서대로 수신자·인덱스, RHS, 검사, 저장을 실행한다. 실패 경로는 `avocet_trap_list_bounds(i64 index, i64 len, i32 line, i32 col)`로 전달한다. 위치 미상은 (0, 0)이다. [실행 검증](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)
+
+## 피연산자의 값
+
+CFG는 변수, 필드, 원소를 복사하지 않고 장소로 적으며, 그 장소를 쓰는 명령에서 값을 읽는다. 명세의 평가 순서를 지키려면 뒤의 피연산자가 실행되기 전에 읽어야 하는 경우가 둘 있다. [`evaluation_order`](../../../crates/avocet-mir/src/cfg_builder/evaluation_order.rs)가 이를 찾아 값을 임시 변수로 옮긴다.
+
+- 뒤의 피연산자가 장소의 변수에 대입하거나, 변수를 `mut`로 넘기거나, 내장 변경 메서드를 부른다. 소유 참조가 하나 늘므로 뒤의 변경은 COW로 갈라진다.
+- 장소가 리스트·Map 원소를 읽고, 뒤의 피연산자가 상수나 장소보다 복잡하다. 경계 검사 트랩이 뒤의 피연산자보다 먼저 일어나야 한다.
+
+복합 대입의 대상에도 같은 판단을 쓴다. `CompoundAssign`은 우변 값이 준비된 뒤 대상을 읽으므로, 위 두 경우에는 기존 값을 임시 변수로 먼저 읽고 그 임시 변수에 `CompoundAssign`을 적용한 뒤 대상에 저장한다([RFC-0022](../../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md), [실행 검증](../../../crates/avocet-cli/tests/language_compound_assignment_order_e2e.rs)). 그 밖의 복합 대입은 명령 하나로 남는다.
+
+Map 항목 안의 필드나 원소는 항목을 임시 변수로 읽어 고친 뒤 다시 저장한다. 읽기는 우변이나 인자를 실행한 뒤에 한다. 먼저 읽으면 그동안 항목이 받은 변경을 다시 저장할 때 덮어쓴다. 대입, `mut self` 메서드, 내장 변경 메서드, 가변 인자가 모두 자리를 정하는 단계(`lower_update_place`)와 항목을 읽는 단계(`stage_map_entries`)를 나누어 이 순서를 지킨다. 복합 대입은 기존 값을 우변보다 먼저 읽으므로 우변이 Map을 바꿀 수 있을 때만 항목을 두 번 읽는다([실행 검증](../../../crates/avocet-cli/tests/collections_map_entry_update_order_e2e.rs)).
+
+호출이 `mut` 인자나 `mut self`로 갱신하는 변수를 일반 인자도 읽으면(`f(xs, xs)`) 그 힙 값도 임시 변수로 옮긴다. 피호출 함수가 빌린 값을 실행 중에 해제하거나 제자리에서 고치지 않게 하기 위해서다.
+
+그 밖의 피연산자는 그대로 빌리므로 `dup`이나 복사가 생기지 않는다. 범위 `for`의 끝과 간격은 본문이 바꿀 수 있어, `mut` 변수에서 온 값을 항상 옮긴다. HIR에서 펼치는 내장 메서드(`min`, `max`, `get`, `contains`, `index_of`, `fold`)는 [`core_methods.rs`](../../../crates/avocet-hir/src/lower/core_methods.rs)가 같은 순서로 수신자를 먼저 묶는다.
 
 ## Algorithms
 
@@ -42,6 +57,8 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 
 인라인한 비교 클로저의 `mut` 없는 매개변수는 일반 함수의 기본 매개변수처럼 원소를 읽기 전용으로 빌린다([RFC-0011](../../rfcs/0011-borrowed-sort-comparator-elements.md)). HIR 하강은 해당 지역 변수에 `borrowed`를 표시하고, CFG 생성은 범위 검사하는 원소 위치를 임시 값 없이 그 지역 변수에 바로 묶는다. 클로저는 컴파일러가 만든 작업 목록을 이름으로 가리킬 수 없고, 비교가 끝날 때까지 작업 목록에 쓰지 않으므로 빌림은 비교 본문 동안 유효하다. Perceus의 처리는 [빌린 지역 변수](../memory/perceus.md#algorithms)에 있다. `mut` 매개변수는 기존처럼 원소의 복사본을 소유한다. 함수 이름 비교자는 일반 호출 규칙을 따른다.
 
+일반 함수의 인라인 인자도 CFG에 한 번만 평가해 묶는다. 합성한 지역 변수가 참조를 소유하는지는 [Perceus의 인라인 인자 빌림 검사](../memory/perceus.md#인라인-호출의-인자)가 정한다.
+
 힙 원소의 병합 쓰기는 전용 `list_move` MIR 명령으로 워드를 옮기며 원소별 `dup`·교체·해제를 하지 않는다([RFC-0013](../../rfcs/0013-sort-merge-element-moves.md), [설계](sort-merge-element-moves.md)). Cranelift 네이티브와 LLVM Release에 구현되어 있다. WASM의 `__slice` 미지원 때문에 WASM 정렬 경로는 아직 완료되지 않았다.
 
 ## Invariants
@@ -55,9 +72,11 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 
 ## Testing and Verification
 
-패스별 단위 테스트는 [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)에 있다. `avocet check --dump-mir`로 결과를 볼 수 있다. 실행 의미는 [`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release에서 확인한다. 가려진 변수는 같은 파일의 `a_shadowed_binding_is_updated_on_its_own`과 `a_shadowed_binding_is_released_on_its_own`이 WASM까지 확인한다.
+피연산자의 순서와 값은 [`value_eq_evaluation.avo`](../../../tests/llvm_values/value_eq_evaluation.avo)를 네 실행 경로에서 돌리는 [`language_generated_equality_functions_e2e.rs`](../../../crates/avocet-cli/tests/language_generated_equality_functions_e2e.rs)와 [`value_eq_mir_tests.rs`](../../../crates/avocet-mir/tests/value_eq_mir_tests.rs)가 확인한다.
 
-UTF-8 순회의 값 및 할당은 [JIT 실행 검사](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)와 [Debug·LLVM 실행 검사](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)가 확인한다.
+패스별 단위 테스트는 [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)에 있다. `avocet check --dump-mir`로 결과를 볼 수 있다. 실행 의미는 [`language_mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/language_mvs_value_semantics_e2e.rs)가 JIT, Debug, Release에서 확인한다. 가려진 변수는 같은 파일의 `a_shadowed_binding_is_updated_on_its_own`과 `a_shadowed_binding_is_released_on_its_own`이 WASM까지 확인한다.
+
+UTF-8 순회의 값 및 할당은 [JIT 실행 검사](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)와 [Debug·LLVM 실행 검사](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)가 확인한다.
 
 ## Implementation Status
 

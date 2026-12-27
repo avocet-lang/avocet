@@ -61,4 +61,4 @@ jobs:
           AVOCET_REQUIRE_E2E: "1"
         run: |
           cargo test --locked -p avocet-rt --lib python::tests
-          cargo test --locked -p avocet-cli --test beta3_release_qa_e2e python_ffi_writable_snapshot_runs_in_every_build_mode
+          cargo test --locked -p avocet-cli --test release_ffi_and_gpu_e2e python_ffi_writable_snapshot_runs_in_every_build_mode

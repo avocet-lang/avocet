@@ -1,6 +1,8 @@
 fn clif_make() -> {str: i64} {
-    let lines = "a".lines()
-    return {"from-clif": lines.len}
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
+    return {"from-clif": tag.len}
 }
 
 fn llvm_use(map: {str: i64}) -> i64 {
@@ -12,8 +14,10 @@ fn llvm_make() -> {str: i64} {
 }
 
 fn clif_use(map: {str: i64}) -> i64 {
-    let lines = "b".lines()
-    return map["from-llvm"] + lines.len
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
+    return map["from-llvm"] + tag.len
 }
 
 pub fn main() {

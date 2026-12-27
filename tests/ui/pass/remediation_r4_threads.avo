@@ -29,10 +29,10 @@ async fn share(rounds: i64) -> i64 {
     })
 }
 
-pub fn main() {
-    println(share(10000))
+pub async fn main() {
+    println(await share(10000))
 }
 
 test "workers borrow promoted capture trees while the caller reads them" {
-    assert share(10) == 240
+    assert await share(10) == 240
 }

@@ -16,8 +16,7 @@ use avocet_parser::UnaryOp;
 
 use crate::kernel_safety::kernel_arg_index;
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
-    MirStringPart,
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt, MirStringPart,
 };
 
 /// Reports every construct in `program` that code generation does not support yet.
@@ -41,7 +40,8 @@ pub fn run_codegen_support_pass(
         v.visit_fn(f);
     }
     for t in &program.tests {
-        v.async_frame = false;
+        // Outside a task, `await` waits for the call and has nothing to suspend.
+        v.async_frame = true;
         v.block(&t.body);
     }
 }
@@ -55,43 +55,9 @@ struct Visitor<'a, 'd> {
     in_defer: bool,
 }
 
-/// Frame slots use machine words. The backend checks the layouts of heap values.
-pub fn native_async_frame_supported(f: &MirFn) -> bool {
-    let word = |ty: &Ty| {
-        !matches!(
-            ty,
-            Ty::F32 | Ty::F64 | Ty::U64 | Ty::Map { .. } | Ty::Fn { .. } | Ty::Error
-        )
-    };
-    f.sig.is_async
-        && word(&f.cfg.return_type)
-        && f.cfg.params.iter().all(|p| !p.is_mut && word(&p.ty))
-        && f.cfg.locals.iter().all(|l| word(&l.ty))
-        && f.cfg.temps.iter().all(|t| word(&t.ty))
-}
-
 impl Visitor<'_, '_> {
     fn visit_fn(&mut self, f: &MirFn) {
-        self.async_frame = native_async_frame_supported(f);
-        if f.sig.is_async && !self.async_frame && self.reported.insert(f.sig.span) {
-            let mut diagnostic = Diagnostic::builder(
-                ErrorCode::E4017,
-                "Native async frames require supported word-sized values and immutable parameters.",
-            )
-            .with_span(self.source.diagnostic_span(
-                f.sig.span,
-                SpanRole::Primary,
-                None,
-                true,
-            ));
-            if f.cfg.params.iter().any(|param| param.is_mut) {
-                diagnostic = diagnostic.with_patch(Patch::review_unsupported_operation(
-                    "Review how the async function returns updates",
-                    "Consider passing an owned value and returning its updated state to the caller. Review mutation visibility and cancellation semantics before changing the signature.",
-                ));
-            }
-            self.out.push(diagnostic.build());
-        }
+        self.async_frame = f.sig.is_async;
         self.block(&f.body);
     }
 
@@ -208,7 +174,7 @@ impl Visitor<'_, '_> {
                 };
                 match callee {
                     MirCallee::Method { receiver, .. }
-                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatUnary(_, receiver)
                     | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.expr(receiver),
                     MirCallee::Dynamic(inner) => match &inner.kind {
                         // `s.contains(x)`, `xs.push(v)`: built-in and user methods.
@@ -227,11 +193,10 @@ impl Visitor<'_, '_> {
                     _ => {}
                 }
                 for (i, a) in args.iter().enumerate() {
+                    // C and Python write through the address of a variable (`ffi.addr_of`, D4).
                     if a.pass_by_mut
-                        && matches!(
-                            callee,
-                            MirCallee::Function(_) | MirCallee::ImportedFunction { .. }
-                        )
+                        && matches!(callee, MirCallee::ImportedFunction { module, .. }
+                            if module == "ffi" || avocet_ffi::is_foreign_module(module))
                         && !matches!(a.expr.kind, MirExprKind::Local(_))
                     {
                         self.report(
@@ -322,224 +287,26 @@ impl Visitor<'_, '_> {
     }
 }
 
-/// `E4017` for each function value a `wasm32-wasip2` build would create or call: the WASM
-/// emitter has no function table or indirect call yet. The build reports them at their source
-/// spans before emission instead of failing inside the emitter (FN-4).
+/// `E4017` at the source of unsupported function values and Map storage.
 pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec<Diagnostic> {
     use crate::cfg::{MirInst, MirPlace, MirRvalue};
-    let bodies = program
-        .functions
+    let structs: Vec<_> = program
+        .structs
         .iter()
-        .chain(program.impls.iter().flat_map(|i| i.methods.iter()))
+        .chain(&program.imported_structs)
+        .cloned()
+        .collect();
+    let layouts = avocet_hir::ValueLayouts::new(&structs);
+    let planner = crate::ReleasePlanner::new(
+        &layouts,
+        program.enums.iter().chain(&program.imported_enums),
+    );
+    let bodies = program
+        .concrete_functions()
         .map(|f| &f.cfg)
         .chain(program.tests.iter().map(|t| &t.cfg));
     let mut reported = HashSet::new();
     let mut out = Vec::new();
-    fn map_expr(
-        expr: &MirExpr,
-        source: &SourceFile,
-        reported: &mut HashSet<ByteSpan>,
-        out: &mut Vec<Diagnostic>,
-    ) {
-        match &expr.kind {
-            MirExprKind::ListLit(items) | MirExprKind::TupleLit(items) => {
-                for item in items {
-                    map_expr(item, source, reported, out);
-                }
-            }
-            MirExprKind::MapLit(items) => {
-                for item in items {
-                    map_expr(&item.key, source, reported, out);
-                    map_expr(&item.value, source, reported, out);
-                }
-            }
-            MirExprKind::StructLit { fields, .. } => {
-                for field in fields {
-                    map_expr(&field.value, source, reported, out);
-                }
-            }
-            MirExprKind::StringInterp(parts) => {
-                for part in parts {
-                    if let MirStringPart::Expr { expr, .. } = part {
-                        map_expr(expr, source, reported, out);
-                    }
-                }
-            }
-            MirExprKind::Lambda { body, .. }
-            | MirExprKind::Unary { operand: body, .. }
-            | MirExprKind::Try(body)
-            | MirExprKind::Old { inner: body, .. } => map_expr(body, source, reported, out),
-            MirExprKind::Binary { left, right, .. } => {
-                map_expr(left, source, reported, out);
-                map_expr(right, source, reported, out);
-            }
-            MirExprKind::Call { callee, args } => {
-                // A List method is `Dynamic(receiver.method)` after HIR lowering; `Method`
-                // covers a call written against a user method of the same name.
-                let list_method = match callee {
-                    MirCallee::Method {
-                        receiver, method, ..
-                    } => Some((receiver.as_ref(), method.as_str())),
-                    MirCallee::Dynamic(inner) => match &inner.kind {
-                        MirExprKind::Field { base, field } => Some((base.as_ref(), field.as_str())),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if let Some((receiver, method)) = list_method
-                    && matches!(receiver.ty, Ty::List(_))
-                    && matches!(
-                        method,
-                        "pop" | "__pop" | "insert" | "remove" | "__remove" | "clear"
-                    )
-                    && reported.insert(expr.span)
-                {
-                    let public_method = match method {
-                        "__pop" => "pop",
-                        "__remove" => "remove",
-                        other => other,
-                    };
-                    out.push(
-                        Diagnostic::builder(
-                            ErrorCode::E4017,
-                            format!("Target 'wasm32-wasip2' does not support List.{public_method} yet."),
-                        )
-                        .with_span(source.diagnostic_span(
-                            expr.span,
-                            SpanRole::Primary,
-                            Some("List mutation requires a native target".into()),
-                            true,
-                        ))
-                        .with_patch(Patch::review_unsupported_operation(
-                            "Use a native target for List mutation",
-                            "List mutation methods are not available on wasm32-wasip2 in 0.1.4. Use a native target or rewrite the operation with supported list construction and iteration.",
-                        ))
-                        .build(),
-                    );
-                }
-                match callee {
-                    MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) => {
-                        map_expr(receiver, source, reported, out);
-                    }
-                    _ => {}
-                }
-                for arg in args {
-                    map_expr(&arg.expr, source, reported, out);
-                }
-            }
-            MirExprKind::Field { base, .. } => map_expr(base, source, reported, out),
-            MirExprKind::Index { base, index } => {
-                map_expr(base, source, reported, out);
-                map_expr(index, source, reported, out);
-            }
-            MirExprKind::Match { scrutinee, arms } => {
-                map_expr(scrutinee, source, reported, out);
-                for arm in arms {
-                    if let Some(guard) = &arm.guard {
-                        map_expr(guard, source, reported, out);
-                    }
-                    map_expr(&arm.body, source, reported, out);
-                }
-            }
-            MirExprKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                map_expr(condition, source, reported, out);
-                map_loops(then_branch, source, reported, out);
-                if let Some(other) = else_branch {
-                    map_expr(other, source, reported, out);
-                }
-            }
-            MirExprKind::Block(block) | MirExprKind::AsyncBlock(block) => {
-                map_loops(block, source, reported, out);
-            }
-            _ => {}
-        }
-    }
-    fn map_loops(
-        block: &MirBlock,
-        source: &SourceFile,
-        reported: &mut HashSet<ByteSpan>,
-        out: &mut Vec<Diagnostic>,
-    ) {
-        for stmt in &block.stmts {
-            match stmt {
-                MirStmt::For { plan, body, .. } => {
-                    if let MirIterationSource::Expression(iterable) = &plan.source
-                        && matches!(iterable.ty, Ty::Map { .. })
-                        && reported.insert(iterable.span)
-                    {
-                        out.push(
-                            Diagnostic::builder(
-                                ErrorCode::E4017,
-                                "Target 'wasm32-wasip2' does not support Map iteration yet.",
-                            )
-                            .with_span(source.diagnostic_span(
-                                iterable.span,
-                                SpanRole::Primary,
-                                Some("Map iteration requires a native target".to_string()),
-                                true,
-                            ))
-                            .with_patch(Patch::review_unsupported_operation(
-                                "Use a native target for Map iteration",
-                                "Map iteration is not available on wasm32-wasip2 yet. Preserve the desired key and order semantics if you replace it with explicit list iteration.",
-                            ))
-                            .build(),
-                        );
-                    }
-                    map_loops(body, source, reported, out);
-                    if let MirIterationSource::Expression(iterable) = &plan.source {
-                        map_expr(iterable, source, reported, out);
-                    }
-                }
-                MirStmt::While {
-                    condition, body, ..
-                } => {
-                    map_expr(condition, source, reported, out);
-                    map_loops(body, source, reported, out);
-                }
-                MirStmt::Let { value, .. } | MirStmt::Expr(value) => {
-                    map_expr(value, source, reported, out)
-                }
-                MirStmt::Assign { target, value, .. } => {
-                    map_expr(target, source, reported, out);
-                    map_expr(value, source, reported, out);
-                }
-                MirStmt::Return { value, .. } => {
-                    if let Some(value) = value {
-                        map_expr(value, source, reported, out);
-                    }
-                }
-                MirStmt::Assert {
-                    condition, message, ..
-                } => {
-                    map_expr(condition, source, reported, out);
-                    if let Some(message) = message {
-                        map_expr(message, source, reported, out);
-                    }
-                }
-                MirStmt::Defer { body, .. } => map_expr(body, source, reported, out),
-                MirStmt::Const(_) => {}
-            }
-        }
-        if let Some(tail) = &block.tail_expr {
-            map_expr(tail, source, reported, out);
-        }
-    }
-    // Generated equality functions are diagnosed at the comparisons that call them.
-    for f in program
-        .functions
-        .iter()
-        .chain(program.impls.iter().flat_map(|i| i.methods.iter()))
-        .filter(|f| !crate::value_eq_glue::is_eq_function(&f.sig.name))
-    {
-        map_loops(&f.body, source, &mut reported, &mut out);
-    }
-    for test in &program.tests {
-        map_loops(&test.body, source, &mut reported, &mut out);
-    }
     for cfg in bodies {
         let fn_ty = |place: &MirPlace| {
             match place {
@@ -564,14 +331,23 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
                 _ => continue,
             };
             let what = match rvalue {
-                MirRvalue::Call { callee, .. } if callee == "value.__invoke" => {
-                    "a call through a function value".to_string()
+                MirRvalue::Call { callee, args } if callee == "value.__invoke" => {
+                    let Some(crate::MirOperand::Place(closure)) =
+                        args.first().map(|arg| &arg.operand)
+                    else {
+                        continue;
+                    };
+                    let Some(ty) = fn_ty(closure).filter(|ty| planner.plan(ty).is_err()) else {
+                        continue;
+                    };
+                    format!("a call through a function value of type '{ty}'")
                 }
                 MirRvalue::Call { callee, .. } if callee.starts_with("value.__closure$") => {
-                    match place.and_then(fn_ty) {
-                        Some(ty) => format!("a function value of type '{ty}'"),
-                        None => "a function value".to_string(),
-                    }
+                    let Some(ty) = place.and_then(fn_ty).filter(|ty| planner.plan(ty).is_err())
+                    else {
+                        continue;
+                    };
+                    format!("a function value of type '{ty}'")
                 }
                 _ => continue,
             };
@@ -586,12 +362,66 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
                 .with_span(source.diagnostic_span(
                     span,
                     SpanRole::Primary,
-                    Some("function values need a native target".to_string()),
+                    Some("function signature is not supported by the callable ABI".to_string()),
                     true,
                 ))
                 .with_patch(Patch::review_unsupported_operation(
                     "Call the function directly",
-                    "WebAssembly builds cannot create or call function values yet. Call the target function directly, or build for a native target.",
+                    "Use a function signature whose values can be passed and released by this target.",
+                ))
+                .build(),
+            );
+        }
+    }
+    let functions = program.concrete_functions().map(|f| {
+        (
+            &f.cfg,
+            f.locals.as_slice(),
+            Some((&f.cfg.return_type, f.sig.span)),
+        )
+    });
+    let tests = program
+        .tests
+        .iter()
+        .map(|test| (&test.cfg, test.locals.as_slice(), None));
+    for (cfg, locals, ret) in functions.chain(tests) {
+        let declared = ret
+            .into_iter()
+            .chain(locals.iter().map(|local| (&local.ty, local.decl_span)));
+        let expressions = cfg
+            .blocks
+            .iter()
+            .flat_map(|bb| &bb.insts)
+            .filter_map(|inst| {
+                let MirInst::Assign {
+                    place: MirPlace::Temp(id),
+                    span,
+                    ..
+                } = inst
+                else {
+                    return None;
+                };
+                cfg.temps.get(id.0).map(|temp| (&temp.ty, *span))
+            });
+        // Prefer the source declaration over the temporaries used to initialize it.
+        let Some((ty, span, reason)) = declared.chain(expressions).find_map(|(ty, span)| {
+            planner
+                .wasm_map_storage_rejection(ty)
+                .map(|reason| (ty, span, reason))
+        }) else {
+            continue;
+        };
+        if reported.insert(span) {
+            out.push(
+                Diagnostic::builder(
+                    ErrorCode::E4017,
+                    format!("Target 'wasm32-wasip2' cannot store a Map in '{ty}' ({reason})."),
+                )
+                .with_span(source.diagnostic_span(
+                    span,
+                    SpanRole::Primary,
+                    Some("unsupported Map storage".to_string()),
+                    true,
                 ))
                 .build(),
             );

@@ -22,6 +22,7 @@ use crate::mir::{
     MirStmt, MirStringPart,
 };
 
+mod evaluation_order;
 mod json;
 mod string_for;
 
@@ -34,11 +35,20 @@ struct DeferEntry {
     span: ByteSpan,
 }
 
+struct MapWriteBack {
+    map_place: MirPlace,
+    key: MirOperand,
+    site: (u32, u32),
+    entry_temp: TempId,
+    span: ByteSpan,
+}
+
 #[derive(Clone)]
 struct ScopeFrame {
     depth: usize,
     locals: Vec<(LocalId, String)>,
     defers: Vec<DeferEntry>,
+    map_iteration: Option<(TempId, TempId, ByteSpan)>,
 }
 
 struct ParamInvariants {
@@ -211,6 +221,10 @@ struct CfgFnBuilder<'a> {
     ascii_comparison_bytes: HashMap<LocalId, MirOperand>,
     /// Locals bound directly to a list element they borrow (see [`MirCfgLocal::borrowed`]).
     borrowed_locals: HashSet<LocalId>,
+    map_item_fields: HashMap<LocalId, [MirOperand; 2]>,
+    /// Lists that have the length of another list: results of `std.par.map` and `zip_map`, and
+    /// immutable variables bound to a list.
+    length_roots: Vec<(MirPlace, MirPlace)>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -248,6 +262,8 @@ impl<'a> CfgFnBuilder<'a> {
             cstr_pin_sources: HashMap::new(),
             ascii_comparison_bytes: HashMap::new(),
             borrowed_locals: HashSet::new(),
+            map_item_fields: HashMap::new(),
+            length_roots: Vec::new(),
         }
     }
 
@@ -266,6 +282,7 @@ impl<'a> CfgFnBuilder<'a> {
                 is_param: param_ids.contains(&l.id),
                 stack_promoted: false,
                 borrowed: self.borrowed_locals.contains(&l.id),
+                inline_arg: l.inline_arg,
             })
             .collect();
         MirCfgBody {
@@ -324,6 +341,7 @@ impl<'a> CfgFnBuilder<'a> {
             depth,
             locals: Vec::new(),
             defers: Vec::new(),
+            map_iteration: None,
         });
     }
 
@@ -341,6 +359,12 @@ impl<'a> CfgFnBuilder<'a> {
 
     fn emit_scope_exit(&mut self, frame: &ScopeFrame) {
         self.emit_defer_entries_lifo(&frame.defers);
+        if let Some((map, keys, span)) = frame.map_iteration {
+            self.push_inst(MirInst::Eval {
+                rvalue: map_iteration_call("$map_for_end", [map, keys]),
+                span,
+            });
+        }
         for (local, name) in frame.locals.iter().rev() {
             self.push_inst(MirInst::StorageDead {
                 local: *local,
@@ -427,7 +451,11 @@ impl<'a> CfgFnBuilder<'a> {
         let mut old_exprs = Vec::new();
         for contract in self.contracts {
             if contract.kind == ContractKind::Ensures {
-                collect_old_exprs(&contract.condition, &mut old_exprs);
+                crate::visit_old_snapshots(&contract.condition, &mut |expr| {
+                    if let HirExprKind::Old { raw_text, .. } = &expr.kind {
+                        old_exprs.push((raw_text.clone(), expr.ty.clone(), expr.span));
+                    }
+                });
             }
         }
         for (raw_text, ty, span) in old_exprs {
@@ -473,6 +501,116 @@ impl<'a> CfgFnBuilder<'a> {
                 });
             }
         }
+    }
+
+    /// Finds the list whose length `place` has, or `None` if the list can change.
+    fn length_root(&self, place: &MirPlace) -> Option<MirPlace> {
+        let fixed = match place {
+            MirPlace::Local { id, .. } => {
+                self.locals.get(id.0).is_some_and(|local| !local.is_mut)
+                    && !self.params.iter().any(|p| p.local == *id && p.is_mut)
+            }
+            MirPlace::Temp(_) => true,
+            _ => false,
+        };
+        fixed.then(|| {
+            self.length_roots
+                .iter()
+                .find(|(list, _)| list == place)
+                .map_or_else(|| place.clone(), |(_, root)| root.clone())
+        })
+    }
+
+    /// Records that `list` has the length of `source`, if neither can change.
+    fn record_length(&mut self, list: &MirPlace, source: &MirOperand) {
+        if let MirOperand::Place(source) = source
+            && let Some(root) = self.length_root(source)
+            && self.length_root(list).is_some()
+        {
+            self.length_roots.push((list.clone(), root));
+        }
+    }
+
+    /// Checks `requires a.len == b.len` of `std.par.zip_map` before the call, unless both
+    /// arguments have the length of one list or the function requires equal lengths itself.
+    fn check_equal_lengths(
+        &mut self,
+        lowered: &[MirCfgArg],
+        args: &[crate::mir::MirCallArg],
+        span: ByteSpan,
+    ) {
+        let ([a, b, ..], [a_arg, b_arg, ..]) = (lowered, args) else {
+            return;
+        };
+        let (MirOperand::Place(a), MirOperand::Place(b)) = (&a.operand, &b.operand) else {
+            return;
+        };
+        if !matches!(a_arg.expr.ty, Ty::List(_))
+            || !matches!(b_arg.expr.ty, Ty::List(_))
+            || a == b
+            || self
+                .length_root(a)
+                .zip(self.length_root(b))
+                .is_some_and(|(a, b)| a == b || self.requires_equal_lengths(&a, &b))
+        {
+            return;
+        }
+        let [left, right] = [a, b].map(|list| {
+            let len = MirPlace::Field {
+                base: Box::new(list.clone()),
+                field: "len".to_string(),
+            };
+            self.assign_temp(Ty::I64, MirRvalue::Use(MirOperand::Place(len)), span)
+        });
+        let equal = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Eq,
+                left,
+                right,
+            },
+            span,
+        );
+        self.push_inst(MirInst::ContractCheck {
+            kind: ContractCheckKind::Requires,
+            condition: "a.len == b.len".to_string(),
+            target: Some("std.par.zip_map".to_string()),
+            operand: Some(equal),
+            message: None,
+            site: None,
+            span,
+        });
+    }
+
+    /// Does a `requires` clause of this function state `a.len == b.len` for two parameters?
+    /// `a` and `b` come from `length_root`, so the function cannot change them.
+    fn requires_equal_lengths(&self, a: &MirPlace, b: &MirPlace) -> bool {
+        fn states(expr: &HirExpr, a: LocalId, b: LocalId) -> bool {
+            let list = |side: &HirExpr| match &side.kind {
+                HirExprKind::Field { base, field, .. } if field == "len" => match base.kind {
+                    HirExprKind::Local(id) => Some(id),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match &expr.kind {
+                HirExprKind::Binary { op, left, right } => match op {
+                    BinaryOp::Eq => {
+                        let sides = (list(left), list(right));
+                        sides == (Some(a), Some(b)) || sides == (Some(b), Some(a))
+                    }
+                    BinaryOp::And => states(left, a, b) || states(right, a, b),
+                    _ => false,
+                },
+                _ => false,
+            }
+        }
+        let (MirPlace::Local { id: a, .. }, MirPlace::Local { id: b, .. }) = (a, b) else {
+            return false;
+        };
+        self.contracts.iter().any(|contract| {
+            contract.kind == ContractKind::Requires && states(&contract.condition, *a, *b)
+        })
     }
 
     fn emit_exit_invariants(&mut self, check_return_value: bool) {
@@ -639,9 +777,10 @@ impl<'a> CfgFnBuilder<'a> {
                         if matches!(base.ty, Ty::List(_))
                             && matches!(base.kind, MirExprKind::Local(_)));
                 let val_op = if borrowed {
-                    MirOperand::Place(self.lower_place(value))
+                    MirOperand::Place(self.lower_place(value, &[]))
                 } else {
-                    self.lower_expr(value)
+                    let inline_arg = self.locals.get(local_id.0).is_some_and(|l| l.inline_arg);
+                    self.lower_expr_with_index_place(value, inline_arg)
                 };
                 if self.terminated {
                     return;
@@ -663,11 +802,15 @@ impl<'a> CfgFnBuilder<'a> {
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.locals.push((*local_id, name.clone()));
                 }
+                let place = MirPlace::Local {
+                    id: *local_id,
+                    name,
+                };
+                if matches!(value.ty, Ty::List(_)) {
+                    self.record_length(&place, &val_op);
+                }
                 self.push_inst(MirInst::Assign {
-                    place: MirPlace::Local {
-                        id: *local_id,
-                        name,
-                    },
+                    place,
                     rvalue: MirRvalue::Use(val_op),
                     span: *span,
                 });
@@ -679,12 +822,44 @@ impl<'a> CfgFnBuilder<'a> {
                 value,
                 span,
             } => {
-                let place = self.lower_place(target);
+                let compound = *op != AssignOp::Assign;
+                let target_place = self.lower_update_place(target, compound, &[value]);
+                // The right side can change the Map entries around the target. The part that is
+                // stored goes into the entries as they are then, so read them again.
+                let reread = compound
+                    && Self::expr_has_map_index(target, false)
+                    && evaluation_order::changes_root(value, target);
+                let mut staged =
+                    compound.then(|| self.stage_map_entries(target, target_place.clone(), true));
+                // A compound assignment reads its target before the right side runs (RFC-0022).
+                // `CompoundAssign` reads it afterwards, so when that can be observed the operator
+                // works on the value read here, and only a result that did not trap is stored.
+                let early_read = staged
+                    .as_ref()
+                    .map(|(place, _)| place.clone())
+                    .filter(|place| {
+                        !self.terminated
+                            && (reread || evaluation_order::must_read_before(place, &[value]))
+                    })
+                    .map(|place| {
+                        let old = self.new_temp(target.ty.clone());
+                        self.push_inst(MirInst::Assign {
+                            place: MirPlace::Temp(old),
+                            rvalue: MirRvalue::Use(MirOperand::Place(place)),
+                            span: target.span,
+                        });
+                        MirPlace::Temp(old)
+                    });
                 let val_op = self.lower_expr(value);
                 if self.terminated {
                     return;
                 }
-                if *op == AssignOp::Assign {
+                if reread {
+                    staged = None;
+                }
+                let (place, writebacks) =
+                    staged.unwrap_or_else(|| self.stage_map_entries(target, target_place, false));
+                if !compound {
                     self.push_inst(MirInst::Assign {
                         place: place.clone(),
                         rvalue: MirRvalue::Use(val_op),
@@ -707,44 +882,24 @@ impl<'a> CfgFnBuilder<'a> {
                         *span
                     };
                     self.push_inst(MirInst::CompoundAssign {
-                        place: place.clone(),
+                        place: early_read.clone().unwrap_or_else(|| place.clone()),
                         op: *op,
                         operand: val_op,
                         place_ty: target.ty.clone(),
                         operand_ty: value.ty.clone(),
                         span: compound_span,
                     });
-                }
-
-                // If assigning to a field of a struct with invariants, verify invariant immediately.
-                if let MirExprKind::Field { base, .. } = &target.kind
-                    && let Some((struct_name, invs)) = self.ctx.invariants_for_ty(&base.ty)
-                {
-                    let record = match &place {
-                        MirPlace::Field { base, .. } => Some(MirOperand::Place((**base).clone())),
-                        _ => None,
-                    };
-                    let base_label = self.ctx.source.slice(base.span).trim().to_string();
-                    let struct_name = struct_name.to_string();
-                    let clauses: Vec<(String, ByteSpan)> = invs
-                        .iter()
-                        .map(|inv| (strip_contract_keyword(&inv.raw_text, "invariant"), inv.span))
-                        .collect();
-                    for (cond, inv_span) in clauses {
-                        self.push_inst(MirInst::ContractCheck {
-                            kind: ContractCheckKind::Invariant {
-                                struct_name: struct_name.clone(),
-                                phase: InvariantPhase::FieldAssign,
-                            },
-                            condition: cond,
-                            target: Some(base_label.clone()),
-                            operand: record.clone(),
-                            message: None,
-                            site: Some(target.span),
-                            span: inv_span,
+                    if let Some(result) = early_read {
+                        self.push_inst(MirInst::Assign {
+                            place: place.clone(),
+                            rvalue: MirRvalue::Use(MirOperand::Place(result)),
+                            span: *span,
                         });
                     }
                 }
+
+                self.check_field_invariants(target, &place);
+                self.emit_map_writebacks(writebacks);
             }
             MirStmt::Return { value, span } => {
                 let ret_op = value.as_ref().map(|v| self.lower_expr(v));
@@ -927,13 +1082,30 @@ impl<'a> CfgFnBuilder<'a> {
         body: &MirBlock,
         span: ByteSpan,
     ) {
-        let start = self.lower_expr(&range.start);
-        let end = self.lower_expr(&range.end);
-        let step = range
-            .step
-            .as_ref()
-            .map(|step| self.lower_expr(step))
+        let exprs: Vec<&MirExpr> = range.expressions().collect();
+        // The loop reads its bounds again for every item, after the body may have changed the
+        // variables they came from.
+        let mut bounds = exprs.iter().enumerate().map(|(i, expr)| {
+            let bound = self.lower_operand(expr, &exprs[i + 1..]);
+            let fixed = match &bound {
+                MirOperand::Place(MirPlace::Local { id, .. }) => {
+                    self.locals.get(id.0).is_some_and(|local| !local.is_mut)
+                }
+                MirOperand::Place(place) => matches!(place, MirPlace::Temp(_)),
+                _ => true,
+            };
+            if fixed || i == 0 || self.terminated {
+                bound
+            } else {
+                self.assign_temp(range.ty.clone(), MirRvalue::Use(bound), expr.span)
+            }
+        });
+        let start = bounds.next().expect("a range has a start");
+        let end = bounds.next().expect("a range has an end");
+        let step = bounds
+            .next()
             .unwrap_or_else(|| MirOperand::ConstInt("1".into()));
+        drop(bounds);
         if self.terminated {
             return;
         }
@@ -1231,9 +1403,8 @@ impl<'a> CfgFnBuilder<'a> {
         self.switch_to(exit_bb);
     }
 
-    /// `for (key, value) in map` holds one retained Map snapshot and iterates its owned key
-    /// snapshot. Each value is read from the retained Map; mutations in the body therefore COW
-    /// the source binding while the loop keeps visiting the original entry set.
+    /// The loop owns one snapshot. Its private key-list operand also identifies the
+    /// borrowed cursor site when lowered to LLVM.
     fn lower_map_for(
         &mut self,
         pattern: &HirPattern,
@@ -1244,48 +1415,39 @@ impl<'a> CfgFnBuilder<'a> {
         let Ty::Map { key, value } = &iterable.ty else {
             unreachable!("map loop guard checked the source type")
         };
-        let map_ty = iterable.ty.clone();
         let key_ty = key.as_ref().clone();
         let value_ty = value.as_ref().clone();
-        let item_ty = Ty::Tuple(vec![key_ty.clone(), value_ty.clone()]);
-
         let source = self.lower_expr(iterable);
         if self.terminated {
             return;
         }
-        let map = self.new_temp(map_ty.clone());
+        self.push_scope();
+        let map = self.new_temp(iterable.ty.clone());
         self.push_inst(MirInst::Assign {
             place: MirPlace::Temp(map),
             rvalue: MirRvalue::Use(source),
             span,
         });
-        let keys = self.assign_temp(
-            Ty::List(Box::new(key_ty.clone())),
-            MirRvalue::Call {
-                callee: ".keys".to_string(),
-                args: vec![MirCfgArg {
-                    operand: MirOperand::Place(MirPlace::Temp(map)),
-                    pass_by_mut: false,
-                }],
-            },
+        let keys = self.new_temp(Ty::List(Box::new(key_ty.clone())));
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(keys),
+            rvalue: map_iteration_call(".__map_for_keys", [map]),
             span,
-        );
-        let keys = match keys {
-            MirOperand::Place(MirPlace::Temp(id)) => id,
-            _ => unreachable!("Map.keys returns a temporary list"),
-        };
-        let len = self.assign_temp(
-            Ty::I64,
-            MirRvalue::Use(MirOperand::Place(MirPlace::Field {
+        });
+        self.scopes.last_mut().unwrap().map_iteration = Some((map, keys, span));
+        let len = self.new_temp(Ty::I64);
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(len),
+            rvalue: MirRvalue::Use(MirOperand::Place(MirPlace::Field {
                 base: Box::new(MirPlace::Temp(keys)),
-                field: "len".to_string(),
+                field: "len".into(),
             })),
             span,
-        );
+        });
         let idx = self.new_temp(Ty::I64);
         self.push_inst(MirInst::Assign {
             place: MirPlace::Temp(idx),
-            rvalue: MirRvalue::Use(MirOperand::ConstInt("0".to_string())),
+            rvalue: MirRvalue::Use(MirOperand::ConstInt("0".into())),
             span,
         });
         let header_bb = self.new_block("map.for.header");
@@ -1296,11 +1458,7 @@ impl<'a> CfgFnBuilder<'a> {
         self.switch_to(header_bb);
         let more = self.assign_temp(
             Ty::Bool,
-            MirRvalue::Binary {
-                op: BinaryOp::Lt,
-                left: MirOperand::Place(MirPlace::Temp(idx)),
-                right: len,
-            },
+            map_iteration_call("$map_for_next", [keys, idx, len]),
             span,
         );
         self.set_terminator(MirTerminator::SwitchBool {
@@ -1310,53 +1468,93 @@ impl<'a> CfgFnBuilder<'a> {
         });
 
         self.switch_to(body_bb);
-        let key_op = MirOperand::Place(MirPlace::Index {
+        let projected = match pattern.kind {
+            HirPatternKind::Binding(id) => {
+                map_item_projection_uses(body, id).map(|fields| (id, fields))
+            }
+            _ => None,
+        };
+        let pattern_uses_item = !matches!(pattern.kind, HirPatternKind::Wildcard);
+        let (uses_key, uses_value) = match &pattern.kind {
+            HirPatternKind::Tuple(parts) => (
+                parts
+                    .first()
+                    .is_some_and(|p| !matches!(p.kind, HirPatternKind::Wildcard)),
+                parts
+                    .get(1)
+                    .is_some_and(|p| !matches!(p.kind, HirPatternKind::Wildcard)),
+            ),
+            HirPatternKind::Binding(_) if let Some((_, [key, value])) = projected => (key, value),
+            _ => (pattern_uses_item, pattern_uses_item),
+        };
+        let key_index = MirOperand::Place(MirPlace::Index {
             site: (0, 0),
             base: Box::new(MirPlace::Temp(keys)),
             index: Box::new(MirOperand::Place(MirPlace::Temp(idx))),
         });
-        // Every snapshot key is in the retained Map, so the lookup is the `map[key]` read
-        // that every native backend lowers; it cannot miss.
-        let value_op = self.assign_temp(
-            value_ty.clone(),
-            MirRvalue::Call {
-                callee: "value.__map_get".to_string(),
-                args: vec![
-                    MirCfgArg {
-                        operand: MirOperand::Place(MirPlace::Temp(map)),
-                        pass_by_mut: false,
-                    },
-                    MirCfgArg {
-                        operand: key_op.clone(),
-                        pass_by_mut: false,
-                    },
-                ],
-            },
-            span,
-        );
-        let item = self.assign_temp(
-            item_ty.clone(),
-            MirRvalue::TupleInit(vec![key_op, value_op]),
-            span,
-        );
+        let value_op = if uses_value {
+            self.assign_temp(
+                value_ty.clone(),
+                MirRvalue::Call {
+                    callee: "value.__map_get".into(),
+                    args: [MirOperand::Place(MirPlace::Temp(map)), key_index.clone()]
+                        .into_iter()
+                        .map(|operand| MirCfgArg {
+                            operand,
+                            pass_by_mut: false,
+                        })
+                        .collect(),
+                },
+                span,
+            )
+        } else {
+            MirOperand::ConstUnit
+        };
+        let key_op = if uses_key {
+            self.assign_temp(key_ty.clone(), MirRvalue::Use(key_index), span)
+        } else {
+            MirOperand::ConstUnit
+        };
         self.push_inst(MirInst::Assign {
             place: MirPlace::Temp(idx),
-            rvalue: MirRvalue::Binary {
-                op: BinaryOp::Add,
-                left: MirOperand::Place(MirPlace::Temp(idx)),
-                right: MirOperand::ConstInt("1".to_string()),
-            },
+            rvalue: map_iteration_call("$map_for_advance", [keys, idx]),
             span,
         });
-        if pattern_binds(pattern) {
-            self.lower_pattern_test(pattern, &item, &item_ty, header_bb, span);
-            self.lower_pattern_bindings(pattern, &item, &item_ty, span);
+        self.push_scope();
+        match &pattern.kind {
+            HirPatternKind::Tuple(parts) => {
+                let fields = [(&key_op, &key_ty), (&value_op, &value_ty)];
+                for (pat, (op, ty)) in parts.iter().zip(fields) {
+                    self.lower_pattern_test(pat, op, ty, header_bb, span);
+                }
+                for (pat, (op, ty)) in parts.iter().zip(fields) {
+                    self.lower_pattern_bindings(pat, op, ty, span);
+                }
+            }
+            HirPatternKind::Binding(id) if projected.is_some() => {
+                self.map_item_fields.insert(*id, [key_op, value_op]);
+            }
+            HirPatternKind::Binding(_) => {
+                let item_ty = Ty::Tuple(vec![key_ty, value_ty]);
+                let item = self.assign_temp(
+                    item_ty.clone(),
+                    MirRvalue::TupleInit(vec![key_op, value_op]),
+                    span,
+                );
+                self.lower_pattern_bindings(pattern, &item, &item_ty, span);
+            }
+            _ => {}
         }
         let _ = self.lower_scoped_block(body);
+        self.pop_scope_normal();
+        if let Some((id, _)) = projected {
+            self.map_item_fields.remove(&id);
+        }
         if !self.terminated {
             self.set_terminator(MirTerminator::Goto { target: header_bb });
         }
         self.switch_to(exit_bb);
+        self.pop_scope_normal();
     }
 
     fn index_site(&self, base: &MirExpr, index: &MirExpr) -> (u32, u32) {
@@ -1369,47 +1567,307 @@ impl<'a> CfgFnBuilder<'a> {
             })
     }
 
-    fn lower_place(&mut self, expr: &MirExpr) -> MirPlace {
+    /// Lowers an operand that is read only after the expressions in `later` have run.
+    ///
+    /// `lower_expr` names a variable, field or element without reading it. When a later operand
+    /// can change that place, or can run before a checked element read traps, the value is read
+    /// into a temporary here. A later `mut` operation then sees a shared buffer and detaches it.
+    fn lower_operand(&mut self, expr: &MirExpr, later: &[&MirExpr]) -> MirOperand {
+        let operand = self.lower_expr(expr);
+        self.keep_value(operand, expr, later)
+    }
+
+    /// Reads `operand`, the lowered `expr`, into a temporary if it must be read before `later`.
+    fn keep_value(
+        &mut self,
+        operand: MirOperand,
+        expr: &MirExpr,
+        later: &[&MirExpr],
+    ) -> MirOperand {
+        match &operand {
+            MirOperand::Place(place)
+                if !self.terminated && evaluation_order::must_read_before(place, later) =>
+            {
+                self.assign_temp(expr.ty.clone(), MirRvalue::Use(operand), expr.span)
+            }
+            _ => operand,
+        }
+    }
+
+    /// Lowers operands that are all evaluated, left to right, before any of them is used.
+    fn lower_operands(&mut self, exprs: &[&MirExpr]) -> Vec<MirOperand> {
+        exprs
+            .iter()
+            .enumerate()
+            .map(|(i, expr)| self.lower_operand(expr, &exprs[i + 1..]))
+            .collect()
+    }
+
+    /// Normalizes a field/index operand inside a `List` or `Map` index place into a temporary
+    /// so every backend consumes a simple index/key operand (`Const* | Local | Temp`), and
+    /// evaluates it once before RHS / `MakeUnique`.
+    fn materialize_index_operand(
+        &mut self,
+        base_ty: &Ty,
+        index: &MirExpr,
+        idx_op: MirOperand,
+    ) -> MirOperand {
+        if !self.terminated
+            && matches!(base_ty, Ty::List(_) | Ty::Map { .. })
+            && matches!(
+                idx_op,
+                MirOperand::Place(MirPlace::Field { .. } | MirPlace::Index { .. })
+            )
+        {
+            self.assign_temp(index.ty.clone(), MirRvalue::Use(idx_op), index.span)
+        } else {
+            idx_op
+        }
+    }
+
+    fn expr_has_map_index(expr: &MirExpr, include_self: bool) -> bool {
+        match &expr.kind {
+            MirExprKind::Field { base, .. } => Self::expr_has_map_index(base, true),
+            MirExprKind::Index { base, .. } => {
+                (include_self && matches!(base.ty, Ty::Map { .. }))
+                    || Self::expr_has_map_index(base, true)
+            }
+            _ => false,
+        }
+    }
+
+    /// Names the place an assignment or a `mut` receiver updates. Its Map entries are read by
+    /// [`Self::stage_map_entries`] only when the update happens, after `later` has run.
+    fn lower_update_place(
+        &mut self,
+        expr: &MirExpr,
+        stage_leaf_map: bool,
+        later: &[&MirExpr],
+    ) -> MirPlace {
+        if Self::expr_has_map_index(expr, stage_leaf_map) {
+            self.lower_mut_argument_place(expr, later)
+        } else {
+            self.lower_place(expr, later)
+        }
+    }
+
+    /// Checks the invariants of a record after `place`, one of its fields named by `target`, was
+    /// updated, before any staged map entry is written back.
+    fn check_field_invariants(&mut self, target: &MirExpr, place: &MirPlace) {
+        if let MirExprKind::Field { base, .. } = &target.kind
+            && let Some((struct_name, invs)) = self.ctx.invariants_for_ty(&base.ty)
+        {
+            let record = match place {
+                MirPlace::Field { base, .. } => Some(MirOperand::Place((**base).clone())),
+                _ => None,
+            };
+            let base_label = self.ctx.source.slice(base.span).trim().to_string();
+            let struct_name = struct_name.to_string();
+            let clauses: Vec<(String, ByteSpan)> = invs
+                .iter()
+                .map(|inv| (strip_contract_keyword(&inv.raw_text, "invariant"), inv.span))
+                .collect();
+            for (cond, inv_span) in clauses {
+                self.push_inst(MirInst::ContractCheck {
+                    kind: ContractCheckKind::Invariant {
+                        struct_name: struct_name.clone(),
+                        phase: InvariantPhase::FieldAssign,
+                    },
+                    condition: cond,
+                    target: Some(base_label.clone()),
+                    operand: record.clone(),
+                    message: None,
+                    site: Some(target.span),
+                    span: inv_span,
+                });
+            }
+        }
+    }
+
+    /// Names the storage of a target or a non-local `mut` argument. Its indexes and keys are evaluated
+    /// here, once, and keep their value even if the call changes the variables they came from.
+    fn lower_mut_argument_place(&mut self, expr: &MirExpr, later: &[&MirExpr]) -> MirPlace {
+        let mut place = self.lower_place(expr, later);
+        let mut cur = &mut place;
+        loop {
+            match cur {
+                MirPlace::Field { base, .. } => cur = base,
+                MirPlace::Index { base, index, .. } => {
+                    if let MirOperand::Place(MirPlace::Local { id, .. }) = &**index
+                        && let Some(local) = self.locals.get(id.0)
+                        && local.is_mut
+                    {
+                        let read = MirRvalue::Use((**index).clone());
+                        **index = self.assign_temp(local.ty.clone(), read, expr.span);
+                    }
+                    cur = base;
+                }
+                _ => return place,
+            }
+        }
+    }
+
+    /// Replaces each Map entry on the way to `place`, the lowered `expr`, by an owned temporary
+    /// that holds its current value. The write-backs store the temporaries after the update.
+    fn stage_map_entries(
+        &mut self,
+        expr: &MirExpr,
+        place: MirPlace,
+        stage_leaf_map: bool,
+    ) -> (MirPlace, Vec<MapWriteBack>) {
+        match (&expr.kind, place) {
+            (MirExprKind::Field { base: expr, .. }, MirPlace::Field { base, field }) => {
+                let (base, writebacks) = self.stage_map_entries(expr, *base, true);
+                let base = Box::new(base);
+                (MirPlace::Field { base, field }, writebacks)
+            }
+            (
+                MirExprKind::Index {
+                    base: container, ..
+                },
+                MirPlace::Index { base, index, site },
+            ) => {
+                let (base, mut writebacks) = self.stage_map_entries(container, *base, true);
+                if !(stage_leaf_map && matches!(container.ty, Ty::Map { .. })) {
+                    let base = Box::new(base);
+                    return (MirPlace::Index { base, index, site }, writebacks);
+                }
+                let entry_temp = self.read_map_entry(&base, &index, site, expr);
+                writebacks.push(MapWriteBack {
+                    map_place: base,
+                    key: *index,
+                    site,
+                    entry_temp,
+                    span: expr.span,
+                });
+                (MirPlace::Temp(entry_temp), writebacks)
+            }
+            (_, place) => (place, Vec::new()),
+        }
+    }
+
+    /// Reads the Map entry `expr` into an owned temporary.
+    fn read_map_entry(
+        &mut self,
+        map_place: &MirPlace,
+        key: &MirOperand,
+        site: (u32, u32),
+        expr: &MirExpr,
+    ) -> TempId {
+        let entry_temp = self.new_temp(expr.ty.clone());
+        if !self.terminated {
+            let rvalue = if self.ctx.native_tasks {
+                MirRvalue::Call {
+                    callee: "value.__map_get".into(),
+                    args: [MirOperand::Place(map_place.clone()), key.clone()]
+                        .into_iter()
+                        .map(|operand| MirCfgArg {
+                            operand,
+                            pass_by_mut: false,
+                        })
+                        .collect(),
+                }
+            } else {
+                MirRvalue::Use(MirOperand::Place(MirPlace::Index {
+                    base: Box::new(map_place.clone()),
+                    index: Box::new(key.clone()),
+                    site,
+                }))
+            };
+            self.push_inst(MirInst::Assign {
+                place: MirPlace::Temp(entry_temp),
+                rvalue,
+                span: expr.span,
+            });
+        }
+        entry_temp
+    }
+
+    fn emit_map_writebacks(&mut self, writebacks: Vec<MapWriteBack>) {
+        for wb in writebacks.into_iter().rev() {
+            if self.terminated {
+                return;
+            }
+            self.push_inst(MirInst::Assign {
+                place: MirPlace::Index {
+                    base: Box::new(wb.map_place),
+                    index: Box::new(wb.key),
+                    site: wb.site,
+                },
+                rvalue: MirRvalue::Use(MirOperand::Place(MirPlace::Temp(wb.entry_temp))),
+                span: wb.span,
+            });
+        }
+    }
+
+    fn map_item_field(&self, base: &MirExpr, field: &str) -> Option<MirPlace> {
+        let MirExprKind::Local(id) = base.kind else {
+            return None;
+        };
+        let index = map_item_field_index(field)?;
+        let MirOperand::Place(place) = &self.map_item_fields.get(&id)?[index] else {
+            return None;
+        };
+        Some(place.clone())
+    }
+
+    /// Names the place of `expr`; its index operands keep their value while `later` runs.
+    fn lower_place(&mut self, expr: &MirExpr, later: &[&MirExpr]) -> MirPlace {
         match &expr.kind {
             MirExprKind::Local(id) => MirPlace::Local {
                 id: *id,
                 name: self.local_name(*id),
             },
             MirExprKind::Field { base, field } => {
-                let base_place = self.lower_place(base);
+                if let Some(place) = self.map_item_field(base, field) {
+                    return place;
+                }
+                let base_place = self.lower_place(base, later);
                 MirPlace::Field {
                     base: Box::new(base_place),
                     field: field.clone(),
                 }
             }
             MirExprKind::Index { base, index } => {
-                let base_place = self.lower_place(base);
-                let idx_op = self.lower_expr(index);
+                let after_base: Vec<&MirExpr> = std::iter::once(&**index)
+                    .chain(later.iter().copied())
+                    .collect();
+                let base_place = self.lower_place(base, &after_base);
+                let raw_idx = self.lower_operand(index, later);
+                let idx_op = self.materialize_index_operand(&base.ty, index, raw_idx);
                 MirPlace::Index {
                     base: Box::new(base_place),
                     index: Box::new(idx_op),
                     site: self.index_site(base, index),
                 }
             }
-            _ => {
-                let op = self.lower_expr(expr);
-                match op {
-                    MirOperand::Place(p) => p,
-                    other => {
-                        let tmp = self.new_temp(expr.ty.clone());
-                        self.push_inst(MirInst::Assign {
-                            place: MirPlace::Temp(tmp),
-                            rvalue: MirRvalue::Use(other),
-                            span: expr.span,
-                        });
-                        MirPlace::Temp(tmp)
-                    }
-                }
+            _ => self.lower_value_place(expr),
+        }
+    }
+
+    /// Evaluates `expr` as a value and names the place that holds it.
+    fn lower_value_place(&mut self, expr: &MirExpr) -> MirPlace {
+        match self.lower_expr(expr) {
+            MirOperand::Place(place) => place,
+            other => {
+                let tmp = self.new_temp(expr.ty.clone());
+                self.push_inst(MirInst::Assign {
+                    place: MirPlace::Temp(tmp),
+                    rvalue: MirRvalue::Use(other),
+                    span: expr.span,
+                });
+                MirPlace::Temp(tmp)
             }
         }
     }
 
     fn lower_expr(&mut self, expr: &MirExpr) -> MirOperand {
+        self.lower_expr_with_index_place(expr, false)
+    }
+
+    /// An inline argument binding reads a list element itself, at the original evaluation
+    /// point. It needs no second temporary between the checked read and the binding.
+    fn lower_expr_with_index_place(&mut self, expr: &MirExpr, index_place: bool) -> MirOperand {
         if self.terminated {
             return MirOperand::ConstUnit;
         }
@@ -1425,7 +1883,10 @@ impl<'a> CfgFnBuilder<'a> {
                 id: *id,
                 name: self.local_name(*id),
             }),
-            MirExprKind::ConstRef { name, .. } => MirOperand::ConstRef(name.clone()),
+            MirExprKind::ConstRef { name, decl_span } => MirOperand::ConstRef {
+                name: name.clone(),
+                decl_span: *decl_span,
+            },
             MirExprKind::FnRef(id) => {
                 let name = self
                     .ctx
@@ -1450,19 +1911,27 @@ impl<'a> CfgFnBuilder<'a> {
                 }
             }
             MirExprKind::StringInterp(parts) => {
-                let mut ops = Vec::with_capacity(parts.len());
                 let mut has_format_spec = false;
+                let mut exprs = Vec::with_capacity(parts.len());
                 for p in parts {
-                    match p {
-                        MirStringPart::Literal(lit) => ops.push(MirOperand::ConstStr(lit.clone())),
-                        MirStringPart::Expr {
-                            expr, format_spec, ..
-                        } => {
-                            has_format_spec |= format_spec.is_some();
-                            ops.push(self.lower_expr(expr));
-                        }
+                    if let MirStringPart::Expr {
+                        expr, format_spec, ..
+                    } = p
+                    {
+                        has_format_spec |= format_spec.is_some();
+                        exprs.push(&**expr);
                     }
                 }
+                let mut values = self.lower_operands(&exprs).into_iter();
+                let ops = parts
+                    .iter()
+                    .map(|p| match p {
+                        MirStringPart::Literal(lit) => MirOperand::ConstStr(lit.clone()),
+                        MirStringPart::Expr { .. } => {
+                            values.next().expect("one operand per expression part")
+                        }
+                    })
+                    .collect();
                 self.assign_temp(
                     expr.ty.clone(),
                     MirRvalue::StringInterp {
@@ -1473,18 +1942,21 @@ impl<'a> CfgFnBuilder<'a> {
                 )
             }
             MirExprKind::ListLit(elems) => {
-                let ops = elems.iter().map(|e| self.lower_expr(e)).collect();
+                let ops = self.lower_operands(&elems.iter().collect::<Vec<_>>());
                 self.assign_temp(expr.ty.clone(), MirRvalue::ListInit(ops), expr.span)
             }
             MirExprKind::TupleLit(elems) => {
-                let ops = elems.iter().map(|e| self.lower_expr(e)).collect();
+                let ops = self.lower_operands(&elems.iter().collect::<Vec<_>>());
                 self.assign_temp(expr.ty.clone(), MirRvalue::TupleInit(ops), expr.span)
             }
             MirExprKind::MapLit(entries) => {
-                let ops = entries
-                    .iter()
-                    .map(|e| (self.lower_expr(&e.key), self.lower_expr(&e.value)))
-                    .collect();
+                let exprs: Vec<&MirExpr> =
+                    entries.iter().flat_map(|e| [&e.key, &e.value]).collect();
+                let mut values = self.lower_operands(&exprs).into_iter();
+                let mut ops = Vec::with_capacity(entries.len());
+                while let (Some(key), Some(value)) = (values.next(), values.next()) {
+                    ops.push((key, value));
+                }
                 self.assign_temp(expr.ty.clone(), MirRvalue::MapInit(ops), expr.span)
             }
             MirExprKind::StructLit {
@@ -1492,10 +1964,12 @@ impl<'a> CfgFnBuilder<'a> {
                 enum_variant,
                 fields,
             } => {
-                let mut lowered_fields = Vec::with_capacity(fields.len());
-                for f in fields {
-                    lowered_fields.push((f.name.clone(), self.lower_expr(&f.value)));
-                }
+                let values: Vec<&MirExpr> = fields.iter().map(|f| &f.value).collect();
+                let mut lowered_fields: Vec<_> = fields
+                    .iter()
+                    .map(|f| f.name.clone())
+                    .zip(self.lower_operands(&values))
+                    .collect();
                 // Omitted fields take their declared default. Scalar literal defaults become
                 // explicit constant operands, so the record is complete in the CFG.
                 // By the type's name: a record of another module carries that module's id, or
@@ -1740,7 +2214,7 @@ impl<'a> CfgFnBuilder<'a> {
                         avocet_hir::ValueEqKind::MapEq { .. }
                     );
                     if !(is_map && callee == self.name) {
-                        let lhs = self.lower_expr(left);
+                        let lhs = self.lower_operand(left, &[&**right]);
                         let rhs = self.lower_expr(right);
                         let args = [lhs, rhs]
                             .into_iter()
@@ -1765,7 +2239,7 @@ impl<'a> CfgFnBuilder<'a> {
                         };
                     }
                 }
-                let lhs = self.lower_expr(left);
+                let lhs = self.lower_operand(left, &[&**right]);
                 let rhs = self.lower_expr(right);
                 let span = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
                     right.span
@@ -1798,7 +2272,10 @@ impl<'a> CfgFnBuilder<'a> {
                 self.assign_temp(expr.ty.clone(), rvalue, span)
             }
             MirExprKind::Call { callee, args } => {
-                let (callee_name, mut lowered_args) = match callee {
+                let arg_exprs: Vec<&MirExpr> = args.iter().map(|arg| &arg.expr).collect();
+                // A receiver inside a Map entry, updated through a temporary.
+                let mut map_receiver: Option<(&MirExpr, MirPlace)> = None;
+                let (mut callee_name, mut lowered_args) = match callee {
                     MirCallee::Function(id) => {
                         let name = self
                             .ctx
@@ -1823,7 +2300,18 @@ impl<'a> CfgFnBuilder<'a> {
                         method,
                         is_mut_self,
                     } => {
-                        let recv_op = self.lower_expr(receiver);
+                        let recv_op = if *is_mut_self {
+                            let place = self.lower_update_place(receiver, true, &arg_exprs);
+                            if Self::expr_has_map_index(receiver, true) {
+                                map_receiver = Some((&**receiver, place.clone()));
+                            }
+                            MirOperand::Place(place)
+                        } else if evaluation_order::changes_receiver(receiver, method, *is_mut_self)
+                        {
+                            self.lower_expr(receiver)
+                        } else {
+                            self.lower_operand(receiver, &arg_exprs)
+                        };
                         let mut v = Vec::with_capacity(args.len() + 1);
                         v.push(MirCfgArg {
                             operand: recv_op,
@@ -1849,11 +2337,11 @@ impl<'a> CfgFnBuilder<'a> {
                         }
                     }
                     MirCallee::BuiltinCast(ty) => (ty.to_string(), Vec::with_capacity(args.len())),
-                    MirCallee::BuiltinFloatAbs(receiver) => {
+                    MirCallee::BuiltinFloatUnary(op, receiver) => {
                         let ty = receiver.ty.to_string();
-                        let operand = self.lower_expr(receiver);
+                        let operand = self.lower_operand(receiver, &arg_exprs);
                         (
-                            format!("$numeric_abs:{ty}"),
+                            format!("$numeric_{}:{ty}", op.name()),
                             vec![MirCfgArg {
                                 operand,
                                 pass_by_mut: false,
@@ -1862,7 +2350,7 @@ impl<'a> CfgFnBuilder<'a> {
                     }
                     MirCallee::BuiltinFloatMinMax { receiver, is_max } => {
                         let ty = receiver.ty.to_string();
-                        let operand = self.lower_expr(receiver);
+                        let operand = self.lower_operand(receiver, &arg_exprs);
                         (
                             format!("$numeric_{}:{ty}", if *is_max { "max" } else { "min" }),
                             vec![MirCfgArg {
@@ -1890,12 +2378,30 @@ impl<'a> CfgFnBuilder<'a> {
                                     pass_by_mut: false,
                                 }],
                             )
+                        } else if let MirExprKind::Field {
+                            base: recv,
+                            field: method,
+                        } = &inner.kind
+                            && matches!(recv.ty, Ty::List(_))
+                            && matches!(
+                                method.as_str(),
+                                "push" | "insert" | "__pop" | "__remove" | "clear"
+                            )
+                        {
+                            let recv_place = self.lower_update_place(recv, true, &arg_exprs);
+                            if Self::expr_has_map_index(recv, true) {
+                                map_receiver = Some((&**recv, recv_place.clone()));
+                            }
+                            (
+                                format!("{recv_place}.{method}"),
+                                Vec::with_capacity(args.len()),
+                            )
                         } else {
-                            let op = self.lower_expr(inner);
                             if self.ctx.native_tasks
                                 && matches!(inner.ty, Ty::Fn { .. })
                                 && !matches!(inner.kind, MirExprKind::EnumVariant { .. })
                             {
+                                let op = self.lower_operand(inner, &arg_exprs);
                                 (
                                     "value.__invoke".into(),
                                     vec![MirCfgArg {
@@ -1904,13 +2410,51 @@ impl<'a> CfgFnBuilder<'a> {
                                     }],
                                 )
                             } else {
-                                (op.to_string(), Vec::with_capacity(args.len()))
+                                // A built-in method keeps its receiver in the callee.
+                                let op = match &inner.kind {
+                                    MirExprKind::Field { base, field }
+                                        if !evaluation_order::changes_receiver(
+                                            base, field, false,
+                                        ) =>
+                                    {
+                                        let receiver = if self.ctx.native_tasks
+                                            && Self::expr_has_map_index(base, true)
+                                        {
+                                            self.lower_operand(base, &arg_exprs)
+                                        } else {
+                                            MirOperand::Place(self.lower_place(base, &arg_exprs))
+                                        };
+                                        let receiver = self.keep_value(receiver, base, &arg_exprs);
+                                        format!("{receiver}.{field}")
+                                    }
+                                    _ => self.lower_expr(inner).to_string(),
+                                };
+                                (op, Vec::with_capacity(args.len()))
                             }
                         }
                     }
                 };
                 let foreign = avocet_ffi::is_foreign_callee(&callee_name);
-                for arg in args {
+                // What the call itself updates while it runs.
+                let updated: Vec<&MirExpr> = match callee {
+                    MirCallee::Method {
+                        receiver,
+                        is_mut_self: true,
+                        ..
+                    } => Some(&**receiver),
+                    _ => None,
+                }
+                .into_iter()
+                .chain(
+                    args.iter()
+                        .filter(|arg| arg.pass_by_mut)
+                        .map(|arg| &arg.expr),
+                )
+                .collect();
+                // Fields and elements passed by `mut`: by address, or through a temporary.
+                let mut by_address: Vec<(&MirExpr, MirPlace)> = Vec::new();
+                let mut by_temp: Vec<(&MirExpr, MirPlace, TempId)> = Vec::new();
+                for (i, arg) in args.iter().enumerate() {
                     let op = match &arg.expr.kind {
                         MirExprKind::Call {
                             callee:
@@ -1932,11 +2476,74 @@ impl<'a> CfgFnBuilder<'a> {
                                 self.assign_temp(Ty::Str, MirRvalue::Use(owner), arg.expr.span)
                             }
                         }
-                        _ => self.lower_expr(&arg.expr),
+                        // Exclusive access lets a call update a field or element in place. A
+                        // scalar may be stored narrower than its parameter, and a Map entry has
+                        // no stable address: those go through a temporary that is stored back.
+                        MirExprKind::Field { .. } | MirExprKind::Index { .. }
+                            if arg.pass_by_mut && !foreign =>
+                        {
+                            let later = &arg_exprs[i + 1..];
+                            let place = self.lower_mut_argument_place(&arg.expr, later);
+                            if crate::needs_rc(&arg.expr.ty)
+                                && !Self::expr_has_map_index(&arg.expr, true)
+                            {
+                                by_address.push((&arg.expr, place.clone()));
+                                MirOperand::Place(place)
+                            } else {
+                                let temp = self.new_temp(arg.expr.ty.clone());
+                                by_temp.push((&arg.expr, place, temp));
+                                MirOperand::Place(MirPlace::Temp(temp))
+                            }
+                        }
+                        // A `mut` argument is the variable itself, not its current value.
+                        _ if arg.pass_by_mut => self.lower_expr(&arg.expr),
+                        _ => {
+                            let op = self.lower_operand(&arg.expr, &arg_exprs[i + 1..]);
+                            match &op {
+                                // `f(xs, xs)`: the callee borrows the value `xs` had, so it needs
+                                // a reference of its own while the call updates `xs`.
+                                MirOperand::Place(place)
+                                    if !foreign
+                                        && !self.terminated
+                                        && crate::needs_rc(&arg.expr.ty)
+                                        && updated.iter().any(|target| {
+                                            evaluation_order::reads_root(place, target)
+                                        }) =>
+                                {
+                                    let read = MirRvalue::Use(op);
+                                    self.assign_temp(arg.expr.ty.clone(), read, arg.expr.span)
+                                }
+                                _ => op,
+                            }
+                        }
                     };
                     lowered_args.push(MirCfgArg {
                         operand: op,
                         pass_by_mut: arg.pass_by_mut,
+                    });
+                }
+
+                // Every argument has run: the call now reads what each place holds.
+                let mut map_writebacks = Vec::new();
+                if let Some((expr, place)) = map_receiver {
+                    let (entry, writebacks) = self.stage_map_entries(expr, place, true);
+                    map_writebacks = writebacks;
+                    match callee {
+                        // A built-in method keeps its receiver in the callee.
+                        MirCallee::Dynamic(inner) => {
+                            if let MirExprKind::Field { field, .. } = &inner.kind {
+                                callee_name = format!("{entry}.{field}");
+                            }
+                        }
+                        _ => lowered_args[0].operand = MirOperand::Place(entry),
+                    }
+                }
+                for (expr, place, temp) in &by_temp {
+                    let (source, _) = self.stage_map_entries(expr, place.clone(), true);
+                    self.push_inst(MirInst::Assign {
+                        place: MirPlace::Temp(*temp),
+                        rvalue: MirRvalue::Use(MirOperand::Place(source)),
+                        span: expr.span,
                     });
                 }
 
@@ -2004,6 +2611,13 @@ impl<'a> CfgFnBuilder<'a> {
                     });
                     return MirOperand::ConstUnit;
                 }
+                if callee_name == "std.par.zip_map" {
+                    self.check_equal_lengths(&lowered_args, args, expr.span);
+                }
+                // `ensures result.len == items.len` of `map`, and of `zip_map` for its first list.
+                let same_length = matches!(callee_name.as_str(), "std.par.map" | "std.par.zip_map")
+                    .then(|| lowered_args.first().map(|arg| arg.operand.clone()))
+                    .flatten();
                 // Keep the concrete JSON type before the native ABI widens small integers.
                 let json_ty = match (callee_name.as_str(), &expr.ty) {
                     ("std.json.encode", _) => Some(&args[0].expr.ty),
@@ -2012,11 +2626,20 @@ impl<'a> CfgFnBuilder<'a> {
                     }
                     _ => None,
                 };
-                let rvalue = if callee_name.starts_with("$numeric_abs:") {
+                let rvalue = if let MirCallee::BuiltinCast(target) = callee {
+                    let [arg] = lowered_args.as_slice() else {
+                        return MirOperand::ConstUnit;
+                    };
+                    MirRvalue::NumericConvert {
+                        target: target.clone(),
+                        operand: arg.operand.clone(),
+                    }
+                } else if let MirCallee::BuiltinFloatUnary(op, _) = callee {
                     let [operand] = lowered_args.as_slice() else {
                         return MirOperand::ConstUnit;
                     };
-                    MirRvalue::FloatAbs {
+                    MirRvalue::FloatUnary {
+                        op: *op,
                         operand: operand.operand.clone(),
                     }
                 } else if callee_name.starts_with("$numeric_min:")
@@ -2052,6 +2675,9 @@ impl<'a> CfgFnBuilder<'a> {
                 } else {
                     self.assign_temp(expr.ty.clone(), rvalue, expr.span)
                 };
+                if let (Some(source), MirOperand::Place(list)) = (&same_length, &result) {
+                    self.record_length(list, source);
+                }
 
                 if matches!(
                     callee_name.as_str(),
@@ -2072,10 +2698,42 @@ impl<'a> CfgFnBuilder<'a> {
                 if callee_name == "task.sleep_ms" {
                     self.emit_cancellation_checkpoint(expr.span);
                 }
+                self.emit_map_writebacks(map_writebacks);
+                // Map entries are read again, so that two arguments inside one entry both keep
+                // their update.
+                for (expr, place, temp) in by_temp {
+                    let (target, writebacks) = self.stage_map_entries(expr, place, false);
+                    self.push_inst(MirInst::Assign {
+                        place: target.clone(),
+                        rvalue: MirRvalue::Use(MirOperand::Place(MirPlace::Temp(temp))),
+                        span: expr.span,
+                    });
+                    self.check_field_invariants(expr, &target);
+                    self.emit_map_writebacks(writebacks);
+                }
+                for (expr, place) in by_address {
+                    self.check_field_invariants(expr, &place);
+                }
                 result
             }
             MirExprKind::Field { base, field } => {
-                let base_place = self.lower_place(base);
+                if let Some(place) = self.map_item_field(base, field) {
+                    return MirOperand::Place(place);
+                }
+                // Any read through a Map lookup (`m[k].field`, `m[k].len`) must lower the Map
+                // lookup via `lower_expr` (`value.__map_get`) into an owned temporary so Perceus
+                // releases the owned Map copy and both Cranelift and MLIR/LLVM use `map_get`.
+                let base_place = if (self.ctx.native_tasks && Self::expr_has_map_index(base, true))
+                    || evaluation_order::index_changes_base(base)
+                {
+                    let place = self.lower_value_place(base);
+                    if self.terminated {
+                        return MirOperand::ConstUnit;
+                    }
+                    place
+                } else {
+                    self.lower_place(base, &[])
+                };
                 MirOperand::Place(MirPlace::Field {
                     base: Box::new(base_place),
                     field: field.clone(),
@@ -2083,7 +2741,7 @@ impl<'a> CfgFnBuilder<'a> {
             }
             MirExprKind::Index { base, index } => {
                 if self.ctx.native_tasks && matches!(base.ty, Ty::Map { .. }) {
-                    let base = self.lower_expr(base);
+                    let base = self.lower_operand(base, &[&**index]);
                     let index = self.lower_expr(index);
                     return self.assign_temp(
                         expr.ty.clone(),
@@ -2104,9 +2762,11 @@ impl<'a> CfgFnBuilder<'a> {
                 // This preserves receiver-before-index order even when the index calls a
                 // function that can mutate an alias of the list. The temp is an owned handle;
                 // it does not make the list unique or copy its elements.
-                let complex_list_index = matches!(base.ty, Ty::List(_))
-                    && !matches!(index.kind, MirExprKind::Local(_) | MirExprKind::IntLit(_));
-                let base_place = if complex_list_index {
+                let complex_index = (matches!(base.ty, Ty::List(_))
+                    && (!matches!(index.kind, MirExprKind::Local(_) | MirExprKind::IntLit(_))
+                        || (self.ctx.native_tasks && Self::expr_has_map_index(base, true))))
+                    || evaluation_order::changes_root(index, base);
+                let base_place = if complex_index {
                     let operand = self.lower_expr(base);
                     if self.terminated {
                         return MirOperand::ConstUnit;
@@ -2122,28 +2782,19 @@ impl<'a> CfgFnBuilder<'a> {
                     };
                     place
                 } else {
-                    self.lower_place(base)
+                    self.lower_place(base, &[&**index])
                 };
-                let mut idx_op = self.lower_expr(index);
+                let raw_idx = self.lower_expr(index);
                 if self.terminated {
                     return MirOperand::ConstUnit;
                 }
-                // CFG list-index emitters consume a scalar local or temp. Materialize field
-                // paths once so both the Perceus Dup and the read use the same index value.
-                if matches!(base.ty, Ty::List(_))
-                    && matches!(
-                        idx_op,
-                        MirOperand::Place(MirPlace::Field { .. } | MirPlace::Index { .. })
-                    )
-                {
-                    idx_op = self.assign_temp(index.ty.clone(), MirRvalue::Use(idx_op), index.span);
-                }
+                let idx_op = self.materialize_index_operand(&base.ty, index, raw_idx);
                 let read = MirOperand::Place(MirPlace::Index {
                     base: Box::new(base_place),
                     index: Box::new(idx_op),
                     site: self.index_site(base, index),
                 });
-                if matches!(base.ty, Ty::List(_)) {
+                if matches!(base.ty, Ty::List(_)) && !index_place {
                     self.assign_temp(expr.ty.clone(), MirRvalue::Use(read), expr.span)
                 } else {
                     read
@@ -2163,7 +2814,7 @@ impl<'a> CfgFnBuilder<'a> {
                 });
 
                 // Early-return error/none path: unwind all active `defer`s in LIFO order
-                // and verify invariants of mutated struct parameters before returning!
+                // and verify invariants of mutated struct parameters and `ensures` before returning!
                 self.switch_to(err_bb);
                 self.push_inst(MirInst::Assign {
                     place: MirPlace::ReturnSlot,
@@ -2172,6 +2823,7 @@ impl<'a> CfgFnBuilder<'a> {
                 });
                 self.emit_all_active_defers_lifo();
                 self.emit_exit_invariants(false);
+                self.emit_ensures_contracts();
                 self.set_terminator(MirTerminator::Return {
                     value: Some(MirOperand::Place(MirPlace::ReturnSlot)),
                 });
@@ -2257,7 +2909,10 @@ impl<'a> CfgFnBuilder<'a> {
                     .iter()
                     .all(|arm| self.pattern_lowerable(&arm.pattern, &scrutinee.ty)) =>
             {
-                let scr_op = self.lower_expr(scrutinee);
+                // Each arm tests the same value, also after a guard changed its variable.
+                let guards: Vec<&MirExpr> =
+                    arms.iter().filter_map(|arm| arm.guard.as_ref()).collect();
+                let scr_op = self.lower_operand(scrutinee, &guards);
                 if self.terminated {
                     return MirOperand::ConstUnit;
                 }
@@ -2326,7 +2981,10 @@ impl<'a> CfgFnBuilder<'a> {
                 })
             }
             MirExprKind::Match { scrutinee, arms } => {
-                let scr_op = self.lower_expr(scrutinee);
+                // Each arm tests the same value, also after a guard changed its variable.
+                let guards: Vec<&MirExpr> =
+                    arms.iter().filter_map(|arm| arm.guard.as_ref()).collect();
+                let scr_op = self.lower_operand(scrutinee, &guards);
                 if self.terminated {
                     return MirOperand::ConstUnit;
                 }
@@ -2857,45 +3515,6 @@ fn strip_contract_keyword(raw: &str, keyword: &str) -> String {
         .map_or_else(|| raw.trim().to_string(), |rest| rest.trim().to_string())
 }
 
-fn collect_old_exprs(expr: &HirExpr, out: &mut Vec<(String, Ty, ByteSpan)>) {
-    match &expr.kind {
-        HirExprKind::Old { raw_text, .. } => {
-            if !out.iter().any(|(r, _, _)| r == raw_text) {
-                out.push((raw_text.clone(), expr.ty.clone(), expr.span));
-            }
-        }
-        HirExprKind::Unary { operand, .. } => collect_old_exprs(operand, out),
-        HirExprKind::Binary { left, right, .. } => {
-            collect_old_exprs(left, out);
-            collect_old_exprs(right, out);
-        }
-        HirExprKind::Call { args, .. } => {
-            for a in args {
-                collect_old_exprs(a, out);
-            }
-        }
-        HirExprKind::Field { base, .. } => collect_old_exprs(base, out),
-        HirExprKind::Index { base, index } => {
-            collect_old_exprs(base, out);
-            collect_old_exprs(index, out);
-        }
-        HirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            collect_old_exprs(condition, out);
-            if let Some(tail) = &then_branch.tail_expr {
-                collect_old_exprs(tail, out);
-            }
-            if let Some(eb) = else_branch {
-                collect_old_exprs(eb, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Whether `pat` introduces any variable.
 /// A list `for` pattern that `lower_list_for` binds: a name, `_`, or a tuple of names
 /// and `_` over a list of tuples.
@@ -2909,6 +3528,50 @@ fn simple_for_pattern(pattern: &HirPattern) -> bool {
             )
         }),
         _ => false,
+    }
+}
+
+fn map_item_field_index(field: &str) -> Option<usize> {
+    match field {
+        "0" => Some(0),
+        "1" => Some(1),
+        _ => None,
+    }
+}
+
+/// A whole entry need not be boxed when every use directly projects one of its fields.
+fn map_item_projection_uses(body: &MirBlock, item: LocalId) -> Option<[bool; 2]> {
+    let mut projected = [false; 2];
+    let mut projected_bases = HashSet::new();
+    let mut uses_whole_item = false;
+    crate::visit_block_exprs(body, &mut |expr| match &expr.kind {
+        MirExprKind::Field { base, field }
+            if matches!(base.kind, MirExprKind::Local(id) if id == item)
+                && let Some(index) = map_item_field_index(field) =>
+        {
+            projected[index] = true;
+            projected_bases.insert(std::ptr::from_ref(base.as_ref()));
+        }
+        MirExprKind::Local(id) if *id == item => {
+            uses_whole_item |= !projected_bases.contains(&std::ptr::from_ref(expr));
+        }
+        // A tree-only inline closure can capture the binding by name.
+        MirExprKind::Lambda { .. } => uses_whole_item = true,
+        _ => {}
+    });
+    (!uses_whole_item).then_some(projected)
+}
+
+fn map_iteration_call<const N: usize>(callee: &str, temps: [TempId; N]) -> MirRvalue {
+    MirRvalue::Call {
+        callee: callee.into(),
+        args: temps
+            .into_iter()
+            .map(|id| MirCfgArg {
+                operand: MirOperand::Place(MirPlace::Temp(id)),
+                pass_by_mut: false,
+            })
+            .collect(),
     }
 }
 

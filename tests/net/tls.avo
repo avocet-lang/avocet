@@ -26,7 +26,7 @@ async fn tls_round_trip() -> Result<(), str> {
 }
 
 test "TCP over verified TLS" {
-    assert tls_round_trip() == Ok(())
+    assert await tls_round_trip() == Ok(())
 }
 
 async fn serve_tls(server: http.Server) -> Result<(), str> {
@@ -63,5 +63,5 @@ async fn https_round_trip() -> Result<(), str> {
 }
 
 test "HTTPS verifies the issuer and name and negotiates HTTP/2" {
-    assert https_round_trip() == Ok(())
+    assert await https_round_trip() == Ok(())
 }

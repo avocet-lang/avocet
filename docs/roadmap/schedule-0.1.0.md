@@ -482,7 +482,7 @@ Week 1–84의 개발 범위와 결과를 제품 버전 `v0.1.0`의 주간 기�
   - [x] 도구 부재 또는 미지원 경로에서 경고 후 Cranelift 폴백
   - [x] MLIR 텍스트 방출과 외부 검증으로 구현 확정(REL-3, DOC-9)
 - **대상:** `avocet-codegen-mlir`, `avocet-cli`
-- [x] **완료 기준·검증:** [Debug·LLVM Release·폴백 출력 일치 E2E](../../crates/avocet-cli/tests/release_build_e2e.rs)
+- [x] **완료 기준·검증:** [Debug·LLVM Release·폴백 출력 일치 E2E](../../crates/avocet-cli/tests/llvm_release_build_e2e.rs)
 
 ### 0.1.0-w58 - Week 58: 보완 R5-2: 성능 재측정
 
@@ -498,7 +498,7 @@ Week 1–84의 개발 범위와 결과를 제품 버전 `v0.1.0`의 주간 기�
   - [x] 맵 리터럴 `{K: V}`, 함수·클로저 값, 불변 스냅숏 캡처(LANG-9 2단계)
   - [x] 동기 C 콜백 재진입 CoW(FFI-2), 네이티브 `py.Object`의 Perceus 해제와 호출 소유권 규칙(FFI-4)
 - **대상:** `avocet-hir`, `avocet-mir`, `avocet-codegen-cranelift`, `avocet-ffi`, `docs/spec`
-- [x] **완료 기준·검증:** [엄격 JIT·AOT 출력, C 콜백 및 CPython 종료자 검증](../../crates/avocet-cli/tests/week59_values_e2e.rs)
+- [x] **완료 기준·검증:** [엄격 JIT·AOT 출력, C 콜백 및 CPython 종료자 검증](../../crates/avocet-cli/tests/memory_ffi_and_closure_snapshots_e2e.rs)
 
 ### 0.1.0-w60 - Week 60: `v0.1.0-beta.4` 안정화 및 배포
 
@@ -616,7 +616,7 @@ Week 1–84의 개발 범위와 결과를 제품 버전 `v0.1.0`의 주간 기�
   - [x] 첫 줄 shebang과 `std.io.read_line()` 구현
   - [x] [동결 전 스크립팅 계약](milestone-0.1.md)에 따른 검증
 - **대상:** 렉서·포매터, 런타임, CLI·LSP·MCP, `docs/spec`
-- [x] **완료 기준·검증:** shebang 위치·포맷·진단 회귀 통과, Linux 네이티브 JIT·Debug·Release 및 Wasmtime에서 표준 입력 검증. [네이티브 회귀](../../crates/avocet-cli/tests/week73_stdin_e2e.rs) · [Wasmtime 회귀](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)
+- [x] **완료 기준·검증:** shebang 위치·포맷·진단 회귀 통과, Linux 네이티브 JIT·Debug·Release 및 Wasmtime에서 표준 입력 검증. [네이티브 회귀](../../crates/avocet-cli/tests/stdlib_stdin_e2e.rs) · [Wasmtime 회귀](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)
 
 ### 0.1.0-w74 - Week 74: 동결 준비 · 서브프로세스 실행
 
@@ -632,7 +632,7 @@ Week 1–84의 개발 범위와 결과를 제품 버전 `v0.1.0`의 주간 기�
   - [x] `std.fs` 바이너리 읽기·쓰기와 `std.http` 바이너리 요청·응답 및 헤더 처리
   - [x] 독립 `std.url` 파싱과 `std.mime`의 확장자 기반 타입 조회
 - **대상:** `stdlib/std`, HIR·런타임·백엔드, CLI 테스트, `docs/spec`
-- [x] **완료 기준·검증:** Linux JIT·Debug·Release(Cranelift 폴백)의 HTTP/1.1·HTTP/2 이미지 왕복이 원본과 바이트 단위로 일치. Wasmtime에서 바이너리 파일 I/O·URL·MIME 검증 및 HTTP 미지원 진단 확인. [네이티브 회귀](../../crates/avocet-cli/tests/std_net_http_e2e.rs) · [WASI 회귀](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)
+- [x] **완료 기준·검증:** Linux JIT·Debug·Release(Cranelift 폴백)의 HTTP/1.1·HTTP/2 이미지 왕복이 원본과 바이트 단위로 일치. Wasmtime에서 바이너리 파일 I/O·URL·MIME 검증 및 HTTP 미지원 진단 확인. [네이티브 회귀](../../crates/avocet-cli/tests/stdlib_net_http_e2e.rs) · [WASI 회귀](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)
 
 ### 0.1.0-w76 - Week 76: 동결 준비 · 문자열 리터럴·연결과 표준 출력
 
@@ -641,7 +641,7 @@ Week 1–84의 개발 범위와 결과를 제품 버전 `v0.1.0`의 주간 기�
   - [x] `str + str` 연결
   - [x] `print`·`println` 줄바꿈 계약과 기존 예제 이관
 - **대상:** 렉서·파서·포매터, HIR·MIR·백엔드·런타임, CLI·LSP·MCP, `docs/spec`
-- [x] **완료 기준·검증:** 멀티라인 포맷 왕복과 CLI·LSP·MCP 진단 위치 검증 통과. Linux JIT·Debug·Release(Cranelift 폴백)와 Wasmtime에서 문자열 연결과 표준 출력 바이트 일치. [문자열·출력 회귀](../../crates/avocet-cli/tests/wasm_cli_e2e.rs) · [진단 회귀](../../crates/avocet-cli/tests/fmt_cli_e2e.rs)
+- [x] **완료 기준·검증:** 멀티라인 포맷 왕복과 CLI·LSP·MCP 진단 위치 검증 통과. Linux JIT·Debug·Release(Cranelift 폴백)와 Wasmtime에서 문자열 연결과 표준 출력 바이트 일치. [문자열·출력 회귀](../../crates/avocet-cli/tests/wasm_cli_e2e.rs) · [진단 회귀](../../crates/avocet-cli/tests/cli_fmt_e2e.rs)
 
 ### 0.1.0-w77 - Week 77: 동결 준비 · 풀 ID 런타임 의미와 레이아웃 기반 설계
 

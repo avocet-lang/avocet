@@ -269,6 +269,23 @@ pub fn zip_unchecked(a: [f32], b: [f32]) -> [f32] {
         u_lower.lowered_bounds_traps, 1,
         "uncontracted zip_map must keep bounds check:\n{u_text}"
     );
+    let check = r#""avocet.assert"(%3) {contract = "requires", expr = "a.len == b.len"}"#;
+    assert!(u_text.contains(check), "{u_text}");
+    assert!(!text.contains("avocet.assert"), "{text}");
+
+    // The check at the call says nothing about earlier reads or about the caller's own `a`, `b`.
+    let earlier_read = r#"
+pub fn early(a: [f64], b: [f64], xs: [f64], i: i64) -> f64
+    requires i >= 0 and i < a.len
+{
+    let first = b[i]
+    let sums = std.par.zip_map(a, xs, |x, y| x + y)
+    return first + sums[0]
+}
+"#;
+    let (_, e_text, e_opt, _) = compile_scf_memref("early.avo", earlier_read);
+    assert_eq!(e_opt.eliminated_bounds_checks, 0, "{e_text}");
+    assert_eq!(e_opt.proven_len_equalities, 0, "{e_text}");
 }
 
 #[test]

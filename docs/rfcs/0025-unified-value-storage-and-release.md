@@ -4,7 +4,7 @@
 - **작성일:** 2026-12-23
 - **승인일:** 2026-12-24
 - **관련 구성 요소:** `avocet-hir`, `avocet-mir`, `avocet-codegen-cranelift`, `avocet-codegen-mlir`, `avocet-rt`
-- **관련 문서:** [ADR-0025](../adr/0025-unified-value-storage-and-release.md), [ReleasePlan 설계](../design/memory/release-plan.md), [ReleasePlan 아키텍처](../architecture/release-plan.md), [Hotfix 조사 결과](../hotfix/2026-12-22-native-builtin-optional-support.md), [Perceus 설계](../design/memory/perceus.md), [값 표현](../design/codegen/value-representation.md), [RFC-0008](0008-generic-map-value-storage.md)
+- **관련 문서:** [ADR-0025](../adr/0025-unified-value-storage-and-release.md), [ReleasePlan 설계](../design/memory/release-plan.md), [ReleasePlan 아키텍처](../architecture/release-plan.md), [Hotfix 조사 결과](../hotfix/completed/2026-12-22-native-builtin-optional-support.md), [Perceus 설계](../design/memory/perceus.md), [값 표현](../design/codegen/value-representation.md), [RFC-0008](0008-generic-map-value-storage.md)
 
 ## Summary
 
@@ -141,7 +141,7 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 
 ## Verification
 
-> **검증 상태 (`0.1.6-w7`, Linux):** 타입×위치 행렬은 Map 밖 9개 위치 × 54개 타입 486칸이 모두 실행되고 세 백엔드에서 일치한다([`storage_matrix_e2e.rs`](../../crates/avocet-cli/tests/storage_matrix_e2e.rs)). Map 위치는 [`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs)가 맡는다. 엄격 할당 감사, ASAN·LSan, `Pool<Msg>` 100만 회 최대 메모리 무증가를 [감사 보고서](../reports/memory-audits/0.1.6-w7-value-storage-memory-safety.md)에, 풀·리스트·클로저 성능 비교와 커밋별 회귀 분해를 [성능 보고서](../reports/benchmarks/0.1.6-w7-value-storage-linux.md)에 기록했다. Windows 재검증은 `0.1.6-w8`에서 한다.
+> **검증 상태 (`0.1.6-w7`, Linux):** 타입×위치 행렬은 Map 밖 9개 위치 × 54개 타입 486칸이 모두 실행되고 세 백엔드에서 일치한다([`memory_storage_matrix_e2e.rs`](../../crates/avocet-cli/tests/memory_storage_matrix_e2e.rs)). Map 위치는 [`collections_map_matrix_e2e.rs`](../../crates/avocet-cli/tests/collections_map_matrix_e2e.rs)가 맡는다. 엄격 할당 감사, ASAN·LSan, `Pool<Msg>` 100만 회 최대 메모리 무증가를 [감사 보고서](../reports/memory-audits/0.1.6-w7-value-storage-memory-safety.md)에, 풀·리스트·클로저 성능 비교와 커밋별 회귀 분해를 [성능 보고서](../reports/benchmarks/0.1.6-w7-value-storage-linux.md)에 기록했다. Windows 재검증은 `0.1.6-w8`에서 한다.
 
 - 타입과 위치의 조합을 표로 만들어 테스트를 생성한다. 타입은 스칼라, 좁은 정수, `str`, 시간 타입, `Id<T>`, 레코드, 제네릭 레코드, 튜플, enum, 리스트, 맵, 풀, 함수 값과 이들의 옵션·`Result`다. 위치는 지역 변수, 매개변수, 반환값, 레코드 필드, 튜플, enum payload, 리스트, 맵, 풀, 클로저 캡처다. 모든 칸이 실행되거나 문서화한 이유로 `check`에서 거부된다.
 - 실행되는 모든 칸이 strict allocation audit와 ASAN·LSAN을 통과한다. JIT, Debug, LLVM Release의 결과가 같다.

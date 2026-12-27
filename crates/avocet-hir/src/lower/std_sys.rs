@@ -165,6 +165,29 @@ fn strs() -> Ty {
 }
 
 /// Function names per module, in documentation order.
+/// The functions that `stdlib/std` declares `async`; a call needs `await` (`E4029`).
+fn is_async(module: &str, name: &str) -> bool {
+    matches!(
+        (module, name),
+        ("std.fs", "read_text_async" | "write_text_async")
+            | (
+                "std.http",
+                "get_text"
+                    | "get_json"
+                    | "request"
+                    | "request_with_options"
+                    | "accept"
+                    | "request_bytes"
+                    | "request_bytes_with_options"
+            )
+            | (
+                "std.net",
+                "connect" | "connect_tls" | "accept" | "read" | "write"
+            )
+            | ("std.process", "run")
+    )
+}
+
 fn functions(module: &str) -> &'static [&'static str] {
     match module {
         "std.net" => &[
@@ -590,6 +613,9 @@ impl BodyChecker<'_, '_> {
         span: ByteSpan,
     ) -> Option<HirExpr> {
         let module = self.std_sys_module(base)?;
+        if is_async(module, &field.name) {
+            self.async_callee = Some(format!("{module}.{}", field.name));
+        }
         if module == "std.tensor" {
             return Some(self.check_tensor_constructor(field, type_args, args, span));
         }
@@ -638,14 +664,6 @@ impl BodyChecker<'_, '_> {
         }
         if module == "std.process" && field.name == "run" {
             self.lowerer.uses_process_output = true;
-            if self.async_depth == 0 {
-                self.lowerer.emit_error(
-                    ErrorCode::E4018,
-                    "'std.process.run' requires an async context.",
-                    span,
-                    "call it from an async function or block",
-                );
-            }
         }
         let lowered: Vec<HirExpr> = args
             .iter()
@@ -737,6 +755,32 @@ mod tests {
         );
 
         assert!(functions("std.http").contains(&"respond_with_content_type"));
+    }
+
+    /// The table and the declarations in `stdlib/std` name the same async functions.
+    #[test]
+    fn async_functions_match_the_declarations() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../stdlib/std");
+        let mut declared = 0;
+        for module in MODULES {
+            let path = format!("{dir}/{}.avo", module.trim_start_matches("std."));
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for line in text.lines() {
+                let Some((head, tail)) = line.split_once("fn ") else {
+                    continue;
+                };
+                if !head.starts_with("pub extern") {
+                    continue;
+                }
+                let name = tail.split(['(', '<']).next().unwrap();
+                let declared_async = head.contains("async");
+                assert_eq!(is_async(module, name), declared_async, "{module}.{name}");
+                declared += usize::from(declared_async);
+            }
+        }
+        assert_eq!(declared, 15);
     }
 
     #[test]

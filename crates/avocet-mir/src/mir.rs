@@ -6,8 +6,8 @@ use crate::inline::InliningStats;
 use crate::promote::{PromoteFnSpec, SpawnBoundaryPromotion};
 use avocet_diag::ByteSpan;
 use avocet_hir::{
-    EnumId, FnId, FnSig, HirConst, HirContract, HirEnum, HirLambdaParam, HirPattern, HirStruct,
-    HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
+    EnumId, FloatUnaryOp, FnId, FnSig, HirConst, HirContract, HirEnum, HirLambdaParam, HirPattern,
+    HirStruct, HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
     IterationEffectSummary, IterationOrder, LocalId, LocalInfo, StructId, TraitId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
@@ -39,6 +39,10 @@ pub struct MirProgram {
     pub imported_structs: Vec<HirStruct>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imported_enums: Vec<HirEnum>,
+    /// Public constants of imported modules by their qualified names (`module.NAME`), as in
+    /// `HirProgram`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_consts: Vec<HirConst>,
     /// Imported calls whose owned parameters have been accounted for by Perceus.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub owned_imports: BTreeSet<String>,
@@ -78,6 +82,20 @@ pub struct MirTest {
 }
 
 impl MirProgram {
+    /// Executable functions and methods, excluding generic templates retained for inspection.
+    pub fn concrete_functions(&self) -> impl Iterator<Item = &MirFn> {
+        self.functions
+            .iter()
+            .filter(|f| f.sig.generic_params.is_empty())
+            .chain(
+                self.impls
+                    .iter()
+                    .filter(|imp| imp.generic_params.is_empty())
+                    .flat_map(|imp| imp.methods.iter())
+                    .filter(|f| f.sig.generic_params.is_empty()),
+            )
+    }
+
     /// Verifies structural well-formedness of every lowered CFG in this program.
     pub fn verify_cfgs(&self) -> Result<(), String> {
         for f in &self.functions {
@@ -360,6 +378,12 @@ pub struct MirCallArg {
     pub span: ByteSpan,
 }
 
+/// Built-in methods that change their `List`, `Map` or `Pool` receiver, by the names MIR uses. A
+/// List method carries no `mut self` mark, so these names are how a pass recognizes it.
+pub const MUTATING_METHODS: [&str; 7] = [
+    "push", "insert", "__pop", "__remove", "remove", "clear", "set",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MirCallee {
     Function(FnId),
@@ -373,7 +397,7 @@ pub enum MirCallee {
         is_mut_self: bool,
     },
     BuiltinCast(Ty),
-    BuiltinFloatAbs(Box<MirExpr>),
+    BuiltinFloatUnary(FloatUnaryOp, Box<MirExpr>),
     BuiltinFloatMinMax {
         receiver: Box<MirExpr>,
         is_max: bool,

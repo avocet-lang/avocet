@@ -27,8 +27,8 @@ async fn demo() -> Result<i64, str> {
     return await register_user(pool, "grace@example.test", 21)
 }
 
-pub fn main() {
-    match demo() {
+pub async fn main() {
+    match await demo() {
         Ok(id) => {
             println("registered user {id}")
         }
@@ -86,5 +86,5 @@ async fn sqlite_checks() -> Result<(), str> {
 }
 
 test "SQLite registration, binding, rollback and pool cancellation" {
-    assert sqlite_checks() == Ok(())
+    assert await sqlite_checks() == Ok(())
 }

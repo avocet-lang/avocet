@@ -22,6 +22,7 @@ related: [DESIGN-RT-001, ARCH-COMP-001]
 - lock v1의 Git SHA를 복구할 수 있으면 해당 SHA를 유지해 v2로 이행한다. SHA를 복구할 수 없으면 `LOCK_V1_RECOVERY_REQUIRED`를 낸다. 가변 branch/default ref는 명시적 `pkg update`를 안내하고, 고정 tag/rev는 정확한 commit 복구나 매니페스트의 명시적 ref 변경을 안내한다. 이동 tag나 다른 SHA를 자동 수용하지 않는다.
 - LSP/MCP는 공통 offline resolver로 lock/cache만 읽고, lock 누락·오래됨·snapshot cache miss에서 Git 의존성을 임의 선택하지 않는다. `use`가 unresolved 상태로 남아 일반 import 진단에 나타나며, lock/cache 원인을 별도 진단 코드로 표시하는 기능은 남아 있다.
 - Git 실행은 system/global 설정, `GIT_*` 설정 주입, credential helper, hook 및 미지원 transport를 제한한다. Git LFS와 symlink를 거부한다. Git 실행의 모든 플랫폼 보안 회귀 검증은 진행 중이다.
+- Git tree 경로는 package root 밖을 가리킬 수 없으며 Windows에서는 대체 데이터 스트림을 가리키는 콜론 경로도 거부한다. Windows의 대소문자를 구분하지 않는 환경 변수 이름을 고려해 `GIT_*` 주입을 제거한다.
 - 의존 패키지의 `[native]` 경로는 자기 디렉터리 밖을 가리킬 수 없다.
 - 레지스트리에 게시한 버전은 바뀌지 않는다.
 
@@ -46,7 +47,7 @@ related: [DESIGN-RT-001, ARCH-COMP-001]
 
 ## Testing and Verification
 
-[`pkg_workspace_e2e.rs`](../../../crates/avocet-cli/tests/pkg_workspace_e2e.rs), `avocet-pkg`의 `lock_v1_*`, `transaction_failure_injection_covers_replace_and_recovery_boundaries` 회귀, [`week69_docs_registry_e2e.rs`](../../../crates/avocet-cli/tests/week69_docs_registry_e2e.rs), [`week90_native_deps_e2e.rs`](../../../crates/avocet-cli/tests/week90_native_deps_e2e.rs)가 검사한다. 매니페스트 표준의 예제는 `avocet-pkg` 단위 테스트가 파싱한다.
+[`packages_workspace_e2e.rs`](../../../crates/avocet-cli/tests/packages_workspace_e2e.rs), `avocet-pkg`의 `lock_v1_*`, `transaction_failure_injection_covers_replace_and_recovery_boundaries` 회귀, [`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs), [`ffi_native_dependencies_e2e.rs`](../../../crates/avocet-cli/tests/ffi_native_dependencies_e2e.rs)가 검사한다. 매니페스트 표준의 예제는 `avocet-pkg` 단위 테스트가 파싱한다.
 
 ## Implementation Status
 
@@ -58,4 +59,4 @@ related: [DESIGN-RT-001, ARCH-COMP-001]
 
 ## Related Documents
 
-[FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md) · [다중 파일 모듈의 설계 비교](../../archive/historical-plans/multi-file-package-modules-plan.md)
+[네이티브 빌드(미구현)](native-build.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md) · [다중 파일 모듈의 설계 비교](../../archive/historical-plans/multi-file-package-modules-plan.md)

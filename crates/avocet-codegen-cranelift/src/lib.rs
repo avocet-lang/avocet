@@ -24,7 +24,9 @@ pub use jit::jit_project::{
     NativeSelection, native_codegen_diagnostics, native_codegen_diagnostics_prepared,
     native_codegen_selection, native_module_selection,
 };
-pub use linker::{BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host};
+pub use linker::{
+    BuildArtifactKind, BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host,
+};
 
 use std::fmt::Write;
 
@@ -206,19 +208,6 @@ pub fn build_mixed_project(
     llvm: linker::LlvmModules,
 ) -> Result<BuildReport, String> {
     linker::build_project_native(modules, entry_module, opts, None, Some(llvm))
-}
-
-/// [`prepare_native_mir`] for one module of a project: it also inlines the constants the module
-/// imports, as its Cranelift object does.
-pub fn prepare_module_mir(
-    module_name: &str,
-    raw: &MirProgram,
-    project: &[(String, &MirProgram)],
-) -> MirProgram {
-    let mut mir = jit::prepare_program(raw);
-    let project: Vec<(&str, &MirProgram)> = project.iter().map(|(n, m)| (n.as_str(), *m)).collect();
-    jit::inline_imported_consts(&mut mir, module_name, &project);
-    mir
 }
 
 /// Builds a multi-module native executable with a shared HAL package in the entry object.

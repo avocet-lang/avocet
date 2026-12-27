@@ -20,6 +20,7 @@
 
 - `PATH`가 `Avocet.toml` 파일이면 그 파일을 씁니다.
 - 디렉터리이거나 다른 파일이면 그 위치부터 상위 디렉터리로 올라가며 처음 만나는 `Avocet.toml`을 씁니다.
+- 없는 경로면 상위 디렉터리를 찾지 않고 `path '...' does not exist` 오류로 끝납니다.
 - 끝까지 찾지 못하면 `could not find Avocet.toml ...` 오류로 끝납니다.
 
 따라서 `--manifest-path checkout`과 `--manifest-path checkout/Avocet.toml`은 같은 매니페스트를 가리킵니다.
@@ -108,7 +109,7 @@ avocet pkg update terminal        # 지정한 의존성
 avocet pkg update --dry-run       # lock을 쓰지 않고 후보 확인
 ```
 
-`tag`, `rev`, path 의존성은 자동으로 바뀌지 않습니다. Git branch 또는 참조 없는 의존성은 원격 최신 커밋을 lock에 기록합니다. 각 Git commit은 `.avocet/deps/snapshots` 아래 별도 source snapshot으로 보관합니다.
+`tag`, `rev`, path 의존성은 자동으로 바뀌지 않습니다. Git branch 또는 참조 없는 의존성은 원격 최신 커밋을 lock에 기록합니다. 각 Git commit은 `.avocet/deps/snapshots/<패키지명>/<커밋 12자>` 아래 별도 source snapshot으로 보관합니다.
 변경이 있으면 패키지별 이전/새 커밋의 짧은 SHA를 출력하고, 변경이 없으면 그 사실을 출력합니다. `--dry-run`은 같은 결과를 보여 주지만 lock을 쓰지 않습니다.
 
 ## 의존성 제거하기: `pkg remove`

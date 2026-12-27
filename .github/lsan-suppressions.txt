@@ -1,3 +1,8 @@
 # CPython is initialized once per test process and never finalized, so the
 # interpreter state it allocates is still reachable only from libpython at exit.
 leak:libpython
+
+# TaskPool::shared() spawns process-lifetime worker threads inside a static OnceLock;
+# under `use_stacks=0:use_registers=0`, each parked worker's Rust thread launch box
+# is only referenced from its own thread stack.
+leak:avocet_rt::task::TaskPool>::shared

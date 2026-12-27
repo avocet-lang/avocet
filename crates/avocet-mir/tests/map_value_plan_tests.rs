@@ -186,8 +186,19 @@ fn enum_payloads_are_instantiated_at_their_own_width() {
         map_list_plan.nodes[child].release,
         ReleaseClass::Runtime(RuntimeRelease::Map)
     );
-    let invalid_callable = Ty::Fn {
+    let u64_callable = Ty::Fn {
         params: vec![Ty::U64],
+        ret: Box::new(Ty::U64),
+    };
+    assert_eq!(
+        planner.plan(&u64_callable).unwrap().root().release,
+        ReleaseClass::Runtime(RuntimeRelease::Closure)
+    );
+    let invalid_callable = Ty::Fn {
+        params: vec![Ty::Map {
+            key: Box::new(Ty::U8),
+            value: Box::new(Ty::I64),
+        }],
         ret: Box::new(Ty::Unit),
     };
     assert!(
@@ -210,6 +221,7 @@ mod property_tests {
             Just(Ty::F32),
             Just(Ty::I32),
             Just(Ty::U8),
+            Just(Ty::U64),
             Just(Ty::F64),
             Just(Ty::Unit),
             Just(Ty::Str),
@@ -222,9 +234,16 @@ mod property_tests {
                 params: vec![Ty::I64],
                 ret: Box::new(Ty::I64),
             }),
-            // Intentionally unsupported leaf to exercise rejection propagation through wrappers.
             Just(Ty::Fn {
                 params: vec![Ty::U64],
+                ret: Box::new(Ty::U64),
+            }),
+            // Intentionally unsupported leaf to exercise rejection propagation through wrappers.
+            Just(Ty::Fn {
+                params: vec![Ty::Map {
+                    key: Box::new(Ty::U8),
+                    value: Box::new(Ty::I64),
+                }],
                 ret: Box::new(Ty::Unit),
             }),
         ]

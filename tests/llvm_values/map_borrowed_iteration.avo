@@ -1,0 +1,97 @@
+use std.arena
+
+fn take() -> (str, [str]) {
+    let m = {"key-{1}": ["a" + "b"], "키": ["x" + "y", "z"]}
+    for (k, xs) in m {
+        if k.len == 3 { return (k, xs) }
+    }
+    return ("missing", [])
+}
+
+fn failure() -> Result<i64, str> { return Err("stop") }
+
+fn propagate(m: {str: [str]}) -> Result<i64, str> {
+    let inner = {true: 3}
+    for (k, xs) in m {
+        for (_, v) in inner {
+            let n = failure()?
+            return Ok(n + k.len + xs.len + v)
+        }
+    }
+    return Ok(-1)
+}
+
+fn source(calls: mut i64) -> {i64: i64} {
+    calls += 1
+    return {4: 5}
+}
+
+fn exercise() -> i64 {
+    let mut m = {"key-{1}": ["a" + "b"], "two": ["x" + "y", "z"]}
+    let mut total = 0
+    let mut seen = 0
+    let mut saved: [str] = []
+    for (k, xs) in m {
+        m[k] = ["changed"]
+        m["new"] = []
+        total += xs.len + k.len
+        seen += 1
+        saved.push(xs[0])
+    }
+    assert seen == 2 and m.len == 3 and total == 11
+    m = {:}
+    assert saved.len == 2 and saved[0].len == 2 and saved[1].len == 2
+
+    let originals = {"key-{1}": ["a" + "b"], "two": ["x" + "y", "z"]}
+    let (key, values) = take()
+    assert key == "키" and values.len == 2 and values[0] == "xy"
+    assert propagate(originals) == Err("stop")
+
+    let empty: {str: [str]} = {:}
+    for (_, _) in empty { assert false }
+    let mut key_count = 0
+    for (k, _) in originals { key_count += k.len }
+    let mut value_count = 0
+    for (_, xs) in originals { value_count += xs.len }
+    assert key_count == 8 and value_count == 3
+
+    let mut nested = 0
+    let mut calls = 0
+    for (k, v) in source(calls) {
+        for (_, xs) in originals { nested += k + v + xs.len }
+    }
+    assert nested == 21 and calls == 1
+    let mut counted = 0
+    let flags = {false: 50, true: 7}
+    for (true, value) in flags { counted += value }
+    assert counted == 7
+    let enumerated = originals.enumerate()
+    assert enumerated.len == 2
+    let mut indexes = 0
+    let mut lengths = 0
+    for pair in enumerated {
+        indexes += pair.0
+        let (k, xs) = pair.1
+        lengths += k.len + xs.len
+    }
+    assert indexes == 1 and lengths == 11
+    let units: {str: ()} = {"": ()}
+    let mut unit_count = 0
+    for (_, value) in units {
+        assert value == ()
+        unit_count += 1
+    }
+    assert unit_count == 1
+    let narrow: {bool: i32} = {false: -8, true: 13}
+    let mut narrow_total = 0
+    for pair in narrow { narrow_total += i64(pair.1) }
+    assert narrow_total == 5
+    let mut pool = std.arena.Pool.new<i64>()
+    let id = pool.insert(9)
+    let handles = {7: id}
+    for (_, stored) in handles { assert stored == id }
+    return 42
+}
+
+fn main() { println(exercise()) }
+test "map iteration" { assert exercise() == 42 }

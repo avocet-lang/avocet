@@ -17,6 +17,7 @@ pub mod map_value;
 pub mod mir;
 pub mod monomorph;
 mod mvs;
+pub mod par_kernel;
 pub mod perceus;
 pub mod project_types;
 pub mod promote;
@@ -60,7 +61,7 @@ pub use promote::{
 pub use release_plan::{
     ReleaseClass, ReleaseId, ReleaseNode, ReleasePlan, ReleasePlanner, RuntimeRelease,
     StoredScopedValue, UnsupportedRelease, VariantBox, find_stored_scoped, is_scoped_capability,
-    scoped_capability_kind, stored_scoped_capability,
+    native_callable_value, scoped_capability_kind, stored_scoped_capability,
 };
 pub use scoped_storage::run_scoped_storage_pass;
 pub use uniqueness::run_make_unique_pass;

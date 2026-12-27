@@ -83,10 +83,10 @@ jobs:
           cargo test -p avocet-parser --test fuzz_proptest --release
           cargo test -p avocet-codegen-cranelift --test incremental_10k_bench --release -- --nocapture
           cargo test -p avocet-rt --test rt_perceus_profile_tests --release -- --nocapture
-          cargo test -p avocet-cli --test beta1_release_qa_e2e --release
+          cargo test -p avocet-cli --test release_version_and_workspace_e2e --release
           cargo test -p avocet-mcp --test ai_self_healing_bench_30 --release -- --nocapture
-          cargo test -p avocet-cli --test simd_benchmarks_e2e --features mlir --release -- --nocapture
-          cargo test -p avocet-cli --test wasm_cli_e2e --test cross_compile_4targets_e2e --test beta2_release_qa_e2e --release -- --nocapture
+          cargo test -p avocet-cli --test benchmark_simd_e2e --features mlir --release -- --nocapture
+          cargo test -p avocet-cli --test wasm_cli_e2e --test release_cross_compile_4targets_e2e --test release_editor_servers_and_vsix_e2e --release -- --nocapture
       - name: Require release FFI and Vulkan E2E checks
         env:
           AVOCET_TEST_GPU: vulkan
@@ -100,7 +100,7 @@ jobs:
           AVOCET_TEST_REQUIRE_CALLBACK: "1"
           AVOCET_TEST_REQUIRE_PYTHON: "1"
         run: |
-          cargo test -p avocet-cli --release --test beta4_release_qa_e2e --test remediation_r1_e2e --test remediation_r2_e2e --test remediation_r3_e2e --test remediation_r3_modules_e2e --test remediation_r4_e2e --test mvs_value_semantics_e2e --test release_build_e2e
+          cargo test -p avocet-cli --release --test release_recipes_e2e --test language_ui_fixtures_and_native_values_e2e --test memory_heap_value_release_e2e --test async_frames_and_timeouts_e2e --test numerics_sized_integer_overflow_e2e --test language_generic_records_and_native_programs_e2e --test packages_modules_and_imported_invariants_e2e --test async_task_scope_cancellation_e2e --test language_mvs_value_semantics_e2e --test llvm_release_build_e2e
       - name: Require public examples, demo targets and freeze preparation tests
         env:
           AVOCET_LLVM_CLANG: clang-19
@@ -110,7 +110,7 @@ jobs:
         run: |
           cargo build --locked --release -p avocet-cli -p avocet-rt
           python -B tests/verify_freeze_examples.py target/release/avocet
-          cargo test --locked --release -p avocet-cli --test mcp_stdio_e2e --test week73_stdin_e2e --test week74_process_e2e --test std_net_http_e2e --test fmt_cli_e2e
+          cargo test --locked --release -p avocet-cli --test cli_mcp_stdio_e2e --test stdlib_stdin_e2e --test stdlib_subprocess_e2e --test stdlib_net_http_e2e --test cli_fmt_e2e
       - name: DLPack round-trip with the CPU PyTorch build
         env:
           AVOCET_BACKEND: cpu

@@ -74,10 +74,15 @@
 
 ### 0.1.7 — WASM과 LLVM 지원
 
-- [ ] LANG-6 구조적 동등 비교: [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 비교를 모든 backend에서 완성하고 소유권 계측, Pool/Id·COW 행렬과 성능 기준선을 검증한다. 0.1.4-w7에서 옮겼다.
-- [ ] WASM의 `?`, `defer`, 전역 `const`, 문자열 메서드, 맵과 트레이트 메서드 지원을 검증한다.
-- [ ] `check`의 타깃 지정과 LLVM 하강 범위 및 자동 전환 정책을 정리한다.
-- 근거: [LANG-6·WASM-1·TOOL-4·LLVM-1](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.7.md), [구조적 동등 비교 lowering 설계](../design/frontend/structural-equality-lowering.md).
+- [x] LANG-6 구조적 동등 비교 (Linux `x86_64-unknown-linux-gnu`): [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 비교를 모든 backend에서 구현하고 소유권 계측, Pool/Id·COW 행렬, Nightly ASAN·LSan과 `0.1.6` 대비 성능·최대 메모리 기준선을 Linux에서 검증했다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)). Windows에서도 회귀와 성능을 검증했다([Windows 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality-windows.md)). 0.1.4-w7에서 옮겼다.
+- [ ] LANG-6 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증을 완료한다.
+- [x] `WASM-1` 1단계(`0.1.7-w10`): WASM의 `?`, `defer`, 같은 모듈의 전역·지역 `const`(비유한 실수·가리기 포함), 트레이트 메서드(`mut self`·다중 바운드·제네릭 `impl`) 및 네이티브 `str` 메서드 전체(`pad_left`/`pad_right`/`parse_int`/`parse_float` 포함)를 구현하고 Wasmtime·네이티브 일치를 검증했다([WASM 설계](../design/codegen/wasm.md), [`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)).
+- [x] `WASM-1` 2단계(`0.1.7-w11`): WASM 공통 메모리 관리(할당·해제·재사용)와 선형 메모리 맵(Map 순회·Map 동등 비교 포함)을 구현하고 Wasmtime에서 네이티브 일치를 검증했다([WASM 설계](../design/codegen/wasm.md#wasm-map), [측정](../reports/benchmarks/0.1.7-w11-wasm-memory-and-map.md)).
+- [x] `check`의 타깃 지정(`TOOL-4`): `avocet check --target <TRIPLE>`(WASM 사전 `E4017` 진단 및 네이티브 교차 타깃 `[native.<platform>]` 선택)을 구현하고 검증했다([`cli_check_target_e2e.rs`](../../crates/avocet-cli/tests/cli_check_target_e2e.rs)).
+- [x] `LLVM-1` 1단계(`0.1.7-w8`): 동기 실행 픽스처(`tests/ui/pass` 동기 폴백 10건 0건화)와 Map 계약식·빌린 투영·`std.json`·`std.time`의 실제 LLVM 하강을 구현하고 Nightly ASAN·LSan으로 검증했다([LLVM 설계](../design/codegen/llvm.md)).
+- [x] `LLVM-1` 2단계(`0.1.7-w9`): `async` 코루틴·`task.scope` LLVM 하강(`tests/ui/pass` 실행 픽스처 8개 전체 폴백 0건)과 호스트 `--release` 기본 fail-closed 정책(`--allow-cranelift-fallback`)을 구현하고 Nightly ASAN·LSan(38/38 LLVM)으로 검증했다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md)).
+- [ ] `0.1.7` 원격 CI 전체 게이트와 배포 아카이브 스모크를 통과한다.
+- 근거: [LANG-6·WASM-1·TOOL-4·LLVM-1](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.7.md), [구조적 동등 비교 lowering 설계](../design/frontend/structural-equality-lowering.md), [0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md).
 
 ### 0.1.8 — 빌드와 배포 도구
 
@@ -87,6 +92,19 @@
 - [ ] resolver, CLI, compiler, test runner, doc, LSP, MCP가 같은 잠금 그래프와 immutable source snapshot 계약을 사용하며 변경·실패 경계 회귀를 통과한다.
 - 근거: [TOOL-1~3·TOOL-5](#작업-정의-및-완료-조건).
 - 구현 계획과 검증 기준: [0.1.8 일정](schedule-0.1.8.md) 및 [패키지 관리자 설계](../design/tooling/package-manager.md).
+
+### 0.1.9 — 패키지의 C 소스 빌드
+
+[RFC-0029](../rfcs/0029-native-build-support.md)의 1단계를 구현한다. Windows MSVC와 Linux GNU 호스트의 C 공유 라이브러리가 범위이며, 정적 라이브러리, C++, macOS와 크로스 컴파일은 포함하지 않는다.
+
+- [ ] PKG-6: `[[native.build]]` 선언의 파싱·검증·직렬화를 구현하고 매니페스트 표준의 영문·한국어판을 갱신한다.
+- [ ] PKG-7: Windows와 Linux의 C 도구 체인 탐색과 공유 라이브러리 빌드를 구현한다.
+- [ ] PKG-8: 의존 헤더 추적, 네이티브 캐시, 원자적 게시와 동시 실행 잠금을 구현한다.
+- [ ] PKG-9: `build`·`run`·`test`의 링크와 로딩, 작업 공간 빌드 캐시에 통합하고 CLI 레퍼런스와 안내서를 갱신한다.
+- [ ] PKG-10: `terminal` 패키지를 새 선언으로 옮기고 이를 Git 의존성으로 쓰는 앱을 Windows와 Linux에서 검증한다.
+- PKG-6~9는 함께 배포한다. 캐시 검증과 원자적 게시 없이 네이티브 빌드를 먼저 활성화하지 않는다.
+- 선행 조건: 0.1.8의 PKG-1, PKG-2, TOOL-5.
+- 근거: [PKG-6~10](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.9.md), [ADR-0027](../adr/0027-declarative-native-builds.md), [네이티브 빌드 설계](../design/tooling/native-build.md).
 
 ## 공통 완료 조건
 
@@ -123,6 +141,11 @@
 | PKG-3 | 0.1.8 | 전체·선택 업데이트가 최소 변경 규칙, 동일 저장소/ref 후보 SHA 고정, dry-run 불변 및 명확한 업데이트 결과 보고를 만족한다. `pkg add/remove/tree`의 정상 오류와 중단 복구를 검증한다. |
 | PKG-4 | 0.1.8 | LSP/MCP는 lock/cache만 읽으며 lock 누락·오래됨·cache miss에서 미확정 외부 의존성을 선택하지 않고 제한 분석 및 진단을 제공한다. |
 | PKG-5 | 0.1.8 | Git transport/config/helper/filter/hook/submodule/LFS/symlink/credential 정책과 Windows lock·원자 파일 교체를 정상·경계·실패 회귀로 검증한다. |
+| PKG-6 | 0.1.9 | 유효한 선언은 직렬화 왕복에서 유지되고, 잘못된 키·경로·이름과 미지원 `cpp`·`static`은 오류가 된다. 선언이 없는 기존 매니페스트의 fingerprint는 바뀌지 않는다. `check`, `doc`, LSP, MCP는 컴파일러를 실행하지 않는다. |
+| PKG-7 | 0.1.9 | 일반 PowerShell, `cmd`, Git Bash와 Linux 셸에서 추가 환경 설정 없이 C 공유 라이브러리를 만든다. 불완전한 SDK를 건너뛰고, Windows DLL은 Debug와 Release 모두 `/MD`를 쓰며, 도구 누락과 미지원 대상은 정해진 오류를 낸다. |
+| PKG-8 | 0.1.9 | 입력이 같으면 컴파일러를 실행하지 않고, 소스·헤더·옵션·도구가 바뀌면 다시 빌드한다. 동시 빌드, 강제 종료, 산출물 손상 회귀를 통과하고 Git 스냅샷은 변하지 않는다. |
+| PKG-9 | 0.1.9 | Git·path 패키지의 `build`·`run`·`test`가 Cranelift와 LLVM에서 같은 결과를 낸다. 라이브러리 패키지의 `build`도 C 오류를 보고하고, C 변경이 작업 공간 캐시에 반영되며, 기존 `[native]` 회귀를 통과한다. |
+| PKG-10 | 0.1.9 | `terminal` 자체의 `build`·`test`와 `todo` 앱의 `build`·`run`·`test`가 두 플랫폼에서 수동 빌드 단계 없이 성공하고, 결과와 빌드 시간을 보고서에 남긴다. |
 | WASM-1 | 0.1.7 | 외부 시스템을 사용하지 않는 지원 픽스처가 WASM에서도 네이티브와 같은 결과를 낸다. |
 | TOOL-4 | 0.1.7 | `check`가 WASI 미지원 기능을 빌드 전에 진단한다. |
 | LLVM-1 | 0.1.7 | 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강과 정책을 검증한다. |

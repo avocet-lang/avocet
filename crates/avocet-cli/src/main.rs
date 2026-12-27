@@ -4,13 +4,14 @@ mod siblings;
 mod test_isolation;
 mod workspace_modules;
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use avocet_codegen_cranelift::BuildOptions;
+use avocet_codegen_cranelift::{BuildArtifactKind, BuildOptions};
 use avocet_diag::{AiJsonReport, ReportStatus, SourceFile};
 use avocet_pkg as pkg;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -83,6 +84,10 @@ static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// `build`/`run --verbose`: list every function a Release build leaves to Cranelift and print
 /// the time of each build stage.
 static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `build`/`run --allow-cranelift-fallback`: permit a host Release executable build to fall back
+/// to Cranelift (partially or wholly) with a warning instead of failing closed (ADR-0026).
+static ALLOW_CRANELIFT_FALLBACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn native_plan() -> pkg::NativePlan {
     NATIVE_PLAN
@@ -355,6 +360,9 @@ enum Commands {
         /// Explicit path to `Avocet.toml`.
         #[arg(long)]
         manifest_path: Option<PathBuf>,
+        /// Target triple to check against (default: host native; supports `x86_64-*`, `aarch64-*`, `riscv64-*`, `wasm32-wasip2`).
+        #[arg(long)]
+        target: Option<String>,
         /// Diagnostic output format.
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
@@ -396,9 +404,13 @@ enum Commands {
         /// Build target triple (default: host native; supports `x86_64-*`, `aarch64-*`, `riscv64-*`, `wasm32-wasip2`).
         #[arg(long)]
         target: Option<String>,
-        /// Build with LLVM -O3 where supported, with a warning on Cranelift fallback.
+        /// Build with LLVM -O3 (fails closed unless `--allow-cranelift-fallback` is set).
         #[arg(long)]
         release: bool,
+        /// Permit `--release` to fall back to Cranelift (partially or wholly) with a warning
+        /// when LLVM is unavailable or a function cannot lower to LLVM.
+        #[arg(long)]
+        allow_cranelift_fallback: bool,
         /// Emit only the relocatable native `.o`/`.obj` object file without linking.
         #[arg(long)]
         emit_obj: bool,
@@ -433,9 +445,13 @@ enum Commands {
         /// Entry package to run in a multi-package workspace.
         #[arg(short, long)]
         package: Option<String>,
-        /// Build and run using the Release optimization pipeline.
+        /// Build and run using the LLVM -O3 Release pipeline (fails closed unless `--allow-cranelift-fallback` is set).
         #[arg(long)]
         release: bool,
+        /// Permit `--release` to fall back to Cranelift (partially or wholly) with a warning
+        /// when LLVM is unavailable or a function cannot lower to LLVM.
+        #[arg(long)]
+        allow_cranelift_fallback: bool,
         /// Embed device kernels and try GPU dispatch.
         #[arg(long)]
         fat: bool,
@@ -595,6 +611,10 @@ fn main() -> ExitCode {
     if let Commands::Build {
         target: Some(target),
         ..
+    }
+    | Commands::Check {
+        target: Some(target),
+        ..
     } = &cli.command
     {
         let _ = BUILD_TARGET.set(target.clone());
@@ -604,6 +624,17 @@ fn main() -> ExitCode {
         &cli.command
     {
         VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if let Commands::Build {
+        allow_cranelift_fallback: true,
+        ..
+    }
+    | Commands::Run {
+        allow_cranelift_fallback: true,
+        ..
+    } = &cli.command
+    {
+        ALLOW_CRANELIFT_FALLBACK.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     match cli.command {
@@ -631,11 +662,13 @@ fn main() -> ExitCode {
         Commands::Check {
             file,
             manifest_path,
+            target,
             error_format,
             dump_mir,
         } => run_check_dispatch(
             file.as_deref(),
             manifest_path.as_deref(),
+            target.as_deref(),
             error_format,
             dump_mir,
         ),
@@ -659,6 +692,7 @@ fn main() -> ExitCode {
             output,
             target,
             release,
+            allow_cranelift_fallback: _,
             emit_obj,
             fat,
             strict_gpu,
@@ -684,6 +718,7 @@ fn main() -> ExitCode {
             manifest_path,
             package,
             release,
+            allow_cranelift_fallback: _,
             fat,
             strict_gpu,
             error_format,
@@ -761,7 +796,9 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             registry,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            match pkg::publish_local_package(&start, &registry) {
+            match discover_cli_manifest(&start)
+                .and_then(|manifest| pkg::publish_local_package(&manifest, &registry))
+            {
                 Ok((name, version, checksum)) => {
                     println!(
                         "Published {name} {version} ({checksum}) to {}",
@@ -804,7 +841,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             manifest_path,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -858,7 +895,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             manifest_path,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -905,7 +942,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             manifest_path,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -933,7 +970,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             verify_sources,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -1010,7 +1047,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
         }
         PkgCommands::Tree { manifest_path } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
-            let manifest = match pkg::discover_manifest(&start) {
+            let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -1162,12 +1199,22 @@ impl WorkspaceInput {
     }
 }
 
+/// Finds the manifest for a path the user passed. A missing path is an error here:
+/// `pkg::discover_manifest` would search its parents and pick an unrelated package.
+/// (The language servers rely on that search for files that are not saved yet.)
+fn discover_cli_manifest(path: &Path) -> Result<PathBuf, String> {
+    if !path.exists() {
+        return Err(format!("path '{}' does not exist", path.display()));
+    }
+    pkg::discover_manifest(path)
+}
+
 fn resolve_target_input(
     file: Option<&Path>,
     manifest_path: Option<&Path>,
 ) -> Result<TargetInput, ExitCode> {
     if let Some(mp) = manifest_path {
-        return match pkg::discover_manifest(mp) {
+        return match discover_cli_manifest(mp) {
             Ok(m) => Ok(TargetInput::Workspace(WorkspaceInput::Manifest(m))),
             Err(err) => {
                 eprintln!("error: {err}");
@@ -1190,7 +1237,7 @@ fn resolve_target_input(
                 }
             };
         }
-        return match pkg::discover_manifest(path) {
+        return match discover_cli_manifest(path) {
             Ok(m) => Ok(TargetInput::Workspace(WorkspaceInput::Manifest(m))),
             Err(err) => {
                 eprintln!("error: {err}");
@@ -1225,7 +1272,40 @@ struct CompiledWorkspace {
     isolated: Option<test_isolation::Isolated>,
 }
 
+/// A body of another module in a linked WASM program, for diagnostics at its own source.
+struct LinkedBody<'a> {
+    /// Its name in the linked program.
+    name: String,
+    /// Its name in `module`.
+    original: String,
+    module: &'a CompiledModule,
+}
+
 impl CompiledWorkspace {
+    #[cfg(feature = "mlir")]
+    fn programs(&self) -> Vec<(&str, &avocet_mir::MirProgram)> {
+        self.modules
+            .iter()
+            .map(|m| (m.module.name.as_str(), &m.mir))
+            .collect()
+    }
+
+    #[cfg(feature = "mlir")]
+    fn linked_bodies(
+        &self,
+        linked: &avocet_codegen_mlir::wasm_link::WasmLinked,
+    ) -> Vec<LinkedBody<'_>> {
+        linked
+            .imported
+            .iter()
+            .map(|f| LinkedBody {
+                name: f.name.clone(),
+                original: f.original.clone(),
+                module: &self.modules[f.module],
+            })
+            .collect()
+    }
+
     /// The native check: the bodies the host cannot compile and the native exports a Release
     /// build reuses to select its LLVM functions.
     fn native_selection(&self) -> avocet_codegen_cranelift::NativeSelection {
@@ -1636,19 +1716,138 @@ fn lower_workspace_mir(
 fn run_check_dispatch(
     file: Option<&Path>,
     manifest_path: Option<&Path>,
+    target: Option<&str>,
     error_format: ErrorFormat,
     dump_mir: bool,
 ) -> ExitCode {
+    let wasm = is_wasm_target(target);
+    if !wasm && let Err(err) = parse_native_target_triple(target) {
+        eprintln!("error: {err}");
+        return ExitCode::from(2);
+    }
     match resolve_target_input(file, manifest_path) {
-        Ok(TargetInput::SingleFile(p)) => run_check(&p, error_format, dump_mir),
+        Ok(TargetInput::SingleFile(p)) => run_check(&p, wasm, error_format, dump_mir),
         Ok(TargetInput::Workspace(mp)) => {
             let compiled = match compile_workspace_to_mir(&mp, None) {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
             };
-            let native_diagnostics = compiled.native_selection().diagnostics;
-            let mut diagnostics = compiled.diagnostics;
-            diagnostics.extend(native_diagnostics);
+            let mut diagnostics = compiled.diagnostics.clone();
+            if wasm {
+                // Build emits the selected entry module's interface only. Other workspace
+                // modules still receive target checks, but do not contribute WIT exports.
+                let entry = compiled
+                    .workspace
+                    .select_entry_package(None)
+                    .ok()
+                    .map(|p| p.module_name.as_str());
+                #[cfg(feature = "mlir")]
+                let programs = compiled.programs();
+                let module_sources: HashMap<&str, &SourceFile> = compiled
+                    .modules
+                    .iter()
+                    .map(|m| (m.module.name.as_str(), &m.source))
+                    .collect();
+                #[cfg(feature = "mlir")]
+                let mut entry_linked: Option<(
+                    usize,
+                    avocet_codegen_mlir::wasm_link::WasmLinked,
+                )> = None;
+                #[cfg(feature = "mlir")]
+                if let Some((entry_idx, m)) = compiled
+                    .modules
+                    .iter()
+                    .enumerate()
+                    .find(|(_, m)| Some(m.module.name.as_str()) == entry)
+                {
+                    match avocet_codegen_mlir::wasm_link::link_wasm_modules(entry_idx, &programs) {
+                        Ok(linked) => {
+                            let wit_diags = wit_interface_diagnostics(
+                                &m.source,
+                                &module_sources,
+                                &linked.program,
+                            );
+                            if !wit_diags.is_empty() {
+                                diagnostics.extend(wit_diags);
+                                return emit_report(
+                                    &AiJsonReport::from_diagnostics(diagnostics),
+                                    error_format,
+                                );
+                            }
+                            entry_linked = Some((entry_idx, linked));
+                        }
+                        Err(err) => {
+                            diagnostics.extend(wasm_lowering_diagnostics(
+                                &err,
+                                &m.source,
+                                &m.mir,
+                                &[],
+                            ));
+                            return emit_report(
+                                &AiJsonReport::from_diagnostics(diagnostics),
+                                error_format,
+                            );
+                        }
+                    }
+                }
+                for (idx, m) in compiled.modules.iter().enumerate() {
+                    if !m.pkg.is_workspace_member {
+                        continue;
+                    }
+                    let export_interface = entry.is_none() || Some(m.module.name.as_str()) == entry;
+                    #[cfg(feature = "mlir")]
+                    let owned_linked;
+                    #[cfg(feature = "mlir")]
+                    let linked = match &entry_linked {
+                        Some((entry_idx, linked)) if *entry_idx == idx => linked,
+                        _ => {
+                            owned_linked = match avocet_codegen_mlir::wasm_link::link_wasm_modules(
+                                idx, &programs,
+                            ) {
+                                Ok(linked) => linked,
+                                Err(err) => {
+                                    diagnostics.extend(wasm_lowering_diagnostics(
+                                        &err,
+                                        &m.source,
+                                        &m.mir,
+                                        &[],
+                                    ));
+                                    continue;
+                                }
+                            };
+                            &owned_linked
+                        }
+                    };
+                    #[cfg(feature = "mlir")]
+                    let (mir, imported) = (&linked.program, compiled.linked_bodies(linked));
+                    #[cfg(not(feature = "mlir"))]
+                    let (mir, imported) = {
+                        let _ = idx;
+                        (&m.mir, Vec::new())
+                    };
+                    match wasm_check_diagnostics(
+                        &m.source,
+                        &module_sources,
+                        mir,
+                        &imported,
+                        &m.module.name,
+                        export_interface,
+                    ) {
+                        // A body that several modules call is reported once.
+                        Ok(target_diags) => {
+                            for diagnostic in target_diags {
+                                if !diagnostics.contains(&diagnostic) {
+                                    diagnostics.push(diagnostic);
+                                }
+                            }
+                        }
+                        Err(code) => return code,
+                    }
+                }
+            } else {
+                let native_diagnostics = compiled.native_selection().diagnostics;
+                diagnostics.extend(native_diagnostics);
+            }
             if dump_mir && diagnostics.is_empty() {
                 for m in &compiled.modules {
                     println!("=== module {} ===\n{}", m.module.name, m.mir.dump_cfg());
@@ -1762,20 +1961,29 @@ fn default_workspace_output(
     root_dir: &Path,
     pkg_name: &str,
     release: bool,
-    emit_obj: bool,
+    artifact_kind: BuildArtifactKind,
+    target: Option<&str>,
 ) -> PathBuf {
     let profile = if release { "release" } else { "debug" };
-    let ext = if emit_obj {
-        if cfg!(windows) { ".obj" } else { ".o" }
-    } else if cfg!(windows) {
-        ".exe"
-    } else {
-        ""
+    let is_windows = target.map_or(cfg!(windows), |triple| triple.contains("windows"));
+    let filename = match artifact_kind {
+        BuildArtifactKind::ObjectFile => {
+            let ext = if is_windows { ".obj" } else { ".o" };
+            format!("{pkg_name}{ext}")
+        }
+        BuildArtifactKind::StaticLibrary => {
+            if is_windows {
+                format!("{pkg_name}.lib")
+            } else {
+                format!("lib{pkg_name}.a")
+            }
+        }
+        BuildArtifactKind::Executable => {
+            let ext = if is_windows { ".exe" } else { "" };
+            format!("{pkg_name}{ext}")
+        }
     };
-    root_dir
-        .join("target")
-        .join(profile)
-        .join(format!("{pkg_name}{ext}"))
+    root_dir.join("target").join(profile).join(filename)
 }
 
 struct BuildCache {
@@ -1783,8 +1991,10 @@ struct BuildCache {
     plan: pkg::NativePlan,
     output: PathBuf,
     fingerprint: String,
+    artifact_kind: BuildArtifactKind,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn workspace_build_cache(
     workspace: &pkg::ResolvedWorkspace,
     package: Option<&str>,
@@ -1792,6 +2002,7 @@ fn workspace_build_cache(
     target: Option<&str>,
     release: bool,
     emit_obj: bool,
+    is_manifest_workspace: bool,
     gpu: GpuBuild,
 ) -> Option<BuildCache> {
     let os = target.map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
@@ -1801,8 +2012,21 @@ fn workspace_build_cache(
         c_dirs.extend(package_c_import_dirs(package)?);
     }
     let entry = workspace.select_entry_package(package).ok()?;
+    let artifact_kind = if emit_obj {
+        BuildArtifactKind::ObjectFile
+    } else if is_manifest_workspace && !entry.has_main_entry {
+        BuildArtifactKind::StaticLibrary
+    } else {
+        BuildArtifactKind::Executable
+    };
     let output = output.map(Path::to_path_buf).unwrap_or_else(|| {
-        default_workspace_output(&workspace.root_dir, &entry.name, release, emit_obj)
+        default_workspace_output(
+            &workspace.root_dir,
+            &entry.name,
+            release,
+            artifact_kind,
+            target,
+        )
     });
     let mut inputs = workspace
         .packages
@@ -1824,13 +2048,14 @@ fn workspace_build_cache(
         &output,
         target,
         release,
-        emit_obj,
+        artifact_kind,
         gpu,
     )?;
     Some(BuildCache {
         plan,
         output,
         fingerprint,
+        artifact_kind,
     })
 }
 
@@ -1884,10 +2109,12 @@ fn native_build_inputs(plan: &pkg::NativePlan, c_dirs: &[PathBuf]) -> Vec<String
     let config = ffi_config();
     let mut inputs = vec![format!("{plan:?}"), format!("{config:?}")];
     for var in [
+        "AVOCET_AR",
         "AVOCET_CC",
         "AVOCET_LLVM_CLANG",
         "AVOCET_RT_DIR",
         "AVOCET_C_INCLUDE_PATH",
+        "AVOCET_WASM_HEAP_STATS",
     ] {
         inputs.push(format!("{var}={:?}", std::env::var_os(var)));
     }
@@ -1957,20 +2184,26 @@ fn build_cache_fingerprint(
     output: &Path,
     target: Option<&str>,
     release: bool,
-    emit_obj: bool,
+    artifact_kind: BuildArtifactKind,
     gpu: GpuBuild,
 ) -> Option<String> {
     use std::hash::{Hash, Hasher};
     let executable = std::env::current_exe().ok()?;
     let metadata = fs::metadata(executable).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "avocet-cli-build-cache-v7-closure-env".hash(&mut hasher);
+    "avocet-cli-build-cache-v9-static-lib-strict-release".hash(&mut hasher);
     inputs.hash(&mut hasher);
     package.hash(&mut hasher);
     output.hash(&mut hasher);
     target.hash(&mut hasher);
     release.hash(&mut hasher);
-    emit_obj.hash(&mut hasher);
+    ALLOW_CRANELIFT_FALLBACK
+        .load(Ordering::Relaxed)
+        .hash(&mut hasher);
+    std::env::var("AVOCET_TEST_CRANELIFT_FNS")
+        .ok()
+        .hash(&mut hasher);
+    artifact_kind.hash(&mut hasher);
     gpu.fat.hash(&mut hasher);
     gpu.strict_gpu.hash(&mut hasher);
     metadata.len().hash(&mut hasher);
@@ -2062,7 +2295,11 @@ fn run_build_dispatch(
                 output_path: output
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| default_build_output(&p, emit_obj)),
-                emit_object_only: emit_obj,
+                artifact_kind: if emit_obj {
+                    BuildArtifactKind::ObjectFile
+                } else {
+                    BuildArtifactKind::Executable
+                },
                 target_triple: cross_triple,
                 ffi: ffi_link_options(),
                 native_exports: None,
@@ -2085,10 +2322,18 @@ fn run_build_dispatch(
                     workspace.clone()
                 }
             };
+            let is_manifest_workspace = mp.single_file().is_none();
             let cache = if !is_wasm_target(target) && emit_llvm_ir.is_none() {
                 profile::stage("build cache", || {
                     workspace_build_cache(
-                        &workspace, package, output, target, release, emit_obj, gpu,
+                        &workspace,
+                        package,
+                        output,
+                        target,
+                        release,
+                        emit_obj,
+                        is_manifest_workspace,
+                        gpu,
                     )
                     .map(|cache| (cache.current_diagnostics(), cache))
                 })
@@ -2100,7 +2345,9 @@ fn run_build_dispatch(
                 if let Err(code) = cached.reuse() {
                     return code;
                 }
-                if !emit_obj && let Err(err) = copy_runtime_files(&cached.output) {
+                if cached.artifact_kind == BuildArtifactKind::Executable
+                    && let Err(err) = copy_runtime_files(&cached.output)
+                {
                     eprintln!("error: {err}");
                     return ExitCode::from(2);
                 }
@@ -2132,12 +2379,12 @@ fn run_build_dispatch(
                     return ExitCode::from(2);
                 }
             };
+            let entry_mod = compiled
+                .modules
+                .iter()
+                .find(|m| m.module.name == entry_pkg.module_name)
+                .expect("entry package present");
             if is_wasm_target(target) {
-                let entry_mod = compiled
-                    .modules
-                    .iter()
-                    .find(|m| m.module.name == entry_pkg.module_name)
-                    .expect("entry package present");
                 let out_path = output.map(Path::to_path_buf).unwrap_or_else(|| {
                     compiled
                         .workspace
@@ -2146,17 +2393,51 @@ fn run_build_dispatch(
                         .join("wasm32-wasip2")
                         .join(format!("{}.wasm", entry_pkg.name))
                 });
-                let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(
-                    &entry_mod.source,
-                    &entry_mod.mir,
-                );
+                #[cfg(feature = "mlir")]
+                let linked = {
+                    let entry_idx = compiled
+                        .modules
+                        .iter()
+                        .position(|m| std::ptr::eq(m, entry_mod))
+                        .expect("entry module present");
+                    match avocet_codegen_mlir::wasm_link::link_wasm_modules(
+                        entry_idx,
+                        &compiled.programs(),
+                    ) {
+                        Ok(linked) => linked,
+                        Err(err) => {
+                            eprintln!("error: WebAssembly (wasm32-wasip2) linking failed: {err}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                };
+                #[cfg(feature = "mlir")]
+                let (mir, imported) = (&linked.program, compiled.linked_bodies(&linked));
+                #[cfg(not(feature = "mlir"))]
+                let (mir, imported) = (&entry_mod.mir, Vec::new());
+                #[cfg(feature = "mlir")]
+                {
+                    let module_sources: HashMap<&str, &SourceFile> = compiled
+                        .modules
+                        .iter()
+                        .map(|m| (m.module.name.as_str(), &m.source))
+                        .collect();
+                    let diagnostics =
+                        wit_interface_diagnostics(&entry_mod.source, &module_sources, mir);
+                    if !diagnostics.is_empty() {
+                        return report_failure(warnings, diagnostics, error_format);
+                    }
+                }
+                let target_diagnostics =
+                    linked_target_diagnostics(&entry_mod.source, mir, &imported);
                 if !target_diagnostics.is_empty() {
                     return report_failure(warnings, target_diagnostics, error_format);
                 }
                 print_build_warnings(&warnings, error_format);
                 return emit_wasm_artifacts(
                     &entry_mod.module.path,
-                    &entry_mod.mir,
+                    mir,
+                    &imported,
                     &out_path,
                     emit_llvm_ir,
                     emit_wit,
@@ -2164,6 +2445,14 @@ fn run_build_dispatch(
                     error_format,
                 );
             }
+            let entry_has_main = entry_mod.mir.functions.iter().any(|f| f.sig.name == "main");
+            let artifact_kind = if emit_obj {
+                BuildArtifactKind::ObjectFile
+            } else if is_manifest_workspace && !entry_has_main {
+                BuildArtifactKind::StaticLibrary
+            } else {
+                BuildArtifactKind::Executable
+            };
             let output_path =
                 output
                     .map(Path::to_path_buf)
@@ -2173,7 +2462,8 @@ fn run_build_dispatch(
                             &compiled.workspace.root_dir,
                             &entry_pkg.name,
                             release,
-                            emit_obj,
+                            artifact_kind,
+                            target,
                         ),
                     });
 
@@ -2205,17 +2495,12 @@ fn run_build_dispatch(
                 exports.iter().flat_map(|e| e.keys().cloned()).collect();
             let opts = BuildOptions {
                 output_path,
-                emit_object_only: emit_obj,
+                artifact_kind,
                 target_triple: cross_triple,
                 ffi: ffi_link_options(),
                 native_exports: exports,
                 object_cache: Some(cranelift_cache_dir(&compiled.workspace.root_dir, release)),
             };
-            let entry_mod = compiled
-                .modules
-                .iter()
-                .find(|m| m.module.name == entry_pkg.module_name)
-                .expect("entry package present");
             let build = profile::stage("codegen", || {
                 build_project_with_profile(
                     (&entry_mod.module.path, &entry_mod.mir),
@@ -2233,7 +2518,7 @@ fn run_build_dispatch(
             });
             match build {
                 Ok((report, backend)) => {
-                    if !emit_obj
+                    if artifact_kind == BuildArtifactKind::Executable
                         && let Err(err) = profile::stage("copy runtime files", || {
                             copy_runtime_files(&report.output_path)
                         })
@@ -2241,7 +2526,10 @@ fn run_build_dispatch(
                         eprintln!("error: {err}");
                         return ExitCode::from(2);
                     }
-                    if let Some(cached) = &cache {
+                    if let Some(cached) = &cache
+                        && cached.artifact_kind == artifact_kind
+                        && cached.output == report.output_path
+                    {
                         profile::stage("write build cache", || {
                             write_build_cache(&report.output_path, &cached.fingerprint, &warnings)
                         });
@@ -2253,6 +2541,7 @@ fn run_build_dispatch(
                             print_built(
                                 profile,
                                 &report,
+                                artifact_kind,
                                 Some(compiled.workspace.packages.len()),
                                 &backend,
                             );
@@ -2262,7 +2551,11 @@ fn run_build_dispatch(
                 }
                 Err(err) => {
                     eprintln!("error: workspace AOT build failed: {err}");
-                    native_failure_note();
+                    if artifact_kind == BuildArtifactKind::Executable
+                        && !err.contains("no 'fn main()'")
+                    {
+                        native_failure_note();
+                    }
                     ExitCode::from(2)
                 }
             }
@@ -2298,9 +2591,33 @@ fn run_aot_dispatch(
                     workspace.clone()
                 }
             };
+            let is_manifest_workspace = mp.single_file().is_none();
+            let selected_entry = match workspace.select_entry_package(package) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(2);
+                }
+            };
+            if is_manifest_workspace && !selected_entry.has_main_entry {
+                eprintln!(
+                    "error: cannot run library package '{}': no 'fn main()' entry point found (use `avocet build` to build the library)",
+                    selected_entry.name
+                );
+                return ExitCode::from(2);
+            }
             let cache = profile::stage("build cache", || {
-                workspace_build_cache(&workspace, package, None, None, release, false, gpu)
-                    .map(|cache| (cache.current_diagnostics(), cache))
+                workspace_build_cache(
+                    &workspace,
+                    package,
+                    None,
+                    None,
+                    release,
+                    false,
+                    is_manifest_workspace,
+                    gpu,
+                )
+                .map(|cache| (cache.current_diagnostics(), cache))
             });
             if let Some((Some(diagnostics), cached)) = cache {
                 if let Err(code) = cached.reuse() {
@@ -2335,6 +2652,20 @@ fn run_aot_dispatch(
                     return ExitCode::from(2);
                 }
             };
+            let entry_mod = compiled
+                .modules
+                .iter()
+                .find(|m| m.module.name == entry_pkg.module_name)
+                .expect("entry package present");
+            if is_manifest_workspace
+                && !entry_mod.mir.functions.iter().any(|f| f.sig.name == "main")
+            {
+                eprintln!(
+                    "error: cannot run library package '{}': no 'fn main()' entry point found (use `avocet build` to build the library)",
+                    entry_pkg.name
+                );
+                return ExitCode::from(2);
+            }
             let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
             let pid = std::process::id();
             // With a cache, the program is linked next to the cached output and renamed over
@@ -2360,17 +2691,12 @@ fn run_aot_dispatch(
                 .collect();
             let opts = BuildOptions {
                 output_path: tmp_exe.clone(),
-                emit_object_only: false,
+                artifact_kind: BuildArtifactKind::Executable,
                 target_triple: None,
                 ffi: ffi_link_options(),
                 native_exports: Some(selection.exports),
                 object_cache: Some(cranelift_cache_dir(&compiled.workspace.root_dir, release)),
             };
-            let entry_mod = compiled
-                .modules
-                .iter()
-                .find(|m| m.module.name == entry_pkg.module_name)
-                .expect("entry package present");
             if let Err(err) = profile::stage("codegen", || {
                 build_project_with_profile(
                     (&entry_mod.module.path, &entry_mod.mir),
@@ -2388,7 +2714,9 @@ fn run_aot_dispatch(
             }) {
                 let _ = fs::remove_file(&tmp_exe);
                 eprintln!("error: workspace AOT build failed: {err}");
-                native_failure_note();
+                if !err.contains("no 'fn main()'") {
+                    native_failure_note();
+                }
                 return ExitCode::from(2);
             }
 
@@ -2428,11 +2756,78 @@ fn run_aot_dispatch(
     }
 }
 
+/// Describes a Windows NTSTATUS abnormal exit code (`0xC0000000..=0xCFFFFFFF`, excluding
+/// user-initiated `STATUS_CONTROL_C_EXIT`) so `avocet run` does not silently collapse
+/// loader failures or runtime exceptions into exit code 1.
+fn windows_ntstatus_diagnostic(code: i32) -> Option<String> {
+    let raw = code as u32;
+    if !(0xC000_0000..=0xCFFF_FFFF).contains(&raw) || raw == 0xC000_013A {
+        return None;
+    }
+    let detail = match raw {
+        0xC000_0135 => {
+            "STATUS_DLL_NOT_FOUND: a required DLL or one of its dependencies could not be found"
+        }
+        0xC000_0138 => "STATUS_ORDINAL_NOT_FOUND: a required DLL export ordinal could not be found",
+        0xC000_0139 => {
+            "STATUS_ENTRYPOINT_NOT_FOUND: a required procedure entry point could not be found in a DLL"
+        }
+        0xC000_0142 => "STATUS_DLL_INIT_FAILED: a DLL initialization routine failed",
+        0xC000_007B => {
+            "STATUS_INVALID_IMAGE_FORMAT: invalid executable or DLL image format (e.g., architecture mismatch)"
+        }
+        0xC000_0005 => "STATUS_ACCESS_VIOLATION: invalid memory access",
+        0xC000_001D => "STATUS_ILLEGAL_INSTRUCTION: illegal CPU instruction",
+        0xC000_0094 => "STATUS_INTEGER_DIVIDE_BY_ZERO: integer division by zero",
+        0xC000_0095 => "STATUS_INTEGER_OVERFLOW: integer overflow",
+        0xC000_00FD => "STATUS_STACK_OVERFLOW: stack overflow",
+        0xC000_0374 => "STATUS_HEAP_CORRUPTION: heap corruption detected",
+        0xC000_0409 => "STATUS_STACK_BUFFER_OVERRUN: stack buffer overrun / fast-fail exception",
+        _ => "Windows NTSTATUS exception",
+    };
+    Some(format!(
+        "program terminated abnormally with Windows NTSTATUS 0x{raw:08X} ({detail})"
+    ))
+}
+
+fn format_verbose_exit_code(status: &std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) if code < 0 => format!("exit code: {code} (0x{:08X})", code as u32),
+        Some(code) => format!("exit code: {code}"),
+        None => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(signal) = status.signal() {
+                    return format!("exit code: terminated by signal {signal}");
+                }
+            }
+            "exit code: unknown".to_string()
+        }
+    }
+}
+
 /// The exit code of `run`: the program's own, or 2 when it could not be started.
 fn run_exit_code(status: io::Result<std::process::ExitStatus>) -> ExitCode {
     match status {
-        Ok(st) if st.success() => ExitCode::SUCCESS,
-        Ok(st) => ExitCode::from(st.code().unwrap_or(1).clamp(1, 255) as u8),
+        Ok(st) => {
+            if !st.success()
+                && cfg!(windows)
+                && let Some(code) = st.code()
+                && let Some(message) = windows_ntstatus_diagnostic(code)
+            {
+                eprintln!("error: {message}");
+                native_failure_note();
+            }
+            if VERBOSE.load(Ordering::Relaxed) {
+                eprintln!("{}", format_verbose_exit_code(&st));
+            }
+            if st.success() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(st.code().unwrap_or(1).clamp(1, 255) as u8)
+            }
+        }
         Err(err) => {
             eprintln!("error: failed to execute built binary: {err}");
             ExitCode::from(2)
@@ -2522,7 +2917,282 @@ fn emit_report(report: &AiJsonReport, error_format: ErrorFormat) -> ExitCode {
     }
 }
 
-fn run_check(path: &Path, error_format: ErrorFormat, dump_mir: bool) -> ExitCode {
+#[cfg(feature = "mlir")]
+/// Locates the source span of a function or method named in a WASM lowering error line
+/// (`"... (in 'foo') ..."` or `"foo: ..."`), falling back to the start of the file for
+/// module-level errors such as WIT verification.
+fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> avocet_diag::ByteSpan {
+    if let Some(name) = wasm_error_function(line) {
+        if let Some(f) = mir
+            .functions
+            .iter()
+            .find(|f| f.sig.name == name || f.cfg.name == name)
+        {
+            return f.sig.span;
+        }
+        for imp in &mir.impls {
+            if let Some(m) = imp.methods.iter().find(|m| {
+                m.sig.name == name
+                    || m.cfg.name == name
+                    || format!("{}.{}", imp.target_type, m.sig.name) == name
+            }) {
+                return m.sig.span;
+            }
+        }
+    }
+    avocet_diag::ByteSpan::new(0, 0)
+}
+
+/// The function or method a WASM lowering error line names.
+#[cfg(feature = "mlir")]
+fn wasm_error_function(line: &str) -> Option<&str> {
+    line.split_once("(in '")
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .map(|(name, _)| name)
+        .or_else(|| {
+            line.split_once(": ")
+                .map(|(head, _)| head.trim())
+                .filter(|head| !head.contains(' ') || head.starts_with('<'))
+        })
+}
+
+#[cfg(feature = "mlir")]
+fn wit_export_diagnostics(
+    source: &SourceFile,
+    mir: &avocet_mir::MirProgram,
+) -> Vec<avocet_diag::Diagnostic> {
+    use avocet_diag::{Diagnostic, Patch, SpanRole};
+    avocet_codegen_mlir::wit::wit_export_errors(mir)
+        .into_iter()
+        .map(|err| {
+            Diagnostic::builder(
+                avocet_diag::ErrorCode::E4017,
+                format!(
+                    "Target 'wasm32-wasip2' cannot lower this module: {}",
+                    err.message
+                ),
+            )
+            .with_span(source.diagnostic_span(
+                err.span,
+                SpanRole::Primary,
+                Some("not supported by target 'wasm32-wasip2'".to_string()),
+                true,
+            ))
+            .with_patch(Patch::review_unsupported_operation(
+                "Use a native target or supported WASM constructs",
+                "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
+            ))
+            .build()
+        })
+        .collect()
+}
+
+#[cfg(feature = "mlir")]
+fn wit_collision_diagnostics(
+    source: &SourceFile,
+    module_sources: &HashMap<&str, &SourceFile>,
+    mir: &avocet_mir::MirProgram,
+) -> Vec<avocet_diag::Diagnostic> {
+    use avocet_diag::{Diagnostic, Patch, SpanRole};
+    fn span(
+        source: &SourceFile,
+        module_sources: &HashMap<&str, &SourceFile>,
+        origin: &avocet_codegen_mlir::wit::WitNameOrigin,
+        role: SpanRole,
+    ) -> avocet_diag::DiagnosticSpan {
+        let label = Some(format!("'{}'", origin.name));
+        if let Some(builtin) = origin.builtin {
+            let (path, text, name) = match builtin {
+                "std.io.IoError" => (
+                    "stdlib/std/io.avo",
+                    include_str!("../../../stdlib/std/io.avo"),
+                    "IoError",
+                ),
+                "std.url.Url" => (
+                    "stdlib/std/url.avo",
+                    include_str!("../../../stdlib/std/url.avo"),
+                    "Url",
+                ),
+                _ => unreachable!(),
+            };
+            let builtin_source = SourceFile::new(path, text);
+            let needle = format!("struct {name}");
+            let start = text.find(&needle).expect("built-in struct declaration") + "struct ".len();
+            return builtin_source.diagnostic_span(
+                avocet_diag::ByteSpan::new(start, start + name.len()),
+                role,
+                label,
+                true,
+            );
+        }
+        let target_source = origin
+            .module
+            .as_deref()
+            .and_then(|module| module_sources.get(module).copied())
+            .unwrap_or(source);
+        target_source.diagnostic_span(origin.span, role, label, true)
+    }
+    avocet_codegen_mlir::wit::wit_name_collisions(mir)
+        .into_iter()
+        .map(|c| {
+            Diagnostic::builder(
+                avocet_diag::ErrorCode::E4027,
+                format!(
+                    "WIT name '{}' is shared by '{}' and '{}'",
+                    c.wit_name, c.first.name, c.second.name
+                ),
+            )
+            .with_span(span(source, module_sources, &c.second, SpanRole::Primary))
+            .with_span(span(source, module_sources, &c.first, SpanRole::Conflict))
+            .with_patch(Patch::review_unsupported_operation(
+                "Rename one declaration",
+                "Choose a name that produces a different WIT identifier.",
+            ))
+            .build()
+        })
+        .collect()
+}
+
+#[cfg(feature = "mlir")]
+fn wit_interface_diagnostics(
+    source: &SourceFile,
+    module_sources: &HashMap<&str, &SourceFile>,
+    mir: &avocet_mir::MirProgram,
+) -> Vec<avocet_diag::Diagnostic> {
+    let export_errors = wit_export_diagnostics(source, mir);
+    if !export_errors.is_empty() {
+        return export_errors;
+    }
+    wit_collision_diagnostics(source, module_sources, mir)
+}
+
+/// `wasm_target_diagnostics` of a program linked from several modules, each body at its source.
+fn linked_target_diagnostics(
+    source: &SourceFile,
+    mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
+) -> Vec<avocet_diag::Diagnostic> {
+    let only = |mir: &avocet_mir::MirProgram, keep: &dyn Fn(&str) -> bool| {
+        let mut mir = mir.clone();
+        mir.functions.retain(|f| keep(&f.cfg.name));
+        for imp in &mut mir.impls {
+            imp.methods.retain(|m| keep(&m.cfg.name));
+        }
+        mir
+    };
+    if imported.is_empty() {
+        return avocet_mir::codegen_support::wasm_target_diagnostics(source, mir);
+    }
+    let own = only(mir, &|name| imported.iter().all(|body| body.name != name));
+    let mut diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(source, &own);
+    for bodies in imported.chunk_by(|a, b| std::ptr::eq(a.module, b.module)) {
+        let module = bodies[0].module;
+        let mut reached = only(&module.mir, &|name| {
+            bodies.iter().any(|body| body.original == name)
+        });
+        reached.tests.clear();
+        diagnostics.extend(avocet_mir::codegen_support::wasm_target_diagnostics(
+            &module.source,
+            &reached,
+        ));
+    }
+    diagnostics
+}
+
+/// The `E4017`s of a failed WASM lowering, one for each line of `err`, at the body it names.
+#[cfg(feature = "mlir")]
+fn wasm_lowering_diagnostics(
+    err: &str,
+    source: &SourceFile,
+    mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
+) -> Vec<avocet_diag::Diagnostic> {
+    err.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let name = wasm_error_function(line);
+            let (source, mir, line) = match imported.iter().find(|f| Some(f.name.as_str()) == name)
+            {
+                Some(f) => (
+                    &f.module.source,
+                    &f.module.mir,
+                    line.replacen(&f.name, &f.original, 1),
+                ),
+                None => (source, mir, line.to_string()),
+            };
+            avocet_diag::Diagnostic::builder(
+                avocet_diag::ErrorCode::E4017,
+                format!("Target 'wasm32-wasip2' cannot lower this module: {line}"),
+            )
+            .with_span(source.diagnostic_span(
+                wasm_error_span(mir, &line),
+                avocet_diag::SpanRole::Primary,
+                Some("not supported by target 'wasm32-wasip2'".to_string()),
+                true,
+            ))
+            .with_patch(avocet_diag::Patch::review_unsupported_operation(
+                "Use a native target or supported WASM constructs",
+                "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
+            ))
+            .build()
+        })
+        .collect()
+}
+
+/// Validates a lowered MIR module against the `wasm32-wasip2` target, combining span-level
+/// `wasm_target_diagnostics` with the full WASM lowering and WIT check (TOOL-4). `imported` are
+/// the bodies of other modules linked into `mir`.
+fn wasm_check_diagnostics(
+    source: &SourceFile,
+    module_sources: &HashMap<&str, &SourceFile>,
+    mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
+    mod_name: &str,
+    export_interface: bool,
+) -> Result<Vec<avocet_diag::Diagnostic>, ExitCode> {
+    #[cfg(feature = "mlir")]
+    {
+        let diagnostics = if export_interface {
+            wit_interface_diagnostics(source, module_sources, mir)
+        } else {
+            Vec::new()
+        };
+        if !diagnostics.is_empty() {
+            return Ok(diagnostics);
+        }
+    }
+    let target_diagnostics = linked_target_diagnostics(source, mir, imported);
+    if !target_diagnostics.is_empty() {
+        return Ok(target_diagnostics);
+    }
+    #[cfg(feature = "mlir")]
+    {
+        let opts = avocet_codegen_mlir::MlirLowerOptions {
+            module_name: mod_name.to_string(),
+            include_tests: false,
+        };
+        let result = if export_interface {
+            avocet_codegen_mlir::check_wasm_component(mir, &opts)
+        } else {
+            avocet_codegen_mlir::check_wasm_module_without_exports(mir, &opts)
+        };
+        if let Err(err) = result {
+            return Ok(wasm_lowering_diagnostics(&err, source, mir, imported));
+        }
+        Ok(Vec::new())
+    }
+    #[cfg(not(feature = "mlir"))]
+    {
+        let _ = (module_sources, mod_name, export_interface);
+        eprintln!(
+            "error: WebAssembly target checking requires building `avocet-cli` with `--features mlir`."
+        );
+        Err(ExitCode::from(2))
+    }
+}
+
+fn run_check(path: &Path, wasm: bool, error_format: ErrorFormat, dump_mir: bool) -> ExitCode {
     let source = match load_source(path) {
         Ok(s) => s,
         Err(code) => return code,
@@ -2539,11 +3209,29 @@ fn run_check(path: &Path, error_format: ErrorFormat, dump_mir: bool) -> ExitCode
         let mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
         diagnostics.extend(mir.diagnostics);
         if !has_errors(&diagnostics) {
-            diagnostics.extend(avocet_codegen_cranelift::native_codegen_diagnostics(&[(
-                "",
-                &source,
-                &mir.program,
-            )]));
+            if wasm {
+                let mod_name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("avocet_module");
+                match wasm_check_diagnostics(
+                    &source,
+                    &HashMap::new(),
+                    &mir.program,
+                    &[],
+                    mod_name,
+                    true,
+                ) {
+                    Ok(target_diags) => diagnostics.extend(target_diags),
+                    Err(code) => return code,
+                }
+            } else {
+                diagnostics.extend(avocet_codegen_cranelift::native_codegen_diagnostics(&[(
+                    "",
+                    &source,
+                    &mir.program,
+                )]));
+            }
         }
         if dump_mir && diagnostics.is_empty() {
             mir_dump = Some(mir.program.dump_cfg());
@@ -2716,6 +3404,13 @@ fn run_wasm_build(
         Ok(source) => source,
         Err(code) => return code,
     };
+    #[cfg(feature = "mlir")]
+    {
+        let diagnostics = wit_interface_diagnostics(&source, &HashMap::new(), &mir);
+        if !diagnostics.is_empty() {
+            return report_failure(warnings, diagnostics, error_format);
+        }
+    }
     let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(&source, &mir);
     if !target_diagnostics.is_empty() {
         return report_failure(warnings, target_diagnostics, error_format);
@@ -2727,6 +3422,7 @@ fn run_wasm_build(
     emit_wasm_artifacts(
         path,
         &mir,
+        &[],
         &output_path,
         emit_llvm_ir,
         emit_wit,
@@ -2736,9 +3432,11 @@ fn run_wasm_build(
 }
 
 #[cfg(feature = "mlir")]
+#[allow(clippy::too_many_arguments)]
 fn emit_wasm_artifacts(
     path: &Path,
     mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
     output_path: &Path,
     emit_llvm_ir: Option<&Path>,
     emit_wit: Option<&Path>,
@@ -2756,6 +3454,44 @@ fn emit_wasm_artifacts(
     };
     let report = match avocet_codegen_mlir::emit_wasm_component(mir, &opts) {
         Ok(r) => r,
+        Err(err)
+            if [
+                "avocet.unsupported_invariant",
+                "avocet.closure_new",
+                "value.__closure$",
+                "value.__invoke",
+                "$closure$",
+            ]
+            .iter()
+            .any(|op| err.contains(op)) =>
+        {
+            let source = match load_source(path) {
+                Ok(source) => source,
+                Err(code) => return code,
+            };
+            match wasm_check_diagnostics(
+                &source,
+                &HashMap::new(),
+                mir,
+                imported,
+                &opts.module_name,
+                true,
+            ) {
+                Ok(diagnostics) if !diagnostics.is_empty() => {
+                    let warnings = if matches!(error_format, ErrorFormat::Human) {
+                        Vec::new() // Already printed by the build caller.
+                    } else {
+                        warnings
+                    };
+                    return report_failure(warnings, diagnostics, error_format);
+                }
+                Err(code) => return code,
+                _ => {
+                    eprintln!("error: WebAssembly (wasm32-wasip2) lowering failed: {err}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
         Err(err) => {
             eprintln!("error: WebAssembly (wasm32-wasip2) lowering failed: {err}");
             return ExitCode::from(2);
@@ -2850,9 +3586,11 @@ fn emit_wasm_artifacts(
 }
 
 #[cfg(not(feature = "mlir"))]
+#[allow(clippy::too_many_arguments)]
 fn emit_wasm_artifacts(
     _path: &Path,
     _mir: &avocet_mir::MirProgram,
+    _imported: &[LinkedBody<'_>],
     _output_path: &Path,
     _emit_llvm_ir: Option<&Path>,
     _emit_wit: Option<&Path>,
@@ -2936,7 +3674,7 @@ fn run_build(
                 ErrorFormat::AiJson => report_built(warnings, error_format),
                 ErrorFormat::Human => {
                     let profile = if release { "release" } else { "debug" };
-                    print_built(profile, &report, None, &backend);
+                    print_built(profile, &report, opts.artifact_kind, None, &backend);
                 }
             }
             ExitCode::SUCCESS
@@ -3020,6 +3758,7 @@ type SummaryLine = (&'static str, String);
 fn print_built(
     profile_name: &str,
     report: &avocet_codegen_cranelift::BuildReport,
+    artifact_kind: BuildArtifactKind,
     packages: Option<usize>,
     backend: &[SummaryLine],
 ) {
@@ -3032,14 +3771,25 @@ fn print_built(
         .cranelift_cache
         .map(|used| format!(", cranelift-cache={}/{}", used.reused, used.defined))
         .unwrap_or_default();
+    let verb = if artifact_kind == BuildArtifactKind::StaticLibrary {
+        "archived by"
+    } else {
+        "linked by"
+    };
     lines.push((
         "object",
         format!(
-            "{} bytes, linked by {}{cache}",
+            "{} bytes, {verb} {}{cache}",
             report.object_bytes, report.linker_used
         ),
     ));
-    lines.push(("time", time_summary(report.link_ms)));
+    lines.push((
+        "time",
+        time_summary(
+            report.link_ms,
+            artifact_kind == BuildArtifactKind::StaticLibrary,
+        ),
+    ));
     lines.extend(backend.iter().cloned());
     println!("Built [{profile_name}] {}", report.output_path.display());
     print_summary_lines(&lines);
@@ -3058,8 +3808,8 @@ fn print_summary_lines(lines: &[SummaryLine]) {
 }
 
 /// `total` is the wall clock since the command started; the stages it names are measured
-/// around the frontend, the native selection check, code generation and the link.
-fn time_summary(link_ms: f64) -> String {
+/// around the frontend, the native selection check, code generation and the link/archive.
+fn time_summary(link_ms: f64, is_archive: bool) -> String {
     let check = profile::top_level_ms("native check");
     let codegen = (profile::top_level_ms("codegen") - link_ms).max(0.0);
     let mut parts = vec![format!(
@@ -3071,7 +3821,8 @@ fn time_summary(link_ms: f64) -> String {
     }
     parts.push(format!("code generation {codegen:.2} ms"));
     if link_ms > 0.0 {
-        parts.push(format!("link {link_ms:.2} ms"));
+        let stage = if is_archive { "archive" } else { "link" };
+        parts.push(format!("{stage} {link_ms:.2} ms"));
     }
     format!("{:.2} ms ({})", profile::elapsed_ms(), parts.join(", "))
 }
@@ -3128,11 +3879,14 @@ fn build_project_with_profile(
         .enabled()
         .then_some("GPU fat builds use the Cranelift host wrapper");
     let WorkspaceModules { modules, entry, .. } = workspace;
-    // Week 94: each module of a workspace gets its own LLVM object.
+    // Week 94: each module of a workspace gets its own LLVM object. Static libraries always
+    // use the workspace module pipeline so single-module libraries keep module ABI symbols
+    // and populate `llvm-objects`/`cranelift-objects`.
     build_with_profile(
         path,
         mir,
-        (modules.len() != 1).then_some(workspace),
+        (modules.len() != 1 || opts.artifact_kind == BuildArtifactKind::StaticLibrary)
+            .then_some(workspace),
         opts,
         release,
         emit_llvm_ir,
@@ -3180,7 +3934,7 @@ fn prepare_workspace_release(
         modules
             .iter()
             .map(|(name, mir)| {
-                let native = avocet_codegen_cranelift::prepare_module_mir(name, mir, modules);
+                let native = avocet_codegen_cranelift::prepare_native_mir(mir);
                 (name.clone(), native)
             })
             .collect()
@@ -3320,6 +4074,20 @@ fn build_with_profile(
         module_name: mod_name,
         include_tests: false,
     };
+    let allow_fallback = ALLOW_CRANELIFT_FALLBACK.load(Ordering::Relaxed);
+    let exempt_reason = restriction
+        .or_else(|| {
+            (build.artifact_kind == BuildArtifactKind::ObjectFile)
+                .then_some("object files use the Cranelift object ABI")
+        })
+        .or_else(|| {
+            build
+                .target_triple
+                .as_ref()
+                .map(|_| "explicit native targets use Cranelift")
+        });
+    let strict_release = release && !allow_fallback && exempt_reason.is_none();
+
     let analysis = profile::stage("MLIR analysis", || match build.target_triple.as_deref() {
         Some(spec) => {
             let ct = avocet_codegen_mlir::CompileTarget::parse(spec)?;
@@ -3327,44 +4095,51 @@ fn build_with_profile(
         }
         None => avocet_codegen_mlir::emit_llvm_release(mir, &opts),
     });
-    let rel = match analysis {
-        Ok(report) => report,
-        Err(err) if emit_llvm_ir.is_none() => {
+    // Host Release compiles a separate, ownership-aware module. The optional inspection
+    // pipeline cannot decide whether that module has executable lowering.
+    if (!release || exempt_reason.is_some())
+        && let Err(err) = &analysis
+    {
+        if emit_llvm_ir.is_none() {
             eprintln!("warning: LLVM Release unavailable: {err}; falling back to Cranelift");
             return Ok((cranelift_stage(fallback)?, vec![cranelift_fallback()]));
         }
-        Err(err) => return Err(err),
-    };
-    let summary: SummaryLine = (
-        "MLIR->LLVM",
-        format!(
-            "noalias={}, bce={}/{}, assumes={}, inline={}, folded={}",
-            rel.llvm.noalias_stats.total_noalias_params,
-            rel.contract_opt.eliminated_bounds_checks,
-            rel.contract_opt.total_bounds_checks,
-            rel.llvm.assume_intrinsics,
-            rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
-            rel.hot_opt.folded_arith_ops,
-        ),
-    );
+        return Err(err.clone());
+    }
+    let summary = analysis.as_ref().ok().map(|rel| {
+        (
+            "MLIR->LLVM",
+            format!(
+                "noalias={}, bce={}/{}, assumes={}, inline={}, folded={}",
+                rel.llvm.noalias_stats.total_noalias_params,
+                rel.contract_opt.eliminated_bounds_checks,
+                rel.contract_opt.total_bounds_checks,
+                rel.llvm.assume_intrinsics,
+                rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
+                rel.hot_opt.folded_arith_ops,
+            ),
+        )
+    });
     let write_ir = |ir: &str| -> Result<(), String> {
         if let Some(path) = emit_llvm_ir {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent).map_err(|err| {
+                    format!(
+                        "failed to create directory for LLVM IR '{}': {err}",
+                        parent.display()
+                    )
+                })?;
+            }
             fs::write(path, ir)
                 .map_err(|err| format!("failed to write LLVM IR '{}': {err}", path.display()))?;
         }
         Ok(())
     };
     if release {
-        let library_object = build
-            .emit_object_only
-            .then_some("object files use the Cranelift object ABI");
         let selection = profile::stage("LLVM selection", || {
-            restriction
-                .or(library_object)
-                .or(build
-                    .target_triple
-                    .as_ref()
-                    .map(|_| "explicit native targets use Cranelift"))
+            exempt_reason
                 .map_or_else(
                     || match workspace {
                         Some(workspace) => prepare_workspace_release(workspace),
@@ -3383,16 +4158,16 @@ fn build_with_profile(
                 .and_then(|prepared| {
                     profile::stage("find LLVM compiler", llvm::find_llvm_o3_compiler)
                         .map(|tool| (prepared, tool))
-                        .ok_or_else(|| "LLVM compiler unavailable (clang or llc)".into())
+                        .ok_or_else(|| LLVM_COMPILER_UNAVAILABLE.to_string())
                 })
         });
         // Week 93: LLVM emits the functions it supports; Cranelift compiles the others and the
         // entry point, and the objects are linked together. A workspace (Week 94) has one LLVM
         // object per module that has an LLVM function.
-        let left: Vec<(String, String)> = selection
+        let (left, total_selected): (Vec<(String, String)>, usize) = selection
             .as_ref()
             .map(|(releases, _)| {
-                releases
+                let left = releases
                     .iter()
                     .flat_map(|(module, release)| {
                         release.cranelift_fns.iter().map(move |(name, reason)| {
@@ -3403,11 +4178,44 @@ fn build_with_profile(
                             (name, reason.clone())
                         })
                     })
-                    .collect()
+                    .collect();
+                let total = releases.iter().map(|(_, r)| r.total_fns()).sum();
+                (left, total)
             })
             .unwrap_or_default();
         let left_report =
             describe_cranelift_fns(&left, VERBOSE.load(std::sync::atomic::Ordering::Relaxed));
+        if strict_release {
+            if let Err(reason) = &selection {
+                if reason == LLVM_COMPILER_UNAVAILABLE {
+                    return Err(
+                        "LLVM compiler unavailable (searched `AVOCET_LLVM_CLANG`, `clang` / `llc` on `PATH`, and default LLVM install directories)\n  \
+                         = help: install LLVM/Clang (e.g. `clang`) or set `AVOCET_LLVM_CLANG=/path/to/clang`\n  \
+                         = help: pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
+                            .into(),
+                    );
+                }
+                return Err(format!(
+                    "LLVM Release unavailable: {reason}\n  = help: pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
+                ));
+            }
+            if !left.is_empty() {
+                return Err(format!(
+                    "LLVM Release cannot lower {} of {total_selected} functions:{left_report}\n  \
+                     = help: pass `--allow-cranelift-fallback` to compile unsupported functions with Cranelift, or omit `--release` for a Debug build",
+                    left.len(),
+                ));
+            }
+            if selection
+                .as_ref()
+                .is_ok_and(|(releases, _)| releases.iter().all(|(_, r)| r.llvm_symbols.is_empty()))
+            {
+                return Err(format!(
+                    "LLVM Release unavailable: {NO_LLVM_LOWERING}\n  \
+                     = help: pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
+                ));
+            }
+        }
         let selection = selection.and_then(|(releases, tool)| {
             if releases.iter().all(|(_, r)| r.llvm_symbols.is_empty()) {
                 Err(NO_LLVM_LOWERING.to_string())
@@ -3503,18 +4311,14 @@ fn build_with_profile(
                         })?
                     }
                 };
-                return Ok((
-                    report,
-                    vec![
-                        summary,
-                        (
-                            "LLVM -O3",
-                            format!(
-                                "{tool}, cfg-bce={eliminated}/{checks}, {cache_use}llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}"
-                            ),
-                        ),
-                    ],
+                let mut lines: Vec<_> = summary.into_iter().collect();
+                lines.push((
+                    "LLVM -O3",
+                    format!(
+                        "{tool}, cfg-bce={eliminated}/{checks}, {cache_use}llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}"
+                    ),
                 ));
+                return Ok((report, lines));
             }
             Err(reason) => {
                 let report = if reason == NO_LLVM_LOWERING {
@@ -3528,8 +4332,10 @@ fn build_with_profile(
             }
         }
     }
-    write_ir(&rel.llvm.llvm_ir)?;
-    let mut lines = vec![summary];
+    if emit_llvm_ir.is_some() {
+        write_ir(&analysis?.llvm.llvm_ir)?;
+    }
+    let mut lines: Vec<_> = summary.into_iter().collect();
     if release {
         lines.push(cranelift_fallback());
     }
@@ -3544,6 +4350,8 @@ fn cranelift_fallback() -> SummaryLine {
 /// Why a Release build with no LLVM function falls back; the functions follow it.
 #[cfg(feature = "mlir")]
 const NO_LLVM_LOWERING: &str = "no function has an executable LLVM lowering";
+#[cfg(feature = "mlir")]
+const LLVM_COMPILER_UNAVAILABLE: &str = "LLVM compiler unavailable (clang or llc)";
 
 /// The functions a Release build leaves to Cranelift, one line per cause with its count and
 /// up to three functions; `verbose` lists each function as `'f' (reason)` under its cause.
@@ -3631,16 +4439,26 @@ fn build_with_profile(
     _path: &Path,
     _mir: &avocet_mir::MirProgram,
     _workspace: Option<WorkspaceModules<'_>>,
-    _build: &BuildOptions,
+    build: &BuildOptions,
     release: bool,
     emit_llvm_ir: Option<&Path>,
-    _restriction: Option<&str>,
+    restriction: Option<&str>,
     fallback: impl FnOnce() -> Result<avocet_codegen_cranelift::BuildReport, String>,
 ) -> ProfileBuild {
     if emit_llvm_ir.is_some() {
         return Err("emitting LLVM IR requires the CLI's mlir feature".into());
     }
     let summary = if release {
+        let exempt = restriction.is_some()
+            || build.artifact_kind == BuildArtifactKind::ObjectFile
+            || build.target_triple.is_some();
+        if !exempt && !ALLOW_CRANELIFT_FALLBACK.load(Ordering::Relaxed) {
+            return Err(
+                "LLVM Release unavailable: CLI built without the mlir feature\n  \
+                 = help: rebuild `avocet-cli` with `--features mlir`, pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
+                    .into(),
+            );
+        }
         eprintln!(
             "warning: LLVM Release unavailable: CLI built without the mlir feature; falling back to Cranelift"
         );
@@ -3684,7 +4502,7 @@ fn run_aot(
 
     let opts = BuildOptions {
         output_path: tmp_exe.clone(),
-        emit_object_only: false,
+        artifact_kind: BuildArtifactKind::Executable,
         target_triple: None,
         ffi: ffi_link_options(),
         native_exports: None,
@@ -3703,21 +4521,7 @@ fn run_aot(
         return code;
     }
     let status = execute_built(&tmp_exe, args, false);
-
-    match status {
-        Ok(st) => {
-            if st.success() {
-                ExitCode::SUCCESS
-            } else {
-                let code = st.code().unwrap_or(1).clamp(1, 255) as u8;
-                ExitCode::from(code)
-            }
-        }
-        Err(err) => {
-            eprintln!("error: failed to execute built binary: {err}");
-            ExitCode::from(2)
-        }
-    }
+    run_exit_code(status)
 }
 
 fn collect_avo_targets(paths: &[PathBuf]) -> Result<Vec<PathBuf>, ExitCode> {
@@ -4129,4 +4933,37 @@ fn run_gpu_pipeline(
         eprintln!("  no Metal source for {k}: {reason}");
     }
     Ok(rep.mlir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_ntstatus_diagnostic;
+
+    #[test]
+    fn windows_ntstatus_diagnostic_identifies_dll_and_exception_codes() {
+        let dll = windows_ntstatus_diagnostic(0xC000_0135_u32 as i32)
+            .expect("STATUS_DLL_NOT_FOUND must be diagnosed");
+        assert!(dll.contains("0xC0000135"), "{dll}");
+        assert!(dll.contains("STATUS_DLL_NOT_FOUND"), "{dll}");
+
+        let av = windows_ntstatus_diagnostic(0xC000_0005_u32 as i32)
+            .expect("STATUS_ACCESS_VIOLATION must be diagnosed");
+        assert!(av.contains("0xC0000005"), "{av}");
+        assert!(av.contains("STATUS_ACCESS_VIOLATION"), "{av}");
+
+        let stack = windows_ntstatus_diagnostic(0xC000_00FD_u32 as i32)
+            .expect("STATUS_STACK_OVERFLOW must be diagnosed");
+        assert!(stack.contains("STATUS_STACK_OVERFLOW"), "{stack}");
+
+        let generic = windows_ntstatus_diagnostic(0xC000_DEAD_u32 as i32)
+            .expect("unknown 0xC000xxxx NTSTATUS must be diagnosed");
+        assert!(generic.contains("0xC000DEAD"), "{generic}");
+
+        // Normal exit codes, negative user exit codes, and Ctrl+C must not trigger NTSTATUS errors.
+        assert_eq!(windows_ntstatus_diagnostic(0), None);
+        assert_eq!(windows_ntstatus_diagnostic(1), None);
+        assert_eq!(windows_ntstatus_diagnostic(101), None);
+        assert_eq!(windows_ntstatus_diagnostic(-1), None);
+        assert_eq!(windows_ntstatus_diagnostic(0xC000_013A_u32 as i32), None);
+    }
 }

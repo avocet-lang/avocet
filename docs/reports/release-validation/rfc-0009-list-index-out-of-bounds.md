@@ -16,10 +16,10 @@
 
 | 검증 | 관찰 결과 |
 | --- | --- |
-| [정적 오류와 JIT](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs) | `check`, Debug, Release에서 음수 상수, 불변 길이와 같은 인덱스, 빈 리스트와 불균일한 행의 오류를 검출했다. JIT AI-JSON은 `index=-1, len=1`과 대괄호 위치를 보고했다. |
+| [정적 오류와 JIT](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs) | `check`, Debug, Release에서 음수 상수, 불변 길이와 같은 인덱스, 빈 리스트와 불균일한 행의 오류를 검출했다. JIT AI-JSON은 `index=-1, len=1`과 대괄호 위치를 보고했다. |
 | 중첩 읽기 | `xs[i][j]`의 바깥 실패는 2:14, 안쪽 실패는 2:17로 구분했다. 결과를 버린 읽기도 트랩했고 실패한 행 뒤의 열 함수는 출력하지 않았다. |
 | [WASM 코어](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs) | Node.js에서 `i64` 양끝값과 2³²를 원래 값으로 보고했다. 유효한 0은 그대로 읽고 `get` 실패만 `?? -1`로 대체했다. |
-| BCE | [루프 내 재대입](../../../crates/avocet-cli/tests/release_build_e2e.rs)과 범위 밖 쓰기 후 읽기에서 필요한 검사를 유지했다. |
+| BCE | [루프 내 재대입](../../../crates/avocet-cli/tests/llvm_release_build_e2e.rs)과 범위 밖 쓰기 후 읽기에서 필요한 검사를 유지했다. |
 | 원소 수명 | 문자열 리스트를 만든 함수가 두 번째 원소를 반환한 후 JIT, Debug, LLVM Release에서 `second`를 확인했다. |
 
 ### PERF-3 재측정

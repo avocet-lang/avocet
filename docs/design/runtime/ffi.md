@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-25
+last-reviewed: 2026-12-27
 related: [RFC-0004, DESIGN-CG-002, DESIGN-CG-006, DESIGN-MEM-001, DESIGN-TOOL-001]
 ---
 
@@ -35,7 +35,7 @@ C 헤더와 Python 스텁을 읽어 Avocet 시그니처로 투영하고 래퍼 �
 - `ffi.pin`은 `avocet_pin_enter`로, `release()`는 `avocet_pin_exit`로 하강한다. 가드는 참조를 갖지 않는다. 객체는 아래 보류로 고정이 풀릴 때까지 유지된다.
 - 고정된 동안 마지막 소유자가 사라지면 해제 경로(`avocet_drop_with_dtor`, [지연 해제](../memory/deferred-drop.md)의 직접 해제와 자식 넣기, 리스트 해제)와 관계없이 객체를 표에 맡긴다. 표에는 자식을 놓는 방법(소멸 함수, 지연 해제 스캐너, 리스트 원소의 해제 방법)을 함께 둔다. 마지막 고정 해제가 그 방법으로 자식을 놓고 지연 해제 목록을 비운 뒤 객체를 해제한다. 맡길 때 고정 비트를 표의 잠금 안에서 다시 읽으므로, 그 사이 다른 스레드에서 고정이 풀렸으면 맡기지 않고 바로 해제한다.
 - 고정된 레코드·튜플을 고치거나 FBIP로 재사용할 때, 호출자가 유일한 소유자이면 바이트와 자식의 소유권을 새 객체로 옮기고 원래 객체는 자식 없이 표에 맡긴다(`avocet_cow_record`, `avocet_cow_bytes`, `avocet_drop_reuse_sized`). 외부 코드가 보는 바이트는 바뀌지 않는다. 다른 소유자가 있으면 보통의 [Copy-on-Write](../memory/copy-on-write.md)처럼 복사한다.
-- 고정된 리스트를 Avocet에서 고치면 [Copy-on-Write](../memory/copy-on-write.md)로 새 버퍼를 만들고 이전 버퍼를 고정 해제까지 유지한다.
+- 고정된 리스트를 Avocet에서 고치면 [Copy-on-Write](../memory/copy-on-write.md)로 새 리스트를 만들고, 이전 리스트를 버퍼와 함께 고정 해제까지 표에 맡긴다. LLVM은 `avocet_cow_list`가 원소를 옮기고, Cranelift는 원소의 참조를 늘려 복사한 뒤 원래 리스트를 놓는다. 고정된 리스트를 직접 받은 런타임 변경 함수(`avocet_list_set` 등)는 머리를 그대로 두고 버퍼만 새로 만든다.
 - 고정이 지키는 것은 고정한 객체 자신의 메모리와 바이트다. 고정 중에 새 객체로 옮긴 자식이나 리스트 원소를 Avocet이 바꾸면, 밀려난 자식은 보통의 소유권 규칙대로 해제된다. 아래 [얕은 고정](#얕은-고정)의 조건을 따른다.
 
 #### 얕은 고정
@@ -89,10 +89,11 @@ CPython은 실행할 때 열고 모든 호출에서 GIL을 잡는다. Python 예
 
 | 대상 | 테스트 |
 | --- | --- |
-| 리스트와 구조체 | [`week91_ffi_data_e2e.rs`](../../../crates/avocet-cli/tests/week91_ffi_data_e2e.rs) |
-| 콜백과 스레드 | [`week92_ffi_callbacks_e2e.rs`](../../../crates/avocet-cli/tests/week92_ffi_callbacks_e2e.rs) |
+| 리스트와 구조체 | [`ffi_lists_and_structs_e2e.rs`](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs) |
+| 콜백과 스레드 | [`ffi_callbacks_e2e.rs`](../../../crates/avocet-cli/tests/ffi_callbacks_e2e.rs) |
 | 정적 검사 | [`ffi_safety_tests.rs`](../../../crates/avocet-mir/tests/ffi_safety_tests.rs) |
-| 고정 중 해제·재사용·변경 | 런타임 [`rt_pin_release_tests.rs`](../../../runtime/avocet-rt/tests/rt_pin_release_tests.rs), 두 백엔드 [`pinned_release_e2e.rs`](../../../crates/avocet-cli/tests/pinned_release_e2e.rs)([`pinned_release.avo`](../../../tests/llvm_values/pinned_release.avo)), ASAN·LSan [`verify-map-asan.py`](../../../tools/verify-map-asan.py) |
+| 고정된 리스트의 원소 타입별·형태별 변경 | [`pinned_lists.avo`](../../../tests/ffi_data/pinned_lists.avo)를 JIT, Debug, Release에서 비교하는 [`ffi_lists_and_structs_e2e.rs`](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs) |
+| 고정 중 해제·재사용·변경 | 런타임 [`rt_pin_release_tests.rs`](../../../runtime/avocet-rt/tests/rt_pin_release_tests.rs), 두 백엔드 [`memory_pinned_release_e2e.rs`](../../../crates/avocet-cli/tests/memory_pinned_release_e2e.rs)([`pinned_release.avo`](../../../tests/llvm_values/pinned_release.avo)), ASAN·LSan [`verify-map-asan.py`](../../../tools/verify-map-asan.py) |
 | Python | [`ffi_py_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ffi_py_tests.rs) |
 
 ## Implementation Status

@@ -210,8 +210,10 @@ impl Mono<'_> {
         if let Some(name) = name {
             spec.sig.name = name.clone();
             spec.sig.is_pub = true;
-            spec.cfg.name = name.clone();
         }
+        // Method lookup uses the signature name within the receiver's impl, while the CFG
+        // body lives in a module-wide symbol namespace shared by all implementations.
+        spec.cfg.name = format!("{}.{}", subst_ty(&block.target_type, &subst), spec.sig.name);
         let spec_name = spec.sig.name.clone();
         let target = if block.generic_params.is_empty() {
             imp
@@ -768,7 +770,7 @@ fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
         MirExprKind::Call { callee, args } => {
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => subst_expr(receiver, subst),
                 MirCallee::Dynamic(inner) => subst_expr(inner, subst),
                 MirCallee::BuiltinCast(t) => *t = subst_ty(t, subst),

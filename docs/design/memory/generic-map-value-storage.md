@@ -51,7 +51,7 @@ Map 엔트리에 스칼라, 복합 값, 다중 워드 값을 자료형별 `Value
 
 - 공개 Map API, 키 타입(`i64`·`bool`·`str`), `ValueDescriptorV1` C ABI, JSON 직렬화 지원 범위를 확장하지 않는다.
 - Map 순회([RFC-0018](../../rfcs/0018-common-iteration-design.md))와 구조적 동등 비교([RFC-0019](../../rfcs/0019-structural-value-comparison.md))의 알고리즘을 재설계하지 않는다.
-- List·Pool·Closure 저장소 이관([RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md)), 상자 없는 Optional(PERF-2), WASM Map 지원 확대(WASM-1), 다중 워드 Tuple·Enum·Closure payload 확장은 별도 작업으로 분리한다.
+- List·Pool·Closure 저장소 이관([RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md)), 상자 없는 Optional(PERF-2), 다중 워드 Tuple·Enum·Closure payload 확장은 별도 작업으로 분리한다.
 
 ## Requirements
 
@@ -63,6 +63,8 @@ Map 엔트리에 스칼라, 복합 값, 다중 워드 값을 자료형별 `Value
 ## Design Principles
 
 - **단일 저장 결정:** `ValueLayouts`가 크기·정렬·필드 오프셋의 유일한 출처이고, `MapValuePlan`([`map_value.rs`](../../../crates/avocet-mir/src/map_value.rs))이 소유권 분류와 지원 판정의 유일한 출처다.
+- **함수 값의 저장 판정:** 공통 [해제 계획](release-plan.md#invariants)이 함수 시그니처의 구체 매개변수와 반환 타입까지 확인한다. 이 검사는 빈 맵과 중첩 값에도 적용한다.
+- **WASM 진단:** `check`와 `build`는 같은 해제 계획에서 맵 값의 구조적 거부 사유와 네이티브 전용 런타임 자원을 찾아 바인딩, 매개변수, 반환 선언 또는 값 표현식에 `E4017`을 보고한다. 런타임 저장 형식은 기존 descriptor 계약을 따른다.
 - **메모리와 레지스터 표현 분리:** `bool`(1/1), `u8`(1/1), `i32`/`f32`(4/4) 등은 메모리 표현 그대로 저장하고 load/store 경계에서만 SSA 표현으로 변환한다.
 - **상태와 메타데이터 분리:** Descriptor는 타입 레이아웃과 `clone_into`·`drop_at`만 기술한다. 슬롯 초기화 상태와 소유권 수명은 MIR 제어 흐름과 런타임(`NativeMap`, `OwnedSlot`)이 관리한다.
 - **크기·정렬 기반 저장 정책:** 저장 정책은 타입 이름이 아니라 `(size, align)`만으로 결정하며, 모든 초기화된 저장 위치에는 단일 소유자만 둔다.
@@ -76,7 +78,7 @@ Map 엔트리에 스칼라, 복합 값, 다중 워드 값을 자료형별 `Value
 | I2 | 미초기화 슬롯은 복제하거나 해제하지 않는다 (`clone_into`/`move_into`는 초기화된 `src`와 미초기화 `dst`를 요구) | `NativeMap`, `OwnedSlot` | 상태 전이 단위 테스트, ASAN/LSan |
 | I3 | `move_into`로 이동한 원본은 미초기화되며 다시 해제하지 않는다 (RC 변화 0) | 런타임 `move_into`, MIR | 소유권 카운터, 엄격 할당 감사 |
 | I4 | `enum`·`Option`·`Result`는 활성 variant의 payload만 해제하며 비활성 영역을 읽지 않는다 | 백엔드 callback | variant별 회귀, LLVM `sanitize_address` |
-| I5 | 유효 바이트 밖의 padding·인접 바이트는 읽거나 덮어쓰지 않는다 | `load/store_layout_value`, `RawSlot` | 0B~32B 슬롯 오염·canary 테스트, `AVOCET_MAP_SLOT_CANARY=1` |
+| I5 | 값 load/store는 유효 바이트 밖의 padding·인접 바이트에 접근하지 않는다. 테이블 복제는 슬롯 내부 padding을 해석하지 않고 `MaybeUninit<u8>`로 옮긴다 | `load/store_layout_value`, `RawSlot` | 0B~32B 슬롯 오염·canary 테스트, `AVOCET_MAP_SLOT_CANARY=1` |
 | I6 | 빌린 조회(`contains`, `lookup_borrowed`, 순회, 동등 비교)는 값 복제·RC·COW 및 임시 문자열 키 할당을 하지 않는다 | `avocet-rt` | 소유권 카운터(복제 0), 전역 계수 할당기(할당 0) |
 | I7 | 소유 조회(`[]`, `get`)는 독립 소유권 하나만 만든다 (`clone_into` 1회) | `avocet_map_get_owned_v1` | 소유권 카운터 `B4` |
 | I8 | `remove`는 저장된 소유권을 결과로 이동한다 (추가 `clone_into` 0회, `raw_moves` +1) | `avocet_map_remove_owned_v1` | 소유권 카운터 `B5` |
@@ -115,7 +117,7 @@ Map 엔트리에 스칼라, 복합 값, 다중 워드 값을 자료형별 `Value
 | `Inline16` | `9..=16`B, `align <= 8` | 24 B / 32 B | 8B 정렬 16B inline 바이트열 |
 | `Indirect` | `size > 16` 또는 `align > 8` | 16 B / 24 B | descriptor `(size, align)` 별도 할당 |
 
-`Inline8` 분리는 1M `i64` 기준 `Inline16` 대비 메모리 32.0% 절감 및 1M 조회 19.6% 개선이 실측되어 유지한다. 문자열 키 테이블은 `Box<[u8]>`를 소유하고 `Borrow<[u8]>`로 조회해 `get`·`contains`·`remove` 및 중복 키 교체의 임시 힙 할당을 0회로 유지한다.
+`Inline8` 분리는 1M `i64` 기준 `Inline16` 대비 메모리 32.0% 절감 및 1M 조회 19.6% 개선이 실측되어 유지한다. 네이티브 테이블은 `hashbrown`에 기존 `RandomState`를 사용한다. 문자열 키는 변경되지 않는 바이트 바로 뒤에 정렬된 원자적 참조 계수를 한 번에 할당한다. 키 엔트리는 바이트 시작 주소와 길이를 보유하므로 `Borrow<[u8]>` 조회에는 참조 계수 접근이 필요 없다. 각 엔트리는 키 참조 하나를 소유하며 `get`·`contains`·`remove` 및 중복 키 교체의 임시 힙 할당은 0회다.
 
 ### 3. 두 워드 `Optional`·`Result` 태그 상자 (D2 부분 승인)
 
@@ -129,8 +131,11 @@ Map 엔트리에 스칼라, 복합 값, 다중 워드 값을 자료형별 `Value
 
 - **공통 하강 (`emit_map_insert_owned`, `emit_map_read`, `emit_map_make_some`):** Cranelift([`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs))와 LLVM([`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)) 모두 `MapValuePlan`의 `(size, align)`으로 스택 스테이징 슬롯을 만들고, 삽입 시 `store_layout_value` → `avocet_map_insert_owned_v1`, 읽기·삭제 시 `avocet_map_get_owned_v1` / `avocet_map_remove_owned_v1` → `load_layout_value` → (`[]` 부재 트랩 또는 `make_some`) 순서로 하강한다.
 - **삽입·교체:** 커밋 전에 키/값 준비와 `try_reserve_exact`를 끝내고 커밋 뒤에는 실패 가능한 연산을 두지 않는다. 중복 키면 기존 키를 유지하고 기존 값만 `drop_at` 1회 호출 후 새 값을 이동한다.
-- **복사·COW:** 독점 Map(`ref_count == 0`)은 `avocet_map_cow_owned_v1`이 원본을 그대로 반환한다. 공유 Map은 새 `NativeMap`을 만들어 엔트리마다 `clone_into` 1회를 수행하며, 중간 실패 시 `NativeMap::drop`과 `OwnedSlot::drop`이 이미 초기화된 부분 복사본과 소비된 입력 Map을 모두 정리한다.
+- **복사·COW:** 독점 Map(`ref_count == 0`)은 `avocet_map_cow_owned_v1`이 원본을 그대로 반환한다. 명시적 복사와 공유 COW는 같은 복사 경로를 쓴다. 두 callback이 모두 없는 `ZeroSized`·`Inline8`·`Inline16` 테이블은 원본과 버킷 수가 같은 빈 테이블을 먼저 실패 가능하게 할당한다. `hashbrown`의 버킷 복제로 해시 시드, 제어 바이트, 삭제 표시, 엔트리 위치를 보존한다. 값은 인라인 슬롯으로 복사하고 문자열 키는 살아 있는 엔트리마다 참조를 하나 늘린다. 따라서 할당된 용량이 큰 희소 테이블도 그 용량을 복제한다. Map 순회 순서의 공개 계약은 [명세](../../spec/avocet-spec.ko.md)를 따른다.
+- **복사 실패:** 콜백을 가진 값과 `Indirect` 값은 엔트리별로 복제해 독립 저장소와 callback 계약을 유지한다. 테이블 또는 Map 객체의 할당 실패는 `MAP_ALLOC`을 반환하며 출력 위치에 쓰지 않는다. 실패 시 `NativeMap::drop`과 `OwnedSlot::drop`이 부분 복사본을 정리한다. 공유 COW가 소비한 입력 참조도 해제한다.
 - **재배치·해제:** HashMap 재배치는 raw move로 소유권을 이전한다. 마지막 참조 해제 시 모든 초기화된 엔트리에 `drop_at`을 적용하고 깊은 중첩 구조는 [지연 해제](deferred-drop.md)를 따른다.
+
+버킷·시드·키 소유권은 [런타임 단위 테스트](../../../runtime/avocet-rt/src/values.rs)와 [할당 실패 테스트](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)가 검사한다. 공통 동작은 [네 백엔드 종단 간 테스트](../../../crates/avocet-cli/tests/collections_map_cow_trivial_e2e.rs)와 [hotfix 검증 기록](../../hotfix/2026-12-26-map-cow-trivial-clone.md)에 연결한다.
 
 ## Interfaces and Contracts
 
@@ -145,7 +150,7 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 - **Cranelift:** [`MapDescriptorCache`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)가 모듈당 `(구체 타입, ABI v1)`별 읽기 전용 `ValueDescriptorV1` 데이터 객체와 관리형 callback(공유 포인터 clone 1개 + 타입별 drop 1개)을 재사용하고 trivial 값에는 callback을 생성하지 않는다. 테스트 전용 `AVOCET_MAP_SLOT_CANARY=1`로 스테이징 슬롯 앞뒤 8B canary와 `0xA5` 오염을 검증할 수 있다(기본 비활성, 비용 0, 별도 캐시 식별자).
 - **LLVM:** `MapValuePlan`의 `value_size`/`value_align`과 `MlirAttr::Type`으로 모듈 상수 descriptor와 callback을 타입별 중복 제거해 생성하며 COW에 `avocet_map_cow_owned_v1`을 사용한다.
 - **혼합 실행 ABI:** Map은 생성 백엔드의 callback을 보유하고 소비 백엔드는 `ValueLayouts` 크기·정렬만 일치시킨다(I14). 함수·모듈·패키지 경계 양방향 호출에서 복제·해제·COW·RC 횟수가 예상과 일치한다.
-- **WASM:** 네이티브 callback 포인터를 사용하지 않으며 WASM-1 범위에서 정적 dispatch로 확장한다. 현재 `wasm32-wasip2` Map 연산·순회·`enumerate`는 정확한 source span에 `E4017`을 보고한다.
+- **WASM:** [WASM 런타임의 Map](../codegen/wasm.md#wasm-map)이 값 타입의 크기와 정적 해제 설명자로 같은 계약을 구현한다. [함수 값](../codegen/wasm.md#wasm-함수-값)의 설명자는 각 클로저의 캡처 레이아웃을 읽어 해제한다.
 
 ### 승인된 설계 결정 (`D0`~`D5`)
 
@@ -156,7 +161,13 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 | D2 | 두 워드 태그 상자 범위 | `0.1.5-w5`에서 RFC-0025 §2 중 `Optional`·`Result` 24B 상자만 승인·구현(16B 1-word 상자 불변). Tuple·Enum·Closure는 `0.1.6-w5`에서 구현 |
 | D3 | PERF-5 성능·메모리 허용 기준 | `0.1.5-w8`(Windows) 및 `0.1.5-w9`(Linux)에서 전 항목 통과 |
 | D4 | 64-bit 엔트리 ≤40B 축소 및 할당 없는 문자열 조회 | `0.1.5-w4`에서 구현(8~32B 엔트리, 1M `i64` 35.65 B/entry, 문자열 조회 0 할당) |
-| D5 | 언어 공통 미지원 타입 처리 | 다중 워드 enum payload, `[{i64: str}]`, `fn(u64) -> ()` 등은 Map 예외 없이 공통 `E4017` 유지(`[{i64: str}]`은 `0.1.6-w3`, 다중 워드 enum payload는 `0.1.6-w5`에서 지원) |
+| D5 | 언어 공통 미지원 타입 처리 | 다중 워드 enum payload, `[{i64: str}]`, `fn(u64) -> ()` 등은 Map 예외 없이 공통 `E4017` 유지(`[{i64: str}]`은 `0.1.6-w3`, 다중 워드 enum payload는 `0.1.6-w5`, `fn(u64) -> ()`는 후속 hotfix에서 지원; 미지원 맵 키를 포함한 함수 시그니처 등 미지원 호출 규약은 공통 `E4017` 유지) |
+
+### String keys and borrowed iteration
+
+Native string keys own an atomic Perceus `str` containing the key bytes. The table hashes and compares bytes as before. Insertion copies the incoming bytes into one fallible allocation, including the string header, length and trailing NUL. Key copies used by trivial COW share that immutable allocation. `avocet_map_iter_str_key_v1` projects the iterator's string bytes to the corresponding `str` payload while the snapshot owns the key. The separate symbol makes a compiler/runtime mismatch fail at link time on this path. Existing LLVM string operations and ownership transfers use the same string ABI. Keeping separate byte-only keys would require a new allocation for every visited string key or a second string representation.
+
+See [native LLVM Map cursor](../mir/iteration-plan.md#native-llvm-map-cursor) for the lifetime and cleanup requirements.
 
 ## Performance Considerations
 
@@ -166,15 +177,15 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 - **엔트리 크기·메모리:** 64-bit 8~32B(≤40B), 1M `i64` live memory 35.65 B/entry(기존 186.7 B/entry 대비 −80.9%, 동일 조건 Rust `HashMap<u64, u64>`와 동일).
 - **불필요 할당 0회:** 스칼라·`Id<T>` 값별 Avocet 힙 할당 0회, 문자열 키 `get`·`contains`·`remove` 임시 할당 0회.
 - **코드 크기:** 4종 복합 타입 × 10리터럴 기준 Cranelift 오브젝트 Windows −41.5%, Linux −32.8%; LLVM descriptor/callback 수 `3/6` 고정.
-- **후속 최적화 후보:** trivial 값 `map_cow_clone` 버퍼 직접 복제(Rust 대비 7.84×~8.11×), LLVM Map 빌린 순회(RFC-0018), `map[k].field` 빌린 투영, `get`/`remove`의 `Some` 상자 제거는 [성능 백로그](../../roadmap/backlog.md#성능-최적화)에서 추적한다.
+- **후속 최적화 후보:** Cranelift의 `map[k].field` 빌린 투영, `get`/`remove`의 `Some` 상자 제거는 [성능 백로그](../../roadmap/backlog.md#성능-최적화)에서 추적한다.
 
 ## Testing and Verification
 
 대표 타입 23범주(`T1`~`T22` 26개 구체 타입 + `T23` 32B/16B 정렬 런타임 전용 Indirect) × 연산 9종(`O1`~`O9`) × 실행 방식 5종(JIT 엄격 감사, Debug AOT, 실제 LLVM Release, Cranelift→LLVM, LLVM→Cranelift)의 유한 검증 행렬을 자동화했다.
 
-- **대표 타입·연산 행렬 & 혼합 워크스페이스:** [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs) (10/10 통과, `AVOCET_MAP_SLOT_CANARY=1` 및 `option_more_cases.avo` 포함), [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs).
-- **소유권 경계 카운터(`B1`~`B7`, `Rec`, `i64`, 3-패키지 워크스페이스) · 속성·차등·실패 주입:** [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs) (`--features map-counters`, 6/6 통과), [`rt_map_storage_tests.rs`](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs) (33개 레이아웃 256케이스 `proptest` + 실제 `GlobalAlloc` OOM 실패 주입), [`values.rs`](../../../runtime/avocet-rt/src/values.rs) (preflight/clone 실패, 0B~32B 슬롯 오염·canary), [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs) (256케이스 깊이 3 합성 타입 `proptest`).
-- **메모리 안전성 및 통합 게이트 (Linux `0.1.5-w9`, Windows `0.1.5-w10`):** [`0.1.5-w9-map-memory-safety.md`](../../reports/memory-audits/0.1.5-w9-map-memory-safety.md), [`v0.1.5-release-gate.md`](../../reports/release-validation/v0.1.5-release-gate.md), [`tools/verify-map-asan.py`](../../../tools/verify-map-asan.py) — Linux Nightly ASAN+LSan(`detect_leaks=1`, 188/188), LLVM `sanitize_address` ASAN+LSan(9/9), Cranelift canary ASAN+LSan(12/12), 혼합 단일·워크스페이스 ASAN+LSan(5/5) 오류·누수 0건; Windows 최종 엄격 할당 감사·canary·`map_ownership_e2e` 6/6·전체 워크스페이스 911/911·Windows 배포 아카이브 스모크 통과.
+- **대표 타입·연산 행렬 & 혼합 워크스페이스:** [`collections_map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/collections_map_matrix_e2e.rs) (10/10 통과, `AVOCET_MAP_SLOT_CANARY=1` 및 `option_more_cases.avo` 포함), [`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs), [`llvm_workspace_records_e2e.rs`](../../../crates/avocet-cli/tests/llvm_workspace_records_e2e.rs).
+- **소유권 경계 카운터(`B1`~`B7`, `Rec`, `i64`, 3-패키지 워크스페이스) · 속성·차등·실패 주입:** [`collections_map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/collections_map_ownership_e2e.rs) (`--features map-counters`, 6/6 통과), [`rt_map_storage_tests.rs`](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs) (33개 레이아웃 256케이스 `proptest` + 실제 `GlobalAlloc` OOM 실패 주입), [`values.rs`](../../../runtime/avocet-rt/src/values.rs) (preflight/clone 실패, 0B~32B 슬롯 오염·canary), [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs) (256케이스 깊이 3 합성 타입 `proptest`).
+- **메모리 안전성 및 통합 게이트 (Linux `0.1.5-w9`, Windows `0.1.5-w10`):** [`0.1.5-w9-map-memory-safety.md`](../../reports/memory-audits/0.1.5-w9-map-memory-safety.md), [`v0.1.5-release-gate.md`](../../reports/release-validation/v0.1.5-release-gate.md), [`tools/verify-map-asan.py`](../../../tools/verify-map-asan.py) — Linux Nightly ASAN+LSan(`detect_leaks=1`, 188/188), LLVM `sanitize_address` ASAN+LSan(9/9), Cranelift canary ASAN+LSan(12/12), 혼합 단일·워크스페이스 ASAN+LSan(5/5) 오류·누수 0건; Windows 최종 엄격 할당 감사·canary·`collections_map_ownership_e2e` 6/6·전체 워크스페이스 911/911·Windows 배포 아카이브 스모크 통과.
 - **성능·메모리 (Windows `0.1.5-w8`/`w10`, Linux `0.1.5-w9`):** [`0.1.5-w8-map-perf5-windows.md`](../../reports/benchmarks/0.1.5-w8-map-perf5-windows.md), [`0.1.5-w9-map-perf5-linux.md`](../../reports/benchmarks/0.1.5-w9-map-perf5-linux.md), [`0.1.5-w10-language-feature-comparison-windows.json`](../../reports/benchmarks/0.1.5-w10-language-feature-comparison-windows.json).
 
 ## Implementation Status
@@ -187,9 +198,8 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 ## Known Limitations
 
 - 동적 JIT 모듈 해제는 지원하지 않으며 descriptor/callback 수명은 프로그램 또는 JIT 세션 전체다.
-- 다중 워드 enum·튜플·클로저 payload(`Wrap(Id<i64>)` 등), `[{i64: str}]`, `fn(u64) -> ()`는 언어 공통 값 표현/ABI 제한으로 `E4017`을 유지한다.
-- WASM Map 연산·순회·`enumerate`는 `0.1.7`(`WASM-1`) 범위이며 현재 `E4017`을 보고한다.
-- 상자 없는 `Option`/`Result`(PERF-2), `map[k].field` 빌린 투영, LLVM Map 빌린 순회(RFC-0018), trivial `map_cow_clone` 버퍼 직접 복제는 0.1.5 이후 최적화 항목이다.
+- 미지원 맵 키(`{u8: i64}`)나 이를 포함한 함수 시그니처(`fn({u8: i64}) -> ()`) 등 언어 공통 값 표현/ABI 제한 대상은 `E4017`을 유지한다.
+- 상자 없는 `Option`/`Result`(PERF-2)와 Cranelift의 `map[k].field` 빌린 투영은 후속 최적화 항목이다. LLVM 순회의 실행 및 성능 검증은 [hotfix 기록](../../hotfix/2026-12-26-llvm-map-borrowed-iteration.md)을 따른다.
 
 ## Related Documents
 

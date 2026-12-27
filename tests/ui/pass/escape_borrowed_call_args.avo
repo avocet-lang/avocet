@@ -1,0 +1,212 @@
+struct Rect {
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+}
+
+struct Wrapper {
+    rect: Rect
+}
+
+struct Scene {
+    rects: [Rect]
+    lists: [[i64]]
+}
+
+struct Alpha {
+    bias: i64
+}
+
+struct Beta {
+    tag: i64
+}
+
+fn alpha_read(a: Alpha, r: Rect) -> i64 {
+    return a.bias + r.x + r.y
+}
+
+fn beta_store(b: Beta, scene: mut Scene, r: Rect) -> i64 {
+    scene.rects.push(r)
+    return b.tag + scene.rects.len
+}
+
+fn push_rect(scene: mut Scene, r: Rect) {
+    scene.rects.push(r)
+}
+
+fn push_rect_count(scene: mut Scene, r: Rect) -> i64 {
+    scene.rects.push(r)
+    return scene.rects.len
+}
+
+fn push_list(scene: mut Scene, xs: [i64]) {
+    scene.lists.push(xs)
+}
+
+fn multi_hop(scene: mut Scene, r: Rect) {
+    push_rect(scene, r)
+}
+
+fn rec_store(scene: mut Scene, r: Rect, n: i64) {
+    if n <= 0 {
+        scene.rects.push(r)
+        return
+    }
+    rec_store(scene, r, n - 1)
+}
+
+fn even_store(scene: mut Scene, r: Rect, n: i64) {
+    if n <= 0 {
+        scene.rects.push(r)
+        return
+    }
+    odd_store(scene, r, n - 1)
+}
+
+fn odd_store(scene: mut Scene, r: Rect, n: i64) {
+    if n <= 0 {
+        return
+    }
+    even_store(scene, r, n - 1)
+}
+
+fn id_rect(r: Rect) -> Rect {
+    return r
+}
+
+fn wrap_rect(r: Rect) -> Wrapper {
+    return Wrapper { rect: r }
+}
+
+fn build_scene_entries(scene: mut Scene) -> i64 {
+    let r0 = Rect { x: 1, y: 2, w: 3, h: 4 }
+    push_rect(scene, r0)
+
+    let r1 = Rect { x: 10, y: 20, w: 30, h: 40 }
+    let c1 = push_rect_count(scene, r1)
+
+    let r2 = Rect { x: 5, y: 6, w: 7, h: 8 }
+    multi_hop(scene, r2)
+
+    let r3 = Rect { x: 7, y: 8, w: 9, h: 10 }
+    rec_store(scene, r3, 2)
+
+    let r4 = Rect { x: 9, y: 10, w: 11, h: 12 }
+    even_store(scene, r4, 2)
+
+    let xs = [11, 22, 33]
+    push_list(scene, xs)
+
+    let mut i: i64 = 0
+    while i < 4 {
+        let loop_r = Rect { x: 100 + i, y: 200 + i, w: 1, h: 1 }
+        push_rect(scene, loop_r)
+        i = i + 1
+    }
+    return c1
+}
+
+fn clobber_stack(depth: i64) -> i64 {
+    let a: i64 = 0
+    let b: i64 = 0
+    let c: i64 = 0
+    let d: i64 = 0
+    let e: i64 = 0
+    let f: i64 = 0
+    if depth <= 0 {
+        return a + b + c + d + e + f
+    }
+    return clobber_stack(depth - 1)
+}
+
+fn loop_slot_reuse_sum() -> i64 {
+    let mut prev = Rect { x: 0, y: 0, w: 1, h: 1 }
+    let mut sum: i64 = 0
+    let mut i: i64 = 1
+    while i <= 4 {
+        let cur = Rect { x: i, y: i * 10, w: 1, h: 1 }
+        sum = sum + prev.x * 100 + cur.x
+        prev = cur
+        i = i + 1
+    }
+    // i=1: 0*100 + 1 = 1
+    // i=2: 1*100 + 2 = 102
+    // i=3: 2*100 + 3 = 203
+    // i=4: 3*100 + 4 = 304
+    // sum = 610, prev.x = 4 -> 614
+    return sum + prev.x
+}
+
+fn methods_check() -> i64 {
+    let a = Alpha { bias: 50 }
+    let b = Beta { tag: 10 }
+    let mut s = Scene { rects: [], lists: [] }
+    let r_a = Rect { x: 2, y: 3, w: 1, h: 1 }
+    let v_a = alpha_read(a, r_a)
+    let r_b = Rect { x: 77, y: 88, w: 1, h: 1 }
+    let n_b = beta_store(b, s, r_b)
+    let _ = clobber_stack(16)
+    let stored = s.rects[0]
+    let total = v_a + n_b + stored.x + stored.y
+    s = Scene { rects: [], lists: [] }
+    return total
+}
+
+fn returned_refs_check() -> i64 {
+    let r = Rect { x: 13, y: 17, w: 1, h: 1 }
+    let out = id_rect(r)
+    let w = wrap_rect(Rect { x: 19, y: 23, w: 1, h: 1 })
+    let _ = clobber_stack(16)
+    return out.x + out.y + w.rect.x + w.rect.y
+}
+
+pub fn verify_escape_soundness() -> i64 {
+    let mut s = Scene { rects: [], lists: [] }
+    let c1 = build_scene_entries(s)
+    let _ = clobber_stack(24)
+
+    let mut rect_sum: i64 = 0
+    for r in s.rects {
+        rect_sum = rect_sum + r.x + r.y
+    }
+    let list_sum = s.lists[0][0] + s.lists[0][1] + s.lists[0][2]
+
+    // Replace `s` to force dropping all stored `Rect` and `[i64]` entries now.
+    s = Scene { rects: [], lists: [] }
+
+    let loop_val = loop_slot_reuse_sum()
+    let method_val = methods_check()
+    let ret_val = returned_refs_check()
+    return c1 * 1000000 + rect_sum * 1000 + list_sum + loop_val + method_val + ret_val
+}
+
+pub fn main() {
+    let mut s = Scene { rects: [], lists: [] }
+    let c1 = build_scene_entries(s)
+    let _ = clobber_stack(24)
+    let mut rect_sum: i64 = 0
+    for r in s.rects {
+        rect_sum = rect_sum + r.x + r.y
+    }
+    let list_sum = s.lists[0][0] + s.lists[0][1] + s.lists[0][2]
+    s = Scene { rects: [], lists: [] }
+    println("{c1} {rect_sum} {list_sum}")
+    println("{loop_slot_reuse_sum()} {methods_check()} {returned_refs_check()}")
+}
+
+test "borrowed call args escaping into mut params and loop slots stay sound" {
+    let mut s = Scene { rects: [], lists: [] }
+    let c1 = build_scene_entries(s)
+    let _ = clobber_stack(24)
+    assert c1 == 2
+    assert s.rects.len == 9
+    assert s.rects[0].x == 1 and s.rects[0].y == 2
+    assert s.rects[1].x == 10 and s.rects[1].y == 20
+    assert s.rects[5].x == 100 and s.rects[8].x == 103
+    assert s.lists[0][0] == 11 and s.lists[0][2] == 33
+    s = Scene { rects: [], lists: [] }
+    assert loop_slot_reuse_sum() == 614
+    assert methods_check() == 231
+    assert returned_refs_check() == 72
+}

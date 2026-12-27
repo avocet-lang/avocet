@@ -27,6 +27,11 @@ wasi-preview1-component-adapter-provider = "31.0.0"
 wasmparser = "0.227.1"
 wasm-compose = "0.227.1"
 
+[build-dependencies]
+# Assemble `src/wasm_runtime.wat`; `wat` is already in the dependency tree through `wasm-compose`.
+wasmparser = "0.227.1"
+wat = "1.264"
+
 [dev-dependencies]
 insta.workspace = true
 libloading.workspace = true

@@ -1,0 +1,19 @@
+pub fn main() {
+    for text in ["", "a", "aaaa", "aba", "é😀é", "a\0b"] {
+        for needle in ["", "a", "aa", "b", "aba", "é", "😀", "\0", "missing"] {
+            println(text.contains(needle))
+            println(text.starts_with(needle))
+            println(text.ends_with(needle))
+            println(text.find(needle) ?? -1)
+        }
+    }
+}
+
+test "search uses byte offsets" {
+    assert("é😀é".find("😀") == Some(2))
+    assert("é😀é".find("é") == Some(0))
+    assert("é😀é".find("missing") == none)
+    assert("".contains(""))
+    assert("abc".starts_with(""))
+    assert("abc".ends_with(""))
+}

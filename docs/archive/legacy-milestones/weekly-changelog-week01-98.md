@@ -476,7 +476,7 @@
   - 도구 부재 또는 미지원 경로에서 경고 후 Cranelift 폴백
   - MLIR 텍스트 방출과 외부 검증으로 구현 확정(REL-3, DOC-9)
 - **대상:** `avocet-codegen-mlir`, `avocet-cli`
-- **완료 기준·검증:** [Debug·LLVM Release·폴백 출력 일치 E2E](../../../crates/avocet-cli/tests/release_build_e2e.rs)
+- **완료 기준·검증:** [Debug·LLVM Release·폴백 출력 일치 E2E](../../../crates/avocet-cli/tests/llvm_release_build_e2e.rs)
 
 ### [0.0.58] — Week 58: 보완 R5-2: 성능 재측정
 
@@ -492,7 +492,7 @@
   - 맵 리터럴 `{K: V}`, 함수·클로저 값, 불변 스냅숏 캡처(LANG-9 2단계)
   - 동기 C 콜백 재진입 CoW(FFI-2), 네이티브 `py.Object`의 Perceus 해제와 호출 소유권 규칙(FFI-4)
 - **대상:** `avocet-hir`, `avocet-mir`, `avocet-codegen-cranelift`, `avocet-ffi`, `docs/spec`
-- **완료 기준·검증:** [엄격 JIT·AOT 출력, C 콜백 및 CPython 종료자 검증](../../../crates/avocet-cli/tests/week59_values_e2e.rs)
+- **완료 기준·검증:** [엄격 JIT·AOT 출력, C 콜백 및 CPython 종료자 검증](../../../crates/avocet-cli/tests/memory_ffi_and_closure_snapshots_e2e.rs)
 
 ### [0.0.60] — Week 60: `v0.1.0-beta.4` 안정화 및 배포
 
@@ -610,7 +610,7 @@
   - 첫 줄 shebang과 `std.io.read_line()` 구현
   - [동결 전 스크립팅 계약](weekly-milestones-week61-98.md#동결-전-스크립팅-계약)에 따른 검증
 - **대상:** 렉서·포매터, 런타임, CLI·LSP·MCP, `docs/spec`
-- **완료 기준·검증:** shebang 위치·포맷·진단 회귀 통과, Linux 네이티브 JIT·Debug·Release 및 Wasmtime에서 표준 입력 검증. [네이티브 회귀](../../../crates/avocet-cli/tests/week73_stdin_e2e.rs) · [Wasmtime 회귀](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)
+- **완료 기준·검증:** shebang 위치·포맷·진단 회귀 통과, Linux 네이티브 JIT·Debug·Release 및 Wasmtime에서 표준 입력 검증. [네이티브 회귀](../../../crates/avocet-cli/tests/stdlib_stdin_e2e.rs) · [Wasmtime 회귀](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)
 
 ### [0.0.74] — Week 74: 동결 준비 · 서브프로세스 실행
 
@@ -626,7 +626,7 @@
   - `std.fs` 바이너리 읽기·쓰기와 `std.http` 바이너리 요청·응답 및 헤더 처리
   - 독립 `std.url` 파싱과 `std.mime`의 확장자 기반 타입 조회
 - **대상:** `stdlib/std`, HIR·런타임·백엔드, CLI 테스트, `docs/spec`
-- **완료 기준·검증:** Linux JIT·Debug·Release(Cranelift 폴백)의 HTTP/1.1·HTTP/2 이미지 왕복이 원본과 바이트 단위로 일치. Wasmtime에서 바이너리 파일 I/O·URL·MIME 검증 및 HTTP 미지원 진단 확인. [네이티브 회귀](../../../crates/avocet-cli/tests/std_net_http_e2e.rs) · [WASI 회귀](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)
+- **완료 기준·검증:** Linux JIT·Debug·Release(Cranelift 폴백)의 HTTP/1.1·HTTP/2 이미지 왕복이 원본과 바이트 단위로 일치. Wasmtime에서 바이너리 파일 I/O·URL·MIME 검증 및 HTTP 미지원 진단 확인. [네이티브 회귀](../../../crates/avocet-cli/tests/stdlib_net_http_e2e.rs) · [WASI 회귀](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)
 
 ### [0.0.76] — Week 76: 동결 준비 · 문자열 리터럴·연결과 표준 출력
 
@@ -635,7 +635,7 @@
   - `str + str` 연결
   - `print`·`println` 줄바꿈 계약과 기존 예제 이관
 - **대상:** 렉서·파서·포매터, HIR·MIR·백엔드·런타임, CLI·LSP·MCP, `docs/spec`
-- **완료 기준·검증:** 멀티라인 포맷 왕복과 CLI·LSP·MCP 진단 위치 검증 통과. Linux JIT·Debug·Release(Cranelift 폴백)와 Wasmtime에서 문자열 연결과 표준 출력 바이트 일치. [문자열·출력 회귀](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs) · [진단 회귀](../../../crates/avocet-cli/tests/fmt_cli_e2e.rs)
+- **완료 기준·검증:** 멀티라인 포맷 왕복과 CLI·LSP·MCP 진단 위치 검증 통과. Linux JIT·Debug·Release(Cranelift 폴백)와 Wasmtime에서 문자열 연결과 표준 출력 바이트 일치. [문자열·출력 회귀](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs) · [진단 회귀](../../../crates/avocet-cli/tests/cli_fmt_e2e.rs)
 
 ### [0.0.77] — Week 77: 동결 준비 · 풀 ID 런타임 의미와 레이아웃 기반 설계
 
@@ -818,7 +818,7 @@
   - 혼합 빌드에서 드러난 네이티브 Release 하강 결함을 고쳤다. FBIP 재사용이 일부 필드만 쓸 때 다른 오프셋에 쓰던 문제, 공유 리스트에 `push`할 때 복사하지 않던 문제, 함수 반환 타입을 단형화 전 시그니처에서 읽던 문제다.
 - **대상:** `avocet-codegen-mlir` 네이티브 하강(`lower`, `llvm_lower`, `native_release`, `scf_memref_lower`), `avocet-codegen-cranelift` AOT 오브젝트·링커, `avocet-cli` 빌드 드라이버, 명세
 - **완료 기준·검증:**
-  - 새 기능 픽스처(`tests/llvm_values`: 스칼라, `mut`, 옵션, `Result`·튜플, 문자열·계약) 5개가 모든 함수를 LLVM으로 빌드하고(폴백 0건) Debug와 같은 출력을 낸다. `E3020`·`E3021`·`requires` 위반이 Debug와 같은 메시지로 종료 코드 101을 내고, 혼합 빌드의 양방향 `mut` 호출이 Debug와 같다([테스트](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)).
+  - 새 기능 픽스처(`tests/llvm_values`: 스칼라, `mut`, 옵션, `Result`·튜플, 문자열·계약) 5개가 모든 함수를 LLVM으로 빌드하고(폴백 0건) Debug와 같은 출력을 낸다. `E3020`·`E3021`·`requires` 위반이 Debug와 같은 메시지로 종료 코드 101을 내고, 혼합 빌드의 양방향 `mut` 호출이 Debug와 같다([테스트](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)).
   - `tests/ui/pass`에서 `main`이 있는 단일 파일 픽스처 41개 중 38개가 LLVM 함수를 포함해 빌드되고(Week 85 기록 1개), 전체 함수 317개 중 154개(48.6%)가 LLVM으로 컴파일된다. 38개 모두 출력과 종료 코드가 Debug와 같다. 전체 폴백은 `record_enum_fields`(레코드·enum), `remediation_r4_async_poll`(비동기), `std_env_io`(`[str]`, `std.fs`)다.
   - Cranelift에 남은 함수의 사유: `[i64]` 외 리스트 36, 레코드·enum 연산 34와 타입 22, 함수 값 23, 메서드 13, `std.arena` 8, 비동기 7, `Cranelift 함수에 mut 힙 값 전달` 3, 맵 2, 기타 표준 라이브러리 호출(`std.time.ms`, `std.io.eprint`, `std.fs.temp_dir`) 4.
   - Week 80·82 보류 그래프 픽스처: `tests/wasm/week81-multiword-id.avo`는 1/3 함수가 LLVM이고(`Id`·`Pool`을 쓰는 2개는 Cranelift) 출력 `week81-id-ok`가 같다. `tests/benchmarks/cpu/arena_graph.avo`는 `std.arena` 때문에 전체 폴백하며 출력이 같다.
@@ -836,7 +836,7 @@
   - CI의 세 플랫폼 `check-and-test` 작업에 LLVM을 설치하고 Week 90~94 테스트를 `AVOCET_TEST_REQUIRE_NATIVE=1`, `AVOCET_TEST_REQUIRE_LLVM=1`로 실행하는 단계를 추가했다.
 - **대상:** `avocet-codegen-mlir` 네이티브 하강(`lower`, `llvm_lower`, `native_release`), `avocet-codegen-cranelift` AOT 오브젝트·링커, `avocet-cli` 빌드 드라이버, `tests/llvm_values/records_enums.avo`, CI, 명세
 - **완료 기준·검증:**
-  - [작업 공간 탐침](../../../tests/workspaces/remediation_r2_modules/app/src/main.avo)이 8/8 함수를 LLVM으로 빌드하고 Debug와 같은 `15890000`을 출력한다. 레코드·enum 픽스처는 7/7 함수가 LLVM이고 Debug와 출력이 같다([테스트](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)). 이 두 테스트와 Week 93 테스트, 모듈 테스트가 Windows와 WSL(Linux, clang 21)에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 통과한다. Windows x86_64에서 `cargo nextest run --workspace` 493/493 통과.
+  - [작업 공간 탐침](../../../tests/workspaces/remediation_r2_modules/app/src/main.avo)이 8/8 함수를 LLVM으로 빌드하고 Debug와 같은 `15890000`을 출력한다. 레코드·enum 픽스처는 7/7 함수가 LLVM이고 Debug와 출력이 같다([테스트](../../../crates/avocet-cli/tests/llvm_workspace_records_e2e.rs)). 이 두 테스트와 Week 93 테스트, 모듈 테스트가 Windows와 WSL(Linux, clang 21)에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 통과한다. Windows x86_64에서 `cargo nextest run --workspace` 493/493 통과.
   - `tests/ui/pass`에서 `main`이 있는 단일 파일 픽스처 41개 중 39개가 LLVM 함수를 포함해 빌드되고, 전체 함수 322개 중 221개(68.6%, Week 93은 154개)가 LLVM으로 컴파일된다. 39개 모두 출력과 종료 코드가 Debug와 같다. 전체 폴백은 `remediation_r4_async_poll`(비동기)과 `std_env_io`(`std.env.args`, `std.io.eprint`)다.
   - 실행 파일에는 엄격 할당 감사가 없으므로 누수는 반복 실행의 최대 작업 집합으로 확인했다. enum 생성·레코드 copy-on-write·스택 레코드를 3백만 회 반복한 프로그램과 `remediation_r2_nested`(백만 회)가 Release와 Debug 모두 약 5 MB에 머문다.
   - [Elm 수용 예제](../../../examples/elm)의 Release는 22개 함수 중 12개가 LLVM이고 출력이 Debug와 같다. 나머지는 함수 값, 제네릭 enum·레코드 인스턴스(`Node<Msg>`, `App<Model, Msg>`), 형 변환, 메모리 참조 길이 때문에 Cranelift에 남는다.
@@ -858,7 +858,7 @@
   - CI의 LLVM 필수 단계에 Week 95 테스트를 추가했다.
 - **대상:** `avocet-codegen-mlir` 네이티브 하강(`lower`, `llvm_lower`, `native_release`, `scf_memref_lower`), `avocet-cli` 빌드 요약, `tests/llvm_values/closures_lists.avo`, CI, 명세
 - **완료 기준·검증:**
-  - [Elm 수용 예제](../../../examples/elm)의 Release가 3/3 모듈, 22/22 함수를 LLVM으로 빌드하고 출력이 Debug와 같다(Week 94는 12/22). [픽스처](../../../tests/llvm_values/closures_lists.avo)는 15/15 함수가 LLVM이고 Debug와 출력이 같다. 콜백 픽스처는 `sync` 7/9, `retained` 6/6, `released` 3/3 함수가 LLVM이고, 해제 후 호출은 `E3022`로 끝난다([테스트](../../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs)).
+  - [Elm 수용 예제](../../../examples/elm)의 Release가 3/3 모듈, 22/22 함수를 LLVM으로 빌드하고 출력이 Debug와 같다(Week 94는 12/22). [픽스처](../../../tests/llvm_values/closures_lists.avo)는 15/15 함수가 LLVM이고 Debug와 출력이 같다. 콜백 픽스처는 `sync` 7/9, `retained` 6/6, `released` 3/3 함수가 LLVM이고, 해제 후 호출은 `E3022`로 끝난다([테스트](../../../crates/avocet-cli/tests/llvm_closures_and_c_calls_e2e.rs)).
   - Week 91~95 테스트가 WSL(Linux, clang 21)에서 `AVOCET_TEST_REQUIRE_NATIVE=1`, `AVOCET_TEST_REQUIRE_LLVM=1`로 통과한다.
   - Windows x86_64에서 `cargo nextest run --workspace` 496/496 통과. `cargo clippy --workspace --all-targets --all-features`와 `cargo fmt --check`가 깨끗하다.
   - `tests/ui/pass`에서 `main`이 있는 단일 파일 픽스처 41개 중 39개가 LLVM 함수를 포함해 빌드되고, 전체 함수 322개 중 260개(80.7%, Week 94는 221개)가 LLVM으로 컴파일된다. 39개 모두 출력과 종료 코드가 Debug와 같다. 전체 폴백은 Week 94와 같은 `remediation_r4_async_poll`(비동기)과 `std_env_io`다.
@@ -882,7 +882,7 @@
   - CI의 LLVM 필수 단계에 Week 96 테스트를 추가했다.
 - **대상:** 새 `avocet-abi`, `avocet-ffi`(`cabi`), `avocet-codegen-cranelift`(`jit_c_abi`, `jit_ffi`), `avocet-codegen-mlir`(`lower`, `llvm_lower`, `native_release`), `tests/llvm_values/narrow_records.avo`, CI, 명세
 - **완료 기준·검증:**
-  - [`tests/ffi_data` 구조체 픽스처](../../../tests/ffi_data/structs.avo)가 세 ABI에서 10/10 함수, 1/1 모듈을 LLVM으로 빌드하고 Debug와 출력이 같다. Windows x64는 Windows에서, System V AMD64는 WSL(Linux, clang 21)에서 실행했다. AArch64는 WSL에서 avocet과 런타임을 `aarch64-unknown-linux-gnu`로 교차 빌드한 뒤 `qemu-aarch64`에서 avocet을 실행해 빌드하고(`AVOCET_CC=aarch64-linux-gnu-gcc`) 결과를 `qemu-aarch64`로 실행했다([테스트](../../../crates/avocet-cli/tests/week96_llvm_c_structs_e2e.rs)).
+  - [`tests/ffi_data` 구조체 픽스처](../../../tests/ffi_data/structs.avo)가 세 ABI에서 10/10 함수, 1/1 모듈을 LLVM으로 빌드하고 Debug와 출력이 같다. Windows x64는 Windows에서, System V AMD64는 WSL(Linux, clang 21)에서 실행했다. AArch64는 WSL에서 avocet과 런타임을 `aarch64-unknown-linux-gnu`로 교차 빌드한 뒤 `qemu-aarch64`에서 avocet을 실행해 빌드하고(`AVOCET_CC=aarch64-linux-gnu-gcc`) 결과를 `qemu-aarch64`로 실행했다([테스트](../../../crates/avocet-cli/tests/llvm_c_structs_e2e.rs)).
   - 두 백엔드가 같은 분류 결과를 쓰는지 단위 테스트로 확인한다. Cranelift(`jit_c_abi::tests::lowers_the_shared_classification`)는 세 ABI에서 공통 결과의 조각·패딩·포인터를 그대로 유지하는지, LLVM(`llvm_lower::c_abi_tests`)은 같은 결과에서 세 ABI의 선언 타입이 나오는지 검사한다. 규칙 자체는 `avocet-abi` 단위 테스트 6개가 검사한다.
   - [Elm 수용 예제](../../../examples/elm)의 Release가 Windows, WSL(Linux x86_64), AArch64(qemu)에서 3/3 모듈, 22/22 함수를 LLVM으로 빌드하고 Debug와 출력이 같다.
   - 콜백 픽스처 `sync`는 8/9 함수가 LLVM이다(Week 95는 7/9). `ffi.Ptr` 매개변수 함수가 LLVM으로 옮겨 가고 `ffi.View`를 쓰는 `print_word`만 남는다. Week 95 테스트의 폴백 목록을 이에 맞췄다.
@@ -909,7 +909,7 @@
 - **대상:** `avocet-codegen-mlir`(`lower`, `llvm_lower`, `native_release`), `avocet-codegen-cranelift`(`jit`, `jit_ffi`, `jit_ownership`), `avocet-mir`, `avocet-rt`(`avocet_cow_map`), `tests/llvm_values`, `tests/ui/pass/record_field_widths.avo`, CI, `.config/nextest.toml`
 - **완료 기준·검증:**
   - `tests/ui/pass`의 `main`이 있는 단일 파일 픽스처 42개 중 40개가 LLVM 함수를 포함해 빌드되고, 함수 325개 중 307개(94.5%, Week 96은 322개 중 260개)가 LLVM이다. 42개 모두 출력과 종료 코드가 Debug와 같다.
-  - 남은 폴백 18개는 8개 픽스처의 비동기 함수(`remediation_r4_async_poll`, `remediation_r4_threads`), `str`의 `chars`·`split`·`lines`와 슬라이스, `std.path`·`time`·`fs`·`env`·`io`, 동적 값 메서드(`value.__fmt` 등)이며, [Week 97 테스트](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 함수와 원인을 고정한다. 넘긴 항목(`remediation_r2_arena` 7/7, `mvs` 20/20, `function_values_abi` 58/58, `function_values_storage` 12/12, 제네릭 구조체 6/6, `ffi_data` 리스트 9/9, 콜백 `sync` 9/9)의 폴백은 0건이다.
+  - 남은 폴백 18개는 8개 픽스처의 비동기 함수(`remediation_r4_async_poll`, `remediation_r4_threads`), `str`의 `chars`·`split`·`lines`와 슬라이스, `std.path`·`time`·`fs`·`env`·`io`, 동적 값 메서드(`value.__fmt` 등)이며, [Week 97 테스트](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs)가 함수와 원인을 고정한다. 넘긴 항목(`remediation_r2_arena` 7/7, `mvs` 20/20, `function_values_abi` 58/58, `function_values_storage` 12/12, 제네릭 구조체 6/6, `ffi_data` 리스트 9/9, 콜백 `sync` 9/9)의 폴백은 0건이다.
   - 같은 테스트가 풀·맵·중첩 리스트 픽스처의 Debug·Release 출력 일치와, Cranelift 함수와 LLVM 함수 사이에서 `Id<T>`·`Id<T>?`를 레지스터·스택·반환값·함수 값으로 주고받는 [프로그램](../../../tests/llvm_values/id_boundary.avo)을 검사한다. Windows x64와 Linux x86_64(WSL)에서 로컬로, macOS arm64는 CI로 확인했다.
   - C 구조체 호출을 백만 회 반복한 최대 RSS가 Week 96의 241 MB에서 약 7.6 MB로 줄었다. 힙 필드·리스트 원소 교체·중첩 리스트·맵(10만·100만 회)과 풀 생성·삭제 반복(10만·100만 회)은 Debug·Release 모두 약 8~9.5 MB에 머문다(WSL).
   - 세 플랫폼 CI(Windows, Ubuntu, macOS와 ASAN·LSAN, TSAN, MLIR, 교차 컴파일, 공개 예제, PostgreSQL)가 폴백 제거 전후 모두 통과했다. Windows x86_64에서 `cargo nextest run --workspace` 511/511 통과, `cargo clippy --workspace --all-targets --all-features`와 `cargo fmt --check`가 깨끗하다.
@@ -938,7 +938,7 @@
 
 #### Week 54 검증과 CoW 측정
 
-- [엄격 검사 회귀](../../../crates/avocet-cli/tests/remediation_r1_e2e.rs)는 실행 가능한 픽스처와 목록에 기록한 예외를 대조한다. [작업 공간 탐침](../../../tests/workspaces/remediation_r2_modules/app/src/main.avo)은 모듈 간 인자와 수신자의 마지막 참조 이전을 검사한다. Debug·Release 및 ASAN 런타임으로 링크한 실행 파일의 출력은 `15890000`이었다.
+- [엄격 검사 회귀](../../../crates/avocet-cli/tests/language_ui_fixtures_and_native_values_e2e.rs)는 실행 가능한 픽스처와 목록에 기록한 예외를 대조한다. [작업 공간 탐침](../../../tests/workspaces/remediation_r2_modules/app/src/main.avo)은 모듈 간 인자와 수신자의 마지막 참조 이전을 검사한다. Debug·Release 및 ASAN 런타임으로 링크한 실행 파일의 출력은 `15890000`이었다.
 - [CoW 탐침](../../../tests/benchmarks/cpu/cow_loop.avo)은 단독 소유 리스트 원소를 3천만 회 갱신한다. Windows x86_64, Core Ultra 9 285K, `4567004` 작업 트리에서 REL-5 적용 전후 Release 실행 파일을 번갈아 11회씩 실행했다. 루프 본문의 `make_unique`는 1개에서 0개로 줄었고 양쪽 출력은 `30000000`이었다. 실행 시간 중앙값은 304.46 ms와 313.05 ms였고 측정 범위가 겹쳤다. 이 결과로 실행 시간 개선을 확인할 수는 없었다.
 
 ---

@@ -13,7 +13,7 @@ use avocet_hir::{HirEnum, HirStruct, Ty};
 use avocet_mir::{MirFn, MirProgram};
 use cranelift_module::FuncId;
 
-use crate::jit::{ProgramMeta, inline_imported_consts, prepare_program, target_type_name};
+use crate::jit::{ProgramMeta, prepare_program, target_type_name};
 
 /// Apply the host's ownership CFG selection without emitting code.
 ///
@@ -36,14 +36,9 @@ pub struct NativeSelection {
 /// [`native_codegen_diagnostics`] that also returns the project's native exports, so a Release
 /// build can reuse the selection instead of compiling every module to find them.
 pub fn native_codegen_selection(modules: &[(&str, &SourceFile, &MirProgram)]) -> NativeSelection {
-    let raw: Vec<_> = modules.iter().map(|(name, _, mir)| (*name, *mir)).collect();
-    let prepared: Vec<_> = raw
+    let prepared: Vec<_> = modules
         .iter()
-        .map(|(name, mir)| {
-            let mut mir = prepare_program(mir);
-            inline_imported_consts(&mut mir, name, &raw);
-            mir
-        })
+        .map(|(_, _, mir)| prepare_program(mir))
         .collect();
     let prepared_modules: Vec<_> = modules
         .iter()
@@ -60,7 +55,7 @@ pub fn native_codegen_selection(modules: &[(&str, &SourceFile, &MirProgram)]) ->
 /// Selects native bodies from already prepared, dependency-first project MIR.
 ///
 /// The caller may memoize preparation per module. The MIR must have gone through
-/// [`crate::prepare_module_mir`] with its resolved direct imports.
+/// [`crate::prepare_native_mir`].
 pub fn native_codegen_diagnostics_prepared(
     modules: &[(&str, &SourceFile, &MirProgram)],
     prepared: &[&MirProgram],
@@ -469,7 +464,7 @@ fn native_module_selection_once(
 }
 
 pub(crate) use avocet_mir::project_types::{
-    RUNTIME_RECORDS, is_runtime_record, local_types, qualify_ty,
+    RUNTIME_RECORDS, is_runtime_record, local_types, qualify_ty, qualify_ty_for_module,
 };
 
 pub(crate) fn native_runtime_record(definition: &HirStruct) -> HirStruct {
@@ -523,6 +518,8 @@ pub(crate) fn foreign_methods<'a>(
     own: usize,
     modules: &[(&str, &'a MirProgram)],
 ) -> Vec<ForeignMethod<'a>> {
+    let (own_module, own_mir) = modules[own];
+    let own_local = local_types(own_mir);
     let mut out = Vec::new();
     for (idx, (module, mir)) in modules.iter().enumerate() {
         if idx == own {
@@ -534,7 +531,13 @@ pub(crate) fn foreign_methods<'a>(
                 continue;
             }
             let own_type_name = target_type_name(&imp.target_type);
-            let key_type = target_type_name(&qualify_ty(&imp.target_type, module, &local));
+            let key_type = target_type_name(&qualify_ty_for_module(
+                &imp.target_type,
+                module,
+                &local,
+                own_module,
+                &own_local,
+            ));
             for (meth_idx, m) in imp.methods.iter().enumerate() {
                 if !m.sig.generic_params.is_empty() {
                     continue;
@@ -545,7 +548,13 @@ pub(crate) fn foreign_methods<'a>(
                     meth_idx,
                     own_type_name: own_type_name.clone(),
                     key: (key_type.clone(), m.sig.name.clone()),
-                    ret: qualify_ty(&m.sig.return_type, module, &local),
+                    ret: qualify_ty_for_module(
+                        &m.sig.return_type,
+                        module,
+                        &local,
+                        own_module,
+                        &own_local,
+                    ),
                     is_mut_self: m.sig.params.first().is_some_and(|p| p.is_self && p.is_mut),
                     owned: owned_param_flags(m),
                     method: m,
@@ -583,23 +592,6 @@ pub(crate) fn add_foreign_methods<Id: Copy>(
         methods.insert(f.key.clone(), (id, f.ret.clone(), f.is_mut_self));
         owned_method_params.insert(f.key.clone(), f.owned.clone());
     }
-}
-
-/// The constants module `own` of `modules` sees: its own, then every other module's under
-/// qualified names (`module.NAME`).
-pub(crate) fn project_consts(
-    own: usize,
-    modules: &[(&str, &MirProgram)],
-) -> Result<HashMap<String, crate::jit::ConstVal>, String> {
-    let mut consts = crate::jit::eval_consts(modules[own].1)?;
-    for (idx, (module, mir)) in modules.iter().enumerate() {
-        if idx != own {
-            for (name, value) in crate::jit::eval_consts(mir)? {
-                consts.insert(format!("{module}.{name}"), value);
-            }
-        }
-    }
-    Ok(consts)
 }
 
 /// The host target native code generation compiles for, such as `x86_64-pc-windows-msvc`.

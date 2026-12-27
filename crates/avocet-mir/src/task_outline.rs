@@ -158,7 +158,7 @@ impl Outliner {
                     MirCallee::Dynamic(receiver)
                         if matches!(receiver.kind, MirExprKind::EnumVariant { .. }) => {}
                     MirCallee::Method { receiver, .. }
-                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatUnary(_, receiver)
                     | MirCallee::BuiltinFloatMinMax { receiver, .. }
                     | MirCallee::Dynamic(receiver) => self.expr(receiver, locals, cfg),
                     _ => {}
@@ -334,6 +334,7 @@ impl Outliner {
                     insert_mut_at: span.start,
                 },
                 borrowed: false,
+                inline_arg: false,
             });
             function_params.push(HirParam {
                 local_id,
@@ -417,9 +418,6 @@ impl Outliner {
             .iter()
             .any(|l| l.is_mut || crate::ty_contains_task_capability(&l.ty).is_some())
         {
-            return None;
-        }
-        if kind == "spawn" && matches!(expr.ty, Ty::F32 | Ty::F64) {
             return None;
         }
         let function_params: Vec<_> = params

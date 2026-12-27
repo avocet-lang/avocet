@@ -25,6 +25,8 @@ use crate::cfg::{
     MirTerminator, ParamOwnership, TempId,
 };
 use crate::mir::MirProgram;
+use crate::perceus::CallOwnership;
+use crate::uniqueness::{StructFields, struct_fields};
 
 pub(crate) fn run_string_append_pass(program: &mut MirProgram) {
     let functions = program.functions.iter_mut().map(|f| &mut f.cfg);
@@ -76,35 +78,32 @@ pub(crate) fn run_fbip_with_imports(
     imported_modes: &HashMap<String, Vec<ParamOwnership>>,
 ) {
     let mut callee_ownership = imported_modes.clone();
-    for f in &program.functions {
+    for f in program
+        .functions
+        .iter()
+        .chain(program.impls.iter().flat_map(|imp| &imp.methods))
+    {
         callee_ownership.insert(
             f.cfg.name.clone(),
             f.cfg.params.iter().map(|p| p.ownership).collect(),
         );
     }
-    for imp in &program.impls {
-        for m in &imp.methods {
-            let modes: Vec<ParamOwnership> = m.cfg.params.iter().map(|p| p.ownership).collect();
-            callee_ownership.insert(m.cfg.name.clone(), modes.clone());
-            callee_ownership
-                .entry(format!(".{}", m.sig.name))
-                .or_insert(modes);
-        }
-    }
+    let mut structs = struct_fields(&program.structs);
+    structs.extend(struct_fields(&program.imported_structs));
 
     for f in &mut program.functions {
         run_fbip_on_body(&mut f.cfg);
-        run_rc_elision_on_body(&mut f.cfg, &callee_ownership);
+        run_rc_elision_on_body(&mut f.cfg, &callee_ownership, &structs);
     }
     for imp in &mut program.impls {
         for m in &mut imp.methods {
             run_fbip_on_body(&mut m.cfg);
-            run_rc_elision_on_body(&mut m.cfg, &callee_ownership);
+            run_rc_elision_on_body(&mut m.cfg, &callee_ownership, &structs);
         }
     }
     for t in &mut program.tests {
         run_fbip_on_body(&mut t.cfg);
-        run_rc_elision_on_body(&mut t.cfg, &callee_ownership);
+        run_rc_elision_on_body(&mut t.cfg, &callee_ownership, &structs);
     }
 }
 
@@ -120,13 +119,32 @@ struct ReuseCandidate {
 }
 
 fn run_fbip_on_body(body: &mut MirCfgBody) {
+    let borrowed: HashSet<_> = body
+        .locals
+        .iter()
+        .filter(|local| local.inline_arg && local.borrowed)
+        .map(|local| local.id)
+        .collect();
+    let mut aliases = Vec::new();
+    if !borrowed.is_empty() {
+        for inst in body.blocks.iter().flat_map(|block| &block.insts) {
+            if let MirInst::Assign {
+                place: dst @ MirPlace::Local { id, .. },
+                rvalue: MirRvalue::Use(MirOperand::Place(src)),
+                ..
+            } = inst
+                && borrowed.contains(id)
+            {
+                aliases.push((root_place(src).clone(), dst.clone()));
+            }
+        }
+    }
     // Iterate until no more unmatched (StructInit, Drop) reuse pairs exist in any block.
     loop {
-        let found = body
-            .blocks
-            .iter()
-            .enumerate()
-            .find_map(|(bb_idx, bb)| find_reuse_candidate(bb).map(|cand| (bb_idx, cand)));
+        let found =
+            body.blocks.iter().enumerate().find_map(|(bb_idx, bb)| {
+                find_reuse_candidate(bb, &aliases).map(|cand| (bb_idx, cand))
+            });
         let Some((bb_idx, cand)) = found else {
             break;
         };
@@ -134,7 +152,10 @@ fn run_fbip_on_body(body: &mut MirCfgBody) {
     }
 }
 
-fn find_reuse_candidate(bb: &BasicBlock) -> Option<ReuseCandidate> {
+fn find_reuse_candidate(
+    bb: &BasicBlock,
+    aliases: &[(MirPlace, MirPlace)],
+) -> Option<ReuseCandidate> {
     let insts = &bb.insts;
     for (s_idx, inst) in insts.iter().enumerate() {
         let MirInst::Assign {
@@ -158,6 +179,7 @@ fn find_reuse_candidate(bb: &BasicBlock) -> Option<ReuseCandidate> {
                 && old_place != dst_place
                 && !place_written_or_dropped_between(insts, s_idx + 1, d_idx, old_place)
                 && !place_read_between(insts, s_idx + 1, d_idx, old_place)
+                && !reads_inline_borrow(&insts[s_idx..d_idx], old_place, aliases)
             {
                 let (preserved_fields, preserved_dup_indices) =
                     find_preserved_fields_and_dups(insts, s_idx, old_place, fields);
@@ -183,6 +205,7 @@ fn find_reuse_candidate(bb: &BasicBlock) -> Option<ReuseCandidate> {
                 && old_place != dst_place
                 && !place_written_or_dropped_between(insts, d_idx + 1, s_idx, old_place)
                 && !place_read_between(insts, d_idx + 1, s_idx, old_place)
+                && !reads_inline_borrow(&insts[d_idx + 1..=s_idx], old_place, aliases)
             {
                 let (preserved_fields, preserved_dup_indices) =
                     find_preserved_fields_and_dups(insts, s_idx, old_place, fields);
@@ -239,6 +262,7 @@ fn find_preserved_fields_and_dups(
                         && !matches!(
                             rvalue,
                             MirRvalue::Call { .. }
+                                | MirRvalue::NumericConvert { .. }
                                 | MirRvalue::DropReuse { .. }
                                 | MirRvalue::AllocAt { .. }
                         ) =>
@@ -423,26 +447,56 @@ fn place_read_between(insts: &[MirInst], start: usize, end: usize, target: &MirP
     false
 }
 
+/// Reusing `target` would also destroy the value observed by every non-owning copy.
+fn reads_inline_borrow(
+    insts: &[MirInst],
+    target: &MirPlace,
+    aliases: &[(MirPlace, MirPlace)],
+) -> bool {
+    if aliases.is_empty() {
+        return false;
+    }
+    let mut seen = vec![root_place(target)];
+    let mut index = 0;
+    while let Some(source) = seen.get(index).copied() {
+        for (_, alias) in aliases.iter().filter(|(root, _)| root == source) {
+            if insts.iter().any(|inst| inst_reads_place(inst, alias)) {
+                return true;
+            }
+            if !seen.contains(&alias) {
+                seen.push(alias);
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
 /// Eliminates cancelling `dup(p)` ... `drop(p)` pairs within each basic block when no
 /// intervening instruction mutates, frees, or transfers ownership of `p` (or an alias of `p`).
 fn run_rc_elision_on_body(
     body: &mut MirCfgBody,
     callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    structs: &StructFields<'_>,
 ) {
-    for bb in &mut body.blocks {
-        while let Some((dup_idx, drop_idx)) = find_elidable_rc_pair(&bb.insts, callee_ownership) {
+    for block in 0..body.blocks.len() {
+        while let Some((dup_idx, drop_idx)) = find_elidable_rc_pair(
+            &body.blocks[block].insts,
+            &CallOwnership {
+                body,
+                structs,
+                modes: callee_ownership,
+            },
+        ) {
             // Remove higher index first so `dup_idx` stays valid.
-            bb.insts.remove(drop_idx);
-            bb.insts.remove(dup_idx);
+            body.blocks[block].insts.remove(drop_idx);
+            body.blocks[block].insts.remove(dup_idx);
             body.elided_rc_pairs += 1;
         }
     }
 }
 
-fn find_elidable_rc_pair(
-    insts: &[MirInst],
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
-) -> Option<(usize, usize)> {
+fn find_elidable_rc_pair(insts: &[MirInst], calls: &CallOwnership<'_>) -> Option<(usize, usize)> {
     for (dup_idx, inst) in insts.iter().enumerate() {
         let MirInst::Dup {
             place: dup_place, ..
@@ -490,7 +544,7 @@ fn find_elidable_rc_pair(
                 continue;
             }
 
-            if !inst_is_safe_for_rc_elision(cur, dup_place, &aliases, callee_ownership) {
+            if !inst_is_safe_for_rc_elision(cur, dup_place, &aliases, calls) {
                 blocked = true;
                 break;
             }
@@ -588,7 +642,7 @@ fn inst_is_safe_for_rc_elision(
     inst: &MirInst,
     target: &MirPlace,
     aliases: &[MirPlace],
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    calls: &CallOwnership<'_>,
 ) -> bool {
     let touches_tracked =
         |p: &MirPlace| places_overlap(p, target) || aliases.iter().any(|a| places_overlap(p, a));
@@ -611,10 +665,10 @@ fn inst_is_safe_for_rc_elision(
             if touches_tracked(place) {
                 return false;
             }
-            rvalue_is_safe_for_rc_elision(rvalue, target, aliases, callee_ownership)
+            rvalue_is_safe_for_rc_elision(rvalue, target, aliases, calls)
         }
         MirInst::Eval { rvalue, .. } => {
-            rvalue_is_safe_for_rc_elision(rvalue, target, aliases, callee_ownership)
+            rvalue_is_safe_for_rc_elision(rvalue, target, aliases, calls)
         }
     }
 }
@@ -623,7 +677,7 @@ fn rvalue_is_safe_for_rc_elision(
     rvalue: &MirRvalue,
     target: &MirPlace,
     aliases: &[MirPlace],
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    calls: &CallOwnership<'_>,
 ) -> bool {
     let op_touches = |op: &MirOperand| match op {
         MirOperand::Place(p) => {
@@ -635,7 +689,8 @@ fn rvalue_is_safe_for_rc_elision(
     match rvalue {
         // Pure scalar/field reads are safe.
         MirRvalue::Unary { .. }
-        | MirRvalue::FloatAbs { .. }
+        | MirRvalue::NumericConvert { .. }
+        | MirRvalue::FloatUnary { .. }
         | MirRvalue::Binary { .. }
         | MirRvalue::FloatMinMax { .. }
         | MirRvalue::Shift { .. }
@@ -687,7 +742,7 @@ fn rvalue_is_safe_for_rc_elision(
                     return false;
                 }
             }
-            let modes = callee_ownership.get(callee);
+            let modes = calls.get(callee, args);
             for (i, a) in args.iter().enumerate() {
                 if op_touches(&a.operand) {
                     if a.pass_by_mut || is_owning_ctor {
@@ -754,7 +809,8 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
     let rv_reads = |rv: &MirRvalue| match rv {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
-        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::NumericConvert { operand: op, .. }
+        | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)

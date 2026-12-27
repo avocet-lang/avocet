@@ -1,0 +1,28 @@
+fn report(s: str) {
+    let chars = s.chars()
+    println(chars.len)
+    for c in chars { println(c) }
+}
+
+pub fn main() {
+    report("")
+    report("Aé한😀é")
+    let dynamic = "{19}한"
+    let mut chars = dynamic.chars()
+    let copy = chars
+    chars.push("!")
+    println(copy.len)
+    println(chars.len)
+    println(copy[2])
+    for (i, c) in "가x".chars().enumerate() { println("{i}:{c}") }
+}
+
+test "Unicode characters and list ownership" {
+    let chars = "Aé한😀é".chars()
+    assert(chars.len == 6)
+    assert(chars[1] == "é")
+    assert(chars[2] == "한")
+    assert(chars[3] == "😀")
+    assert(chars[5] == "́")
+    assert("".chars().len == 0)
+}

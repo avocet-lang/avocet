@@ -45,8 +45,8 @@ fn escaping() -> [()] {
     return [(), (), (), (), (), (), (), (), (), (), (), (), (), (), (), ()]
 }
 
-// In WASM a round takes 56 bytes. Once the first MiB is used up, one list in 8192 ends exactly
-// at the end of the memory, where a write past the list traps.
+// Each round releases its list. A write past a list of size 0 would damage the header of the next
+// object, which the WASM allocator checks when it reuses the memory.
 fn many(n: i64) -> i64 {
     let mut total = 0
     for i in 0..n {

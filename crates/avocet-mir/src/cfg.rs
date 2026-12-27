@@ -11,9 +11,47 @@
 use std::fmt::{self, Write};
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{EnumId, FnId, LocalId, StructId, Ty};
+use avocet_hir::{EnumId, FloatUnaryOp, FnId, HirExpr, HirExprKind, LocalId, StructId, Ty};
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
+
+/// Visits entry snapshots in contract evaluation order. An `old` expression is one
+/// snapshot, so its operand is evaluated by the contract emitter at entry.
+pub fn visit_old_snapshots<'a>(expr: &'a HirExpr, visit: &mut impl FnMut(&'a HirExpr)) {
+    match &expr.kind {
+        HirExprKind::Old { .. } => visit(expr),
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Try(operand)
+        | HirExprKind::Field { base: operand, .. } => visit_old_snapshots(operand, visit),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index {
+            base: left,
+            index: right,
+        } => {
+            visit_old_snapshots(left, visit);
+            visit_old_snapshots(right, visit);
+        }
+        HirExprKind::Call { args, .. } => {
+            for arg in args {
+                visit_old_snapshots(arg, visit);
+            }
+        }
+        HirExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            visit_old_snapshots(condition, visit);
+            if let Some(tail) = &then_branch.tail_expr {
+                visit_old_snapshots(tail, visit);
+            }
+            if let Some(other) = else_branch {
+                visit_old_snapshots(other, visit);
+            }
+        }
+        _ => {}
+    }
+}
 
 /// Identifier of a basic block within a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -91,7 +129,7 @@ pub enum MirOperand {
     ConstBool(bool),
     ConstNone,
     ConstUnit,
-    ConstRef(String),
+    ConstRef { name: String, decl_span: ByteSpan },
     FnRef { id: FnId, name: String },
     EnumVariant { enum_id: EnumId, name: String },
 }
@@ -151,7 +189,7 @@ impl fmt::Display for MirOperand {
             MirOperand::ConstBool(b) => write!(f, "{b}"),
             MirOperand::ConstNone => write!(f, "none"),
             MirOperand::ConstUnit => write!(f, "()"),
-            MirOperand::ConstRef(name) => write!(f, "const({name})"),
+            MirOperand::ConstRef { name, .. } => write!(f, "const({name})"),
             MirOperand::FnRef { name, .. } => write!(f, "fn({name})"),
             MirOperand::EnumVariant { name, .. } => write!(f, "{name}"),
         }
@@ -179,6 +217,10 @@ impl fmt::Display for MirCfgArg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MirRvalue {
     Use(MirOperand),
+    NumericConvert {
+        target: Ty,
+        operand: MirOperand,
+    },
     Unary {
         op: UnaryOp,
         operand: MirOperand,
@@ -195,7 +237,8 @@ pub enum MirRvalue {
         left_ty: Ty,
         right_ty: Ty,
     },
-    FloatAbs {
+    FloatUnary {
+        op: FloatUnaryOp,
         operand: MirOperand,
     },
     FloatMinMax {
@@ -272,6 +315,9 @@ impl fmt::Display for MirRvalue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MirRvalue::Use(op) => write!(f, "{op}"),
+            MirRvalue::NumericConvert { target, operand } => {
+                write!(f, "numeric_convert<{target}>({operand})")
+            }
             MirRvalue::Unary { op, operand } => write!(f, "{op:?}({operand})"),
             MirRvalue::Binary { op, left, right } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
@@ -281,7 +327,7 @@ impl fmt::Display for MirRvalue {
             } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
             }
-            MirRvalue::FloatAbs { operand } => write!(f, "float_abs({operand})"),
+            MirRvalue::FloatUnary { op, operand } => write!(f, "float_{}({operand})", op.name()),
             MirRvalue::FloatMinMax {
                 is_max,
                 left,
@@ -500,8 +546,10 @@ pub enum MirInst {
         kind: ContractCheckKind,
         condition: String,
         target: Option<String>,
-        /// For `assert`: the lowered condition and the literal message, if any. Other contract
-        /// kinds keep only the source text in `condition`.
+        /// For `assert`: the lowered condition and the literal message, if any. A `requires`
+        /// of a built-in function is checked at the call: it has a lowered condition, and
+        /// `target` names the function. Other contract kinds keep only the source text in
+        /// `condition`.
         #[serde(default)]
         operand: Option<MirOperand>,
         #[serde(default)]
@@ -564,6 +612,17 @@ pub enum MirInst {
     },
 }
 
+impl MirInst {
+    /// Whether the current poll returns and resumes after this instruction. Awaiting a
+    /// callee polls it to completion on the calling thread.
+    pub(crate) fn is_suspension_point(&self) -> bool {
+        matches!(
+            self,
+            Self::Eval { rvalue: MirRvalue::Call { callee, .. }, .. } if callee == "task.sleep_ms"
+        )
+    }
+}
+
 impl fmt::Display for MirInst {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -588,7 +647,10 @@ impl fmt::Display for MirInst {
                 target,
                 ..
             } => match kind {
-                ContractCheckKind::Requires => write!(f, "check_requires({condition})"),
+                ContractCheckKind::Requires => match target {
+                    Some(callee) => write!(f, "check_requires[{callee}]({condition})"),
+                    None => write!(f, "check_requires({condition})"),
+                },
                 ContractCheckKind::Ensures => write!(f, "check_ensures({condition})"),
                 ContractCheckKind::Invariant { struct_name, phase } => {
                     if let Some(t) = target {
@@ -803,11 +865,13 @@ pub struct MirCfgLocal {
     pub is_param: bool,
     #[serde(default)]
     pub stack_promoted: bool,
-    /// Holds a read-only borrow of a list element, like a default parameter, and owns no
-    /// reference: an inlined `sort_by` comparator parameter (RFC-0011). Perceus inserts no
-    /// `dup`/`drop` for it and duplicates it only where it reaches an owning sink.
+    /// Holds a borrow, like a default parameter, and owns no reference. Perceus inserts
+    /// no `dup`/`drop` for the binding and duplicates it only at an owning sink.
     #[serde(default)]
     pub borrowed: bool,
+    /// Argument binding created by the MIR inliner and eligible for borrow inference.
+    #[serde(default)]
+    pub inline_arg: bool,
 }
 
 /// Parameter metadata for a [`MirCfgBody`].
@@ -1025,5 +1089,118 @@ fn fmt_assignop(op: AssignOp) -> &'static str {
         AssignOp::BitOrAssign => "|=",
         AssignOp::ShlAssign => "<<=",
         AssignOp::ShrAssign => ">>=",
+    }
+}
+
+/// Calls `f` on every operand of an instruction or terminator of `cfg`, and on the index
+/// operands inside its places.
+pub fn for_each_operand_mut(cfg: &mut MirCfgBody, f: &mut dyn FnMut(&mut MirOperand)) {
+    fn place(p: &mut MirPlace, f: &mut dyn FnMut(&mut MirOperand)) {
+        match p {
+            MirPlace::Field { base, .. } => place(base, f),
+            MirPlace::Index { base, index, .. } => {
+                place(base, f);
+                operand(index, f);
+            }
+            MirPlace::Local { .. } | MirPlace::Temp(_) | MirPlace::ReturnSlot => {}
+        }
+    }
+    fn operand(op: &mut MirOperand, f: &mut dyn FnMut(&mut MirOperand)) {
+        f(op);
+        if let MirOperand::Place(p) = op {
+            place(p, f);
+        }
+    }
+    fn rvalue(rv: &mut MirRvalue, f: &mut dyn FnMut(&mut MirOperand)) {
+        match rv {
+            MirRvalue::Use(op)
+            | MirRvalue::Unary { operand: op, .. }
+            | MirRvalue::NumericConvert { operand: op, .. }
+            | MirRvalue::FloatUnary { operand: op, .. }
+            | MirRvalue::UnwrapTry(op)
+            | MirRvalue::PropagateTry(op)
+            | MirRvalue::VariantTag(op)
+            | MirRvalue::VariantField { operand: op, .. }
+            | MirRvalue::IterNext(op) => f(op),
+            MirRvalue::Binary { left, right, .. }
+            | MirRvalue::FloatMinMax { left, right, .. }
+            | MirRvalue::Shift { left, right, .. }
+            | MirRvalue::StrAppendOwned { left, right } => {
+                f(left);
+                f(right);
+            }
+            MirRvalue::Call { args, .. } => args.iter_mut().for_each(|a| f(&mut a.operand)),
+            MirRvalue::StructInit { fields, .. } | MirRvalue::StackStructInit { fields, .. } => {
+                fields.iter_mut().for_each(|(_, op)| f(op));
+            }
+            MirRvalue::AllocAt { token, fields, .. } => {
+                token.iter_mut().for_each(&mut *f);
+                fields.iter_mut().for_each(|(_, op)| f(op));
+            }
+            MirRvalue::ListInit(ops)
+            | MirRvalue::StackListInit(ops)
+            | MirRvalue::TupleInit(ops)
+            | MirRvalue::StringInterp { parts: ops, .. } => ops.iter_mut().for_each(f),
+            MirRvalue::MapInit(entries) => entries.iter_mut().for_each(|(k, v)| {
+                f(k);
+                f(v);
+            }),
+            MirRvalue::Lambda { .. }
+            | MirRvalue::OldSnapshot(_)
+            | MirRvalue::AsyncSpawn(_)
+            | MirRvalue::DropReuse { .. } => {}
+        }
+    }
+    let f: &mut dyn FnMut(&mut MirOperand) = &mut |op| operand(op, f);
+    for bb in &mut cfg.blocks {
+        for inst in &mut bb.insts {
+            match inst {
+                MirInst::Assign {
+                    place: p,
+                    rvalue: rv,
+                    ..
+                } => {
+                    place(p, f);
+                    rvalue(rv, f);
+                }
+                MirInst::Eval { rvalue: rv, .. } => rvalue(rv, f),
+                MirInst::CompoundAssign {
+                    place: p, operand, ..
+                } => {
+                    place(p, f);
+                    f(operand);
+                }
+                MirInst::ListMove {
+                    dst,
+                    dst_index,
+                    src,
+                    src_index,
+                    ..
+                } => {
+                    place(dst, f);
+                    f(dst_index);
+                    place(src, f);
+                    f(src_index);
+                }
+                MirInst::Dup { place: p, .. }
+                | MirInst::Drop { place: p, .. }
+                | MirInst::MakeUnique { place: p, .. }
+                | MirInst::PromoteAtomic { place: p, .. }
+                | MirInst::FfiPin { place: p, .. }
+                | MirInst::FfiUnpin { place: p, .. } => place(p, f),
+                MirInst::ContractCheck {
+                    operand: Some(op), ..
+                } => f(op),
+                _ => {}
+            }
+        }
+        match &mut bb.terminator {
+            MirTerminator::SwitchBool { cond: op, .. }
+            | MirTerminator::SwitchTry { scrutinee: op, .. }
+            | MirTerminator::SwitchReuse { token: op, .. }
+            | MirTerminator::SwitchMatch { scrutinee: op, .. }
+            | MirTerminator::Return { value: Some(op) } => f(op),
+            _ => {}
+        }
     }
 }

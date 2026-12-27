@@ -696,7 +696,8 @@ mod tests {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name();
-                if path.is_dir() {
+                // Links are not followed: one that leads back to the repository never ends.
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     if !matches!(
                         name.to_str(),
                         Some("target" | ".git" | ".avocet" | "node_modules")

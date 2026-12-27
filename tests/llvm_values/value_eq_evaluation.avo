@@ -1,0 +1,370 @@
+// RFC-0019 evaluation order: operands run once, left to right, and each keeps the value it had
+// when it was evaluated, also when a later operand changes the variable it came from.
+struct Rec {
+    id: i64
+    name: str
+    xs: [i64]
+}
+
+enum Cell {
+    Empty
+    One(i64)
+    Two(str, [i64])
+}
+
+fn rec(n: i64) -> Rec {
+    return Rec { id: n, name: "n{n}", xs: [n, n + 1] }
+}
+
+fn i(log: mut str, tag: str, v: i64) -> i64 {
+    log = log + tag
+    return v
+}
+
+fn s(log: mut str, tag: str, v: str) -> str {
+    log = log + tag
+    return v + ""
+}
+
+fn f(log: mut str, tag: str, v: f64) -> f64 {
+    log = log + tag
+    return v
+}
+
+fn u(log: mut str, tag: str) {
+    log = log + tag
+}
+
+fn r(log: mut str, tag: str, v: i64) -> Rec {
+    log = log + tag
+    return rec(v)
+}
+
+fn o(log: mut str, tag: str, v: i64) -> i64? {
+    log = log + tag
+    if v < 0 {
+        return none
+    }
+    return Some(v)
+}
+
+fn ro(log: mut str, tag: str, v: i64) -> Rec? {
+    log = log + tag
+    if v < 0 {
+        return none
+    }
+    return Some(rec(v))
+}
+
+fn e(log: mut str, tag: str, v: i64) -> Result<Rec, str> {
+    log = log + tag
+    if v < 0 {
+        return Err("e")
+    }
+    return Ok(rec(v))
+}
+
+fn l(log: mut str, tag: str, v: i64) -> [Rec] {
+    log = log + tag
+    return [rec(v)]
+}
+
+fn t(log: mut str, tag: str, v: i64) -> (i64, str) {
+    log = log + tag
+    return (v, "t")
+}
+
+fn c(log: mut str, tag: str, v: i64) -> Cell {
+    log = log + tag
+    if v == 0 {
+        return Cell.Empty
+    }
+    if v == 1 {
+        return Cell.One(1)
+    }
+    return Cell.Two("x", [v])
+}
+
+fn order() {
+    let mut log = ""
+    println("{i(log, "a", 1) == i(log, "b", 1)} {i(log, "c", 1) != i(log, "d", 1)}")
+    println("{s(log, "a", "x") == s(log, "b", "x")} {s(log, "c", "x") != s(log, "d", "y")}")
+    println("{f(log, "a", 1.0) == f(log, "b", 1.0)}")
+    println("{u(log, "a") == u(log, "b")} {u(log, "c") != u(log, "d")}")
+    println(log)
+    log = ""
+    println("{r(log, "a", 1) == r(log, "b", 1)} {r(log, "c", 1) != r(log, "d", 1)}")
+    println("{o(log, "a", 1) == o(log, "b", 1)} {o(log, "c", 1) == none} {none != o(log, "d", 1)} {o(log, "e", 1) == Some(i(log, "f", 1))}")
+    println("{ro(log, "a", 1) == ro(log, "b", 1)} {ro(log, "c", -1) == none} {none == ro(log, "d", 1)}")
+    println("{e(log, "a", 1) == e(log, "b", -1)} {l(log, "c", 1) == l(log, "d", 1)} {t(log, "e", 1) != t(log, "f", 1)} {c(log, "g", 2) == c(log, "h", 2)}")
+    println(log)
+    log = ""
+    // Literals evaluate their parts before the comparison, also when the first part differs.
+    println("{[i(log, "a", 1), i(log, "b", 2)] == [i(log, "c", 9), i(log, "d", 2)]}")
+    println("{(i(log, "e", 1), s(log, "f", "x")) == (i(log, "g", 9), s(log, "h", "x"))}")
+    println("{Some(i(log, "i", 1)) == none} {r(log, "j", 1).id == r(log, "k", 1).id}")
+    println(log)
+    log = ""
+    // Chained conditions
+    let x = i(log, "a", 1) == i(log, "b", 2) and i(log, "c", 1) == i(log, "d", 1)
+    let y = i(log, "e", 1) == i(log, "f", 1) or i(log, "g", 1) == i(log, "h", 1)
+    println("{x} {y} {log}")
+}
+
+// The left operand of a comparison keeps the value it had when it was evaluated.
+fn grow(xs: mut [i64]) -> [i64] {
+    xs.push(9)
+    return xs
+}
+
+fn bump(n: mut i64) -> i64 {
+    n = n + 1
+    return n
+}
+
+fn rename(x: mut Rec) -> Rec {
+    x.name = "new"
+    return x
+}
+
+fn relist(x: mut Rec) -> Rec {
+    x.xs[0] = x.xs[0] + 98
+    return x
+}
+
+fn swap(x: mut Cell) -> Cell {
+    x = Cell.One(5)
+    return x
+}
+
+fn clear(x: mut Rec?) -> Rec? {
+    x = none
+    return x
+}
+
+fn retext(x: mut str) -> str {
+    x = x + "!"
+    return x
+}
+
+fn fresh_push(xs: mut [i64]) -> [i64] {
+    let old_xs = xs
+    xs.push(1)
+    return old_xs
+}
+
+fn snapshots() {
+    let mut xs = [1, 2]
+    println("list {xs == grow(xs)} {xs.len}")
+    println("list {grow(xs) == xs} {xs.len}")
+    println("list {xs == fresh_push(xs)} {xs.len}")
+    let mut n = 1
+    println("int {n == bump(n)} {bump(n) == n} {n}")
+    let mut x = rec(1)
+    println("record {x == rename(x)} {x.name}")
+    println("record {rename(x) == x}")
+    println("record {x == relist(x)} {x.xs[0]}")
+    println("field {x.xs == relist(x).xs}")
+    let mut q = Cell.Two("a", [1])
+    println("enum {q == swap(q)} {q == Cell.One(5)}")
+    let mut w: Rec? = Some(rec(1))
+    println("optional {w == clear(w)} {w == none}")
+    let mut z = "a"
+    println("text {z == retext(z)} {z}")
+    println("text {retext(z) == z} {z}")
+}
+
+// Every operand list follows the same rule, not only comparisons.
+struct Pair {
+    a: i64
+    b: i64
+}
+
+impl Rec {
+    fn tagged(self, tag: i64) -> i64 {
+        return self.id * 100 + tag
+    }
+
+    fn next(mut self) -> i64 {
+        self.id = self.id + 1
+        return self.id
+    }
+}
+
+fn sub(a: i64, b: i64) -> i64 {
+    return a * 100 + b
+}
+
+@inline
+fn inlined(a: i64, b: i64) -> i64 {
+    a * 100 + b
+}
+
+fn push_len(xs: mut [i64]) -> i64 {
+    xs.push(9)
+    xs[0] = 50
+    return xs.len
+}
+
+fn cut(xs: mut [Rec]) -> i64 {
+    xs[0] = Rec { id: 8, name: "new", xs: [] }
+    return 0
+}
+
+fn old_recs() -> [Rec] {
+    return [Rec { id: 7, name: "old", xs: [] }]
+}
+
+fn operands() {
+    let mut n = 1
+    println("compare {n < bump(n)} {n * 100 + bump(n)}")
+    n = 1
+    println("call {sub(n, bump(n))} {inlined(n, bump(n))}")
+    n = 1
+    let t = (n, bump(n))
+    let l = [n, bump(n)]
+    let p = Pair { a: n, b: bump(n) }
+    println("literals {t.0} {t.1} {l[0]} {l[1]} {p.a} {p.b}")
+    println("interpolation {n} {bump(n)} {n}")
+    println("minimum {n.min(bump(n))} {n.max(bump(n))}")
+    let mut xs = [1, 2, 3]
+    println("length {xs.len * 100 + push_len(xs)} {xs[0]}")
+    xs = [1, 2]
+    println("methods {xs.contains(push_len(xs))} {xs.get(push_len(xs) - 3) ?? -1} {xs.fold(push_len(xs), |a, b| a + b)}")
+    xs = [1]
+    xs.push(push_len(xs))
+    println("receiver {xs.len} {xs[2]}")
+    let block = xs == {
+        xs.push(7)
+        xs
+    }
+    println("block {block}")
+    let mut r = rec(1)
+    println("method {r.tagged(r.next())} {r.id == r.next()} {r.next() == r.id}")
+    let mut rs = old_recs()
+    println("element {rs[cut(rs)].name} {rs[0].name}")
+    rs = old_recs()
+    println("element {rs[0].name == rs[cut(rs)].name} {rs[0].name}")
+}
+
+fn erase(w: mut i64?) -> bool {
+    w = none
+    return false
+}
+
+// Statements that keep operands for later use.
+fn statements() {
+    let mut n = 0
+    let mut xs = [1, 2, 3]
+    xs[n] = bump(n)
+    println("store {xs[0]} {xs[1]} {n}")
+    n = 3
+    let mut turns = 0
+    for i in 0.. n {
+        n = 1
+        turns = turns + 1
+    }
+    let mut step = 1
+    for i in 0.. 4 by step {
+        step = 4
+        turns = turns + 1
+    }
+    println("range {turns}")
+    let mut w: i64? = Some(4)
+    match w {
+        Some(v) if erase(w) => println("guard {v}")
+        Some(v) => println("match {v} {w == none}")
+        none => println("match none")
+    }
+}
+
+// A callee that replaces the list of a `mut` parameter, by copy-on-write, assignment or another
+// call, replaces the caller's list.
+fn reset(xs: mut [i64]) -> i64 {
+    xs = [4, 4]
+    return 1
+}
+
+fn forward(xs: mut [i64]) -> i64 {
+    return reset(xs) + xs.len
+}
+
+fn fill(xs: mut [i64], v: i64) {
+    let mut i = 0
+    while i < xs.len {
+        xs[i] = v
+        i = i + 1
+    }
+}
+
+fn shared_write(xs: mut [i64]) -> [i64] {
+    let before = xs
+    xs[0] = 7
+    return before
+}
+
+fn replaced_lists() {
+    let mut xs = [1, 2]
+    println("push {fresh_push(xs).len} {xs.len}")
+    println("assign {forward(xs)} {xs[0]} {xs.len}")
+    println("write {shared_write(xs)[0]} {xs[0]}")
+    let kept = xs
+    fill(xs, 5)
+    println("fill {xs[0]} {xs[1]} {kept[0]} {kept[1]}")
+}
+
+pub fn main() {
+    order()
+    snapshots()
+    operands()
+    statements()
+    replaced_lists()
+}
+
+test "evaluation order" {
+    main()
+}
+
+fn compare_rounds(rounds: i64) {
+    let x = rec(1)
+    let y = rec(1)
+    let mut i = 0
+    while i < rounds {
+        assert x == y
+        assert x.xs == y.xs
+        assert x == x
+        i = i + 1
+    }
+}
+
+test "one round of variables" {
+    compare_rounds(1)
+}
+
+test "many rounds of variables" {
+    compare_rounds(100)
+}
+
+// A snapshot keeps the value by reference; only the later change copies.
+fn snapshot_rounds(rounds: i64, compare: bool) {
+    let mut i = 0
+    while i < rounds {
+        let mut xs = [1, 2, 3]
+        if compare {
+            assert xs != grow(xs)
+        } else {
+            let before = xs
+            let after = grow(xs)
+            assert before.len < after.len
+        }
+        i = i + 1
+    }
+}
+
+test "snapshots written by hand" {
+    snapshot_rounds(10, false)
+}
+
+test "snapshots of operands" {
+    snapshot_rounds(10, true)
+}

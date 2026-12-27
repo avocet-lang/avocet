@@ -1,0 +1,28 @@
+fn make_list(n: i64) -> [str] {
+    let mut xs: [str] = []
+    let mut i = 0
+    while i < n {
+        let k = i % 1000
+        xs.push("item-{k}")
+        i = i + 1
+    }
+    return xs
+}
+
+fn compare_loop(a: [str], b: [str], rounds: i64) -> i64 {
+    let mut hits = 0
+    let mut r = 0
+    while r < rounds {
+        if a == b {
+            hits = hits + 1
+        }
+        r = r + 1
+    }
+    return hits
+}
+
+pub fn main() {
+    let a = make_list(100000)
+    let b = make_list(100000)
+    println(compare_loop(a, b, 50))
+}

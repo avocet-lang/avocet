@@ -1,0 +1,68 @@
+// Every kind of heap object made and released many times: linear memory stops growing after the
+// first rounds, so ten times the rounds need no more pages (WASM-1 stage 2).
+
+struct Item { id: i64, name: str, tags: [str] }
+enum Event { Idle, Named(str), Moved { item: Item, by: i64 } }
+
+fn parse(text: str) -> Result<i64, str> {
+    if text.len > 3 { return Err("long {text}") }
+    return Ok(text.len)
+}
+
+fn twice(text: str) -> Result<i64, str> { return Ok(parse(text)? * 2) }
+
+fn first(items: [Item]) -> Item? {
+    if items.len == 0 { return none }
+    return Some(items[0])
+}
+
+fn weigh(event: Event) -> i64 {
+    return match event {
+        Event.Idle => 1,
+        Event.Named(name) => name.len,
+        Event.Moved { item, by } => item.tags.len + by
+    }
+}
+
+fn round(seed: i64) -> i64 {
+    let mut item = Item { id: seed, name: "n{seed % 10}", tags: ["a", "b{seed % 10}"] }
+    let kept = item
+    item.name = "renamed {item.name}"
+    item.tags[1] = "{item.tags[1]}!"
+    let mut total = item.name.len + kept.tags[1].len + (first([item, kept]) ?? kept).tags.len
+    total += twice("ab") ?? 0
+    total += match twice("abcd{seed % 10}") { Ok(value) => value, Err(message) => message.len }
+    total += weigh(Event.Moved { item: kept, by: 2 }) + weigh(Event.Named(item.name))
+
+    let mut pool = Pool.new<Item>()
+    let id = pool.insert(item)
+    let snapshot = pool
+    pool.set(id, kept)
+    total += (pool.get(id) ?? item).name.len + (snapshot.get(id) ?? kept).name.len
+    let _ = pool.remove(id)
+
+    let mut words: {str: [str]} = {:}
+    for word in "a b a c b a".split(" ") {
+        let mut list = words.get(word) ?? []
+        list.push(word)
+        words[word] = list
+    }
+    let counted = words
+    let _ = words.remove("a")
+    for (key, value) in counted { total += key.len * value.len }
+    if words == counted { total += 1000 }
+
+    let mut numbers: {i64: i64} = {:}
+    for i in 0..40 { numbers[i] = i }
+    for i in 0..39 { let _ = numbers.remove(i) }
+    let mut text = ""
+    for i in 0..20 { text = text + "{i}," }
+    return total + numbers.len + text.len + words.len
+}
+
+pub fn main() {
+    let rounds = 200
+    let mut total = 0
+    for seed in 0..rounds { total += round(seed) }
+    println(total)
+}

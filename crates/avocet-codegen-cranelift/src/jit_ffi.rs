@@ -307,6 +307,7 @@ pub(super) fn native_ffi_call(
         "ffi.c_str_view" | "ffi.is_null" | "ffi.pin" | "ffi.addr_of" => {
             return Some(args.len() == 1);
         }
+        c if c.starts_with("ffi.addr_of$") => return Some(args.len() == 1),
         c if c == "ffi.read_field" || c.starts_with("ffi.read_field$") => {
             return Some(args.len() == 2);
         }

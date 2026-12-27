@@ -1,0 +1,19 @@
+fn lower(s: str) -> str { return s.to_lower() }
+
+pub fn main() {
+    for text in ["", "HELLO", "İ", "ΟΣ", "Σ", "AΣA", "AΣ B", "AΣ\u{301}A", "AΣ\u{301} ", "AΣ'A", "AΣ'!", "𐐀", "A\0Σ"] {
+        println(lower(text))
+    }
+    let original = "{12}ΟΣ"
+    let copy = original
+    println(original.to_lower())
+    println(copy)
+}
+
+test "contextual Greek sigma and Unicode expansion" {
+    assert("ΟΣ".to_lower() == "ος")
+    assert("Σ".to_lower() == "σ")
+    assert("AΣ\u{301}A".to_lower() == "aσ\u{301}a")
+    assert("AΣ\u{301} ".to_lower() == "aς\u{301} ")
+    assert("İ".to_lower() == "i\u{307}")
+}

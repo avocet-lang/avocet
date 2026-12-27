@@ -1,0 +1,108 @@
+fn show_int(label: str, raw: str) {
+    match raw.parse_int() {
+        Some(v) => println("{label}=some({v})"),
+        none => println("{label}=none"),
+    }
+}
+
+fn check_float_eq(label: str, raw: str, expected: f64) {
+    match raw.parse_float() {
+        Some(v) => {
+            let eq = v == expected
+            let neg_zero = (v == 0.0) and ((1.0 / v) < 0.0)
+            let exp_neg_zero = (expected == 0.0) and ((1.0 / expected) < 0.0)
+            println("{label}=ok:{eq}:{neg_zero == exp_neg_zero}")
+        }
+        none => println("{label}=none"),
+    }
+}
+
+fn check_float_nan(label: str, raw: str) {
+    match raw.parse_float() {
+        Some(v) => println("{label}=nan:{v != v}"),
+        none => println("{label}=none"),
+    }
+}
+
+fn check_float_none(label: str, raw: str) {
+    match raw.parse_float() {
+        Some(_) => println("{label}=unexpected_some"),
+        none => println("{label}=none"),
+    }
+}
+
+pub fn main() {
+    // pad_left / pad_right: ASCII, UTF-8 multibyte text & fill, empty fill, width <= len, negative width.
+    println("[{"42".pad_left(5, "0")}]")
+    println("[{"42".pad_right(5, ".")}]")
+    println("[{"abc".pad_left(2, "0")}]")
+    println("[{"abc".pad_right(0, "0")}]")
+    println("[{"abc".pad_left(-3, "0")}]")
+    println("[{"hi".pad_left(5, "")}]")
+    println("[{"hi".pad_right(5, "")}]")
+    println("[{"가나".pad_left(4, "★☆")}]")
+    println("[{"가나".pad_right(5, "😀!")}]")
+    println("[{"".pad_left(3, "é")}]")
+    println("[{"".pad_right(0, "é")}]")
+
+    // parse_int: valid boundaries and invalid inputs.
+    show_int("i0", "0")
+    show_int("in0", "-0")
+    show_int("ip42", "+42")
+    show_int("in42", "-42")
+    show_int("imax", "9223372036854775807")
+    show_int("imin", "-9223372036854775808")
+    show_int("iover", "9223372036854775808")
+    show_int("iunder", "-9223372036854775809")
+    show_int("iempty", "")
+    show_int("isign", "-")
+    show_int("ispace", " 1")
+    show_int("itrail", "1 ")
+    show_int("ialpha", "12a")
+
+    // parse_float: exact IEEE-754 comparisons against native literals.
+    check_float_eq("f0", "0", 0.0)
+    check_float_eq("fn0", "-0.0", -0.0)
+    check_float_eq("fp1", "+1.0", 1.0)
+    check_float_eq("fneg", "-42.5", -42.5)
+    check_float_eq("f01", "0.1", 0.1)
+    check_float_eq("f02", "0.2", 0.2)
+    check_float_eq("f03", "0.3", 0.3)
+    check_float_eq("fpi", "3.141592653589793", 3.141592653589793)
+    check_float_eq("flead", ".5", 0.5)
+    check_float_eq("ftrail", "7.", 7.0)
+    check_float_eq("fsci1", "1e5", 100000.0)
+    check_float_eq("fsci2", "1.25E-3", 0.00125)
+    check_float_eq("fsci3", "0.0005", 0.0005)
+    check_float_eq("fmax", "1.7976931348623157e308", 1.7976931348623157e308)
+    check_float_eq("fmin_norm", "2.2250738585072014e-308", 2.2250738585072014e-308)
+    check_float_eq("fsub_min", "5e-324", 5e-324)
+    check_float_eq("fsub_up", "2.5e-324", 5e-324)
+    check_float_eq("fsub_down", "2.4e-324", 0.0)
+    check_float_eq("fovf", "1e309", 1.0 / 0.0)
+    check_float_eq("fnovf", "-1e309", -1.0 / 0.0)
+    check_float_eq("fuf", "1e-400", 0.0)
+    check_float_eq("fnuf", "-1e-400", -0.0)
+    check_float_eq("finf", "inf", 1.0 / 0.0)
+    check_float_eq("fpinf", "+Infinity", 1.0 / 0.0)
+    check_float_eq("fninf", "-INF", -1.0 / 0.0)
+    check_float_nan("fnan", "NaN")
+    check_float_nan("fnnan", "-nan")
+
+    check_float_none("fb_empty", "")
+    check_float_none("fb_dot", ".")
+    check_float_none("fb_sdot", "+.")
+    check_float_none("fb_e", "1e")
+    check_float_none("fb_ep", "1e+")
+    check_float_none("fb_space", " 1.0")
+    check_float_none("fb_trail", "1.0 ")
+    check_float_none("fb_dots", "1.2.3")
+    check_float_none("fb_word", "infin")
+}
+
+test "string pad and parse helpers" {
+    assert("42".pad_left(5, "0") == "00042")
+    assert("42".pad_right(5, ".") == "42...")
+    assert(("9223372036854775807".parse_int() ?? 0) == 9223372036854775807)
+    assert(("3.5".parse_float() ?? 0.0) == 3.5)
+}

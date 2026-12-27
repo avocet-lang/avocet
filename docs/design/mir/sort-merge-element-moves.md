@@ -135,10 +135,10 @@ CFG 생성이 `__list_move` 호출을 이 명령으로 바꾼다. 덤프 형식�
 | 대상 | 테스트 |
 | --- | --- |
 | MIR 형태 | [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs): 힙 원소 병합 쓰기가 `list_move`이고 `dup($a`가 없다. 정지점이 있는 비교자와 스칼라 원소는 현재 형태를 유지한다. 작업 목록에 `make_unique`가 없다. |
-| 실행 결과 | [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs): JIT·Debug·LLVM Release에서 문자열·레코드·중첩 레코드·옵션 원소, 중복 키, 길이 0·1·2·홀수, 원본 보존, 소유 사용·`mut`·함수 이름 비교자의 결과가 같다. |
+| 실행 결과 | [`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs): JIT·Debug·LLVM Release에서 문자열·레코드·중첩 레코드·옵션 원소, 중복 키, 길이 0·1·2·홀수, 원본 보존, 소유 사용·`mut`·함수 이름 비교자의 결과가 같다. |
 | 트랩과 취소 | 비교자 안 범위 트랩의 JIT·AOT 진단, 정지점이 있는 비교자의 실행 결과와 할당 감사 |
 | LLVM IR | 병합 반복문에 `avocet_dup`, `avocet_list_replace`, `avocet_drop_deferred`가 없고 원소 접근에 `list.elem` 태그가 있다. |
-| 메모리 | 엄격 할당 감사(`remediation_r1_e2e`), 회수 검사(`remediation_r2_e2e`), CI의 ASAN·LSAN |
+| 메모리 | 엄격 할당 감사(`language_ui_fixtures_and_native_values_e2e`), 회수 검사(`memory_heap_value_release_e2e`), CI의 ASAN·LSAN |
 | 성능 | `measure_baseline.py --runs 15`의 `record_sort` Rust 대비 배율, `compare_releases.py` 전체 언어 기능 입력 |
 
 ## Implementation Status

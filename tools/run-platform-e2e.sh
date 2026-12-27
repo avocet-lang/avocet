@@ -3,11 +3,11 @@ set -euo pipefail
 
 case "${1:-}" in
   ffi)
-    tests=(--test beta3_release_qa_e2e --test week59_values_e2e)
+    tests=(--test release_ffi_and_gpu_e2e --test memory_ffi_and_closure_snapshots_e2e)
     export AVOCET_TEST_REQUIRE_CALLBACK=1 AVOCET_TEST_REQUIRE_PYTHON=1
     ;;
   gpu)
-    tests=(--test fat_binary_e2e --test week66_tensor_e2e)
+    tests=(--test compute_fat_binary_e2e --test compute_tensor_backends_e2e)
     ;;
   *)
     echo "usage: bash tools/run-platform-e2e.sh {ffi|gpu} [cargo test options]" >&2

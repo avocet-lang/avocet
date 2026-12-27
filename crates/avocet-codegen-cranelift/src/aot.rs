@@ -50,6 +50,7 @@ fn contracted_fbip_body(f: &MirFn, mir: &MirProgram) -> Option<MirFn> {
                 inst,
                 MirInst::ContractCheck {
                     kind: avocet_mir::cfg::ContractCheckKind::Requires,
+                    target: None,
                     ..
                 }
             )
@@ -367,6 +368,7 @@ pub(crate) fn compile_to_object(
                     &const_values,
                     &mut TrapTable::default(),
                     StringSource::Aot(&string_data_ids),
+                    &mut map_descriptors,
                     ptr_ty,
                 )?;
             }
@@ -487,8 +489,7 @@ pub(crate) fn compile_module_object(
     let start = Instant::now();
     let raw_project: Vec<(&str, &MirProgram)> =
         project.iter().map(|(n, m)| (n.as_str(), *m)).collect();
-    let mut mir = crate::jit::prepare_program(raw_mir);
-    crate::jit::inline_imported_consts(&mut mir, module_name, &raw_project);
+    let mir = crate::jit::prepare_program(raw_mir);
     let own = raw_project
         .iter()
         .position(|(n, _)| *n == module_name)
@@ -532,7 +533,7 @@ pub(crate) fn compile_module_object(
     );
     let ptr_ty = module.target_config().pointer_type();
     let rt_funcs = declare_runtime_funcs(&mut module, true, fat.is_some(), false)?;
-    let const_values = crate::jit::jit_project::project_consts(own, &view)?;
+    let const_values = eval_consts(&mir)?;
     let string_data_ids = emit_rodata_strings(&mut module, &mir, &project_structs, &const_values)?;
 
     let struct_by_name = crate::jit::index_by_name(project_structs.iter().map(|s| s.name.as_str()));
@@ -1356,6 +1357,57 @@ fn collect_json_layouts(
     Ok(())
 }
 
+fn collect_rvalue_strings(rvalue: &MirRvalue, out: &mut BTreeSet<String>) {
+    match rvalue {
+        MirRvalue::Use(op)
+        | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::NumericConvert { operand: op, .. }
+        | MirRvalue::FloatUnary { operand: op, .. }
+        | MirRvalue::UnwrapTry(op)
+        | MirRvalue::PropagateTry(op)
+        | MirRvalue::VariantTag(op)
+        | MirRvalue::VariantField { operand: op, .. }
+        | MirRvalue::IterNext(op) => collect_op_strings(op, out),
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::FloatMinMax { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => {
+            collect_op_strings(left, out);
+            collect_op_strings(right, out);
+        }
+        MirRvalue::Call { args, .. } => {
+            for arg in args {
+                collect_op_strings(&arg.operand, out);
+            }
+        }
+        MirRvalue::StructInit { fields, .. }
+        | MirRvalue::StackStructInit { fields, .. }
+        | MirRvalue::AllocAt { fields, .. } => {
+            for (_, op) in fields {
+                collect_op_strings(op, out);
+            }
+        }
+        MirRvalue::ListInit(ops)
+        | MirRvalue::StackListInit(ops)
+        | MirRvalue::TupleInit(ops)
+        | MirRvalue::StringInterp { parts: ops, .. } => {
+            for op in ops {
+                collect_op_strings(op, out);
+            }
+        }
+        MirRvalue::MapInit(entries) => {
+            for (k, v) in entries {
+                collect_op_strings(k, out);
+                collect_op_strings(v, out);
+            }
+        }
+        MirRvalue::Lambda { .. }
+        | MirRvalue::OldSnapshot(_)
+        | MirRvalue::AsyncSpawn(_)
+        | MirRvalue::DropReuse { .. } => {}
+    }
+}
+
 fn collect_fn_strings(f: &MirFn, out: &mut BTreeSet<String>) {
     collect_block_strings(&f.body, out);
     for c in &f.contracts {
@@ -1363,23 +1415,15 @@ fn collect_fn_strings(f: &MirFn, out: &mut BTreeSet<String>) {
     }
     for bb in &f.cfg.blocks {
         for inst in &bb.insts {
-            if let MirInst::Assign { rvalue, .. } = inst {
-                match rvalue {
-                    MirRvalue::Use(op) | MirRvalue::Unary { operand: op, .. } => {
-                        collect_op_strings(op, out);
-                    }
-                    MirRvalue::Binary { left, right, .. }
-                    | MirRvalue::StrAppendOwned { left, right } => {
-                        collect_op_strings(left, out);
-                        collect_op_strings(right, out);
-                    }
-                    MirRvalue::StructInit { fields, .. } | MirRvalue::AllocAt { fields, .. } => {
-                        for (_, op) in fields {
-                            collect_op_strings(op, out);
-                        }
-                    }
-                    _ => {}
+            match inst {
+                MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => {
+                    collect_rvalue_strings(rvalue, out);
                 }
+                MirInst::CompoundAssign { operand, .. } => collect_op_strings(operand, out),
+                MirInst::ContractCheck {
+                    operand: Some(op), ..
+                } => collect_op_strings(op, out),
+                _ => {}
             }
         }
         if let MirTerminator::Return { value: Some(op) } = &bb.terminator {
@@ -1459,7 +1503,7 @@ fn collect_expr_strings(expr: &MirExpr, out: &mut BTreeSet<String>) {
         MirExprKind::Call { callee, args } => {
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     collect_expr_strings(receiver, out)
                 }
@@ -1647,7 +1691,7 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
             }
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     collect_imported_calls_in_expr(receiver, out);
                 }

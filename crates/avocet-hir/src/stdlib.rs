@@ -19,7 +19,7 @@ pub(crate) fn is_module(name: &str) -> bool {
     // These namespaces have built-in APIs without separate declaration files.
     matches!(
         name,
-        "std" | "std.core" | "std.collections" | "std.env" | "std.task"
+        "std" | "std.core" | "std.collections" | "std.env" | "std.math" | "std.task"
     ) || DECLARATIONS.iter().any(|(module, _, _)| *module == name)
 }
 

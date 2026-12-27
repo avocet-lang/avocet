@@ -1,7 +1,8 @@
 [profile.default]
 fail-fast = false
 status-level = "pass"
-slow-timeout = { period = "30s", terminate-after = 2 }
+# No test should take 20 s or more: nextest marks it SLOW. It ends after a multiple of that time.
+slow-timeout = { period = "20s", terminate-after = 3 }
 
 # CI runs only what depends on the platform (runtime, native code, linking, C ABI, files,
 # processes, network) or decides whether a release works. `tools/run-local-tests.py` runs every
@@ -13,21 +14,20 @@ status-level = "all"
 default-filter = """
 package(/^avocet-(abi|ffi|hal|rt|wasi|pkg|codegen-cranelift)$/)
 | (package(=avocet-cli) & (
-    binary(/^(aot_cli|release_build|fat_binary|object_cache_cli|pinned_release|pkg_workspace)_e2e$/)
-    | binary(/^std_(db|fs_time|net_http|process)_e2e$/)
-    | binary(/^(week59_values|week66_tensor|week73_stdin|week74_process)_e2e$/)
-    | binary(/^week9[012456]_/)
-    | binary(=remediation_r3_modules_e2e)
-    | (binary(=week97_llvm_pools_maps_e2e) & test(/_cross_/))
-    | binary(/^beta[1-4]_release_qa_e2e$/)
-    | binary(/^(lsp_cli|mcp_stdio|week69_docs_registry)_e2e$/)
-    | binary(=vscode_extension_qa)
+    binary(/^(cli_(aot|lsp|mcp_stdio|vscode_extension)|compute_(fat_binary|tensor_backends))_e2e$/)
+    | binary(/^ffi_(callbacks|lists_and_structs|native_dependencies)_e2e$/)
+    | binary(/^llvm_(c_structs|closures_and_c_calls|release_build|workspace_records)_e2e$/)
+    | (binary(=llvm_pools_and_maps_e2e) & test(/_cross_/))
+    | binary(/^memory_(ffi_and_closure_snapshots|pinned_release)_e2e$/)
+    | binary(/^packages_(docs_registry_and_build_cache|modules_and_imported_invariants|object_cache|workspace)_e2e$/)
+    | binary(/^release_(editor_servers_and_vsix|ffi_and_gpu|recipes|version_and_workspace)_e2e$/)
+    | binary(/^stdlib_(db|fs_time|net_http|process|stdin|subprocess)_e2e$/)
 ))
 """
 
 # Every test, on a developer's machine.
 [profile.local]
-status-level = "fail"
+status-level = "slow"
 
 [profile.local.junit]
 path = "junit.xml"
@@ -47,6 +47,12 @@ store-success-output = true
 [test-groups]
 link-heavy = { max-threads = 2 }
 
+# Each invalid shift case builds one native executable. Limit concurrent linkers while keeping
+# the default per-test timeout and all cases independently reported.
+[[profile.default.overrides]]
+filter = "package(=avocet-cli) & binary(=numerics_compound_shift_count_e2e) & test(/^shift_(left|right)(_assign)?_(300|negative|width)$/)"
+test-group = "link-heavy"
+
 # These end-to-end tests spawn many compiler processes, so they run alone.
 [[profile.default.overrides]]
 filter = "package(=avocet-cli) & test(/^release7_recipe_/)"
@@ -55,23 +61,23 @@ threads-required = "num-test-threads"
 # The R2 memory programs build and run Debug and Release executables; CI runners need
 # close to a minute for the longest one.
 [[profile.default.overrides]]
-filter = "binary(remediation_r2_e2e)"
-slow-timeout = { period = "60s", terminate-after = 3 }
+filter = "binary(memory_heap_value_release_e2e)"
+slow-timeout = { period = "20s", terminate-after = 9 }
 
-# The Week 90-97 native and LLVM tests build their fixtures in Debug and Release, some of
+# The C library and LLVM value tests build their fixtures in Debug and Release, some of
 # them several times, which takes over a minute on a busy Linux runner.
 [[profile.default.overrides]]
-filter = "package(=avocet-cli) & binary(/^week9[0-7]_/)"
-slow-timeout = { period = "60s", terminate-after = 3 }
+filter = """
+package(=avocet-cli) & (
+    binary(/^ffi_(callbacks|lists_and_structs|native_dependencies)_e2e$/)
+    | binary(/^llvm_(values_and_traps|workspace_records|closures_and_c_calls|c_structs|pools_and_maps)_e2e$/)
+)
+"""
+slow-timeout = { period = "20s", terminate-after = 9 }
 
 # These cases start a native linker several times. Cap their concurrent linking
 # and give them the same bounded budget in both the default and CI profiles.
 [[profile.default.overrides]]
-filter = """
-package(=avocet-cli) & (
-    test(/^sized_integer_(addition|compound_assignment|subtraction|negation)_overflow_traps_in_executables$/)
-    | test(=sized_integer_conversion_and_field_overflow_trap_in_executables)
-)
-"""
+filter = "package(=avocet-cli) & test(/^sized_integer_conversion_and_field_overflow_trap_in_executables/)"
 test-group = "link-heavy"
-slow-timeout = { period = "60s", terminate-after = 3 }
+slow-timeout = { period = "20s", terminate-after = 9 }

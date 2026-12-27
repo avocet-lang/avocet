@@ -51,7 +51,6 @@ pub(super) fn emit_sys_op(
             builder.ins().fdiv(f, scale)
         }
         SysOp::Mul => builder.ins().imul(vals[0], vals[1]),
-        SysOp::DivBy => builder.ins().sdiv(vals[0], vals[1]),
         SysOp::Abs => {
             let neg = builder.ins().ineg(vals[0]);
             let is_neg = builder.ins().icmp_imm(IntCC::SignedLessThan, vals[0], 0);

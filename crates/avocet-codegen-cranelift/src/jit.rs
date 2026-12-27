@@ -5,7 +5,10 @@ use avocet_diag::{ByteSpan, SourceFile};
 pub(crate) use avocet_hir::const_eval::{ConstVal, parse_int_literal};
 use avocet_hir::const_eval::{eval_const_expr, parse_float_literal};
 use avocet_hir::{
-    EnumId, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirStruct, LocalId, Ty,
+    EnumId, FloatUnaryOp, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirStruct, Ty,
+};
+use avocet_mir::par_kernel::{
+    match_map_affine_expr, match_reduce_add_expr, match_scale_add_expr, match_zip_binop_expr,
 };
 use avocet_mir::{
     MirBlock, MirCfgBody, MirExpr, MirExprKind, MirFn, MirInst, MirOperand, MirPlace, MirProgram,
@@ -79,12 +82,8 @@ fn const_val_to_operand(val: &ConstVal, ty: &Ty) -> Option<avocet_mir::MirOperan
         (ConstVal::Int(n), ty) if ty.is_int() => {
             Some(avocet_mir::MirOperand::ConstInt(n.to_string()))
         }
-        (ConstVal::F64(f), Ty::F64) if f.is_finite() => {
-            Some(avocet_mir::MirOperand::ConstFloat(format!("{f:?}")))
-        }
-        (ConstVal::F32(f), Ty::F32) if f.is_finite() => {
-            Some(avocet_mir::MirOperand::ConstFloat32(format!("{f:?}")))
-        }
+        (ConstVal::F64(f), Ty::F64) => Some(avocet_mir::MirOperand::ConstFloat(format!("{f:?}"))),
+        (ConstVal::F32(f), Ty::F32) => Some(avocet_mir::MirOperand::ConstFloat32(format!("{f:?}"))),
         (ConstVal::Str(s), Ty::Str) => Some(avocet_mir::MirOperand::ConstStr(s.clone())),
         _ => None,
     }
@@ -92,53 +91,145 @@ fn const_val_to_operand(val: &ConstVal, ty: &Ty) -> Option<avocet_mir::MirOperan
 
 fn collect_local_consts(
     block: &MirBlock,
-    env: &mut HashMap<String, ConstVal>,
-    out: &mut HashMap<String, avocet_mir::MirOperand>,
+    outer_env: &HashMap<String, ConstVal>,
+    out: &mut Vec<(String, avocet_diag::ByteSpan, avocet_mir::MirOperand)>,
 ) {
+    let mut env = outer_env.clone();
     for stmt in &block.stmts {
         match stmt {
             MirStmt::Const(c) => {
                 if let Ok(val) = eval_const_expr(&c.value, &|name, _| env.get(name).cloned()) {
                     if let Some(op) = const_val_to_operand(&val, &c.ty) {
-                        out.insert(c.name.clone(), op);
+                        out.push((c.name.clone(), c.span, op));
                     }
                     env.insert(c.name.clone(), val);
                 }
             }
-            MirStmt::While { body, .. } | MirStmt::For { body, .. } => {
-                collect_local_consts(body, env, out);
+            MirStmt::While {
+                condition, body, ..
+            } => {
+                collect_local_consts_expr(condition, &env, out);
+                collect_local_consts(body, &env, out);
+            }
+            MirStmt::For { plan, body, .. } => {
+                match &plan.source {
+                    avocet_mir::MirIterationSource::Expression(expr) => {
+                        collect_local_consts_expr(expr, &env, out);
+                    }
+                    avocet_mir::MirIterationSource::Range(range) => {
+                        collect_local_consts_expr(&range.start, &env, out);
+                        collect_local_consts_expr(&range.end, &env, out);
+                        if let Some(step) = &range.step {
+                            collect_local_consts_expr(step, &env, out);
+                        }
+                    }
+                }
+                collect_local_consts(body, &env, out);
+            }
+            MirStmt::Defer { body, .. } => collect_local_consts_expr(body, &env, out),
+            MirStmt::Assert {
+                condition, message, ..
+            } => {
+                collect_local_consts_expr(condition, &env, out);
+                if let Some(msg) = message {
+                    collect_local_consts_expr(msg, &env, out);
+                }
             }
             MirStmt::Expr(e) | MirStmt::Let { value: e, .. } => {
-                collect_local_consts_expr(e, env, out);
+                collect_local_consts_expr(e, &env, out);
             }
-            _ => {}
+            MirStmt::Assign { target, value, .. } => {
+                collect_local_consts_expr(target, &env, out);
+                collect_local_consts_expr(value, &env, out);
+            }
+            MirStmt::Return {
+                value: Some(value), ..
+            } => collect_local_consts_expr(value, &env, out),
+            MirStmt::Return { value: None, .. } => {}
         }
     }
     if let Some(tail) = &block.tail_expr {
-        collect_local_consts_expr(tail, env, out);
+        collect_local_consts_expr(tail, &env, out);
     }
 }
 
 fn collect_local_consts_expr(
     expr: &MirExpr,
-    env: &mut HashMap<String, ConstVal>,
-    out: &mut HashMap<String, avocet_mir::MirOperand>,
+    env: &HashMap<String, ConstVal>,
+    out: &mut Vec<(String, avocet_diag::ByteSpan, avocet_mir::MirOperand)>,
 ) {
     match &expr.kind {
         MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => collect_local_consts(b, env, out),
         MirExprKind::If {
+            condition,
             then_branch,
             else_branch,
-            ..
         } => {
+            collect_local_consts_expr(condition, env, out);
             collect_local_consts(then_branch, env, out);
             if let Some(eb) = else_branch {
                 collect_local_consts_expr(eb, env, out);
             }
         }
-        MirExprKind::Match { arms, .. } => {
+        MirExprKind::Match { scrutinee, arms } => {
+            collect_local_consts_expr(scrutinee, env, out);
             for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_local_consts_expr(guard, env, out);
+                }
                 collect_local_consts_expr(&arm.body, env, out);
+            }
+        }
+        MirExprKind::StringInterp(parts) => {
+            for part in parts {
+                if let avocet_mir::MirStringPart::Expr { expr, .. } = part {
+                    collect_local_consts_expr(expr, env, out);
+                }
+            }
+        }
+        MirExprKind::ListLit(items) | MirExprKind::TupleLit(items) => {
+            for item in items {
+                collect_local_consts_expr(item, env, out);
+            }
+        }
+        MirExprKind::MapLit(entries) => {
+            for entry in entries {
+                collect_local_consts_expr(&entry.key, env, out);
+                collect_local_consts_expr(&entry.value, env, out);
+            }
+        }
+        MirExprKind::StructLit { fields, .. } => {
+            for field in fields {
+                collect_local_consts_expr(&field.value, env, out);
+            }
+        }
+        MirExprKind::Lambda { body, .. }
+        | MirExprKind::Unary { operand: body, .. }
+        | MirExprKind::Field { base: body, .. }
+        | MirExprKind::Try(body)
+        | MirExprKind::Old { inner: body, .. } => {
+            collect_local_consts_expr(body, env, out);
+        }
+        MirExprKind::Binary { left, right, .. }
+        | MirExprKind::Index {
+            base: left,
+            index: right,
+        } => {
+            collect_local_consts_expr(left, env, out);
+            collect_local_consts_expr(right, env, out);
+        }
+        MirExprKind::Call { callee, args } => {
+            match callee {
+                avocet_mir::MirCallee::Method { receiver, .. }
+                | avocet_mir::MirCallee::BuiltinFloatUnary(_, receiver)
+                | avocet_mir::MirCallee::BuiltinFloatMinMax { receiver, .. }
+                | avocet_mir::MirCallee::Dynamic(receiver) => {
+                    collect_local_consts_expr(receiver, env, out);
+                }
+                _ => {}
+            }
+            for arg in args {
+                collect_local_consts_expr(&arg.expr, env, out);
             }
         }
         _ => {}
@@ -148,8 +239,9 @@ fn collect_local_consts_expr(
 pub(crate) fn const_literals(mir: &MirProgram) -> HashMap<String, avocet_mir::MirOperand> {
     eval_consts(mir)
         .map(|values| {
-            mir.consts
+            mir.imported_consts
                 .iter()
+                .chain(&mir.consts)
                 .filter_map(|c| {
                     let literal = const_val_to_operand(values.get(&c.name)?, &c.ty)?;
                     Some((c.name.clone(), literal))
@@ -157,42 +249,6 @@ pub(crate) fn const_literals(mir: &MirProgram) -> HashMap<String, avocet_mir::Mi
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Replaces each reference in `mir` to a literal constant of another module of `project`
-/// (`module.NAME`) with the literal, as `prepare_program` does for the module's own.
-pub(crate) fn inline_imported_consts(
-    mir: &mut MirProgram,
-    own: &str,
-    project: &[(&str, &MirProgram)],
-) {
-    let literals: HashMap<String, avocet_mir::MirOperand> = project
-        .iter()
-        .filter(|(module, _)| *module != own)
-        .flat_map(|(module, other)| {
-            const_literals(other)
-                .into_iter()
-                .map(move |(name, literal)| (format!("{module}.{name}"), literal))
-        })
-        .collect();
-    if literals.is_empty() {
-        return;
-    }
-    let bodies = mir
-        .functions
-        .iter_mut()
-        .chain(mir.impls.iter_mut().flat_map(|i| i.methods.iter_mut()))
-        .map(|f| &mut f.cfg)
-        .chain(mir.tests.iter_mut().map(|t| &mut t.cfg));
-    for cfg in bodies {
-        jit_ownership::for_each_operand_mut(cfg, &mut |op| {
-            if let avocet_mir::MirOperand::ConstRef(name) = op
-                && let Some(literal) = literals.get(name.as_str())
-            {
-                *op = literal.clone();
-            }
-        });
-    }
 }
 
 /// Monomorphizes generic instances and normalizes CFG integer bindings to 64-bit words.
@@ -219,21 +275,45 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
         .functions
         .iter_mut()
         .chain(mir.impls.iter_mut().flat_map(|i| i.methods.iter_mut()))
-        .map(|f| (&f.body, &mut f.cfg))
-        .chain(mir.tests.iter_mut().map(|t| (&t.body, &mut t.cfg)));
+        .map(|f| (&mut f.body, &mut f.cfg))
+        .chain(mir.tests.iter_mut().map(|t| (&mut t.body, &mut t.cfg)));
     for (source_body, cfg) in bodies {
-        let mut local_literals = HashMap::new();
-        let mut env = base_env.clone();
-        collect_local_consts(source_body, &mut env, &mut local_literals);
+        let mut local_literals = Vec::new();
+        collect_local_consts(source_body, &base_env, &mut local_literals);
         jit_py::preserve_buffer_element_kinds(cfg, &structs, &mir.imported_structs);
         jit_ownership::widen_int_types(cfg);
-        jit_ownership::for_each_operand_mut(cfg, &mut |op| {
-            if let avocet_mir::MirOperand::ConstRef(name) = op
-                && let Some(literal) = local_literals
-                    .get(name.as_str())
-                    .or_else(|| literals.get(name.as_str()))
+        let resolve = |name: &str, decl_span: &ByteSpan| {
+            local_literals
+                .iter()
+                .rev()
+                .find(|(n, span, _)| {
+                    n == name && span.start <= decl_span.start && decl_span.end <= span.end
+                })
+                .map(|(_, _, literal)| literal)
+                .or_else(|| literals.get(name))
+        };
+        avocet_mir::for_each_operand_mut(cfg, &mut |op| {
+            if let avocet_mir::MirOperand::ConstRef { name, decl_span } = op
+                && let Some(literal) = resolve(name, decl_span)
             {
                 *op = literal.clone();
+            }
+        });
+        // `std.par` kernels are compiled from the lambdas of the source body.
+        avocet_mir::cross_module::walk_block(source_body, &mut |expr| {
+            if let MirExprKind::ConstRef { name, decl_span } = &expr.kind {
+                expr.kind = match resolve(name, decl_span) {
+                    Some(
+                        avocet_mir::MirOperand::ConstInt(raw)
+                        | avocet_mir::MirOperand::ConstU64(raw),
+                    ) => MirExprKind::IntLit(raw.clone()),
+                    Some(
+                        avocet_mir::MirOperand::ConstFloat(raw)
+                        | avocet_mir::MirOperand::ConstFloat32(raw),
+                    ) => MirExprKind::FloatLit(raw.clone()),
+                    Some(avocet_mir::MirOperand::ConstBool(value)) => MirExprKind::BoolLit(*value),
+                    _ => return,
+                };
             }
         });
     }
@@ -287,6 +367,7 @@ pub(crate) struct RtFuncs {
     promote_atomic: FuncId,
     str_new: FuncId,
     str_len: FuncId,
+    map_len: FuncId,
     str_eq: FuncId,
     str_concat: FuncId,
     str_append_owned: FuncId,
@@ -377,6 +458,7 @@ struct LocalRtRefs {
     promote_atomic: FuncRef,
     str_new: FuncRef,
     str_len: FuncRef,
+    map_len: FuncRef,
     str_eq: FuncRef,
     str_concat: FuncRef,
     str_append_owned: FuncRef,
@@ -476,6 +558,7 @@ impl RtFuncs {
             promote_atomic: module.declare_func_in_func(self.promote_atomic, func),
             str_new: module.declare_func_in_func(self.str_new, func),
             str_len: module.declare_func_in_func(self.str_len, func),
+            map_len: module.declare_func_in_func(self.map_len, func),
             str_eq: module.declare_func_in_func(self.str_eq, func),
             str_concat: module.declare_func_in_func(self.str_concat, func),
             str_append_owned: module.declare_func_in_func(self.str_append_owned, func),
@@ -764,18 +847,6 @@ impl<'a> ProgramMeta<'a> {
                 candidates.push((f.sig.name.clone(), id, f));
             }
         }
-        // Perceus gives every `.m(...)` call site the parameter modes of the first method
-        // named `m`; a method whose own modes differ would be called with the wrong protocol.
-        let mut call_modes: HashMap<&str, Vec<avocet_mir::ParamOwnership>> = HashMap::new();
-        for m in impls
-            .iter()
-            .filter(|imp| imp.generic_params.is_empty())
-            .flat_map(|imp| &imp.methods)
-        {
-            call_modes
-                .entry(m.sig.name.as_str())
-                .or_insert_with(|| m.cfg.params.iter().map(|p| p.ownership).collect());
-        }
         for imp in impls.iter().filter(|imp| imp.generic_params.is_empty()) {
             let tname = target_type_name(&imp.target_type);
             // A specialized impl of a generic type (`Holder<i64>`) is called on receivers that
@@ -789,10 +860,6 @@ impl<'a> ProgramMeta<'a> {
                 .iter()
                 .filter(|m| m.sig.generic_params.is_empty())
             {
-                let modes: Vec<_> = m.cfg.params.iter().map(|p| p.ownership).collect();
-                if call_modes.get(m.sig.name.as_str()) != Some(&modes) {
-                    continue;
-                }
                 if let Some(&(id, ..)) = self.methods.get(&(tname.clone(), m.sig.name.clone())) {
                     candidates.push((jit_ownership::method_key(&key_type, &m.sig.name), id, m));
                 }
@@ -1978,19 +2045,10 @@ pub(crate) fn compile_and_run_project_tests(
     }
 
     let total_start = Instant::now();
-    let mut mono_mirs: Vec<MirProgram> = modules
+    let mono_mirs: Vec<MirProgram> = modules
         .iter()
         .map(|(_, _, raw)| prepare_program(raw))
         .collect();
-    {
-        let raw: Vec<(&str, &MirProgram)> = modules
-            .iter()
-            .map(|(name, _, mir)| (name.as_str(), *mir))
-            .collect();
-        for ((name, _, _), mir) in modules.iter().zip(mono_mirs.iter_mut()) {
-            inline_imported_consts(mir, name, &raw);
-        }
-    }
 
     let mut flag_builder = settings::builder();
     flag_builder
@@ -2046,7 +2104,7 @@ pub(crate) fn compile_and_run_project_tests(
     // Pass 1: Declare all functions, impl methods, and tests across every module.
     for (m_idx, ((mod_name, _, _), mir)) in modules.iter().zip(mono_mirs.iter()).enumerate() {
         let safe_mod = mod_name.replace(['.', '-'], "_");
-        let const_values = jit_project::project_consts(m_idx, &project)?;
+        let const_values = eval_consts(mir)?;
 
         let mut fn_ids: Vec<Option<FuncId>> = Vec::with_capacity(mir.functions.len());
         for f in &mir.functions {
@@ -2721,6 +2779,7 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
         promote_atomic: declare_import(module, "avocet_promote_atomic", &[i64t], None)?,
         str_new: declare_import(module, "avocet_str_new", &[i64t, i64t], Some(i64t))?,
         str_len: declare_import(module, "avocet_str_len", &[i64t], Some(i64t))?,
+        map_len: declare_import(module, "avocet_map_len", &[i64t], Some(i64t))?,
         str_eq: declare_import(module, "avocet_str_eq", &[i64t, i64t], Some(i64t))?,
         str_concat: declare_import(module, "avocet_str_concat", &[i64t, i64t], Some(i64t))?,
         str_append_owned: declare_import(
@@ -3311,6 +3370,7 @@ pub(crate) fn contracted_fbip_general(f: &MirFn) -> Option<MirFn> {
                 inst,
                 MirInst::ContractCheck {
                     kind: avocet_mir::ContractCheckKind::Requires,
+                    target: None,
                     ..
                 }
             )
@@ -3464,11 +3524,13 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
 
         ctx.clear();
         ctx.func.signature = module.make_signature();
-        for param in &mir_fn.sig.params {
-            ctx.func
-                .signature
-                .params
-                .push(AbiParam::new(clif_val_ty(&param.ty)));
+        for param in &cfg.params {
+            let param_ty = if param.is_mut {
+                ptr_ty
+            } else {
+                clif_val_ty(&param.ty)
+            };
+            ctx.func.signature.params.push(AbiParam::new(param_ty));
         }
         ctx.func
             .signature
@@ -3481,7 +3543,8 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
-        let frame_size = 8 * (2 + cfg.locals.len() + cfg.temps.len());
+        let layout = AsyncFrameLayout::new(cfg);
+        let frame_size = layout.size;
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             u32::try_from(frame_size).map_err(|_| "async frame is too large")?,
@@ -3492,22 +3555,34 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
             builder.ins().stack_store(zero, slot, offset as i32);
         }
         let args = builder.block_params(entry).to_vec();
+        // The body works on a copy of a `mut` argument in the frame. The caller waits here, so
+        // its place cannot be used before the final value is stored back, also on cancellation.
+        let mut updated = Vec::new();
         for (param, arg) in cfg.params.iter().zip(args) {
-            let index = cfg
-                .locals
-                .iter()
-                .position(|local| local.id == param.local)
+            let offset = layout
+                .local(cfg, param.local)
                 .ok_or("missing async parameter slot")?;
-            builder
-                .ins()
-                .stack_store(arg, slot, frame_var_offset(index as u32));
+            let value = if param.is_mut {
+                let ty = clif_val_ty(&param.ty);
+                updated.push((arg, ty, offset));
+                builder.ins().load(ty, MemFlags::new(), arg, 0)
+            } else {
+                arg
+            };
+            builder.ins().stack_store(value, slot, offset);
         }
         let addr = builder.ins().stack_addr(ptr_ty, slot, 0);
         let poll_addr = builder.ins().func_addr(ptr_ty, poll);
         let call = builder.ins().call(run, &[poll_addr, addr]);
         let completed = builder.inst_results(call)[0];
-        let result = builder.ins().stack_load(types::I64, slot, 0);
-        let result = builder.ins().select(completed, result, zero);
+        for (place, ty, offset) in updated {
+            let value = builder.ins().stack_load(ty, slot, offset);
+            builder.ins().store(MemFlags::new(), value, place, 0);
+        }
+        let result_ty = clif_val_ty(&cfg.return_type);
+        let result = builder.ins().stack_load(result_ty, slot, 0);
+        let none = zero_value(&mut builder, result_ty);
+        let result = builder.ins().select(completed, result, none);
         builder.ins().return_(&[result]);
         builder.seal_all_blocks();
         builder.finalize();
@@ -3532,7 +3607,43 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
     )
 }
 
-// The frame starts with the result and the resume state, followed by locals and temporaries.
+/// The coroutine frame of an async body: the result, the resume state, then every local and
+/// temporary. `Id<T>` takes two words, any other value one.
+struct AsyncFrameLayout {
+    state: i32,
+    /// The offsets of the locals, then of the temporaries.
+    vars: Vec<i32>,
+    size: usize,
+}
+
+impl AsyncFrameLayout {
+    fn new(cfg: &avocet_mir::MirCfgBody) -> Self {
+        let size_of = |ty: &Ty| clif_val_ty(ty).bytes().max(8) as usize;
+        let state = size_of(&cfg.return_type);
+        let mut size = state + 8;
+        let tys = cfg.locals.iter().map(|l| &l.ty);
+        let vars = tys
+            .chain(cfg.temps.iter().map(|t| &t.ty))
+            .map(|ty| {
+                let offset = size as i32;
+                size += size_of(ty);
+                offset
+            })
+            .collect();
+        Self {
+            state: state as i32,
+            vars,
+            size,
+        }
+    }
+
+    fn local(&self, cfg: &avocet_mir::MirCfgBody, id: avocet_hir::LocalId) -> Option<i32> {
+        let index = cfg.locals.iter().position(|local| local.id == id)?;
+        Some(self.vars[index])
+    }
+}
+
+// The words a spawned task starts with: its result and trap, followed by the captures.
 fn frame_var_offset(index: u32) -> i32 {
     16 + (index as i32) * 8
 }
@@ -3943,7 +4054,10 @@ fn compile_native_cfg_body<M: Module>(
             spawn_adapters.insert(callee.clone(), adapters);
         }
     }
-    let ret_clif_ty = clif_val_ty(&cfg.return_type);
+    let ret_val_ty = clif_val_ty(&cfg.return_type);
+    // A poll function returns its status; the result goes into the frame.
+    let ret_clif_ty = if polling { types::I64 } else { ret_val_ty };
+    let frame_layout = AsyncFrameLayout::new(cfg);
     // A failed `assert` names its test, like the tree translator's assertion traps. The trap
     // operands are registered up front, keyed by instruction address, because calls borrow
     // the trap table while the body is emitted.
@@ -4010,7 +4124,7 @@ fn compile_native_cfg_body<M: Module>(
             ..
         }
         | MirInst::CompoundAssign {
-            op: AssignOp::DivAssign,
+            op: AssignOp::DivAssign | AssignOp::ModAssign,
             span,
             ..
         } = inst
@@ -4167,21 +4281,36 @@ fn compile_native_cfg_body<M: Module>(
             };
             assert_traps.insert(inst as *const MirInst, operand);
         }
+        if let MirInst::ContractCheck {
+            kind: avocet_mir::ContractCheckKind::Requires,
+            condition,
+            target: Some(callee),
+            span,
+            ..
+        } = inst
+        {
+            let trap_id =
+                traps.register_builtin_precondition(callee.clone(), condition.clone(), *span);
+            let operand = if is_aot_src {
+                traps.aot_operand(trap_id)
+            } else {
+                i64::from(trap_id)
+            };
+            assert_traps.insert(inst as *const MirInst, operand);
+        }
         // Any checked integer conversion (`u8(n)`, `u64(x)`, `i64(u)`, also inserted after
         // narrow arithmetic by `check_narrow_results`) and compound assignment to a narrow
         // struct field raise `E3021` for a value outside the type's range.
         let checked: Option<(Ty, ByteSpan)> = match inst {
             MirInst::Assign {
-                rvalue: MirRvalue::Call { callee, .. },
+                rvalue: MirRvalue::NumericConvert { target, .. },
                 span,
                 ..
             }
             | MirInst::Eval {
-                rvalue: MirRvalue::Call { callee, .. },
+                rvalue: MirRvalue::NumericConvert { target, .. },
                 span,
-            } => Ty::from_primitive_name(callee)
-                .filter(|ty| ty.is_int())
-                .map(|ty| (ty, *span)),
+            } => target.is_int().then(|| (target.clone(), *span)),
             MirInst::CompoundAssign { place, span, .. } => {
                 jit_ownership::cfg_place_ty(cfg, meta, place)
                     .filter(|ty| ty.narrow_int_range().is_some())
@@ -4221,6 +4350,8 @@ fn compile_native_cfg_body<M: Module>(
         HashMap::new();
     // Fused `std.par.reduce(std.par.zip_map(a, b, |x, y| x * y), init, |acc, v| acc + v)` on `[f64]`:
     // skip materializing the intermediate product list when its sole non-drop use is the sum reduce.
+    // The reduce reads the inputs of the `zip_map`, so nothing in between may change them, suspend
+    // or leave the function. The drops in between wait until the reduce has read the inputs.
     let fused_dot_temps: HashSet<usize> = {
         let mut lam_by_temp: HashMap<usize, ByteSpan> = HashMap::new();
         let mut mul_zips: HashSet<usize> = HashSet::new();
@@ -4255,7 +4386,7 @@ fn compile_native_cfg_body<M: Module>(
         let mut use_counts: HashMap<usize, usize> = HashMap::new();
         let mut reduce_candidates: HashSet<usize> = HashSet::new();
         for bb in &cfg.blocks {
-            for inst in &bb.insts {
+            for (index, inst) in bb.insts.iter().enumerate() {
                 if let MirInst::Assign {
                     place,
                     rvalue: MirRvalue::Call { callee, args },
@@ -4266,6 +4397,14 @@ fn compile_native_cfg_body<M: Module>(
                     && jit_ownership::cfg_place_ty(cfg, meta, place) == Some(Ty::F64)
                     && let MirOperand::Place(MirPlace::Temp(z_tid)) = &args[0].operand
                     && mul_zips.contains(&z_tid.0)
+                    && bb.insts[..index]
+                        .iter()
+                        .rev()
+                        .take_while(|inst| !assigns_temp(inst, z_tid.0))
+                        .all(can_run_inside_fused_dot)
+                    && bb.insts[..index]
+                        .iter()
+                        .any(|inst| assigns_temp(inst, z_tid.0))
                     && let MirOperand::Place(MirPlace::Temp(lam_tid)) = &args[2].operand
                     && let Some(span) = lam_by_temp.get(&lam_tid.0)
                     && let Some(&(params, body)) = par_lambdas_by_span.get(span)
@@ -4286,6 +4425,7 @@ fn compile_native_cfg_body<M: Module>(
                         match rvalue {
                             MirRvalue::Use(op)
                             | MirRvalue::Unary { operand: op, .. }
+                            | MirRvalue::NumericConvert { operand: op, .. }
                             | MirRvalue::UnwrapTry(op)
                             | MirRvalue::PropagateTry(op) => count_op(op),
                             MirRvalue::Binary { left, right, .. }
@@ -4322,7 +4462,9 @@ fn compile_native_cfg_body<M: Module>(
             .filter(|id| use_counts.get(id).copied() == Some(1))
             .collect()
     };
-    let mut fused_dot_inputs: HashMap<usize, (Value, Value)> = HashMap::new();
+    // The inputs of the `zip_map` being fused, and the drops that wait for its reduce.
+    let mut fused_dot_inputs: Option<(Value, Value)> = None;
+    let mut fused_dot_drops: Vec<(Value, Ty)> = Vec::new();
     let is_aot = matches!(string_src, StringSource::Aot(_));
     let mut local_strings = string_src.bind_in_func(module, &mut ctx.func);
     // Heap fields and list elements overwritten in place, plus heap fields released when
@@ -4626,11 +4768,13 @@ fn compile_native_cfg_body<M: Module>(
             temp_vars.insert(t.id.0, (v, ct, t.ty.clone()));
         }
         let ret_var = Variable::from_u32(next_var);
-        builder.declare_var(ret_var, ret_clif_ty);
+        builder.declare_var(ret_var, ret_val_ty);
 
         // Locals whose address C takes via `ffi.addr_of(mut x)` live in stack slots so foreign
         // writes through the pointer are observed by every subsequent read.
         let mut addr_of_slots: HashMap<usize, StackSlot> = HashMap::new();
+        // Widened narrow locals retain their original signedness in the address operation.
+        let mut addr_of_narrow: HashMap<usize, Ty> = HashMap::new();
         for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
             if let MirInst::Assign {
                 rvalue: MirRvalue::Call { callee, args },
@@ -4640,7 +4784,7 @@ fn compile_native_cfg_body<M: Module>(
                 rvalue: MirRvalue::Call { callee, args },
                 ..
             } = inst
-                && callee == "ffi.addr_of"
+                && (callee == "ffi.addr_of" || callee.starts_with("ffi.addr_of$"))
                 && let Some(MirOperand::Place(MirPlace::Local { id, .. })) =
                     args.first().map(|a| &a.operand)
                 && !addr_of_slots.contains_key(&id.0)
@@ -4651,6 +4795,12 @@ fn compile_native_cfg_body<M: Module>(
                     3,
                 ));
                 addr_of_slots.insert(id.0, slot);
+                if let Some(ty) = callee
+                    .strip_prefix("ffi.addr_of$")
+                    .and_then(Ty::from_primitive_name)
+                {
+                    addr_of_narrow.insert(id.0, ty);
+                }
             }
         }
         let read_local = |builder: &mut FunctionBuilder<'_>,
@@ -4659,7 +4809,23 @@ fn compile_native_cfg_body<M: Module>(
          -> Value {
             let (v, ct, _) = local_vars[&id];
             if let Some(&slot) = addr_of_slots.get(&id) {
-                builder.ins().stack_load(ct, slot, 0)
+                let value = builder.ins().stack_load(ct, slot, 0);
+                if let Some(ty) = addr_of_narrow.get(&id) {
+                    let narrow = match ty {
+                        Ty::I8 | Ty::U8 => types::I8,
+                        Ty::I16 | Ty::U16 => types::I16,
+                        Ty::I32 | Ty::U32 => types::I32,
+                        _ => unreachable!(),
+                    };
+                    let value = builder.ins().ireduce(narrow, value);
+                    if matches!(ty, Ty::I8 | Ty::I16 | Ty::I32) {
+                        builder.ins().sextend(types::I64, value)
+                    } else {
+                        builder.ins().uextend(types::I64, value)
+                    }
+                } else {
+                    value
+                }
             } else {
                 builder.use_var(v)
             }
@@ -4682,19 +4848,27 @@ fn compile_native_cfg_body<M: Module>(
         let entry_params: Vec<Value> = builder.block_params(entry).to_vec();
         let frame = polling.then(|| entry_params[0]);
         let mut resume_sites = HashMap::new();
+        let frame_vars: Vec<(Variable, Type, i32)> = cfg
+            .locals
+            .iter()
+            .map(|l| &local_vars[&l.id.0])
+            .chain(cfg.temps.iter().map(|t| &temp_vars[&t.id.0]))
+            .zip(&frame_layout.vars)
+            .map(|(&(var, ty, _), &offset)| (var, ty, offset))
+            .collect();
         let reload_frame = |builder: &mut FunctionBuilder<'_>, frame| {
-            for index in 0..next_var {
-                let value =
-                    builder
-                        .ins()
-                        .load(types::I64, MemFlags::new(), frame, frame_var_offset(index));
-                builder.def_var(Variable::from_u32(index), value);
+            for &(var, ty, offset) in &frame_vars {
+                let value = builder.ins().load(ty, MemFlags::new(), frame, offset);
+                builder.def_var(var, value);
             }
         };
-        let mut mut_params: Vec<(usize, Value)> = Vec::new();
+        // `(local, base, offset)`: where a `return` stores the value of a `mut` parameter.
+        let mut mut_params: Vec<(usize, Value, i32)> = Vec::new();
         let mut mut_heap_param_ids: HashSet<usize> = HashSet::new();
         if let Some(frame) = frame {
-            let state = builder.ins().load(types::I64, MemFlags::new(), frame, 8);
+            let state = builder
+                .ins()
+                .load(types::I64, MemFlags::new(), frame, frame_layout.state);
             let mut dispatch = Switch::new();
             for (index, inst) in cfg
                 .blocks
@@ -4714,8 +4888,17 @@ fn compile_native_cfg_body<M: Module>(
             dispatch.emit(&mut builder, state, blocks[0]);
             builder.switch_to_block(blocks[0]);
             reload_frame(&mut builder, frame);
-            let zero = builder.ins().iconst(types::I64, 0);
+            let zero = zero_value(&mut builder, ret_val_ty);
             builder.def_var(ret_var, zero);
+            for p in cfg.params.iter().filter(|p| p.is_mut) {
+                let offset = frame_layout
+                    .local(cfg, p.local)
+                    .ok_or("missing async parameter slot")?;
+                mut_params.push((p.local.0, frame, offset));
+                if avocet_mir::needs_rc(&p.ty) {
+                    mut_heap_param_ids.insert(p.local.0);
+                }
+            }
         }
         for (idx, p) in cfg.params.iter().enumerate().filter(|_| !polling) {
             if let Some(&(_, ct, _)) = local_vars.get(&p.local.0) {
@@ -4724,7 +4907,7 @@ fn compile_native_cfg_body<M: Module>(
                         .ins()
                         .load(ct, MemFlags::new(), entry_params[idx], 0);
                     write_local(&mut builder, p.local.0, value, &local_vars);
-                    mut_params.push((p.local.0, entry_params[idx]));
+                    mut_params.push((p.local.0, entry_params[idx], 0));
                     if avocet_mir::needs_rc(&p.ty) {
                         mut_heap_param_ids.insert(p.local.0);
                     }
@@ -4734,9 +4917,9 @@ fn compile_native_cfg_body<M: Module>(
             }
         }
         let write_back = |builder: &mut FunctionBuilder<'_>| {
-            for &(id, ptr) in &mut_params {
+            for &(id, ptr, offset) in &mut_params {
                 let value = read_local(builder, id, &local_vars);
-                builder.ins().store(MemFlags::new(), value, ptr, 0);
+                builder.ins().store(MemFlags::new(), value, ptr, offset);
             }
         };
 
@@ -4845,6 +5028,47 @@ fn compile_native_cfg_body<M: Module>(
         };
 
         // Resolve the receiver before checking the index.
+        // Releases one reference to `val`, a heap value of type `ty`, using the shared
+        // `ReleasePlan` (fast inline paths for `str`, runtime handles, and scalar/string lists;
+        // module-cached `ReleasePlan` release functions for all boxes and nested/generic lists).
+        let emit_value_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
+            if !avocet_mir::needs_rc(ty) {
+                return;
+            }
+            if let Some(&drop_fn) = planned_drops.get(&ty.to_string()) {
+                builder.ins().call(drop_fn, &[val]);
+                return;
+            }
+            if let Some(symbol) = jit_values::drop_symbol(meta, ty) {
+                builder.ins().call(core_refs[symbol], &[val]);
+                return;
+            }
+            if *ty == Ty::Str {
+                builder.ins().call(rt.str_drop, &[val]);
+                return;
+            }
+            if let Ty::List(elem) = ty {
+                if **elem == Ty::Str {
+                    builder.ins().call(rt.list_drop_str, &[val]);
+                    return;
+                }
+                if !avocet_mir::needs_rc(elem) {
+                    builder.ins().call(rt.list_drop, &[val]);
+                    return;
+                }
+                if let Ty::List(inner) = elem.as_ref()
+                    && (**inner == Ty::Str || !avocet_mir::needs_rc(inner))
+                {
+                    let strings = builder
+                        .ins()
+                        .iconst(types::I8, i64::from(**inner == Ty::Str));
+                    builder.ins().call(rt.list_drop_lists, &[val, strings]);
+                    return;
+                }
+            }
+            unreachable!("missing ReleasePlan drop function for managed type '{ty}'");
+        };
+
         let eval_index = |builder: &mut FunctionBuilder<'_>,
                           base: &MirPlace,
                           index: &MirOperand,
@@ -4885,6 +5109,9 @@ fn compile_native_cfg_body<M: Module>(
                 ),
                 _ => return Err("unsupported CFG list base".to_string()),
             };
+            // Each intermediate `map[k]` lookup returns an owned copy that must be released
+            // once the final element read completes (matching `eval_field`).
+            let mut owned_intermediates: Vec<(Value, Ty)> = Vec::new();
             for step in steps.into_iter().rev() {
                 match step {
                     IndexStep::Field(field) => {
@@ -4895,58 +5122,25 @@ fn compile_native_cfg_body<M: Module>(
                         list_ty = fty;
                     }
                     IndexStep::Index(idx, step_site) => {
+                        let from_map = matches!(list_ty, Ty::Map { .. });
                         let (elem_val, elem_ty) = index_list(
                             builder, list, &list_ty, idx, step_site, strings, local_vars, temp_vars,
                         )?;
+                        if from_map && avocet_mir::needs_rc(&elem_ty) {
+                            owned_intermediates.push((elem_val, elem_ty.clone()));
+                        }
                         list = elem_val;
                         list_ty = elem_ty;
                     }
                 }
             }
-            index_list(
+            let result = index_list(
                 builder, list, &list_ty, index, site, strings, local_vars, temp_vars,
-            )
-        };
-
-        // Releases one reference to `val`, a heap value of type `ty`, using the shared
-        // `ReleasePlan` (fast inline paths for `str`, runtime handles, and scalar/string lists;
-        // module-cached `ReleasePlan` release functions for all boxes and nested/generic lists).
-        let emit_value_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
-            if !avocet_mir::needs_rc(ty) {
-                return;
+            )?;
+            for (val, ty) in owned_intermediates.into_iter().rev() {
+                emit_value_drop(builder, val, &ty);
             }
-            if let Some(&drop_fn) = planned_drops.get(&ty.to_string()) {
-                builder.ins().call(drop_fn, &[val]);
-                return;
-            }
-            if let Some(symbol) = jit_values::drop_symbol(meta, ty) {
-                builder.ins().call(core_refs[symbol], &[val]);
-                return;
-            }
-            if *ty == Ty::Str {
-                builder.ins().call(rt.str_drop, &[val]);
-                return;
-            }
-            if let Ty::List(elem) = ty {
-                if **elem == Ty::Str {
-                    builder.ins().call(rt.list_drop_str, &[val]);
-                    return;
-                }
-                if !avocet_mir::needs_rc(elem) {
-                    builder.ins().call(rt.list_drop, &[val]);
-                    return;
-                }
-                if let Ty::List(inner) = elem.as_ref()
-                    && (**inner == Ty::Str || !avocet_mir::needs_rc(inner))
-                {
-                    let strings = builder
-                        .ins()
-                        .iconst(types::I8, i64::from(**inner == Ty::Str));
-                    builder.ins().call(rt.list_drop_lists, &[val, strings]);
-                    return;
-                }
-            }
-            unreachable!("missing ReleasePlan drop function for managed type '{ty}'");
+            Ok(result)
         };
 
         // `r.size.x`, `xs[i].name`: a field at the end of a path of records.
@@ -5086,38 +5280,9 @@ fn compile_native_cfg_body<M: Module>(
                     eval_field(builder, base, field, strings, local_vars, temp_vars)
                 }
                 // `r.items[i]`: an element of a list field.
-                MirPlace::Index { base, index, site } => match base.as_ref() {
-                    MirPlace::Field {
-                        base: record,
-                        field,
-                    } => {
-                        let (list, ty) =
-                            eval_field(builder, record, field, strings, local_vars, temp_vars)?;
-                        index_list(
-                            builder, list, &ty, index, *site, strings, local_vars, temp_vars,
-                        )
-                    }
-                    // `xss[i][j]`: an element of an inner list.
-                    MirPlace::Index {
-                        base: outer,
-                        index: outer_index,
-                        site: outer_site,
-                    } => {
-                        let (list, ty) = eval_index(
-                            builder,
-                            outer,
-                            outer_index,
-                            *outer_site,
-                            strings,
-                            local_vars,
-                            temp_vars,
-                        )?;
-                        index_list(
-                            builder, list, &ty, index, *site, strings, local_vars, temp_vars,
-                        )
-                    }
-                    _ => eval_index(builder, base, index, *site, strings, local_vars, temp_vars),
-                },
+                MirPlace::Index { base, index, site } => {
+                    eval_index(builder, base, index, *site, strings, local_vars, temp_vars)
+                }
             }
         };
 
@@ -5217,6 +5382,51 @@ fn compile_native_cfg_body<M: Module>(
                 return Ok(emit_cfg_bitop(builder, binary, lhs, rhs, ty));
             }
             emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
+        };
+
+        // The address of each heap field or element passed by `mut`. Copy-on-write has run and
+        // evaluating the arguments checked the indexes, so the call updates it in place.
+        let mut_arg_addresses = |builder: &mut FunctionBuilder<'_>,
+                                 args: &[avocet_mir::MirCfgArg],
+                                 strings: &mut LocalStringSource<'_>,
+                                 local_vars: &HashMap<usize, (Variable, Type, Ty)>,
+                                 temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
+         -> Result<HashMap<usize, Value>, String> {
+            let mut addresses = HashMap::new();
+            for (i, arg) in args.iter().enumerate().filter(|(_, arg)| arg.pass_by_mut) {
+                let address = match &arg.operand {
+                    MirOperand::Place(MirPlace::Field { base, field }) => {
+                        let (record, ty) =
+                            eval_place(builder, base, strings, local_vars, temp_vars)?;
+                        let (offset, _) = meta
+                            .record_slot(&ty, field)
+                            .ok_or_else(|| format!("unknown field '{field}' of {ty}"))?;
+                        builder.ins().iadd_imm(record, offset as i64)
+                    }
+                    MirOperand::Place(MirPlace::Index { base, index, .. }) => {
+                        let (list, ty) = eval_place(builder, base, strings, local_vars, temp_vars)?;
+                        let Ty::List(elem) = ty else {
+                            return Err(format!("unsupported native 'mut' element of {ty}"));
+                        };
+                        let (index, _) = eval_op(builder, index, strings, local_vars, temp_vars)?;
+                        let data = builder.ins().load(
+                            ptr_ty,
+                            MemFlags::trusted(),
+                            list,
+                            avocet_rt::AVOCET_LIST_DATA_OFFSET as i32,
+                        );
+                        list_elem_addr(
+                            builder,
+                            data,
+                            index,
+                            list_element_stride(&elem, meta.structs),
+                        )
+                    }
+                    _ => continue,
+                };
+                addresses.insert(i, address);
+            }
+            Ok(addresses)
         };
 
         // MVS copy-on-write: before an in-place update writes into the record, tuple, list or
@@ -5397,7 +5607,9 @@ fn compile_native_cfg_body<M: Module>(
                 }
                 return Ok(value);
             }
-            if let Some((module, path)) = jit_py::module_call(callee) {
+            if let Some((module, path, ret_kind_override)) =
+                jit_py::module_call_with_ret_kind(callee)
+            {
                 let attr = path.strip_prefix('.');
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
@@ -5422,9 +5634,9 @@ fn compile_native_cfg_body<M: Module>(
                         args.len() as i64
                     },
                 );
-                let kind = builder
-                    .ins()
-                    .iconst(types::I64, jit_py::py_kind(jit_py::result_ok(result_ty)));
+                let ret_kind = ret_kind_override
+                    .unwrap_or_else(|| jit_py::py_kind(jit_py::result_ok(result_ty)));
+                let kind = builder.ins().iconst(types::I64, ret_kind);
                 let call = builder
                     .ins()
                     .call(rt.py_call, &[module, path, args_ptr, len, kind]);
@@ -5563,6 +5775,18 @@ fn compile_native_cfg_body<M: Module>(
                     builder.switch_to_block(done);
                 }
                 return Ok(result);
+            }
+            match (callee, args) {
+                ("$map_for_next", [_, (index, _), (len, _)]) => {
+                    let more = builder.ins().icmp(IntCC::SignedLessThan, *index, *len);
+                    return Ok(builder.ins().uextend(types::I64, more));
+                }
+                // The index cannot exceed the snapshot length.
+                ("$map_for_advance", [_, (index, _)]) => {
+                    return Ok(builder.ins().iadd_imm(*index, 1));
+                }
+                ("$map_for_end", [_, _]) => return Ok(builder.ins().iconst(types::I64, 0)),
+                _ => {}
             }
             if callee == "value.__map_get" {
                 let [
@@ -5716,7 +5940,8 @@ fn compile_native_cfg_body<M: Module>(
                     .call(core_refs["avocet_task_restore_trap"], &[trap]);
                 let ready = builder.create_block();
                 let joined = builder.create_block();
-                builder.append_block_param(joined, types::I64);
+                let result_clif_ty = clif_val_ty(result_ty);
+                builder.append_block_param(joined, result_clif_ty);
                 let cancelled = builder.create_block();
                 let abort = builder.create_block();
                 let worker_failed = builder.ins().icmp_imm(IntCC::NotEqual, trap, 0);
@@ -5729,7 +5954,7 @@ fn compile_native_cfg_body<M: Module>(
                     .ins()
                     .call(core_refs["avocet_task_current_cancelled"], &[]);
                 let current = builder.inst_results(current)[0];
-                let zero = builder.ins().iconst(types::I64, 0);
+                let zero = zero_value(builder, result_clif_ty);
                 let unexpected = builder.create_block();
                 builder
                     .ins()
@@ -5752,7 +5977,7 @@ fn compile_native_cfg_body<M: Module>(
                 let zero = zero_value(builder, ret_clif_ty);
                 builder.ins().return_(&[zero]);
                 builder.switch_to_block(ready);
-                let result = builder.ins().stack_load(types::I64, slot, 0);
+                let result = builder.ins().stack_load(result_clif_ty, slot, 0);
                 if avocet_mir::needs_rc(result_ty) {
                     builder.ins().call(rt.dup, &[result]);
                 }
@@ -5828,6 +6053,32 @@ fn compile_native_cfg_body<M: Module>(
                 if let NativeMethod::Sys(op) = kind {
                     let values: Vec<Value> = args.iter().map(|(value, _)| *value).collect();
                     return jit_sys::emit_sys_op(builder, op, &values, sys_ref(op)?);
+                }
+                if kind == NativeMethod::DurationDiv {
+                    let [(value, ty), (divisor, _)] = args else {
+                        return Err("Duration.div expects one argument".into());
+                    };
+                    let operand = |traps: &TrapTable, id: u32| {
+                        if is_aot {
+                            traps.aot_operand(id)
+                        } else {
+                            i64::from(id)
+                        }
+                    };
+                    let overflow = traps.register_integer_overflow(span, ty.to_string());
+                    let zero = traps.register_division_by_zero(span);
+                    return Ok(emit_checked_integer_binop(
+                        builder,
+                        rt.trap,
+                        rt.riscv64,
+                        ret_clif_ty,
+                        BinaryOp::Div,
+                        *value,
+                        *divisor,
+                        false,
+                        Some(operand(traps, overflow)),
+                        Some(operand(traps, zero)),
+                    ));
                 }
                 if let NativeMethod::Arena(op) = kind {
                     use jit_ownership::ArenaOp;
@@ -6106,17 +6357,8 @@ fn compile_native_cfg_body<M: Module>(
                     builder.append_block_param(join, optional_clif_ty);
                     builder.ins().brif(found, has_value, &[], no_value, &[]);
                     builder.switch_to_block(has_value);
-                    let some = if jit_ffi::is_niche_optional(result_ty) {
-                        builder.ins().stack_load(optional_clif_ty, slot, 0)
-                    } else if stride > 8 {
-                        let payload = builder.ins().stack_load(clif_val_ty(elem_ty), slot, 0);
-                        let box_size =
-                            jit_ownership::tagged_box_size(meta, result_ty).unwrap_or(24);
-                        emit_tagged_box_new(builder, &rt, box_size, 1, payload)
-                    } else {
-                        let payload = builder.ins().stack_load(types::I64, slot, 0);
-                        emit_tagged_box_new(builder, &rt, 16, 1, payload)
-                    };
+                    let payload = load_layout_value(builder, out, 0, elem_ty);
+                    let some = emit_map_make_some(builder, &rt, meta, result_ty, payload);
                     builder.ins().jump(join, &[some]);
                     builder.switch_to_block(no_value);
                     let none = zero_value(builder, optional_clif_ty);
@@ -6176,11 +6418,7 @@ fn compile_native_cfg_body<M: Module>(
                     let Ty::Map { value, .. } = &args[0].1 else {
                         unreachable!("receiver checked above")
                     };
-                    let map = if kind == NativeMethod::MapRemove {
-                        builder.ins().load(ptr_ty, MemFlags::new(), *map, 0)
-                    } else {
-                        *map
-                    };
+                    let map = *map;
                     let runtime_fn = if kind == NativeMethod::MapGet {
                         "avocet_map_get_owned_v1"
                     } else {
@@ -6216,6 +6454,7 @@ fn compile_native_cfg_body<M: Module>(
                         .get(symbol)
                         .ok_or_else(|| format!("runtime symbol '{symbol}' was not imported"))?,
                     NativeMethod::Sys(_)
+                    | NativeMethod::DurationDiv
                     | NativeMethod::Arena(_)
                     | NativeMethod::MapGet
                     | NativeMethod::MapRemove
@@ -6391,7 +6630,9 @@ fn compile_native_cfg_body<M: Module>(
             for inst in &bb.insts[..inst_limit] {
                 match inst {
                     MirInst::ContractCheck {
-                        kind: avocet_mir::ContractCheckKind::Assert,
+                        kind:
+                            avocet_mir::ContractCheckKind::Assert
+                            | avocet_mir::ContractCheckKind::Requires,
                         operand: Some(condition),
                         ..
                     } => {
@@ -6503,7 +6744,11 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        emit_value_drop(&mut builder, val, ty);
+                        if fused_dot_inputs.is_some() {
+                            fused_dot_drops.push((val, ty.clone()));
+                        } else {
+                            emit_value_drop(&mut builder, val, ty);
+                        }
                     }
                     MirInst::MakeUnique { place, .. } => {
                         emit_make_unique(
@@ -6775,11 +7020,21 @@ fn compile_native_cfg_body<M: Module>(
                     MirInst::CompoundAssign {
                         place, op, operand, ..
                     } => {
-                        let MirPlace::Local { id, .. } = place else {
-                            return Err("unsupported CFG compound assignment target".to_string());
+                        let (lhs, dst_ty) = match place {
+                            MirPlace::Local { id, .. } => (
+                                read_local(&mut builder, id.0, &local_vars),
+                                &local_vars[&id.0].2,
+                            ),
+                            MirPlace::Temp(tid) => {
+                                let (var, _, ref ty) = temp_vars[&tid.0];
+                                (builder.use_var(var), ty)
+                            }
+                            _ => {
+                                return Err(
+                                    "unsupported CFG compound assignment target".to_string()
+                                );
+                            }
                         };
-                        let (_, _, ref dst_ty) = local_vars[&id.0];
-                        let lhs = read_local(&mut builder, id.0, &local_vars);
                         let (rhs, _) = eval_op(
                             &mut builder,
                             operand,
@@ -6838,7 +7093,15 @@ fn compile_native_cfg_body<M: Module>(
                                 check,
                             );
                         }
-                        write_local(&mut builder, id.0, result, &local_vars);
+                        match place {
+                            MirPlace::Local { id, .. } => {
+                                write_local(&mut builder, id.0, result, &local_vars);
+                            }
+                            MirPlace::Temp(tid) => {
+                                builder.def_var(temp_vars[&tid.0].0, result);
+                            }
+                            _ => unreachable!(),
+                        }
                     }
                     // RFC-0004 rule 1: the native C call pins its list arguments itself, after
                     // the `make_unique` of a `mut` list that follows `ffi_pin` in the CFG.
@@ -6862,32 +7125,33 @@ fn compile_native_cfg_body<M: Module>(
                         );
                     }
                     MirInst::Eval {
+                        rvalue: MirRvalue::NumericConvert { target, operand },
+                        ..
+                    } => {
+                        let (v, from) = eval_op(
+                            &mut builder,
+                            operand,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
+                        let trap_operand = narrow_checks
+                            .get(&(inst as *const MirInst))
+                            .map(|(operand, _, _)| *operand);
+                        let _ = emit_native_numeric_cast(
+                            &mut builder,
+                            rt.trap,
+                            ret_clif_ty,
+                            v,
+                            &from,
+                            target,
+                            trap_operand,
+                        );
+                    }
+                    MirInst::Eval {
                         rvalue: MirRvalue::Call { callee, args },
                         span,
                     } => {
-                        if jit_ownership::numeric_cast(callee).is_some() {
-                            let target = Ty::from_primitive_name(callee).unwrap_or(Ty::I64);
-                            let (v, from) = eval_op(
-                                &mut builder,
-                                &args[0].operand,
-                                &mut local_strings,
-                                &local_vars,
-                                &temp_vars,
-                            )?;
-                            let trap_operand = narrow_checks
-                                .get(&(inst as *const MirInst))
-                                .map(|(operand, _, _)| *operand);
-                            let _ = emit_native_numeric_cast(
-                                &mut builder,
-                                rt.trap,
-                                ret_clif_ty,
-                                v,
-                                &from,
-                                &target,
-                                trap_operand,
-                            );
-                            continue;
-                        }
                         if let Some(&(state, resume)) = resume_sites.get(&(inst as *const MirInst))
                         {
                             let frame = frame.expect("a resume site has a frame");
@@ -6898,17 +7162,14 @@ fn compile_native_cfg_body<M: Module>(
                                 &local_vars,
                                 &temp_vars,
                             )?;
-                            for index in 0..next_var {
-                                let value = builder.use_var(Variable::from_u32(index));
-                                builder.ins().store(
-                                    MemFlags::new(),
-                                    value,
-                                    frame,
-                                    frame_var_offset(index),
-                                );
+                            for &(var, _, offset) in &frame_vars {
+                                let value = builder.use_var(var);
+                                builder.ins().store(MemFlags::new(), value, frame, offset);
                             }
                             let state = builder.ins().iconst(types::I64, state);
-                            builder.ins().store(MemFlags::new(), state, frame, 8);
+                            builder
+                                .ins()
+                                .store(MemFlags::new(), state, frame, frame_layout.state);
                             let suspend = builder.create_block();
                             let positive =
                                 builder.ins().icmp_imm(IntCC::SignedGreaterThan, delay, 0);
@@ -6950,11 +7211,20 @@ fn compile_native_cfg_body<M: Module>(
                         let spills = if c_refs.contains_key(callee.as_str()) {
                             Vec::new()
                         } else {
+                            let addresses = mut_arg_addresses(
+                                &mut builder,
+                                &args,
+                                &mut local_strings,
+                                &local_vars,
+                                &temp_vars,
+                            )?;
                             spill_mut_args(
                                 &mut builder,
                                 &args,
                                 &mut values,
+                                &addresses,
                                 &local_vars,
+                                &temp_vars,
                                 &addr_of_slots,
                                 ptr_ty,
                             )?
@@ -7222,7 +7492,7 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                 }
                             }
-                            MirRvalue::FloatAbs { operand } => {
+                            MirRvalue::FloatUnary { op, operand } => {
                                 let (value, _) = eval_op(
                                     &mut builder,
                                     operand,
@@ -7230,7 +7500,10 @@ fn compile_native_cfg_body<M: Module>(
                                     &local_vars,
                                     &temp_vars,
                                 )?;
-                                builder.ins().fabs(value)
+                                match op {
+                                    FloatUnaryOp::Abs => builder.ins().fabs(value),
+                                    FloatUnaryOp::Sqrt => builder.ins().sqrt(value),
+                                }
                             }
                             MirRvalue::FloatMinMax {
                                 is_max,
@@ -7398,13 +7671,10 @@ fn compile_native_cfg_body<M: Module>(
                                 );
                                 builder.ins().stack_load(ptr_ty, pool_slot, 0)
                             }
-                            MirRvalue::Call { callee, args }
-                                if jit_ownership::numeric_cast(callee).is_some() =>
-                            {
-                                let target = Ty::from_primitive_name(callee).unwrap_or(Ty::I64);
+                            MirRvalue::NumericConvert { target, operand } => {
                                 let (v, from) = eval_op(
                                     &mut builder,
-                                    &args[0].operand,
+                                    operand,
                                     &mut local_strings,
                                     &local_vars,
                                     &temp_vars,
@@ -7418,7 +7688,7 @@ fn compile_native_cfg_body<M: Module>(
                                     ret_clif_ty,
                                     v,
                                     &from,
-                                    &target,
+                                    target,
                                     trap_operand,
                                 )
                             }
@@ -7470,17 +7740,24 @@ fn compile_native_cfg_body<M: Module>(
                                     && let MirPlace::Temp(dst_tid) = place
                                     && fused_dot_temps.contains(&dst_tid.0)
                                 {
-                                    fused_dot_inputs.insert(dst_tid.0, (values[0].0, values[1].0));
+                                    fused_dot_inputs = Some((values[0].0, values[1].0));
                                     builder.ins().iconst(types::I64, 0)
                                 } else if par_name == "reduce"
                                     && let MirOperand::Place(MirPlace::Temp(z_tid)) =
                                         &args[0].operand
-                                    && let Some(&(a_ptr, b_ptr)) = fused_dot_inputs.get(&z_tid.0)
+                                    && fused_dot_temps.contains(&z_tid.0)
                                 {
+                                    let (a_ptr, b_ptr) = fused_dot_inputs
+                                        .take()
+                                        .ok_or("fused std.par.reduce without its zip_map")?;
                                     let call = builder
                                         .ins()
                                         .call(rt.par_dot_f64, &[a_ptr, b_ptr, values[1].0]);
-                                    builder.inst_results(call)[0]
+                                    let dot = builder.inst_results(call)[0];
+                                    for (value, ty) in fused_dot_drops.drain(..) {
+                                        emit_value_drop(&mut builder, value, &ty);
+                                    }
+                                    dot
                                 } else {
                                     let result_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
                                         .unwrap_or(Ty::Unit);
@@ -7511,7 +7788,10 @@ fn compile_native_cfg_body<M: Module>(
                                     )?
                                 }
                             }
-                            MirRvalue::Call { callee, args } if callee == "ffi.addr_of" => {
+                            MirRvalue::Call { callee, args }
+                                if callee == "ffi.addr_of"
+                                    || callee.starts_with("ffi.addr_of$") =>
+                            {
                                 let Some(MirOperand::Place(MirPlace::Local { id, .. })) =
                                     args.first().map(|a| &a.operand)
                                 else {
@@ -7587,11 +7867,20 @@ fn compile_native_cfg_body<M: Module>(
                                 let spills = if c_refs.contains_key(callee.as_str()) {
                                     Vec::new()
                                 } else {
+                                    let addresses = mut_arg_addresses(
+                                        &mut builder,
+                                        &args,
+                                        &mut local_strings,
+                                        &local_vars,
+                                        &temp_vars,
+                                    )?;
                                     spill_mut_args(
                                         &mut builder,
                                         &args,
                                         &mut values,
+                                        &addresses,
                                         &local_vars,
+                                        &temp_vars,
                                         &addr_of_slots,
                                         ptr_ty,
                                     )?
@@ -8740,35 +9029,46 @@ fn emit_invariant_condition(
     })
 }
 
-/// Passes `mut` arguments by address: each one, a local, is copied into a fresh stack slot
-/// whose address replaces its value. [`reload_mut_args`] copies the callee's writes back;
-/// MVS gives the callee exclusive access, so nothing observes the copy in between.
+/// Passes `mut` arguments by address. A binding is copied into a fresh stack slot whose address
+/// replaces its value, and [`reload_mut_args`] copies the callee's writes back; MVS gives the
+/// callee exclusive access, so nothing observes the copy in between. A field or element that
+/// holds a heap value already has an address, in `addresses`.
+#[allow(clippy::too_many_arguments)]
 fn spill_mut_args(
     builder: &mut FunctionBuilder<'_>,
     args: &[avocet_mir::MirCfgArg],
     values: &mut [(Value, Ty)],
+    addresses: &HashMap<usize, Value>,
     local_vars: &HashMap<usize, (Variable, Type, Ty)>,
+    temp_vars: &HashMap<usize, (Variable, Type, Ty)>,
     addr_of_slots: &HashMap<usize, StackSlot>,
     ptr_ty: Type,
 ) -> Result<Vec<(Variable, StackSlot, Type)>, String> {
     let mut spills = Vec::new();
-    for (arg, value) in args.iter().zip(values.iter_mut()) {
+    for (i, (arg, value)) in args.iter().zip(values.iter_mut()).enumerate() {
         if !arg.pass_by_mut {
             continue;
         }
-        let MirOperand::Place(MirPlace::Local { id, .. }) = &arg.operand else {
-            return Err(format!("unsupported native 'mut' argument {}", arg.operand));
-        };
-        if let Some(&slot) = addr_of_slots.get(&id.0) {
-            value.0 = builder.ins().stack_addr(ptr_ty, slot, 0);
+        if let Some(&address) = addresses.get(&i) {
+            value.0 = address;
             continue;
         }
-        let (var, ct, _) = local_vars[&id.0];
+        let (var, ct, _) = match &arg.operand {
+            MirOperand::Place(MirPlace::Local { id, .. }) => {
+                if let Some(&slot) = addr_of_slots.get(&id.0) {
+                    value.0 = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    continue;
+                }
+                &local_vars[&id.0]
+            }
+            MirOperand::Place(MirPlace::Temp(id)) => &temp_vars[&id.0],
+            other => return Err(format!("unsupported native 'mut' argument {other}")),
+        };
         let slot =
             builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         builder.ins().stack_store(value.0, slot, 0);
         value.0 = builder.ins().stack_addr(ptr_ty, slot, 0);
-        spills.push((var, slot, ct));
+        spills.push((*var, slot, *ct));
     }
     Ok(spills)
 }
@@ -8787,7 +9087,7 @@ fn reload_mut_args(builder: &mut FunctionBuilder<'_>, spills: &[(Variable, Stack
 pub(super) fn emit_native_numeric_cast(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
-    ret_ty: Type,
+    ret_ty: impl Into<NativeTrapExit>,
     val: Value,
     from_ty: &Ty,
     target_ty: &Ty,
@@ -8871,7 +9171,7 @@ pub(super) fn emit_native_numeric_cast(
 fn emit_native_narrow_check(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
-    ret_ty: Type,
+    ret_ty: impl Into<NativeTrapExit>,
     val: Value,
     (operand, min, max): (i64, i64, i64),
 ) {
@@ -8977,10 +9277,22 @@ fn emit_trap_return(builder: &mut FunctionBuilder<'_>, trap: FuncRef, ret_ty: Ty
     builder.ins().return_(&[zero]);
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum NativeTrapExit {
+    Return(Type),
+    Cleanup(Block),
+}
+
+impl From<Type> for NativeTrapExit {
+    fn from(ty: Type) -> Self {
+        Self::Return(ty)
+    }
+}
+
 fn emit_native_check(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
-    ret_ty: Type,
+    exit: impl Into<NativeTrapExit>,
     condition: Value,
     operand: i64,
 ) {
@@ -8991,8 +9303,15 @@ fn emit_native_check(
     builder.switch_to_block(fail);
     let id = builder.ins().iconst(types::I64, operand);
     builder.ins().call(trap, &[id]);
-    let zero = zero_value(builder, ret_ty);
-    builder.ins().return_(&[zero]);
+    match exit.into() {
+        NativeTrapExit::Return(ty) => {
+            let zero = zero_value(builder, ty);
+            builder.ins().return_(&[zero]);
+        }
+        NativeTrapExit::Cleanup(block) => {
+            builder.ins().jump(block, &[]);
+        }
+    }
     builder.switch_to_block(pass);
 }
 
@@ -9003,7 +9322,7 @@ fn emit_checked_integer_binop(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
     riscv64: bool,
-    ret_ty: Type,
+    ret_ty: impl Into<NativeTrapExit>,
     op: BinaryOp,
     lhs: Value,
     rhs: Value,
@@ -9011,6 +9330,7 @@ fn emit_checked_integer_binop(
     overflow: Option<i64>,
     division: Option<i64>,
 ) -> Value {
+    let ret_ty = ret_ty.into();
     if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
         let nonzero = builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
         emit_native_check(
@@ -9503,9 +9823,8 @@ pub(crate) fn compile_user_fn<M: Module>(
                 ptr_ty,
             );
         }
-        // Contracts are HIR expressions that only the tree translator evaluates. It checks
-        // `requires`, snapshots `old(...)` and checks `ensures` around a call to the native
-        // body, which borrows the same arguments and returns the owned result.
+        // The contract wrapper evaluates HIR clauses around the native body,
+        // which borrows the same arguments and returns the owned result.
         // A `mut` parameter is forwarded as the address the wrapper received.
         let mut sig = module.make_signature();
         for p in &mir_fn.sig.params {
@@ -9545,6 +9864,7 @@ pub(crate) fn compile_user_fn<M: Module>(
             const_values,
             traps,
             string_src,
+            map_descriptors,
             ptr_ty,
         );
     }
@@ -9599,43 +9919,9 @@ fn compile_test_fn(
     Ok(true)
 }
 
-fn collect_old_exprs<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
-    match &expr.kind {
-        HirExprKind::Old { inner, .. } => {
-            out.push(inner);
-        }
-        HirExprKind::Unary { operand, .. } | HirExprKind::Try(operand) => {
-            collect_old_exprs(operand, out);
-        }
-        HirExprKind::Binary { left, right, .. } => {
-            collect_old_exprs(left, out);
-            collect_old_exprs(right, out);
-        }
-        HirExprKind::Call { args, .. } => {
-            for arg in args {
-                collect_old_exprs(arg, out);
-            }
-        }
-        HirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            collect_old_exprs(condition, out);
-            if let Some(t) = &then_branch.tail_expr {
-                collect_old_exprs(t, out);
-            }
-            if let Some(e) = else_branch {
-                collect_old_exprs(e, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 pub(crate) fn eval_consts(mir: &MirProgram) -> Result<HashMap<String, ConstVal>, String> {
     let mut map = HashMap::new();
-    for c in &mir.consts {
+    for c in mir.imported_consts.iter().chain(&mir.consts) {
         let val = eval_const_expr(&c.value, &|name, _| map.get(name).cloned())
             .map_err(|err| err.to_string())?;
         map.insert(c.name.clone(), val);
@@ -9643,197 +9929,30 @@ pub(crate) fn eval_consts(mir: &MirProgram) -> Result<HashMap<String, ConstVal>,
     Ok(map)
 }
 
-fn expr_uses_local(expr: &MirExpr, id: LocalId) -> bool {
-    match &expr.kind {
-        MirExprKind::Local(lid) => *lid == id,
-        MirExprKind::Unary { operand, .. } | MirExprKind::Try(operand) => {
-            expr_uses_local(operand, id)
-        }
-        MirExprKind::Binary { left, right, .. } => {
-            expr_uses_local(left, id) || expr_uses_local(right, id)
-        }
-        MirExprKind::Call { args, .. } => args.iter().any(|a| expr_uses_local(&a.expr, id)),
-        MirExprKind::Field { base, .. } => expr_uses_local(base, id),
-        MirExprKind::Index { base, index } => {
-            expr_uses_local(base, id) || expr_uses_local(index, id)
-        }
-        MirExprKind::Block(blk) => blk
-            .tail_expr
-            .as_ref()
-            .is_some_and(|t| expr_uses_local(t, id)),
+fn assigns_temp(inst: &MirInst, temp: usize) -> bool {
+    matches!(inst, MirInst::Assign { place: MirPlace::Temp(id), .. } if id.0 == temp)
+}
+
+/// Can `inst` run between the `zip_map` and the reduce of a fused dot product? It may only
+/// release values or compute a new temporary: calls and writes could change the inputs, and a
+/// call could also suspend the task.
+fn can_run_inside_fused_dot(inst: &MirInst) -> bool {
+    match inst {
+        MirInst::Drop { .. } | MirInst::StorageLive { .. } | MirInst::StorageDead { .. } => true,
+        MirInst::Assign {
+            place: MirPlace::Temp(_),
+            rvalue,
+            ..
+        } => matches!(
+            rvalue,
+            MirRvalue::Lambda { .. }
+                | MirRvalue::Use(_)
+                | MirRvalue::Unary { .. }
+                | MirRvalue::Binary { .. }
+                | MirRvalue::NumericConvert { .. }
+        ),
         _ => false,
     }
-}
-
-fn unwrap_tail_expr(expr: &MirExpr) -> &MirExpr {
-    match &expr.kind {
-        MirExprKind::Block(blk) if blk.stmts.is_empty() => blk
-            .tail_expr
-            .as_deref()
-            .map(unwrap_tail_expr)
-            .unwrap_or(expr),
-        _ => expr,
-    }
-}
-
-/// Matches `alpha * x + y` (or any commutative arrangement) returning `(alpha_expr, swapped)`.
-fn match_scale_add_expr<'a>(
-    body: &'a MirExpr,
-    x_id: LocalId,
-    y_id: LocalId,
-) -> Option<(&'a MirExpr, bool)> {
-    let body = unwrap_tail_expr(body);
-    let MirExprKind::Binary {
-        op: BinaryOp::Add,
-        left,
-        right,
-        ..
-    } = &body.kind
-    else {
-        return None;
-    };
-    let check_mul_and_other =
-        |mul_side: &'a MirExpr, add_side: &'a MirExpr| -> Option<(&'a MirExpr, bool)> {
-            let MirExprKind::Local(add_lid) = add_side.kind else {
-                return None;
-            };
-            let MirExprKind::Binary {
-                op: BinaryOp::Mul,
-                left: ml,
-                right: mr,
-                ..
-            } = &mul_side.kind
-            else {
-                return None;
-            };
-            let (target_mul_id, swapped) = if add_lid == y_id {
-                (x_id, false)
-            } else if add_lid == x_id {
-                (y_id, true)
-            } else {
-                return None;
-            };
-            if matches!(mr.kind, MirExprKind::Local(lid) if lid == target_mul_id)
-                && !expr_uses_local(ml, x_id)
-                && !expr_uses_local(ml, y_id)
-            {
-                return Some((ml, swapped));
-            }
-            if matches!(ml.kind, MirExprKind::Local(lid) if lid == target_mul_id)
-                && !expr_uses_local(mr, x_id)
-                && !expr_uses_local(mr, y_id)
-            {
-                return Some((mr, swapped));
-            }
-            None
-        };
-    check_mul_and_other(left, right).or_else(|| check_mul_and_other(right, left))
-}
-
-/// Matches `x <op> y` returning `0:add, 1:sub, 2:mul, 3:div`.
-fn match_zip_binop_expr(body: &MirExpr, x_id: LocalId, y_id: LocalId) -> Option<i64> {
-    let body = unwrap_tail_expr(body);
-    let MirExprKind::Binary {
-        op, left, right, ..
-    } = &body.kind
-    else {
-        return None;
-    };
-    let (MirExprKind::Local(l), MirExprKind::Local(r)) = (&left.kind, &right.kind) else {
-        return None;
-    };
-    if *l == x_id && *r == y_id {
-        match op {
-            BinaryOp::Add => Some(0),
-            BinaryOp::Sub => Some(1),
-            BinaryOp::Mul => Some(2),
-            BinaryOp::Div => Some(3),
-            _ => None,
-        }
-    } else if *l == y_id && *r == x_id {
-        match op {
-            BinaryOp::Add => Some(0),
-            BinaryOp::Mul => Some(2),
-            _ => None,
-        }
-    } else {
-        None
-    }
-}
-
-/// Matches `alpha * x + beta`, `alpha * x`, or `x + beta`.
-fn match_map_affine_expr(
-    body: &MirExpr,
-    x_id: LocalId,
-) -> Option<(Option<&MirExpr>, Option<&MirExpr>)> {
-    let body = unwrap_tail_expr(body);
-    match &body.kind {
-        MirExprKind::Binary {
-            op: BinaryOp::Mul,
-            left,
-            right,
-            ..
-        } => {
-            if matches!(right.kind, MirExprKind::Local(lid) if lid == x_id)
-                && !expr_uses_local(left, x_id)
-            {
-                Some((Some(left), None))
-            } else if matches!(left.kind, MirExprKind::Local(lid) if lid == x_id)
-                && !expr_uses_local(right, x_id)
-            {
-                Some((Some(right), None))
-            } else {
-                None
-            }
-        }
-        MirExprKind::Binary {
-            op: BinaryOp::Add,
-            left,
-            right,
-            ..
-        } => {
-            if matches!(left.kind, MirExprKind::Local(lid) if lid == x_id)
-                && !expr_uses_local(right, x_id)
-            {
-                return Some((None, Some(right)));
-            }
-            if matches!(right.kind, MirExprKind::Local(lid) if lid == x_id)
-                && !expr_uses_local(left, x_id)
-            {
-                return Some((None, Some(left)));
-            }
-            if let Some((alpha, None)) = match_map_affine_expr(left, x_id)
-                && !expr_uses_local(right, x_id)
-            {
-                return Some((alpha, Some(right)));
-            }
-            if let Some((alpha, None)) = match_map_affine_expr(right, x_id)
-                && !expr_uses_local(left, x_id)
-            {
-                return Some((alpha, Some(left)));
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-/// Matches `acc + x` or `x + acc`.
-fn match_reduce_add_expr(body: &MirExpr, acc_id: LocalId, x_id: LocalId) -> bool {
-    let body = unwrap_tail_expr(body);
-    matches!(
-        &body.kind,
-        MirExprKind::Binary {
-            op: BinaryOp::Add,
-            left,
-            right,
-            ..
-        } if matches!(
-            (&left.kind, &right.kind),
-            (MirExprKind::Local(l), MirExprKind::Local(r))
-                if (*l == acc_id && *r == x_id) || (*l == x_id && *r == acc_id)
-        )
-    )
 }
 
 #[cfg(test)]

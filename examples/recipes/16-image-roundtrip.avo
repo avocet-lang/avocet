@@ -57,14 +57,14 @@ async fn roundtrip(source: str, destination: str, h2: bool) -> Result<(), str> {
     })
 }
 
-pub fn main() -> i64 {
+pub async fn main() -> i64 {
     let args = env.args()
     if args.len != 3 and args.len != 4 {
         println("usage: image-roundtrip INPUT OUTPUT [h2]")
         return 2
     }
     let h2 = args.len == 4 and args[3] == "h2"
-    match roundtrip(args[1], args[2], h2) {
+    match await roundtrip(args[1], args[2], h2) {
         Ok(_) => {
             println("image round trip passed")
             return 0
@@ -82,7 +82,7 @@ test "MIME lookup handles uppercase and unknown extensions" {
 }
 
 test "HTTP rejects invalid headers before opening a connection" {
-    let response = http.request_bytes("POST", "http://127.0.0.1:0/", [("x-image", "ok\r\ninvalid")], [])
+    let response = await http.request_bytes("POST", "http://127.0.0.1:0/", [("x-image", "ok\r\ninvalid")], [])
     assert match response {
         Ok(_) => false
         Err(error) => error.contains("invalid HTTP header value")

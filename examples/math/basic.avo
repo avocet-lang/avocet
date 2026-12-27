@@ -1,0 +1,9 @@
+use std.math
+
+pub fn main() {
+    let a = 3.14
+    let b = 2.0
+
+    println("sqrt: {b.sqrt()}")
+    println("sqrt: {math.sqrt(b)}")
+}

@@ -209,6 +209,7 @@ dependencies = [
  "wasi-preview1-component-adapter-provider",
  "wasm-compose",
  "wasmparser 0.227.1",
+ "wat",
  "wit-component",
  "wit-parser",
 ]
@@ -339,6 +340,7 @@ version = "0.1.6"
 dependencies = [
  "avocet-ffi",
  "avocet-hal",
+ "hashbrown 0.14.5",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2649,6 +2651,7 @@ checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
 dependencies = [
  "bitflags 2.13.2",
  "indexmap",
+ "semver",
 ]
 
 [[package]]

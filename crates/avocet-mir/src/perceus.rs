@@ -19,9 +19,35 @@ pub use avocet_hir::needs_rc;
 use avocet_hir::{LocalId, Ty};
 
 use crate::cfg::{
-    BlockId, MirCfgBody, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator, ParamOwnership,
+    BlockId, MirCfgArg, MirCfgBody, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator,
+    ParamOwnership,
 };
 use crate::mir::MirProgram;
+use crate::uniqueness::{StructFields, place_ty};
+
+/// Parameter modes for calls from one CFG body. Local `.method` calls use the receiver's
+/// concrete type and the inherent method's qualified CFG name. Trait dispatch borrows heap
+/// arguments, including when the implementing body is not known in this module.
+pub(crate) struct CallOwnership<'a> {
+    pub body: &'a MirCfgBody,
+    pub structs: &'a StructFields<'a>,
+    pub modes: &'a HashMap<String, Vec<ParamOwnership>>,
+}
+
+impl CallOwnership<'_> {
+    pub fn get(&self, callee: &str, args: &[MirCfgArg]) -> Option<&[ParamOwnership]> {
+        let modes = if callee.starts_with('.') {
+            let MirOperand::Place(receiver) = &args.first()?.operand else {
+                return None;
+            };
+            let ty = place_ty(self.body, self.structs, receiver)?;
+            self.modes.get(&format!("{ty}{callee}"))
+        } else {
+            self.modes.get(callee)
+        };
+        modes.map(Vec::as_slice)
+    }
+}
 
 /// Ordered key identifying an RC-tracked local or compiler temporary inside a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -35,8 +61,10 @@ struct VarMeta {
     place: MirPlace,
     ty: Ty,
     is_owned_var: bool,
-    /// A borrowed local (RFC-0011): binding it to its element is not an owning sink.
+    /// Binding a borrowed local is not an owning sink.
     is_borrowed_local: bool,
+    /// Root that keeps an inlined argument's borrowed value alive.
+    borrow_source: Option<VarKey>,
 }
 
 /// Runs Perceus Borrowing Inference and Exact Liveness RC insertion across every function,
@@ -68,7 +96,10 @@ pub(crate) fn run_perceus_with_imports(
             &mut f.cfg,
             // Cross-module generic instances keep borrowing: callers lowered before the
             // instance existed assumed so (see `cross_module`).
+            // An async function borrows too: a cancelled caller never starts its body, which
+            // then could not release an owned argument.
             !f.sig.name.starts_with('$')
+                && !f.sig.is_async
                 && !crate::cross_module::is_cross_module_instance(&f.sig.name)
                 && may_promote(&f.contracts),
         );
@@ -81,15 +112,17 @@ pub(crate) fn run_perceus_with_imports(
         for m in &mut imp.methods {
             initialize_param_ownership(
                 &mut m.cfg,
-                !crate::cross_module::is_cross_module_instance(&m.sig.name)
+                // Trait impl methods follow a uniform Borrowed calling convention: upstream
+                // generic functions bounded on the trait lower before downstream impls exist.
+                imp.trait_name.is_none()
+                    && !m.sig.is_async
+                    && !crate::cross_module::is_cross_module_instance(&m.sig.name)
                     && may_promote(&m.contracts),
             );
-            let modes: Vec<ParamOwnership> = m.cfg.params.iter().map(|p| p.ownership).collect();
-            callee_ownership.insert(m.cfg.name.clone(), modes.clone());
-            // Also index by `.method` shorthand emitted in `MirRvalue::Call`
-            callee_ownership
-                .entry(format!(".{}", m.sig.name))
-                .or_insert(modes);
+            callee_ownership.insert(
+                m.cfg.name.clone(),
+                m.cfg.params.iter().map(|p| p.ownership).collect(),
+            );
         }
     }
 
@@ -177,7 +210,8 @@ fn is_fbip_struct_update_param(body: &MirCfgBody, param_id: LocalId, struct_name
                             reads_param_field = true;
                         }
                     }
-                    MirRvalue::Unary { operand, .. } => {
+                    MirRvalue::Unary { operand, .. }
+                    | MirRvalue::NumericConvert { operand, .. } => {
                         if operand_reads_field_of(operand, param_id) {
                             reads_param_field = true;
                         }
@@ -238,6 +272,7 @@ fn transform_body(
                     ty: p.ty.clone(),
                     is_owned_var: p.ownership == ParamOwnership::Owned,
                     is_borrowed_local: false,
+                    borrow_source: None,
                 },
             );
         }
@@ -255,6 +290,7 @@ fn transform_body(
                     // A borrowed local is a read-only borrow like a `Borrowed` parameter.
                     is_owned_var: !l.borrowed,
                     is_borrowed_local: l.borrowed,
+                    borrow_source: None,
                 },
             );
         }
@@ -268,6 +304,7 @@ fn transform_body(
                     ty: t.ty.clone(),
                     is_owned_var: true,
                     is_borrowed_local: false,
+                    borrow_source: None,
                 },
             );
         }
@@ -290,6 +327,11 @@ fn transform_body(
 
     // Keep the old slot reference live until the overwrite, unless the immediately preceding
     // call takes that reference and supplies the replacement (`x = update(x)`).
+    let calls = CallOwnership {
+        body,
+        structs: struct_fields,
+        modes: callee_ownership,
+    };
     let overwrites: Vec<Vec<_>> = body
         .blocks
         .iter()
@@ -312,12 +354,7 @@ fn transform_body(
                         } if previous != Some(*id) => {
                             let key = VarKey::Local(id.0);
                             let consumed = index.checked_sub(1).is_some_and(|prev| {
-                                call_consumes_replaced_local(
-                                    &bb.insts[prev],
-                                    rvalue,
-                                    key,
-                                    callee_ownership,
-                                )
+                                call_consumes_replaced_local(&bb.insts[prev], rvalue, key, &calls)
                             });
                             (vars.get(&key).is_some_and(|v| v.is_owned_var) && !consumed)
                                 .then_some(key)
@@ -328,6 +365,14 @@ fn transform_body(
                 .collect()
         })
         .collect();
+
+    infer_inline_borrows(
+        body,
+        callee_ownership,
+        struct_fields,
+        &overwrites,
+        &mut vars,
+    );
 
     // Backward fixed-point liveness analysis (`live_in[bb]`, `live_out[bb]`).
     let (live_in, live_out) = compute_liveness(body, &vars, &overwrites);
@@ -364,6 +409,11 @@ fn transform_body(
 
     // Rewrite each basic block with exact `dup(...)` and `drop(...)` insertions.
     for bb_idx in 0..n {
+        let calls = CallOwnership {
+            body,
+            structs: struct_fields,
+            modes: callee_ownership,
+        };
         let bb = &body.blocks[bb_idx];
         let inst_count = bb.insts.len();
 
@@ -390,13 +440,7 @@ fn transform_body(
 
         for (i, inst) in bb.insts.iter().enumerate() {
             // Collect owning-sink transfers (values whose ownership is taken by this instruction).
-            let owning_sources = collect_owning_sources(
-                inst,
-                &body.return_type,
-                callee_ownership,
-                &vars,
-                struct_fields,
-            );
+            let owning_sources = collect_owning_sources(inst, &calls, &vars);
 
             // Count how many times each root owned variable is consumed in this single instruction
             // (e.g. `Pair { a: x, b: x }` consumes `x` twice -> first must `dup(x)`!).
@@ -536,11 +580,183 @@ fn transform_body(
     }
 }
 
+/// Prove that an inline argument needs no snapshot. Test the proposed owner lifetimes
+/// before inserting RC, so the proof also works across branches and early exits.
+fn infer_inline_borrows(
+    body: &mut MirCfgBody,
+    modes: &HashMap<String, Vec<ParamOwnership>>,
+    structs: &StructFields<'_>,
+    overwrites: &[Vec<Option<VarKey>>],
+    vars: &mut BTreeMap<VarKey, VarMeta>,
+) {
+    let mut candidates: BTreeMap<_, _> = body
+        .locals
+        .iter()
+        .filter(|l| l.inline_arg && needs_rc(&l.ty))
+        .map(|l| (VarKey::Local(l.id.0), None))
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+
+    let mut rejected = BTreeSet::new();
+    for block in &body.blocks {
+        let mut previous: Option<&MirInst> = None;
+        for inst in &block.insts {
+            let prev = previous.replace(inst);
+            if let MirInst::Assign { place, rvalue, .. } = inst
+                && let Some(key) = exact_var_key(place)
+                && let Some(candidate) = candidates.get_mut(&key)
+            {
+                let source = match (prev, rvalue) {
+                    (
+                        Some(MirInst::StorageLive { local, .. }),
+                        MirRvalue::Use(MirOperand::Place(src)),
+                    ) if key == VarKey::Local(local.0) && !matches!(src, MirPlace::Temp(_)) => {
+                        root_var_key(src).filter(|root| *root != key && vars.contains_key(root))
+                    }
+                    _ => None,
+                };
+                // Defer cleanup can lower the same binding on several paths. They must
+                // all read the same root for its liveness dependency to be unambiguous.
+                match source {
+                    Some(source) if candidate.is_none_or(|old| old == source) => {
+                        *candidate = Some(source);
+                    }
+                    _ => {
+                        rejected.insert(key);
+                    }
+                }
+            }
+        }
+    }
+    candidates.retain(|key, source| source.is_some() && !rejected.contains(key));
+    if candidates.is_empty() {
+        return;
+    }
+    for (&key, &source) in &candidates {
+        vars.get_mut(&key).unwrap().borrow_source = source;
+    }
+
+    let (_, live_out) = compute_liveness(body, vars, overwrites);
+    let calls = CallOwnership {
+        body,
+        structs,
+        modes,
+    };
+    for (block, mut live) in body.blocks.iter().zip(live_out) {
+        collect_terminator_uses(&block.terminator, vars, &mut live);
+        if let MirTerminator::Return {
+            value: Some(MirOperand::Place(place)),
+        } = &block.terminator
+        {
+            rejected.extend(root_var_key(place));
+        }
+        for (inst, &overwrite) in block.insts.iter().zip(&overwrites[block.id.0]).rev() {
+            apply_inst_liveness(inst, overwrite, vars, &mut live);
+            let (mut changed, barrier) = borrow_invalidations(inst, vars);
+            for (place, _) in collect_owning_sources(inst, &calls, vars) {
+                let root = root_var_key(&place);
+                rejected.extend(root);
+                // An owned call argument can be released or reused inside the call.
+                if matches!(
+                    inst,
+                    MirInst::Assign {
+                        rvalue: MirRvalue::Call { .. },
+                        ..
+                    } | MirInst::Eval {
+                        rvalue: MirRvalue::Call { .. },
+                        ..
+                    }
+                ) {
+                    changed.extend(root);
+                }
+            }
+            if barrier || !changed.is_empty() {
+                for (&key, source) in &candidates {
+                    if live.contains(&key)
+                        && (barrier
+                            || changed.contains(&key)
+                            || source.is_some_and(|root| changed.contains(&root)))
+                    {
+                        rejected.insert(key);
+                    }
+                }
+            }
+        }
+    }
+
+    for local in &mut body.locals {
+        let key = VarKey::Local(local.id.0);
+        if !candidates.contains_key(&key) {
+            continue;
+        }
+        let meta = vars.get_mut(&key).unwrap();
+        if rejected.contains(&key) {
+            meta.borrow_source = None;
+        } else {
+            local.borrowed = true;
+            meta.is_borrowed_local = true;
+            meta.is_owned_var = false;
+        }
+    }
+}
+
+fn borrow_invalidations(
+    inst: &MirInst,
+    vars: &BTreeMap<VarKey, VarMeta>,
+) -> (BTreeSet<VarKey>, bool) {
+    let mut changed = BTreeSet::new();
+    let rvalue = match inst {
+        MirInst::StorageLive { local, .. } | MirInst::StorageDead { local, .. } => {
+            changed.insert(VarKey::Local(local.0));
+            None
+        }
+        MirInst::Assign { place, rvalue, .. } => {
+            changed.extend(root_var_key(place));
+            Some(rvalue)
+        }
+        MirInst::Eval { rvalue, .. } => Some(rvalue),
+        MirInst::CompoundAssign { place, .. }
+        | MirInst::MakeUnique { place, .. }
+        | MirInst::Drop { place, .. }
+        | MirInst::FfiPin { place, .. }
+        | MirInst::FfiUnpin { place, .. } => {
+            changed.extend(root_var_key(place));
+            None
+        }
+        MirInst::ListMove { dst, src, .. } => {
+            changed.extend(root_var_key(dst));
+            changed.extend(root_var_key(src));
+            None
+        }
+        _ => None,
+    };
+    if let Some(MirRvalue::Call { callee, args }) = rvalue {
+        let is_update = callee
+            .rsplit_once('.')
+            .is_some_and(|(_, method)| crate::mir::MUTATING_METHODS.contains(&method));
+        for (index, arg) in args.iter().enumerate() {
+            if (arg.pass_by_mut || (index == 0 && is_update && callee.starts_with('.')))
+                && let MirOperand::Place(place) = &arg.operand
+            {
+                changed.extend(root_var_key(place));
+            }
+        }
+        if is_update {
+            changed.extend(callee_receiver(callee, vars));
+        }
+        let barrier = inst.is_suspension_point() || avocet_ffi::is_foreign_callee(callee);
+        return (changed, barrier);
+    }
+    (changed, false)
+}
+
 fn call_consumes_replaced_local(
     previous: &MirInst,
     replacement: &MirRvalue,
     local: VarKey,
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    calls: &CallOwnership<'_>,
 ) -> bool {
     let MirInst::Assign {
         place: MirPlace::Temp(result),
@@ -553,7 +769,7 @@ fn call_consumes_replaced_local(
     if !matches!(replacement, MirRvalue::Use(MirOperand::Place(MirPlace::Temp(t))) if t == result) {
         return false;
     }
-    let Some(modes) = callee_ownership.get(callee) else {
+    let Some(modes) = calls.get(callee, args) else {
         return false;
     };
     let mut uses = args.iter().enumerate().filter_map(|(index, arg)| {
@@ -650,24 +866,24 @@ fn collect_place_uses(
     out: &mut BTreeSet<VarKey>,
 ) {
     match place {
-        MirPlace::Local { id, .. } => {
-            let k = VarKey::Local(id.0);
-            if vars.contains_key(&k) {
-                out.insert(k);
-            }
-        }
-        MirPlace::Temp(t) => {
-            let k = VarKey::Temp(t.0);
-            if vars.contains_key(&k) {
-                out.insert(k);
-            }
-        }
+        MirPlace::Local { id, .. } => add_var_use(VarKey::Local(id.0), vars, out),
+        MirPlace::Temp(t) => add_var_use(VarKey::Temp(t.0), vars, out),
         MirPlace::Field { base, .. } => collect_place_uses(base, vars, out),
         MirPlace::Index { base, index, .. } => {
             collect_place_uses(base, vars, out);
             collect_operand_uses(index, vars, out);
         }
         MirPlace::ReturnSlot => {}
+    }
+}
+
+fn add_var_use(key: VarKey, vars: &BTreeMap<VarKey, VarMeta>, out: &mut BTreeSet<VarKey>) {
+    let mut next = Some(key);
+    while let Some(key) = next
+        && let Some(meta) = vars.get(&key)
+        && out.insert(key)
+    {
+        next = meta.borrow_source;
     }
 }
 
@@ -691,20 +907,24 @@ fn collect_callee_receiver_uses(
     vars: &BTreeMap<VarKey, VarMeta>,
     out: &mut BTreeSet<VarKey>,
 ) {
+    if let Some(key) = callee_receiver(callee, vars) {
+        add_var_use(key, vars, out);
+    }
+}
+
+fn callee_receiver(callee: &str, vars: &BTreeMap<VarKey, VarMeta>) -> Option<VarKey> {
     let root = callee.split(['.', '[']).next().unwrap_or("");
     if root.is_empty() {
-        return;
+        return None;
     }
-    for (key, meta) in vars {
+    vars.iter().find_map(|(&key, meta)| {
         let named = match &meta.place {
             MirPlace::Local { name, .. } => name.as_str() == root,
             MirPlace::Temp(_) => meta.place.to_string() == root,
             _ => false,
         };
-        if named {
-            out.insert(*key);
-        }
-    }
+        named.then_some(key)
+    })
 }
 
 fn collect_rvalue_uses(
@@ -715,7 +935,8 @@ fn collect_rvalue_uses(
     match rv {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
-        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::NumericConvert { operand: op, .. }
+        | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)
@@ -888,11 +1109,10 @@ fn push_if_rc_place(
 /// is **NOT** an owning sink and produces **0** entries here!
 fn collect_owning_sources(
     inst: &MirInst,
-    return_type: &Ty,
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    calls: &CallOwnership<'_>,
     vars: &BTreeMap<VarKey, VarMeta>,
-    struct_fields: &crate::uniqueness::StructFields<'_>,
 ) -> Vec<(MirPlace, Ty)> {
+    let struct_fields = calls.structs;
     let mut out = Vec::new();
     let (dest_place, rvalue) = match inst {
         MirInst::Assign { place, rvalue, .. } => (Some(place), rvalue),
@@ -910,7 +1130,7 @@ fn collect_owning_sources(
     }
 
     let dest_needs_rc = dest_place.is_none_or(|p| match p {
-        MirPlace::ReturnSlot => needs_rc(return_type),
+        MirPlace::ReturnSlot => needs_rc(&calls.body.return_type),
         other => resolve_place_ty(other, vars, struct_fields).is_some_and(|t| needs_rc(&t)),
     });
 
@@ -951,7 +1171,7 @@ fn collect_owning_sources(
                 for a in args {
                     push_if_rc_place(&a.operand, vars, struct_fields, &mut out);
                 }
-            } else if let Some(modes) = callee_ownership.get(callee) {
+            } else if let Some(modes) = calls.get(callee, args) {
                 for (i, a) in args.iter().enumerate() {
                     if modes.get(i).copied() == Some(ParamOwnership::Owned) {
                         push_if_rc_place(&a.operand, vars, struct_fields, &mut out);

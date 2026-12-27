@@ -1,0 +1,33 @@
+fn make_matrix(rows: i64, cols: i64) -> [[i64]] {
+    let mut grid: [[i64]] = []
+    let mut r = 0
+    while r < rows {
+        let mut row: [i64] = []
+        let mut c = 0
+        while c < cols {
+            row.push(r * cols + c)
+            c = c + 1
+        }
+        grid.push(row)
+        r = r + 1
+    }
+    return grid
+}
+
+fn compare_loop(a: [[i64]], b: [[i64]], rounds: i64) -> i64 {
+    let mut hits = 0
+    let mut r = 0
+    while r < rounds {
+        if a == b {
+            hits = hits + 1
+        }
+        r = r + 1
+    }
+    return hits
+}
+
+pub fn main() {
+    let a = make_matrix(500, 500)
+    let b = make_matrix(500, 500)
+    println(compare_loop(a, b, 100))
+}

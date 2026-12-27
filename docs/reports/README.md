@@ -6,10 +6,16 @@
 
 [local-tests/](local-tests/README.md)에는 현재 소스의 로컬 테스트 결과가 있다. 다른 보고서와 달리 실행할 때마다 덮어쓴다.
 
+## 표준 라이브러리
+
+[stdlib-api-coverage.md](stdlib-api-coverage.md)에는 공개 API의 계약마다 테스트가 있는지 센 결과가 있다. 테스트가 현재 소스와 비교하므로 바뀔 때마다 덮어쓴다.
+
 ## 릴리스 검증
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.7-w6-structural-equality-windows.md](release-validation/0.1.7-w6-structural-equality-windows.md) | 0.1.7 LANG-6 구조적 동등 비교의 전체 회귀, `0.1.6` 대비 24개 동등 비교·18개 언어 기능 성능과 최대 메모리 (Windows) |
+| [0.1.7-w6-structural-equality.md](release-validation/0.1.7-w6-structural-equality.md) | 0.1.7 LANG-6 구조적 동등 비교(RFC-0019) 전체 백엔드(JIT·Debug·LLVM Release·WASM) 통합·진단·워크스페이스 일치, 소유권 계측·Nightly ASAN·LSan(34 LLVM·37 Cranelift), `0.1.6` 대비 24개 동등 비교·18개 언어 기능 성능과 최대 메모리 기준선 (Linux) |
 | [v0.1.6-release-gate.md](release-validation/v0.1.6-release-gate.md) | 0.1.6 정확성·RFC-0023·RFC-0025·고정 객체 해제 통합 검증(Linux·Windows), v0.1.5 대비 언어 기능·값 저장 성능 비교, Linux·Windows 배포 아카이브 스모크와 릴리스 게이트 |
 | [v0.1.5-release-gate.md](release-validation/v0.1.5-release-gate.md) | 0.1.5 LANG-7 공통 Map 통합 검증(Windows·Linux), v0.1.3 대비 언어 기능 성능 회복, Windows 배포 아카이브 스모크와 릴리스 게이트 |
 | [v0.1.4-release-gate.md](release-validation/v0.1.4-release-gate.md) | 0.1.4 LANG-1·3~6 통합 검증, RFC-0022 WASM 검증, v0.1.3 대비 성능과 Map 회귀 원인, 릴리스 보류 판정 |
@@ -43,6 +49,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.7-w11-wasm-memory-and-map.md](benchmarks/0.1.7-w11-wasm-memory-and-map.md) | WASM 할당·해제와 Map의 실행 시간, 메모리 재사용, 코드 크기 (Linux, Wasmtime) |
 | [0.1.6-hotfix-value-storage-linux.md](benchmarks/0.1.6-hotfix-value-storage-linux.md) | 0.1.6 풀·`[str]` 성능 회귀 hotfix 뒤 `0.1.5` 대비 15회 교대 비교, 커밋별 원인 실험과 Cranelift 배치 민감도 (Linux) |
 | [0.1.6-w7-value-storage-linux.md](benchmarks/0.1.6-w7-value-storage-linux.md) | `0.1.5` 대비 풀·리스트·클로저·`RFC-0023` 재사용 워크로드 15회 교대 비교와 커밋별 회귀 분해 (Linux) |
 | [0.1.6-w4-pool-descriptor-windows.md](benchmarks/0.1.6-w4-pool-descriptor-windows.md) | `Pool<T>`의 `ValueDescriptorV1` 이관 전후 삽입·조회·교체·그래프 순회 15회 교대 비교 (Windows) |

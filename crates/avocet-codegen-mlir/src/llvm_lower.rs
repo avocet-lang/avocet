@@ -325,10 +325,6 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
     );
     let _ = writeln!(out, "  llvm.func @avocet_promote_atomic(!llvm.ptr)");
     let _ = writeln!(out, "  llvm.func @avocet_list_len(!llvm.ptr) -> i64");
-    let _ = writeln!(
-        out,
-        "  llvm.func @avocet_list_eq(!llvm.ptr, !llvm.ptr, i64) -> i64"
-    );
     let _ = writeln!(out, "  llvm.func @avocet_par_alloc_list(i64) -> !llvm.ptr");
     let _ = writeln!(
         out,
@@ -1021,6 +1017,13 @@ pub(crate) fn str_method_sig(
         "pad_right" => ("avocet_str_pad_right", &["i64", "ptr"], "ptr"),
         "chars" => ("avocet_str_chars", &[], "list"),
         "split" => ("avocet_str_split", &["ptr"], "list"),
+        "lines" => ("avocet_str_lines", &[], "list"),
+        "__find" => ("avocet_str_find", &["ptr"], "i64"),
+        "__is_int" => ("avocet_str_is_int", &[], "bool"),
+        "__to_int" => ("avocet_str_to_int", &[], "i64"),
+        "__is_float" => ("avocet_str_is_float", &[], "bool"),
+        "__to_float" => ("avocet_str_to_float", &[], "double"),
+        "__fmt" => ("avocet_fmt_str", &["ptr"], "ptr"),
         _ => return None,
     })
 }
@@ -1032,15 +1035,31 @@ const INTEGER_OVERFLOW_TRAP: i64 = 3021 << 32;
 /// `AotTrapKind::Invariant`: `E3014`, a struct invariant that does not hold.
 const INVARIANT_TRAP: i64 = 3014 << 32;
 
-/// The numeric conversion a `call_builtin` performs (`f64(n)`, `u8(x)`), as Cranelift's
-/// `emit_numeric_conversion` does it: `u64` converts like `i64`, without a range check
-/// (Week 97).
-pub(crate) fn numeric_cast_target(attrs: &[(String, MlirAttr)]) -> Option<&str> {
-    builtin_name(attrs).filter(|name| {
-        matches!(
-            *name,
-            "f64" | "f32" | "i64" | "u64" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8"
-        )
+/// Runtime trap code of an unmet `requires` (`E3012`), as `AotTrapKind::Precondition`.
+const PRECONDITION_TRAP: i64 = 3012 << 32;
+const POSTCONDITION_TRAP: i64 = 3013 << 32;
+
+pub(crate) fn numeric_cast_target(attrs: &[(String, MlirAttr)]) -> Option<avocet_hir::Ty> {
+    use avocet_hir::Ty;
+    let unsigned = attrs
+        .iter()
+        .any(|(k, v)| k == "unsigned" && *v == MlirAttr::Bool(true));
+    let target = attrs.iter().find_map(|(k, v)| match (k.as_str(), v) {
+        ("target", MlirAttr::Type(ty)) => Some(ty),
+        _ => None,
+    })?;
+    Some(match (target, unsigned) {
+        (MlirType::I8, false) => Ty::I8,
+        (MlirType::I8, true) => Ty::U8,
+        (MlirType::I16, false) => Ty::I16,
+        (MlirType::I16, true) => Ty::U16,
+        (MlirType::I32, false) => Ty::I32,
+        (MlirType::I32, true) => Ty::U32,
+        (MlirType::I64, false) => Ty::I64,
+        (MlirType::I64, true) => Ty::U64,
+        (MlirType::F32, false) => Ty::F32,
+        (MlirType::F64, false) => Ty::F64,
+        _ => return None,
     })
 }
 
@@ -1261,6 +1280,10 @@ struct LlvmIrEmitter {
     tmp_seq: usize,
     assume_count: usize,
     bounds_trap_count: usize,
+    in_async_poll: bool,
+    async_state_offset: i64,
+    async_exit_none: bool,
+    task_adapters: usize,
 }
 
 impl LlvmIrEmitter {
@@ -1297,6 +1320,10 @@ impl LlvmIrEmitter {
             tmp_seq: 0,
             assume_count: 0,
             bounds_trap_count: 0,
+            in_async_poll: false,
+            async_state_offset: 8,
+            async_exit_none: false,
+            task_adapters: 0,
         }
     }
 
@@ -1395,7 +1422,617 @@ impl LlvmIrEmitter {
         out
     }
 
+    fn emit_async_func(&mut self, out: &mut String, func: &MlirFunc) {
+        let sym = native_user_symbol(&func.name);
+        let poll_sym =
+            if let Some(inner) = sym.strip_prefix("@\"").and_then(|s| s.strip_suffix('"')) {
+                format!("@\"{inner}__poll\"")
+            } else {
+                format!("{sym}__poll")
+            };
+        let frame_bytes = generic_int_attr(&func.attrs, "avocet.async_frame_bytes").max(16);
+        let state_offset = generic_int_attr(&func.attrs, "avocet.async_state_offset").max(8);
+        let ret_ty = func
+            .return_ty
+            .as_ref()
+            .map_or(Cow::Borrowed("void"), llvm_abi_ty);
+
+        self.decls.insert(
+            "declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg)".into(),
+        );
+        self.decls
+            .insert("declare i64 @avocet_task_run(i64, i64)".into());
+
+        // 1. Synchronous-ABI wrapper: allocates the coroutine frame, copies parameters, and
+        //    drives the poll state machine via `avocet_task_run`.
+        let _ = write!(out, "define internal {ret_ty} {sym}(");
+        for (i, p) in func.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let pty = llvm_abi_ty(&p.ty);
+            if p.ty == MlirType::I128 {
+                let _ = write!(out, "{pty} %{}.abi", p.value.0);
+            } else {
+                let _ = write!(out, "{pty} {}", format_llvm_val(&p.value));
+            }
+        }
+        out.push_str(") {\nentry:\n");
+        let _ = writeln!(
+            out,
+            "  %frame = alloca [{frame_bytes} x i8], align 8\n  call void @llvm.memset.p0.i64(ptr align 8 %frame, i8 0, i64 {frame_bytes}, i1 false)"
+        );
+        for (i, p) in func.params.iter().enumerate() {
+            let Some(offset) =
+                find_int_attr(&func.attrs, &format!("avocet.async_param_offset_{i}"))
+            else {
+                continue;
+            };
+            let val = if p.ty == MlirType::I128 {
+                let unpacked = format_llvm_val(&p.value);
+                emit_abi_unpack_i128(out, &unpacked, &format!("%{}.abi", p.value.0));
+                unpacked
+            } else {
+                format_llvm_val(&p.value)
+            };
+            let pty_ir = mlir_ty_to_llvm_ir(&p.ty);
+            let align = llvm_align_for_ty(&p.ty);
+            let _ = writeln!(
+                out,
+                "  %param_slot_{i} = getelementptr i8, ptr %frame, i64 {offset}\n  store {pty_ir} {val}, ptr %param_slot_{i}, align {align}"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "  %poll_word = ptrtoint ptr {poll_sym} to i64\n  %frame_word = ptrtoint ptr %frame to i64\n  %completed = call i64 @avocet_task_run(i64 %poll_word, i64 %frame_word)"
+        );
+        if let Some(rty) = &func.return_ty {
+            let rty_ir = mlir_ty_to_llvm_ir(rty);
+            let align = llvm_align_for_ty(rty);
+            let zero = llvm_zero_literal(&rty_ir);
+            let _ = writeln!(
+                out,
+                "  %raw_ret = load {rty_ir}, ptr %frame, align {align}\n  %ok = icmp ne i64 %completed, 0\n  %sel_ret = select i1 %ok, {rty_ir} %raw_ret, {rty_ir} {zero}"
+            );
+            if *rty == MlirType::I128 {
+                emit_abi_pack_i128(out, "%abi_ret", "%sel_ret");
+                out.push_str("  ret { i64, i64 } %abi_ret\n");
+            } else {
+                let _ = writeln!(out, "  ret {rty_ir} %sel_ret");
+            }
+        } else {
+            out.push_str("  ret void\n");
+        }
+        out.push_str("}\n\n");
+
+        // 2. Coroutine poll function `define internal i64 @<sym>__poll(ptr %frame)`.
+        let mut frame_slots: Vec<(String, i64)> = Vec::new();
+        let mut sleep_states: Vec<i64> = Vec::new();
+        for bb in &func.blocks {
+            for op in &bb.ops {
+                if let MlirOp::AvocetGeneric {
+                    op_name,
+                    result,
+                    attrs,
+                    ..
+                } = op
+                {
+                    if op_name == "avocet.async_slot"
+                        && let Some((res, _)) = result
+                        && let Some(off) = find_int_attr(attrs, "async_slot_offset")
+                    {
+                        frame_slots.push((format_llvm_val(res), off));
+                    } else if op_name == "avocet.task_sleep_ms"
+                        && let Some(state) = find_int_attr(attrs, "state")
+                    {
+                        sleep_states.push(state);
+                    }
+                }
+            }
+        }
+
+        let first_label = func.blocks.first().map_or("bb0", |bb| bb.label.as_str());
+        let _ = writeln!(out, "define internal i64 {poll_sym}(ptr %frame) {{");
+        let body_start = out.len();
+        self.entry_allocas.clear();
+        let _ = writeln!(
+            out,
+            "async_entry:\n  %async_state_ptr = getelementptr i8, ptr %frame, i64 {state_offset}\n  %async_state = load i64, ptr %async_state_ptr, align 8"
+        );
+        for (slot, off) in &frame_slots {
+            let _ = writeln!(out, "  {slot} = getelementptr i8, ptr %frame, i64 {off}");
+        }
+        // The body names the place of a `mut` argument by its parameter.
+        for (i, p) in func.params.iter().enumerate() {
+            if func_has_bool_attr(func, &format!("avocet.async_param_ref_{i}"))
+                && let Some(offset) =
+                    find_int_attr(&func.attrs, &format!("avocet.async_param_offset_{i}"))
+            {
+                let _ = writeln!(
+                    out,
+                    "  %param_ref_{i} = getelementptr i8, ptr %frame, i64 {offset}\n  {} = load ptr, ptr %param_ref_{i}, align 8",
+                    format_llvm_val(&p.value)
+                );
+            }
+        }
+        let _ = write!(out, "  switch i64 %async_state, label %{first_label} [");
+        for state in &sleep_states {
+            let _ = write!(out, " i64 {state}, label %async_resume_{state}");
+        }
+        out.push_str(" ]\n");
+
+        let prev_poll = self.in_async_poll;
+        let prev_state_off = self.async_state_offset;
+        self.in_async_poll = true;
+        self.async_state_offset = state_offset;
+        self.async_exit_none = false;
+
+        let mut value_remap: HashMap<String, String> = HashMap::new();
+        for bb in &func.blocks {
+            self.async_exit_none = false;
+            let _ = writeln!(out, "{}:", bb.label);
+            let mut cur_label = bb.label.clone();
+            self.emit_ops(out, &bb.ops, &mut cur_label, &mut value_remap);
+            self.emit_terminator(out, &bb.terminator, &value_remap);
+        }
+
+        self.in_async_poll = prev_poll;
+        self.async_state_offset = prev_state_off;
+        self.async_exit_none = false;
+
+        if !self.entry_allocas.is_empty()
+            && let Some(label_end) = out[body_start..].find('\n')
+        {
+            let allocas = std::mem::take(&mut self.entry_allocas);
+            out.insert_str(body_start + label_end + 1, &allocas);
+        }
+        out.push_str("}\n");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_task_await(
+        &mut self,
+        out: &mut String,
+        res: &MlirValue,
+        res_ty: &MlirType,
+        handle: &MlirValue,
+        dup_result: bool,
+        cur_label: &mut String,
+        remap: &HashMap<String, String>,
+    ) {
+        self.decls
+            .insert("declare i64 @avocet_task_await_words(i64, i64)".into());
+        self.decls
+            .insert("declare void @avocet_task_restore_trap(i64)".into());
+        self.decls
+            .insert("declare i64 @avocet_task_current_cancelled()".into());
+        self.decls
+            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+
+        let slot = self.fresh("await_slot");
+        let _ = writeln!(self.entry_allocas, "  {slot} = alloca [2 x i64], align 8");
+
+        let h = self.resolve_val(handle, remap);
+        let h_word = self.fresh("await_h");
+        let slot_word = self.fresh("await_out");
+        let completed = self.fresh("await_done");
+        let trap_ptr = self.fresh("await_trap_ptr");
+        let trap = self.fresh("await_trap");
+        let trapped = self.fresh("await_trapped");
+        let is_done = self.fresh("await_ok");
+        let cur_cancel = self.fresh("await_cur_cancel");
+        let is_cur_cancel = self.fresh("await_is_cur_cancel");
+        let raw_val = self.fresh("await_raw");
+        let joined_word = self.fresh("await_word");
+
+        let check_lbl = self
+            .fresh("await_check")
+            .trim_start_matches('%')
+            .to_string();
+        let abort_lbl = self
+            .fresh("await_abort")
+            .trim_start_matches('%')
+            .to_string();
+        let ready_lbl = self
+            .fresh("await_ready")
+            .trim_start_matches('%')
+            .to_string();
+        let cancel_lbl = self
+            .fresh("await_cancelled")
+            .trim_start_matches('%')
+            .to_string();
+        let unexpected_lbl = self
+            .fresh("await_unexpected")
+            .trim_start_matches('%')
+            .to_string();
+        let joined_lbl = self
+            .fresh("await_joined")
+            .trim_start_matches('%')
+            .to_string();
+
+        let _ = writeln!(
+            out,
+            "  {h_word} = ptrtoint ptr {h} to i64\n  {slot_word} = ptrtoint ptr {slot} to i64\n  {completed} = call i64 @avocet_task_await_words(i64 {h_word}, i64 {slot_word})\n  {trap_ptr} = getelementptr i8, ptr {slot}, i64 8\n  {trap} = load i64, ptr {trap_ptr}, align 8\n  call void @avocet_task_restore_trap(i64 {trap})\n  {trapped} = icmp ne i64 {trap}, 0\n  br i1 {trapped}, label %{abort_lbl}, label %{check_lbl}\n{abort_lbl}:\n  call void @avocet_aot_trap(i64 1)\n  unreachable\n{check_lbl}:\n  {is_done} = icmp ne i64 {completed}, 0\n  br i1 {is_done}, label %{ready_lbl}, label %{cancel_lbl}\n{cancel_lbl}:\n  {cur_cancel} = call i64 @avocet_task_current_cancelled()\n  {is_cur_cancel} = icmp ne i64 {cur_cancel}, 0\n  br i1 {is_cur_cancel}, label %{joined_lbl}, label %{unexpected_lbl}\n{unexpected_lbl}:\n  call void @avocet_aot_trap(i64 1)\n  unreachable\n{ready_lbl}:\n  {raw_val} = load i64, ptr {slot}, align 8",
+        );
+        if dup_result {
+            self.decls.insert("declare void @avocet_dup(ptr)".into());
+            let dup_ptr = self.fresh("await_dup_ptr");
+            let _ = writeln!(
+                out,
+                "  {dup_ptr} = inttoptr i64 {raw_val} to ptr\n  call void @avocet_dup(ptr {dup_ptr})"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "  br label %{joined_lbl}\n{joined_lbl}:\n  {joined_word} = phi i64 [ {raw_val}, %{ready_lbl} ], [ 0, %{cancel_lbl} ]"
+        );
+        let res_ir = format_llvm_val(res);
+        let target_ir = mlir_ty_to_llvm_ir(res_ty);
+        match target_ir.as_ref() {
+            "i64" => {
+                let _ = writeln!(out, "  {res_ir} = add i64 {joined_word}, 0");
+            }
+            "ptr" => {
+                let _ = writeln!(out, "  {res_ir} = inttoptr i64 {joined_word} to ptr");
+            }
+            "i1" => {
+                let _ = writeln!(out, "  {res_ir} = icmp ne i64 {joined_word}, 0");
+            }
+            "i8" | "i16" | "i32" => {
+                let _ = writeln!(out, "  {res_ir} = trunc i64 {joined_word} to {target_ir}");
+            }
+            "double" => {
+                let _ = writeln!(out, "  {res_ir} = bitcast i64 {joined_word} to double");
+            }
+            "float" => {
+                let bits = self.fresh("await_f32");
+                let _ = writeln!(
+                    out,
+                    "  {bits} = trunc i64 {joined_word} to i32\n  {res_ir} = bitcast i32 {bits} to float"
+                );
+            }
+            _ => {
+                let zero = llvm_zero_literal(&target_ir);
+                let _ = writeln!(
+                    out,
+                    "  {res_ir} = select i1 true, {target_ir} {zero}, {target_ir} {zero}"
+                );
+            }
+        }
+        *cur_label = joined_lbl;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_task_spawn_or_timeout(
+        &mut self,
+        out: &mut String,
+        is_timeout: bool,
+        res: &MlirValue,
+        res_ty: &MlirType,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        cur_label: &mut String,
+        remap: &HashMap<String, String>,
+    ) {
+        let Some((first_val, _)) = operands.first() else {
+            return;
+        };
+        let captures = &operands[1..];
+        let Some(target) = string_attr(attrs, "target") else {
+            return;
+        };
+        let result_release = string_attr(attrs, "result_release").unwrap_or("w");
+        let capture_releases: Vec<String> = attrs
+            .iter()
+            .find_map(|(k, v)| match v {
+                MlirAttr::StrArray(arr) if k == "capture_releases" => Some(arr.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let result_is_result = bool_attr(attrs, "result_is_result");
+        let dup_result = bool_attr(attrs, "dup_result");
+        let timeout_variant = find_int_attr(attrs, "timeout_variant").unwrap_or(-1);
+
+        let adapter_id = self.task_adapters;
+        self.task_adapters += 1;
+        let poll_adapter = format!("@__avocet_task_poll_{adapter_id}");
+        let cleanup_adapter = format!("@__avocet_task_cleanup_{adapter_id}");
+
+        let target_sym = native_user_symbol(target);
+        let (target_param_tys, target_ret_ir) = self
+            .fn_sigs
+            .get(target)
+            .cloned()
+            .unwrap_or_else(|| (vec!["i64".to_string(); captures.len()], "i64".to_string()));
+
+        self.decls
+            .insert("declare i64 @avocet_task_last_run_completed()".into());
+        self.decls
+            .insert("declare i64 @avocet_task_take_trap()".into());
+        self.decls
+            .insert("declare void @avocet_task_cancel_siblings()".into());
+        self.decls
+            .insert("declare i64 @avocet_task_spawn_words(i64, i64, i64, i64, i64)".into());
+
+        // Emit poll adapter into `self.globals`.
+        let mut poll_ir = String::new();
+        let _ = writeln!(
+            poll_ir,
+            "define internal i64 {poll_adapter}(ptr %frame) {{\nentry:"
+        );
+        let mut call_args = Vec::with_capacity(captures.len());
+        for (i, param_ir) in target_param_tys.iter().enumerate().take(captures.len()) {
+            let off = 16 + 8 * i;
+            let _ = writeln!(
+                poll_ir,
+                "  %cap_ptr_{i} = getelementptr i8, ptr %frame, i64 {off}\n  %cap_w_{i} = load i64, ptr %cap_ptr_{i}, align 8"
+            );
+            let arg = match param_ir.as_str() {
+                "i64" => format!("%cap_w_{i}"),
+                "ptr" => {
+                    let _ = writeln!(poll_ir, "  %cap_v_{i} = inttoptr i64 %cap_w_{i} to ptr");
+                    format!("%cap_v_{i}")
+                }
+                "i1" => {
+                    let _ = writeln!(poll_ir, "  %cap_v_{i} = icmp ne i64 %cap_w_{i}, 0");
+                    format!("%cap_v_{i}")
+                }
+                "i8" | "i16" | "i32" => {
+                    let _ = writeln!(poll_ir, "  %cap_v_{i} = trunc i64 %cap_w_{i} to {param_ir}");
+                    format!("%cap_v_{i}")
+                }
+                "double" => {
+                    let _ = writeln!(poll_ir, "  %cap_v_{i} = bitcast i64 %cap_w_{i} to double");
+                    format!("%cap_v_{i}")
+                }
+                "float" => {
+                    let _ = writeln!(
+                        poll_ir,
+                        "  %cap_f32_{i} = trunc i64 %cap_w_{i} to i32\n  %cap_v_{i} = bitcast i32 %cap_f32_{i} to float"
+                    );
+                    format!("%cap_v_{i}")
+                }
+                _ => format!("%cap_w_{i}"),
+            };
+            call_args.push(format!("{param_ir} {arg}"));
+        }
+        let args_str = call_args.join(", ");
+        let res_word = if target_ret_ir == "void" {
+            let _ = writeln!(poll_ir, "  call void {target_sym}({args_str})");
+            "0".to_string()
+        } else {
+            let _ = writeln!(
+                poll_ir,
+                "  %call_res = call {target_ret_ir} {target_sym}({args_str})"
+            );
+            match target_ret_ir.as_str() {
+                "i64" => "%call_res".to_string(),
+                "ptr" => {
+                    poll_ir.push_str("  %res_word = ptrtoint ptr %call_res to i64\n");
+                    "%res_word".to_string()
+                }
+                "i1" | "i8" | "i16" | "i32" => {
+                    let _ = writeln!(
+                        poll_ir,
+                        "  %res_word = zext {target_ret_ir} %call_res to i64"
+                    );
+                    "%res_word".to_string()
+                }
+                "double" => {
+                    poll_ir.push_str("  %res_word = bitcast double %call_res to i64\n");
+                    "%res_word".to_string()
+                }
+                "float" => {
+                    poll_ir.push_str(
+                        "  %res_f32 = bitcast float %call_res to i32\n  %res_word = zext i32 %res_f32 to i64\n",
+                    );
+                    "%res_word".to_string()
+                }
+                _ => "0".to_string(),
+            }
+        };
+        let _ = writeln!(
+            poll_ir,
+            "  %completed = call i64 @avocet_task_last_run_completed()\n  %trap = call i64 @avocet_task_take_trap()\n  store i64 {res_word}, ptr %frame, align 8\n  %trap_slot = getelementptr i8, ptr %frame, i64 8\n  store i64 %trap, ptr %trap_slot, align 8\n  %trapped = icmp ne i64 %trap, 0"
+        );
+        if result_is_result {
+            let _ = writeln!(
+                poll_ir,
+                "  br i1 %trapped, label %failed, label %check_res\ncheck_res:\n  %nonnull = icmp ne i64 {res_word}, 0\n  br i1 %nonnull, label %inspect, label %done\ninspect:\n  %res_ptr = inttoptr i64 {res_word} to ptr\n  %tag = load i64, ptr %res_ptr, align 8\n  %is_err = icmp eq i64 %tag, 1\n  br i1 %is_err, label %failed, label %done"
+            );
+        } else {
+            poll_ir.push_str("  br i1 %trapped, label %failed, label %done\n");
+        }
+        poll_ir.push_str(
+            "failed:\n  call void @avocet_task_cancel_siblings()\n  br label %done\ndone:\n  %is_ok = icmp ne i64 %completed, 0\n  %status = select i1 %is_ok, i64 0, i64 -1\n  ret i64 %status\n}",
+        );
+        self.globals.push(poll_ir);
+
+        // Emit cleanup adapter into `self.globals`.
+        let mut cleanup_ir = String::new();
+        let _ = writeln!(
+            cleanup_ir,
+            "define internal void {cleanup_adapter}(ptr %frame) {{\nentry:"
+        );
+        let mut drop_idx = 0usize;
+        if result_release != "w" {
+            let mut drop_body = String::new();
+            self.emit_drop_value(&mut drop_body, "%drop_res", result_release);
+            let _ = writeln!(
+                cleanup_ir,
+                "  %drop_res = load ptr, ptr %frame, align 8\n  %drop_res_nn = icmp ne ptr %drop_res, null\n  br i1 %drop_res_nn, label %drop_{drop_idx}, label %after_{drop_idx}\ndrop_{drop_idx}:\n{drop_body}  br label %after_{drop_idx}\nafter_{drop_idx}:"
+            );
+            drop_idx += 1;
+        }
+        for (i, rel) in capture_releases.iter().enumerate() {
+            if rel != "w" {
+                let off = 16 + 8 * i;
+                let mut drop_body = String::new();
+                self.emit_drop_value(&mut drop_body, &format!("%drop_cap_{i}"), rel);
+                let _ = writeln!(
+                    cleanup_ir,
+                    "  %cap_dptr_{i} = getelementptr i8, ptr %frame, i64 {off}\n  %drop_cap_{i} = load ptr, ptr %cap_dptr_{i}, align 8\n  %cap_nn_{i} = icmp ne ptr %drop_cap_{i}, null\n  br i1 %cap_nn_{i}, label %drop_{drop_idx}, label %after_{drop_idx}\ndrop_{drop_idx}:\n{drop_body}  br label %after_{drop_idx}\nafter_{drop_idx}:"
+                );
+                drop_idx += 1;
+            }
+        }
+        cleanup_ir.push_str("  ret void\n}");
+        self.globals.push(cleanup_ir);
+
+        // Pack captures into a stack word array at the call site.
+        let count = captures.len();
+        let caps_word = if count == 0 {
+            "0".to_string()
+        } else {
+            let arr = self.fresh("task_caps");
+            let _ = writeln!(
+                self.entry_allocas,
+                "  {arr} = alloca [{count} x i64], align 8"
+            );
+            for (i, (v, ty)) in captures.iter().enumerate() {
+                let val = self.resolve_val(v, remap);
+                let word = self.emit_bits_word(out, &val, ty);
+                let slot = self.fresh("task_cap_slot");
+                let _ = writeln!(
+                    out,
+                    "  {slot} = getelementptr [{count} x i64], ptr {arr}, i64 0, i64 {i}\n  store i64 {word}, ptr {slot}, align 8"
+                );
+            }
+            let addr = self.fresh("task_caps_word");
+            let _ = writeln!(out, "  {addr} = ptrtoint ptr {arr} to i64");
+            addr
+        };
+
+        let poll_word = self.fresh("task_poll_word");
+        let cleanup_word = self.fresh("task_cleanup_word");
+        let _ = writeln!(
+            out,
+            "  {poll_word} = ptrtoint ptr {poll_adapter} to i64\n  {cleanup_word} = ptrtoint ptr {cleanup_adapter} to i64"
+        );
+
+        let first = self.resolve_val(first_val, remap);
+        if !is_timeout {
+            let scope_word = self.fresh("task_scope_word");
+            let handle_word = self.fresh("task_handle_word");
+            let res_ir = format_llvm_val(res);
+            let _ = writeln!(
+                out,
+                "  {scope_word} = ptrtoint ptr {first} to i64\n  {handle_word} = call i64 @avocet_task_spawn_words(i64 {scope_word}, i64 {poll_word}, i64 {cleanup_word}, i64 {caps_word}, i64 {count})\n  {res_ir} = inttoptr i64 {handle_word} to ptr"
+            );
+            return;
+        }
+
+        // `task.__timeout$<target>(ms, captures...)`
+        self.decls
+            .insert("declare i64 @avocet_task_scope_enter()".into());
+        self.decls
+            .insert("declare i64 @avocet_task_scope_close(i64)".into());
+        self.decls
+            .insert("declare void @avocet_task_restore_trap(i64)".into());
+        self.decls
+            .insert("declare i64 @avocet_task_timeout_words(i64, i64, i64, i64)".into());
+        self.decls
+            .insert("declare i64 @avocet_task_timeout_message()".into());
+        self.decls
+            .insert("declare ptr @avocet_tagged_new1(i64, i64)".into());
+
+        let out_slot = self.fresh("timeout_out");
+        let _ = writeln!(
+            self.entry_allocas,
+            "  {out_slot} = alloca [2 x i64], align 8"
+        );
+
+        let scope = self.fresh("timeout_scope");
+        let handle = self.fresh("timeout_handle");
+        let out_p1 = self.fresh("timeout_out1");
+        let out_word = self.fresh("timeout_out_w");
+        let ready = self.fresh("timeout_ready");
+        let val_word = self.fresh("timeout_val_w");
+        let trap = self.fresh("timeout_trap");
+        let is_ready = self.fresh("timeout_is_ready");
+
+        let ok_lbl = self.fresh("timeout_ok").trim_start_matches('%').to_string();
+        let exp_lbl = self
+            .fresh("timeout_expired")
+            .trim_start_matches('%')
+            .to_string();
+        let done_lbl = self
+            .fresh("timeout_done")
+            .trim_start_matches('%')
+            .to_string();
+
+        let _ = writeln!(
+            out,
+            "  {scope} = call i64 @avocet_task_scope_enter()\n  {handle} = call i64 @avocet_task_spawn_words(i64 {scope}, i64 {poll_word}, i64 {cleanup_word}, i64 {caps_word}, i64 {count})\n  store i64 0, ptr {out_slot}, align 8\n  {out_p1} = getelementptr i8, ptr {out_slot}, i64 8\n  store i64 0, ptr {out_p1}, align 8\n  {out_word} = ptrtoint ptr {out_slot} to i64\n  {ready} = call i64 @avocet_task_timeout_words(i64 {scope}, i64 {handle}, i64 {first}, i64 {out_word})\n  {val_word} = load i64, ptr {out_slot}, align 8"
+        );
+        if dup_result {
+            self.decls.insert("declare void @avocet_dup(ptr)".into());
+            let dup_p = self.fresh("timeout_dup_p");
+            let _ = writeln!(
+                out,
+                "  {dup_p} = inttoptr i64 {val_word} to ptr\n  call void @avocet_dup(ptr {dup_p})"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "  {trap} = call i64 @avocet_task_scope_close(i64 {scope})\n  call void @avocet_task_restore_trap(i64 {trap})\n  {is_ready} = icmp ne i64 {ready}, 0\n  br i1 {is_ready}, label %{ok_lbl}, label %{exp_lbl}\n{ok_lbl}:"
+        );
+        let ok_val = if result_is_result {
+            let p = self.fresh("timeout_ok_ptr");
+            let _ = writeln!(out, "  {p} = inttoptr i64 {val_word} to ptr");
+            p
+        } else {
+            let p = self.fresh("timeout_ok_box");
+            let _ = writeln!(
+                out,
+                "  {p} = call ptr @avocet_tagged_new1(i64 0, i64 {val_word})"
+            );
+            p
+        };
+        let _ = writeln!(out, "  br label %{done_lbl}\n{exp_lbl}:");
+        let msg_word = self.fresh("timeout_msg");
+        let _ = writeln!(
+            out,
+            "  {msg_word} = call i64 @avocet_task_timeout_message()"
+        );
+        let err_payload = if timeout_variant >= 0 {
+            let var_box = self.fresh("timeout_var_box");
+            let var_word = self.fresh("timeout_var_w");
+            let _ = writeln!(
+                out,
+                "  {var_box} = call ptr @avocet_tagged_new1(i64 {timeout_variant}, i64 {msg_word})\n  {var_word} = ptrtoint ptr {var_box} to i64"
+            );
+            var_word
+        } else {
+            msg_word
+        };
+        let err_box = self.fresh("timeout_err_box");
+        let _ = writeln!(
+            out,
+            "  {err_box} = call ptr @avocet_tagged_new1(i64 1, i64 {err_payload})\n  br label %{done_lbl}\n{done_lbl}:"
+        );
+        let res_ir = format_llvm_val(res);
+        let target_ir = mlir_ty_to_llvm_ir(res_ty);
+        if target_ir == "ptr" {
+            let _ = writeln!(
+                out,
+                "  {res_ir} = phi ptr [ {ok_val}, %{ok_lbl} ], [ {err_box}, %{exp_lbl} ]"
+            );
+        } else {
+            let p = self.fresh("timeout_phi");
+            let _ = writeln!(
+                out,
+                "  {p} = phi ptr [ {ok_val}, %{ok_lbl} ], [ {err_box}, %{exp_lbl} ]\n  {res_ir} = ptrtoint ptr {p} to i64"
+            );
+        }
+        *cur_label = done_lbl;
+    }
+
     fn emit_func(&mut self, out: &mut String, func: &MlirFunc) {
+        if self.executable && func_has_bool_attr(func, "avocet.async") {
+            self.emit_async_func(out, func);
+            return;
+        }
         let linkage = if self.executable || func.is_private {
             "internal "
         } else {
@@ -1747,6 +2384,14 @@ impl LlvmIrEmitter {
                     {
                         let _ =
                             writeln!(out, "  {result} = bitcast i32 {} to float", value.to_bits());
+                    } else if *ty == MlirType::F64
+                        && let Ok(value) = raw.replace('_', "").parse::<f64>()
+                    {
+                        let _ = writeln!(
+                            out,
+                            "  {result} = bitcast i64 {} to double",
+                            value.to_bits()
+                        );
                     } else {
                         let fty = mlir_ty_to_llvm_ir(ty);
                         let lit = format_llvm_float(raw);
@@ -1951,16 +2596,16 @@ impl LlvmIrEmitter {
                     let align = llvm_align_for_ty(elem_ty);
                     if let Some(idx) = indices.first() {
                         let iv = self.resolve_val(idx, remap);
-                        if *elem_ty == MlirType::I64 {
+                        if self.executable || *elem_ty == MlirType::I64 {
                             let data_offset = avocet_rt::AVOCET_LIST_DATA_OFFSET;
-                            let stride = std::mem::size_of::<i64>();
+                            let stride = llvm_size_for_ty(elem_ty).max(align);
                             let data_field = self.fresh("list_data_ptr");
                             let data = self.fresh("list_data");
                             let offset = self.fresh("list_offset");
                             let elem = self.fresh("list_elem");
                             let _ = writeln!(
                                 out,
-                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {v}, ptr {elem}, align 8{LIST_ELEM_TBAA}"
+                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store {ety} {v}, ptr {elem}, align {align}{LIST_ELEM_TBAA}"
                             );
                         } else {
                             self.decls.insert(
@@ -1991,7 +2636,7 @@ impl LlvmIrEmitter {
                 }
                 MlirOp::AvocetAssume { cond, .. } => {
                     if self.executable {
-                        self.emit_runtime_check(out, cond, 1, cur_label, remap);
+                        self.emit_runtime_check(out, cond, PRECONDITION_TRAP | 1, cur_label, remap);
                     }
                     self.decls
                         .insert("declare void @llvm.assume(i1)".to_string());
@@ -2008,6 +2653,8 @@ impl LlvmIrEmitter {
                     let trap = match contract_kind.as_str() {
                         "integer_overflow" => INTEGER_OVERFLOW_TRAP,
                         "division_by_zero" => DIVISION_BY_ZERO_TRAP,
+                        "requires" => PRECONDITION_TRAP | 1,
+                        "ensures" => POSTCONDITION_TRAP | 1,
                         kind if kind.starts_with("invariant:") => INVARIANT_TRAP | 1,
                         _ => 1,
                     };
@@ -2254,7 +2901,7 @@ impl LlvmIrEmitter {
                     );
                     for (idx, (arg_v, _, ty)) in iter_args.iter().enumerate() {
                         let lty = mlir_ty_to_llvm_ir(ty);
-                        let yv = format_llvm_val(&yield_vals[idx].0);
+                        let yv = format!("%for_yield_{id}_{idx}");
                         let _ = writeln!(
                             out,
                             "  {} = phi {lty} [ {}, %{entry_pred} ], [ {yv}, %{latch_lbl} ]",
@@ -2272,6 +2919,14 @@ impl LlvmIrEmitter {
                     let _ = writeln!(out, "  br label %{latch_lbl}");
 
                     let _ = writeln!(out, "{latch_lbl}:");
+                    for (idx, (value, ty)) in yield_vals.iter().enumerate() {
+                        let value = self.resolve_val(value, remap);
+                        let ty = mlir_ty_to_llvm_ir(ty);
+                        let _ = writeln!(
+                            out,
+                            "  %for_yield_{id}_{idx} = select i1 true, {ty} {value}, {ty} {value}"
+                        );
+                    }
                     let _ = writeln!(out, "  {iv_next} = add nsw i64 {iv_name}, {st}");
                     let _ = writeln!(out, "  br label %{hdr_lbl}");
 
@@ -2530,11 +3185,12 @@ impl LlvmIrEmitter {
                                 writeln!(out, "  {} = fneg {fty} {value}", format_llvm_val(res));
                         }
                     }
-                    "avocet.float_abs" | "avocet.float_minmax" => {
+                    "avocet.float_abs" | "avocet.float_sqrt" | "avocet.float_minmax" => {
                         if let (Some((res, ty)), operands) = (result, operands.as_slice()) {
                             let intrinsic = match (op_name.as_str(), ty, operands.len()) {
                                 ("avocet.float_abs", MlirType::F32, 1) => "fabs",
                                 ("avocet.float_abs", MlirType::F64, 1) => "fabs",
+                                ("avocet.float_sqrt", MlirType::F32 | MlirType::F64, 1) => "sqrt",
                                 ("avocet.float_minmax", MlirType::F32, 2)
                                 | ("avocet.float_minmax", MlirType::F64, 2) => {
                                     if attrs
@@ -2848,6 +3504,29 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.map_lookup_borrowed" if self.executable => {
+                        if let (Some((res, ty)), [(map, _), (key, key_ty)]) =
+                            (result, operands.as_slice())
+                        {
+                            let map = self.resolve_val(map, remap);
+                            let key = self.resolve_val(key, remap);
+                            let value_ty = type_attr(attrs, "value_ty").unwrap_or(ty);
+                            let value_size = generic_int_attr(attrs, "value_size").max(0) as usize;
+                            let value_align =
+                                generic_int_attr(attrs, "value_align").max(1) as usize;
+                            self.emit_map_lookup_borrowed(
+                                out,
+                                res,
+                                &map,
+                                &key,
+                                key_ty,
+                                value_ty,
+                                value_size,
+                                value_align,
+                                cur_label,
+                            );
+                        }
+                    }
                     "avocet.map_try_get" | "avocet.map_remove" if self.executable => {
                         if let (Some((res, result_ty)), [(map, _), (key, key_ty)]) =
                             (result, operands.as_slice())
@@ -2903,6 +3582,65 @@ impl LlvmIrEmitter {
                         }
                     }
                     // `map.keys()`: a new owned list; string keys are fresh strings it owns.
+                    "avocet.map_iter_storage" if self.executable => {
+                        if let Some((res, _)) = result {
+                            let bytes = crate::lower::MAP_CURSOR_BYTES;
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {} = alloca [{bytes} x i8], align 8",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.map_iter_begin" | "avocet.map_iter_next" | "avocet.map_iter_end"
+                        if self.executable =>
+                    {
+                        self.emit_map_iteration_step(
+                            out, op_name, result, operands, cur_label, remap,
+                        );
+                    }
+                    "avocet.map_iter_key" if self.executable => {
+                        if let (Some((res, key_ty)), [(cursor, _)]) = (result, operands.as_slice())
+                        {
+                            let cursor = self.resolve_val(cursor, remap);
+                            let res = format_llvm_val(res);
+                            if *key_ty == MlirType::AvocetStr {
+                                self.decls
+                                    .insert("declare ptr @avocet_map_iter_str_key_v1(ptr)".into());
+                                let key_bytes = self.map_cursor_output(out, &cursor, 1);
+                                let bytes = self.fresh("map_iter_key_bytes");
+                                let _ = writeln!(
+                                    out,
+                                    "  {bytes} = load ptr, ptr {key_bytes}, align 8
+  {res} = call ptr @avocet_map_iter_str_key_v1(ptr {bytes})"
+                                );
+                            } else {
+                                let key_word = self.map_cursor_output(out, &cursor, 0);
+                                if *key_ty == MlirType::I1 {
+                                    let word = self.fresh("map_iter_key_word");
+                                    let _ = writeln!(
+                                        out,
+                                        "  {word} = load i64, ptr {key_word}, align 8
+  {res} = icmp ne i64 {word}, 0"
+                                    );
+                                } else {
+                                    let _ = writeln!(
+                                        out,
+                                        "  {res} = load i64, ptr {key_word}, align 8"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "avocet.map_iter_value" if self.executable => {
+                        if let (Some((res, ty)), [(cursor, _)]) = (result, operands.as_slice()) {
+                            let cursor = self.resolve_val(cursor, remap);
+                            let slot = self.map_cursor_output(out, &cursor, 3);
+                            let size = generic_int_attr(attrs, "value_size") as usize;
+                            let align = generic_int_attr(attrs, "value_align") as usize;
+                            self.emit_borrowed_map_slot_load(out, res, ty, size, align, &slot);
+                        }
+                    }
                     "avocet.map_keys" if self.executable => {
                         if let (Some((res, _)), [(map, _)]) = (result, operands.as_slice()) {
                             self.decls
@@ -3040,14 +3778,30 @@ impl LlvmIrEmitter {
                             self.bounds_trap_count += 2;
                         }
                     }
-                    "avocet.call_builtin"
+                    "arith.select" if self.executable => {
+                        if let (Some((res, ty)), [(cond, _), (yes, _), (no, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            let cond = self.resolve_val(cond, remap);
+                            let yes = self.resolve_val(yes, remap);
+                            let no = self.resolve_val(no, remap);
+                            let ty = mlir_ty_to_llvm_ir(ty);
+                            let _ = writeln!(
+                                out,
+                                "  {} = select i1 {cond}, {ty} {yes}, {ty} {no}",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.numeric_convert"
                         if self.executable && numeric_cast_target(attrs).is_some() =>
                     {
                         if let (Some((res, res_ty)), [(value, from)]) =
                             (result, operands.as_slice())
                         {
                             let v = self.resolve_val(value, remap);
-                            let callee = builtin_name(attrs).unwrap_or_default();
+                            let target =
+                                numeric_cast_target(attrs).expect("validated numeric target");
                             let from_u64 = attrs.iter().any(|(key, value)| {
                                 key == "from_u64" && matches!(value, MlirAttr::Bool(true))
                             });
@@ -3055,7 +3809,7 @@ impl LlvmIrEmitter {
                                 out,
                                 (res, res_ty),
                                 (&v, from),
-                                callee,
+                                &target,
                                 from_u64,
                                 cur_label,
                             );
@@ -3413,6 +4167,81 @@ impl LlvmIrEmitter {
                             }
                         }
                     }
+                    "avocet.rt_call" if self.executable => {
+                        self.emit_rt_call(out, result, operands, attrs, remap);
+                    }
+                    "avocet.par_runtime" if self.executable => {
+                        let (res, ty) = result.as_ref().expect("validated par runtime result");
+                        let symbol =
+                            string_attr(attrs, "symbol").expect("validated par runtime symbol");
+                        let ret = mlir_ty_to_llvm_ir(ty);
+                        let param_types: Vec<_> = operands
+                            .iter()
+                            .map(|(_, ty)| mlir_ty_to_llvm_ir(ty))
+                            .collect();
+                        self.decls.insert(format!(
+                            "declare {ret} @{symbol}({})",
+                            param_types.join(", ")
+                        ));
+                        let args: Vec<_> = operands
+                            .iter()
+                            .zip(param_types)
+                            .map(|((value, _), ty)| {
+                                format!("{ty} {}", self.resolve_val(value, remap))
+                            })
+                            .collect();
+                        let _ = writeln!(
+                            out,
+                            "  {} = call {ret} @{symbol}({})",
+                            format_llvm_val(res),
+                            args.join(", ")
+                        );
+                    }
+                    "avocet.async_exit_none" if self.in_async_poll => {
+                        self.async_exit_none = true;
+                    }
+                    "avocet.task_sleep_ms" if self.in_async_poll => {
+                        if let [(delay, _)] = operands.as_slice() {
+                            let state = generic_int_attr(attrs, "state");
+                            let delay = self.resolve_val(delay, remap);
+                            let pos = self.fresh("sleep_pos");
+                            let suspend_lbl = format!("async_suspend_{state}");
+                            let resume_lbl = format!("async_resume_{state}");
+                            let _ = writeln!(
+                                out,
+                                "  store i64 {state}, ptr %async_state_ptr, align 8\n  {pos} = icmp sgt i64 {delay}, 0\n  br i1 {pos}, label %{suspend_lbl}, label %{resume_lbl}\n{suspend_lbl}:\n  ret i64 {delay}\n{resume_lbl}:"
+                            );
+                            *cur_label = resume_lbl;
+                        }
+                    }
+                    "avocet.task_await" if self.executable => {
+                        if let (Some((res, res_ty)), [(handle, _)]) = (result, operands.as_slice())
+                        {
+                            self.emit_task_await(
+                                out,
+                                res,
+                                res_ty,
+                                handle,
+                                bool_attr(attrs, "dup_result"),
+                                cur_label,
+                                remap,
+                            );
+                        }
+                    }
+                    "avocet.task_spawn" | "avocet.task_timeout" if self.executable => {
+                        if let Some((res, res_ty)) = result {
+                            self.emit_task_spawn_or_timeout(
+                                out,
+                                op_name == "avocet.task_timeout",
+                                res,
+                                res_ty,
+                                operands,
+                                attrs,
+                                cur_label,
+                                remap,
+                            );
+                        }
+                    }
                     "avocet.call_builtin"
                         if matches!(builtin_name(attrs), Some("$print" | "$println")) =>
                     {
@@ -3681,7 +4510,14 @@ impl LlvmIrEmitter {
                                         )
                                     }
                                     "i64" => format!("{word} = add i64 {value}, 0"),
-                                    _ => format!("{word} = zext {elem_ty_ir} {value} to i64"),
+                                    _ => {
+                                        let signed = matches!(
+                                            string_attr(attrs, "elem_avocet_ty"),
+                                            Some("i8" | "i16" | "i32")
+                                        );
+                                        let ext = if signed { "sext" } else { "zext" };
+                                        format!("{word} = {ext} {elem_ty_ir} {value} to i64")
+                                    }
                                 };
                                 let _ = writeln!(
                                     out,
@@ -3886,6 +4722,47 @@ impl LlvmIrEmitter {
                         let _ = writeln!(out, "  call void @avocet_aot_trap(i64 9001)");
                         self.bounds_trap_count += 1;
                     }
+                    "avocet.async_slot" if self.in_async_poll => {
+                        // Frame slot pointer is already emitted in `async_entry` so it dominates
+                        // every coroutine resume point.
+                    }
+                    "avocet.borrow_field" if self.executable => {
+                        if let (Some((res, _)), [(base, _)]) = (result, operands.as_slice()) {
+                            let base = self.resolve_val(base, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = getelementptr i8, ptr {base}, i64 {}",
+                                format_llvm_val(res),
+                                generic_int_attr(attrs, "offset")
+                            );
+                        }
+                    }
+                    // A heap value takes one word of the list's data, whatever its type.
+                    "avocet.borrow_index" if self.executable => {
+                        if let (Some((res, _)), [(list, _), (index, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            let list = self.resolve_val(list, remap);
+                            let index = self.resolve_val(index, remap);
+                            let slot = self.fresh("borrow_slot");
+                            let data = self.fresh("borrow_data");
+                            let _ = writeln!(
+                                out,
+                                "  {slot} = getelementptr i8, ptr {list}, i64 16\n  {data} = load ptr, ptr {slot}, align 8\n  {} = getelementptr i64, ptr {data}, i64 {index}",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.ffi_addr_of" if self.executable => {
+                        if let (Some((res, _)), [(slot, _)]) = (result, operands.as_slice()) {
+                            let ptr = self.resolve_val(slot, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = getelementptr i8, ptr {ptr}, i64 0",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
                     // An `Id<T>` slot holds its 16-byte `i128`, `none` (0) until assigned
                     // (Week 97).
                     "avocet.alloca" if string_attr(attrs, "ty") == Some("i128") => {
@@ -4042,6 +4919,12 @@ impl LlvmIrEmitter {
                     "avocet.ffi_pin" | "avocet.ffi_unpin" if self.executable => {}
                     "avocet.c_call" if self.executable => {
                         self.emit_c_call(out, result, operands, attrs, remap);
+                    }
+                    "avocet.py_call" if self.executable => {
+                        self.emit_py_call(out, result, operands, attrs, remap);
+                    }
+                    "avocet.py_runtime" if self.executable => {
+                        self.emit_py_runtime(out, result, operands, attrs, remap);
                     }
                     // A call through a function value: the closure's entry takes the closure
                     // and the arguments as words (`f32`/`f64` as floats) and returns a word.
@@ -5916,6 +6799,330 @@ entry:
         boxed
     }
 
+    fn map_cursor_output(&mut self, out: &mut String, cursor: &str, index: usize) -> String {
+        let offset = avocet_rt::AVOCET_MAP_ITER_STATE_BYTES + index * 8;
+        let slot = self.fresh("map_iter_out");
+        let _ = writeln!(
+            out,
+            "  {slot} = getelementptr i8, ptr {cursor}, i64 {offset}"
+        );
+        slot
+    }
+
+    fn emit_map_iteration_step(
+        &mut self,
+        out: &mut String,
+        op_name: &str,
+        result: &Option<(MlirValue, MlirType)>,
+        operands: &[(MlirValue, MlirType)],
+        cur_label: &mut String,
+        remap: &HashMap<String, String>,
+    ) {
+        let trap = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+        match (op_name, result, operands) {
+            ("avocet.map_iter_begin", None, [(map, _), (cursor, _)]) => {
+                self.decls
+                    .insert("declare i32 @avocet_map_iter_begin_v1(ptr, ptr)".into());
+                let map = self.resolve_val(map, remap);
+                let cursor = self.resolve_val(cursor, remap);
+                let status = self.fresh("map_iter_status");
+                let ok = self.fresh("map_iter_ok");
+                let _ = writeln!(
+                    out,
+                    "  {status} = call i32 @avocet_map_iter_begin_v1(ptr {map}, ptr {cursor})
+  {ok} = icmp eq i32 {status}, 0"
+                );
+                self.emit_trap_unless(out, &ok, trap, cur_label);
+            }
+            ("avocet.map_iter_next", Some((res, _)), [(cursor, _)]) => {
+                self.decls.insert(
+                    "declare i32 @avocet_map_iter_next_v1(ptr, ptr, ptr, ptr, ptr, ptr)".into(),
+                );
+                let cursor = self.resolve_val(cursor, remap);
+                let word = self.map_cursor_output(out, &cursor, 0);
+                let bytes = self.map_cursor_output(out, &cursor, 1);
+                let len = self.map_cursor_output(out, &cursor, 2);
+                let value = self.map_cursor_output(out, &cursor, 3);
+                let found = self.map_cursor_output(out, &cursor, 4);
+                let status = self.fresh("map_iter_status");
+                let ok = self.fresh("map_iter_ok");
+                let _ = writeln!(
+                    out,
+                    "  {status} = call i32 @avocet_map_iter_next_v1(ptr {cursor}, ptr {word}, ptr {bytes}, ptr {len}, ptr {value}, ptr {found})
+  {ok} = icmp eq i32 {status}, 0"
+                );
+                self.emit_trap_unless(out, &ok, trap, cur_label);
+                let found_byte = self.fresh("map_iter_found");
+                let res = format_llvm_val(res);
+                let _ = writeln!(
+                    out,
+                    "  {found_byte} = load i8, ptr {found}, align 1
+  {res} = icmp ne i8 {found_byte}, 0"
+                );
+            }
+            ("avocet.map_iter_end", None, [(cursor, _)]) => {
+                self.decls
+                    .insert("declare void @avocet_map_iter_end_v1(ptr)".into());
+                let cursor = self.resolve_val(cursor, remap);
+                let _ = writeln!(out, "  call void @avocet_map_iter_end_v1(ptr {cursor})");
+            }
+            _ => unreachable!("verified Map iteration operation"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_map_lookup_borrowed(
+        &mut self,
+        out: &mut String,
+        res: &MlirValue,
+        map: &str,
+        key: &str,
+        key_ty: &MlirType,
+        value_ty: &MlirType,
+        value_size: usize,
+        value_align: usize,
+        cur_label: &mut String,
+    ) {
+        self.decls.insert(
+            "declare i32 @avocet_map_lookup_borrowed_v1(ptr, i64, ptr, i64, ptr, ptr)".into(),
+        );
+        let (key_word, key_bytes, key_len) = if *key_ty == MlirType::AvocetStr {
+            self.decls
+                .insert("declare ptr @avocet_str_as_c_str(ptr)".into());
+            self.decls.insert("declare i64 @avocet_str_len(ptr)".into());
+            let bytes = self.fresh("map_key_bytes");
+            let len = self.fresh("map_key_len");
+            let _ = writeln!(
+                out,
+                "  {bytes} = call ptr @avocet_str_as_c_str(ptr {key})\n  {len} = call i64 @avocet_str_len(ptr {key})"
+            );
+            ("0".to_string(), bytes, len)
+        } else {
+            (
+                self.emit_bits_word(out, key, key_ty),
+                "null".to_string(),
+                "0".to_string(),
+            )
+        };
+        let val_ptr_slot = self.fresh("map_borrow_ptr_slot");
+        let found_slot = self.fresh("map_borrow_found_slot");
+        let _ = writeln!(
+            self.entry_allocas,
+            "  {val_ptr_slot} = alloca ptr, align 8\n  {found_slot} = alloca i8, align 1"
+        );
+        let status = self.fresh("map_borrow_status");
+        let ok = self.fresh("map_borrow_ok");
+        let found = self.fresh("map_borrow_found");
+        let found_bool = self.fresh("map_borrow_found_bool");
+        let _ = writeln!(
+            out,
+            "  {status} = call i32 @avocet_map_lookup_borrowed_v1(ptr {map}, i64 {key_word}, ptr {key_bytes}, i64 {key_len}, ptr {val_ptr_slot}, ptr {found_slot})\n  {ok} = icmp eq i32 {status}, 0"
+        );
+        self.emit_trap_unless(
+            out,
+            &ok,
+            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+            cur_label,
+        );
+        let _ = writeln!(
+            out,
+            "  {found} = load i8, ptr {found_slot}, align 1\n  {found_bool} = icmp ne i8 {found}, 0"
+        );
+        self.emit_trap_unless(
+            out,
+            &found_bool,
+            avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
+            cur_label,
+        );
+        self.emit_borrowed_map_slot_load(
+            out,
+            res,
+            value_ty,
+            value_size,
+            value_align,
+            &val_ptr_slot,
+        );
+    }
+
+    fn emit_borrowed_map_slot_load(
+        &mut self,
+        out: &mut String,
+        res: &MlirValue,
+        value_ty: &MlirType,
+        value_size: usize,
+        value_align: usize,
+        val_ptr_slot: &str,
+    ) {
+        let res_ir = format_llvm_val(res);
+        if value_size == 0 {
+            let _ = writeln!(out, "  {res_ir} = add i64 0, 0");
+            return;
+        }
+        let val_ptr = self.fresh("map_borrow_val_ptr");
+        let value_ty_ir = mlir_ty_to_llvm_ir(value_ty);
+        let align = value_align.clamp(1, 8);
+        let _ = writeln!(out, "  {val_ptr} = load ptr, ptr {val_ptr_slot}, align 8");
+        if value_ty_ir == "i1" {
+            let byte = self.fresh("map_borrow_bool_byte");
+            let _ = writeln!(
+                out,
+                "  {byte} = load i8, ptr {val_ptr}, align 1\n  {res_ir} = icmp ne i8 {byte}, 0"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  {res_ir} = load {value_ty_ir}, ptr {val_ptr}, align {align}"
+            );
+        }
+    }
+
+    fn emit_rt_call(
+        &mut self,
+        out: &mut String,
+        result: &Option<(MlirValue, MlirType)>,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        remap: &HashMap<String, String>,
+    ) {
+        let Some(symbol) = string_attr(attrs, "symbol") else {
+            return;
+        };
+        let Some(idx) = avocet_rt::core_fn_index(symbol) else {
+            return;
+        };
+        let desc = &avocet_rt::CORE_FNS[idx];
+        let abi_ir = |abi: avocet_rt::CoreAbi| match abi {
+            avocet_rt::CoreAbi::I64 => "i64",
+            avocet_rt::CoreAbi::I32 => "i32",
+            avocet_rt::CoreAbi::F64 => "double",
+        };
+        let param_irs: Vec<&'static str> = desc.params.iter().copied().map(abi_ir).collect();
+        let ret_ir = desc.ret.map_or("void", abi_ir);
+        self.decls.insert(format!(
+            "declare {ret_ir} @{symbol}({})",
+            param_irs.join(", ")
+        ));
+        let mut call_args = Vec::with_capacity(desc.params.len());
+        for ((val, ty), &param_abi) in operands.iter().zip(desc.params) {
+            let v = self.resolve_val(val, remap);
+            let src_ir = mlir_ty_to_llvm_ir(ty);
+            let arg = match (param_abi, src_ir.as_ref()) {
+                (avocet_rt::CoreAbi::I64, "i64") => v,
+                (avocet_rt::CoreAbi::I64, "ptr") => {
+                    let word = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {word} = ptrtoint ptr {v} to i64");
+                    word
+                }
+                (avocet_rt::CoreAbi::I64, "i1" | "i8" | "i16" | "i32") => {
+                    let word = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {word} = zext {src_ir} {v} to i64");
+                    word
+                }
+                (avocet_rt::CoreAbi::I64, "double") => {
+                    let word = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {word} = bitcast double {v} to i64");
+                    word
+                }
+                (avocet_rt::CoreAbi::I64, "float") => {
+                    let bits = self.fresh("rt_arg_f32");
+                    let word = self.fresh("rt_arg");
+                    let _ = writeln!(
+                        out,
+                        "  {bits} = bitcast float {v} to i32\n  {word} = zext i32 {bits} to i64"
+                    );
+                    word
+                }
+                (avocet_rt::CoreAbi::I32, "i32") => v,
+                (avocet_rt::CoreAbi::I32, "i64") => {
+                    let narrow = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {narrow} = trunc i64 {v} to i32");
+                    narrow
+                }
+                (avocet_rt::CoreAbi::I32, "i1" | "i8" | "i16") => {
+                    let wide = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {wide} = zext {src_ir} {v} to i32");
+                    wide
+                }
+                (avocet_rt::CoreAbi::F64, "double") => v,
+                (avocet_rt::CoreAbi::F64, "float") => {
+                    let wide = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {wide} = fpext float {v} to double");
+                    wide
+                }
+                _ => v,
+            };
+            call_args.push(format!("{} {arg}", abi_ir(param_abi)));
+        }
+        let args_str = call_args.join(", ");
+        if desc.ret.is_none() {
+            let _ = writeln!(out, "  call void @{symbol}({args_str})");
+            if let Some((res, ty)) = result {
+                let ty_ir = mlir_ty_to_llvm_ir(ty);
+                let zero = llvm_zero_literal(&ty_ir);
+                let _ = writeln!(
+                    out,
+                    "  {} = select i1 true, {ty_ir} {zero}, {ty_ir} {zero}",
+                    format_llvm_val(res)
+                );
+            }
+            return;
+        }
+        let Some((res, res_ty)) = result else {
+            let _ = writeln!(out, "  call {ret_ir} @{symbol}({args_str})");
+            return;
+        };
+        let res_ir = format_llvm_val(res);
+        let target_ir = mlir_ty_to_llvm_ir(res_ty);
+        if target_ir == ret_ir {
+            let _ = writeln!(out, "  {res_ir} = call {ret_ir} @{symbol}({args_str})");
+        } else {
+            let raw = self.fresh("rt_ret");
+            let _ = writeln!(out, "  {raw} = call {ret_ir} @{symbol}({args_str})");
+            match (ret_ir, target_ir.as_ref()) {
+                ("i64", "ptr") => {
+                    let _ = writeln!(out, "  {res_ir} = inttoptr i64 {raw} to ptr");
+                }
+                ("i64", "i1") => {
+                    let _ = writeln!(out, "  {res_ir} = icmp ne i64 {raw}, 0");
+                }
+                ("i64", "i8" | "i16" | "i32") => {
+                    let _ = writeln!(out, "  {res_ir} = trunc i64 {raw} to {target_ir}");
+                }
+                ("i64", "double") => {
+                    let _ = writeln!(out, "  {res_ir} = bitcast i64 {raw} to double");
+                }
+                ("i64", "float") => {
+                    let bits = self.fresh("rt_ret_f32");
+                    let _ = writeln!(
+                        out,
+                        "  {bits} = trunc i64 {raw} to i32\n  {res_ir} = bitcast i32 {bits} to float"
+                    );
+                }
+                ("i32", "i64") => {
+                    let _ = writeln!(out, "  {res_ir} = sext i32 {raw} to i64");
+                }
+                ("i32", "i1") => {
+                    let _ = writeln!(out, "  {res_ir} = icmp ne i32 {raw}, 0");
+                }
+                ("double", "float") => {
+                    let _ = writeln!(out, "  {res_ir} = fptrunc double {raw} to float");
+                }
+                _ => {
+                    let zero = llvm_zero_literal(&target_ir);
+                    let _ = writeln!(
+                        out,
+                        "  {res_ir} = select i1 true, {target_ir} {zero}, {target_ir} {zero}"
+                    );
+                }
+            }
+        }
+        if bool_attr(attrs, "dup_elements") && target_ir == "ptr" {
+            self.decls
+                .insert("declare void @avocet_list_dup_elems(ptr)".into());
+            let _ = writeln!(out, "  call void @avocet_list_dup_elems(ptr {res_ir})");
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn emit_map_read(
         &mut self,
@@ -6307,7 +7514,7 @@ entry:
         out: &mut String,
         (result, result_ty): (&MlirValue, &MlirType),
         (value, from): (&str, &MlirType),
-        callee: &str,
+        target: &avocet_hir::Ty,
         from_u64: bool,
         cur_label: &mut String,
     ) {
@@ -6320,7 +7527,7 @@ entry:
                 let op = if from_u64 { "uitofp" } else { "sitofp" };
                 format!("{converted} = {op} i64 {value} to {to}")
             }
-            (src @ ("double" | "float"), "i64") if callee == "u64" => {
+            (src @ ("double" | "float"), "i64") if *target == avocet_hir::Ty::U64 => {
                 // Exact IEEE 754 representation of 2^64 (18446744073709551616.0) in LLVM hex float.
                 let ge_zero = self.fresh("cast_ge0");
                 let lt_max = self.fresh("cast_lt2p64");
@@ -6347,13 +7554,13 @@ entry:
         };
         let _ = writeln!(out, "  {line}");
         if from_ir == "i64" && to == "i64" {
-            if (callee == "u64" && !from_u64) || (callee == "i64" && from_u64) {
+            if (*target == avocet_hir::Ty::U64 && !from_u64)
+                || (*target == avocet_hir::Ty::I64 && from_u64)
+            {
                 let fits = self.fresh("cast_fits");
                 let _ = writeln!(out, "  {fits} = icmp sge i64 {converted}, 0");
                 self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
-            } else if let Some((min, max)) =
-                avocet_hir::Ty::from_primitive_name(callee).and_then(|ty| ty.narrow_int_range())
-            {
+            } else if let Some((min, max)) = target.narrow_int_range() {
                 if from_u64 {
                     let fits = self.fresh("cast_fits");
                     let _ = writeln!(out, "  {fits} = icmp ule i64 {converted}, {max}");
@@ -6370,9 +7577,7 @@ entry:
                     self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
                 }
             }
-        } else if let Some((min, max)) =
-            avocet_hir::Ty::from_primitive_name(callee).and_then(|ty| ty.narrow_int_range())
-        {
+        } else if let Some((min, max)) = target.narrow_int_range() {
             let offset = self.fresh("cast_offset");
             let fits = self.fresh("cast_fits");
             let _ = writeln!(
@@ -6411,7 +7616,17 @@ entry:
         *cur_label = ok;
     }
 
+    fn emit_static_str_ptr(&mut self, out: &mut String, value: &str) -> String {
+        let dest = self.fresh("str_ptr");
+        self.emit_string_into(out, &dest, value);
+        dest
+    }
+
     fn emit_string(&mut self, out: &mut String, result: &MlirValue, value: &str) {
+        self.emit_string_into(out, &format_llvm_val(result), value);
+    }
+
+    fn emit_string_into(&mut self, out: &mut String, dest: &str, value: &str) {
         let symbol = format!("@.avocet.str.{}", self.globals.len());
         let mut escaped = String::new();
         for byte in value.bytes().chain([0]) {
@@ -6420,14 +7635,140 @@ entry:
         let header = avocet_rt::ObjHeader::new_static_const().load_raw();
         let len = value.len();
         let array = format!("[{} x i8]", len + 1);
-        let _ = writeln!(
-            out,
-            "  {} = getelementptr i8, ptr {symbol}, i64 8",
-            format_llvm_val(result)
-        );
+        let _ = writeln!(out, "  {dest} = getelementptr i8, ptr {symbol}, i64 8");
         self.globals.push(format!(
             "{symbol} = private constant {{ i64, i64, {array} }} {{ i64 {header}, i64 {len}, {array} c\"{escaped}\" }}, align 8"
         ));
+    }
+
+    fn emit_py_call(
+        &mut self,
+        out: &mut String,
+        result: &Option<(MlirValue, MlirType)>,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        remap: &HashMap<String, String>,
+    ) {
+        let (Some(module), Some(path)) = (string_attr(attrs, "module"), string_attr(attrs, "path"))
+        else {
+            return;
+        };
+        let is_attr = bool_attr(attrs, "attr");
+        let ret_kind = find_int_attr(attrs, "ret_kind").unwrap_or(avocet_rt::PY_KIND_OBJECT);
+        let arg_kinds: Vec<i64> = attrs
+            .iter()
+            .find_map(|(k, v)| match v {
+                MlirAttr::StrArray(items) if k == "arg_kinds" => Some(items),
+                _ => None,
+            })
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|s| s.parse::<i64>().ok())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let (args_ptr, nargs) = if !is_attr && !operands.is_empty() {
+            self.decls
+                .insert("declare ptr @avocet_py_arg(i64, i64)".into());
+            let slot = self.fresh("py_args");
+            let _ = writeln!(
+                self.entry_allocas,
+                "  {slot} = alloca [{} x ptr], align 8",
+                operands.len()
+            );
+            for (index, ((val, mty), kind)) in operands.iter().zip(arg_kinds).enumerate() {
+                let raw = self.resolve_val(val, remap);
+                let word = self.value_to_word(out, &raw, mty);
+                let arg = self.fresh("py_arg");
+                let elem = self.fresh("py_arg_slot");
+                let _ = writeln!(
+                    out,
+                    "  {arg} = call ptr @avocet_py_arg(i64 {word}, i64 {kind})\n  {elem} = getelementptr inbounds ptr, ptr {slot}, i64 {index}\n  store ptr {arg}, ptr {elem}, align 8"
+                );
+            }
+            (slot, operands.len() as i64)
+        } else {
+            ("null".to_string(), if is_attr { -1 } else { 0 })
+        };
+        let mod_ptr = self.emit_static_str_ptr(out, module);
+        let path_ptr = self.emit_static_str_ptr(out, path);
+        self.decls
+            .insert("declare ptr @avocet_py_call(ptr, ptr, ptr, i64, i64)".into());
+        if let Some((res, _)) = result {
+            let _ = writeln!(
+                out,
+                "  {} = call ptr @avocet_py_call(ptr {mod_ptr}, ptr {path_ptr}, ptr {args_ptr}, i64 {nargs}, i64 {ret_kind})",
+                format_llvm_val(res)
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  call ptr @avocet_py_call(ptr {mod_ptr}, ptr {path_ptr}, ptr {args_ptr}, i64 {nargs}, i64 {ret_kind})"
+            );
+        }
+    }
+
+    fn emit_py_runtime(
+        &mut self,
+        out: &mut String,
+        result: &Option<(MlirValue, MlirType)>,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        remap: &HashMap<String, String>,
+    ) {
+        let Some(symbol) = string_attr(attrs, "symbol") else {
+            return;
+        };
+        let assign = result
+            .as_ref()
+            .map(|(res, _)| format!("{} = ", format_llvm_val(res)))
+            .unwrap_or_default();
+        match symbol {
+            "avocet_py_available" | "avocet_py_free_threaded" => {
+                self.decls.insert(format!("declare zeroext i1 @{symbol}()"));
+                let _ = writeln!(out, "  {assign}call zeroext i1 @{symbol}()");
+            }
+            "avocet_py_version" => {
+                self.decls.insert(format!("declare ptr @{symbol}()"));
+                let _ = writeln!(out, "  {assign}call ptr @{symbol}()");
+            }
+            "avocet_py_err_type"
+            | "avocet_py_err_message"
+            | "avocet_py_len"
+            | "avocet_py_from_dlpack" => {
+                if let [(arg, _)] = operands {
+                    let arg = self.resolve_val(arg, remap);
+                    self.decls.insert(format!("declare ptr @{symbol}(ptr)"));
+                    let _ = writeln!(out, "  {assign}call ptr @{symbol}(ptr {arg})");
+                }
+            }
+            "avocet_py_getattr" => {
+                if let [(obj, _), (name, _)] = operands {
+                    let obj = self.resolve_val(obj, remap);
+                    let name = self.resolve_val(name, remap);
+                    self.decls
+                        .insert("declare ptr @avocet_py_getattr(ptr, ptr)".into());
+                    let _ = writeln!(
+                        out,
+                        "  {assign}call ptr @avocet_py_getattr(ptr {obj}, ptr {name})"
+                    );
+                }
+            }
+            "avocet_py_convert"
+            | "avocet_py_as_buffer"
+            | "avocet_py_as_writable_buffer"
+            | "avocet_py_to_dlpack"
+            | "avocet_py_dlpack_to_list" => {
+                if let ([(arg, _)], Some(kind)) = (operands, find_int_attr(attrs, "kind")) {
+                    let arg = self.resolve_val(arg, remap);
+                    self.decls
+                        .insert(format!("declare ptr @{symbol}(ptr, i64)"));
+                    let _ = writeln!(out, "  {assign}call ptr @{symbol}(ptr {arg}, i64 {kind})");
+                }
+            }
+            _ => {}
+        }
     }
 
     fn emit_list_init(
@@ -6662,6 +8003,28 @@ entry:
             MlirTerminator::Return {
                 value: Some((v, ty)),
             } => {
+                if self.in_async_poll {
+                    if self.async_exit_none {
+                        self.async_exit_none = false;
+                        self.decls
+                            .insert("declare i64 @avocet_task_current_cancelled()".into());
+                        let cancelled = self.fresh("async_cancelled");
+                        let neg = self.fresh("async_cancel_ret");
+                        let _ = writeln!(
+                            out,
+                            "  {cancelled} = call i64 @avocet_task_current_cancelled()\n  {neg} = sub i64 0, {cancelled}\n  ret i64 {neg}"
+                        );
+                    } else {
+                        let rv = self.resolve_val(v, remap);
+                        let lty = mlir_ty_to_llvm_ir(ty);
+                        let align = llvm_align_for_ty(ty);
+                        let _ = writeln!(
+                            out,
+                            "  store {lty} {rv}, ptr %frame, align {align}\n  ret i64 0"
+                        );
+                    }
+                    return;
+                }
                 let rv = self.resolve_val(v, remap);
                 if *ty == MlirType::I128 {
                     let pair = self.fresh("abi_return");
@@ -6673,6 +8036,18 @@ entry:
                 }
             }
             MlirTerminator::Return { value: None } => {
+                if self.in_async_poll {
+                    self.async_exit_none = false;
+                    self.decls
+                        .insert("declare i64 @avocet_task_current_cancelled()".into());
+                    let cancelled = self.fresh("async_cancelled");
+                    let neg = self.fresh("async_cancel_ret");
+                    let _ = writeln!(
+                        out,
+                        "  {cancelled} = call i64 @avocet_task_current_cancelled()\n  {neg} = sub i64 0, {cancelled}\n  ret i64 {neg}"
+                    );
+                    return;
+                }
                 out.push_str("  ret void\n");
             }
         }

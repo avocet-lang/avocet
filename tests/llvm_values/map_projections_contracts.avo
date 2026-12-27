@@ -1,0 +1,84 @@
+use std.time
+
+struct Entry {
+    name: str
+    value: i64
+}
+
+struct Holder {
+    entry: Entry
+    items: [i64]
+}
+
+struct Boxed<T> {
+    inner: T
+}
+
+fn require_three(values: {i64: i64}) -> i64
+    requires values.len == 3
+    ensures result == 6
+{
+    assert values.len == 3
+    return values[1] + values[2] + values[3]
+}
+
+fn projections() -> i64 {
+    let entries: {i64: Entry} = {1: Entry { name: "ab" + "c", value: 23 }}
+    let p1 = entries[1].name.len() + entries[1].value
+
+    let by_str: {str: Holder} = {
+        "k": Holder {
+            entry: Entry { name: "x" + "yz", value: 7 },
+            items: [5, 6, 7],
+        },
+    }
+    let k = "k"
+    let p2 = by_str["k"].entry.name.len
+        + by_str[k].entry.name.len()
+        + by_str["k"].entry.value
+        + by_str["k"].items.len
+    let owned_name = by_str["k"].entry.name
+    assert owned_name == "xyz"
+
+    let pairs: {i64: (str, i64)} = {1: ("hi" + "!", 4)}
+    let p3 = pairs[1].0.len() + pairs[1].1
+
+    let gen_map: {i64: Boxed<Entry>} = {1: Boxed { inner: Entry { name: "go", value: 9 } }}
+    let p4 = gen_map[1].inner.name.len() + gen_map[1].inner.value
+
+    let nested: {i64: {i64: i64}} = {1: {10: 11, 20: 22}}
+    let p5 = nested[1].len
+
+    let lists: {i64: [i64]} = {1: [10, 20, 30]}
+    let p6 = lists[1].len + lists[1][2]
+
+    return p1 + p2 + p3 + p4 + p5 + p6
+}
+
+fn time_direct() -> i64 {
+    let a = time.ms(5)
+    let b = time.sec(1)
+    let c = time.us(250)
+    let d = time.ns(-400).abs()
+    let e = time.secs_f64(0.5)
+    let scaled = a.mul(4).div(2)
+    let t0 = time.now()
+    let t1 = t0.plus(scaled)
+    let diff = t1.since(t0).as_millis()
+    let sec_ok = if e.as_secs_f64() == 0.5 { 1 } else { 0 }
+    return diff + b.as_secs() + c.as_micros() + d.as_nanos() + sec_ok + scaled.to_str().len
+}
+
+pub fn main() {
+    let m: {i64: i64} = {1: 1, 2: 2, 3: 3}
+    println(require_three(m))
+    println(projections())
+    println(time_direct())
+}
+
+test "map contracts, borrowed projections, and direct std.time run in LLVM" {
+    let m: {i64: i64} = {1: 1, 2: 2, 3: 3}
+    assert require_three(m) == 6
+    assert projections() == 95
+    assert time_direct() == 666
+}

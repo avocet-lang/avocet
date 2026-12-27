@@ -36,7 +36,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0008, ADR-0018, ARCH-TYPE-002, ARCH-
 
 - **얻는 것:** Cranelift·LLVM·`check`가 단일 `ReleasePlan`과 구조적 `E4017` 사유를 공유하고, 분류 누락에 의한 조용한 누수가 구조적으로 차단된다. 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`)와 비-Map 위치의 `Duration`/`Instant`·좁은 정수 옵션·제네릭 레코드 옵션이 일괄 해소된다.
 - **치르는 비용:** `0.1.6-w3`~`w6`에 걸쳐 백엔드 분류기 교체, `Pool`/`Closure` descriptor ABI 이관(`w4`~`w5`), 프런트엔드 스코프 진단 승격(`w6`)과 영구 오브젝트 캐시 무효화가 필요하다.
-- **Q4 결과 (2026-12-25):** 15회 교대 측정에서 Cranelift `Pool.set`이 `0.1.5`보다 `> 3%` 느렸다(`93b15f5` 한 커밋에서 `pool_get_set` +32.3%). 기존 ABI 안의 호출 지점 최적화만으로는 기준 안으로 돌아오지 않아, trivial 1-word 값의 `set`에 한해 레지스터 진입점 `avocet_arena_set_word_v1`을 추가했다. 같은 `ValueDescriptorV1` 풀과 상태 기계를 쓰며 호출 규약만 다르다. 조회·삽입·제거와 LLVM·WASM은 descriptor 진입점을 유지한다. [풀 설계](../design/memory/pool-and-handle.md#performance-considerations) · [hotfix](../hotfix/2026-12-25-value-storage-performance-regressions.md)
+- **Q4 결과 (2026-12-25):** 15회 교대 측정에서 Cranelift `Pool.set`이 `0.1.5`보다 `> 3%` 느렸다(`93b15f5` 한 커밋에서 `pool_get_set` +32.3%). 기존 ABI 안의 호출 지점 최적화만으로는 기준 안으로 돌아오지 않아, trivial 1-word 값의 `set`에 한해 레지스터 진입점 `avocet_arena_set_word_v1`을 추가했다. 같은 `ValueDescriptorV1` 풀과 상태 기계를 쓰며 호출 규약만 다르다. 조회·삽입·제거와 LLVM·WASM은 descriptor 진입점을 유지한다. [풀 설계](../design/memory/pool-and-handle.md#performance-considerations) · [hotfix](../hotfix/completed/2026-12-25-value-storage-performance-regressions.md)
 - **재검토 조건:** 상자 없는 `Optional`(PERF-2) 도입 시 `ReleaseClass`에 인라인 태그 표현을 확장하고, WASM-1이 네이티브 콜백 없는 정적 해제 코드를 생성할 때 `ReleasePlan` 소비 규약을 확장한다.
 
 ## Related Documents

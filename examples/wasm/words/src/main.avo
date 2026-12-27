@@ -1,0 +1,61 @@
+// Word frequency for a terminal (`main`) and for a WebAssembly host (`top_words`).
+pub struct WordCount {
+    word: str
+    count: i64
+}
+
+fn words(text: str) -> [str] {
+    let mut found: [str] = []
+    for line in text.lines() {
+        for part in line.split(" ") {
+            let word = part.trim().to_lower()
+            if word.len > 0 {
+                found.push(word)
+            }
+        }
+    }
+    return found
+}
+
+fn count_words(text: str) -> {str: i64} {
+    let mut counts: {str: i64} = {:}
+    for word in words(text) {
+        counts[word] = (counts.get(word) ?? 0) + 1
+    }
+    return counts
+}
+
+// The most frequent words first. Words with the same count are in byte order, because the
+// iteration order of a Map is unspecified.
+pub fn top_words(text: str, limit: i64) -> [WordCount] {
+    let mut counts = count_words(text)
+    let mut top: [WordCount] = []
+    while top.len < limit and counts.len > 0 {
+        let mut best = WordCount { word: "", count: 0 }
+        for (word, count) in counts {
+            if count > best.count or count == best.count and word < best.word {
+                best = WordCount { word: word, count: count }
+            }
+        }
+        counts.remove(best.word)
+        top.push(best)
+    }
+    return top
+}
+
+fn main() {
+    let text = "the bird sees the sea\nThe sea sees the bird"
+    for entry in top_words(text, 3) {
+        println("{entry.word}: {entry.count}")
+    }
+}
+
+test "words are counted without regard to case" {
+    assert count_words("a B b") == {"a": 1, "b": 2}
+}
+
+test "ties are in byte order and the limit applies" {
+    let top = top_words("b a c c", 2)
+    assert top == [WordCount { word: "c", count: 2 }, WordCount { word: "a", count: 1 }]
+    assert top_words("", 3).len == 0
+}

@@ -34,15 +34,15 @@ async fn local_dashboard() -> Result<(str, str), str> {
     })
 }
 
-pub fn main() {
-    match local_dashboard() {
+pub async fn main() {
+    match await local_dashboard() {
         Ok(result) => { println("{result.0} {result.1}") }
         Err(error) => { println(error) }
     }
 }
 
 test "dashboard API calls overlap and decode JSON" {
-    let result = local_dashboard()
+    let result = await local_dashboard()
     match result {
         Ok(result) => { assert result.0 == "/profile" and result.1 == "/alerts" }
         Err(_) => { assert false }

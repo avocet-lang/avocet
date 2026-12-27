@@ -1,0 +1,23 @@
+fn check(s: str) {
+    println(s.trim() == "x😀y")
+    println(s.trim_start() == "x😀y\u{3000}")
+    println(s.trim_end() == "\u{85}\u{a0}\u{1680}\u{2000}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}x😀y")
+}
+
+pub fn main() {
+    check("\u{85}\u{a0}\u{1680}\u{2000}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}x😀y\u{3000}")
+    let all = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2005}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+    println(all.trim() == "")
+    println(all.trim_start() == "")
+    println(all.trim_end() == "")
+    println("".trim() == "")
+    println("\u{200b}x\u{feff}".trim() == "\u{200b}x\u{feff}")
+    println(" a b ".trim() == "a b")
+}
+
+test "trim Unicode whitespace" {
+    assert("\u{3000}é😀\u{a0}".trim() == "é😀")
+    assert("\u{3000}é😀\u{a0}".trim_start() == "é😀\u{a0}")
+    assert("\u{3000}é😀\u{a0}".trim_end() == "\u{3000}é😀")
+    assert("\u{200b}".trim() == "\u{200b}")
+}

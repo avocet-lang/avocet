@@ -377,6 +377,8 @@ py_api! {
     PyLong_FromLongLong: fn(i64) -> Obj;
     PyLong_FromUnsignedLongLong: fn(u64) -> Obj;
     PyLong_AsLongLong: fn(Obj) -> i64;
+    PyLong_AsUnsignedLongLong: fn(Obj) -> u64;
+    PyNumber_Index: fn(Obj) -> Obj;
     PyBool_FromLong: fn(std::ffi::c_long) -> Obj;
     PyUnicode_FromStringAndSize: fn(*const c_char, isize) -> Obj;
     PyUnicode_AsUTF8AndSize: fn(Obj, *mut isize) -> *const c_char;
@@ -891,14 +893,33 @@ unsafe fn from_python(api: &Api, o: Obj, kind: i64) -> Result<i64, PyErrorData> 
                 return Err(fetch_error(api));
             }
             let list = crate::collections::avocet_list_new_layout(n as usize, kind_stride(base));
+            let drop_partial = |list: *mut u8| {
+                if base == PY_KIND_STR {
+                    for word in crate::collections::list_elem_words(list) {
+                        crate::collections::avocet_str_drop(word as *mut u8);
+                    }
+                } else if base == PY_KIND_OBJECT {
+                    for word in crate::collections::list_elem_words(list) {
+                        avocet_py_object_drop(word as *mut u8);
+                    }
+                }
+                crate::collections::avocet_list_drop(list);
+            };
             for i in 0..n {
                 let item = (api.PySequence_GetItem)(o, i);
                 if item.is_null() {
+                    drop_partial(list);
                     return Err(fetch_error(api));
                 }
                 let v = from_python(api, item, base);
                 (api.Py_DecRef)(item);
-                avocet_list_push(list, v?);
+                match v {
+                    Ok(v) => avocet_list_push(list, v),
+                    Err(err) => {
+                        drop_partial(list);
+                        return Err(err);
+                    }
+                }
             }
             return Ok(list as i64);
         }
@@ -936,6 +957,20 @@ unsafe fn from_python(api: &Api, o: Obj, kind: i64) -> Result<i64, PyErrorData> 
                 Ok(into_object_handle(o))
             }
             PY_KIND_UNIT => Ok(0),
+            PY_KIND_U64 => {
+                // Unlike `PyLong_AsLongLong`, the unsigned conversion does not call `__index__`,
+                // which NumPy integers need.
+                let int = (api.PyNumber_Index)(o);
+                if int.is_null() {
+                    return Err(fetch_error(api));
+                }
+                let v = (api.PyLong_AsUnsignedLongLong)(int);
+                (api.Py_DecRef)(int);
+                if v == u64::MAX && !(api.PyErr_Occurred)().is_null() {
+                    return Err(fetch_error(api));
+                }
+                Ok(v as i64)
+            }
             _ => {
                 let v = (api.PyLong_AsLongLong)(o);
                 if v == -1 && !(api.PyErr_Occurred)().is_null() {

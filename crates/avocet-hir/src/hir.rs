@@ -41,6 +41,9 @@ pub struct LocalInfo {
     /// of an inlined `sort_by` comparator. It owns no reference (RFC-0011).
     #[serde(default)]
     pub borrowed: bool,
+    /// Argument binding created by the MIR inliner and eligible for Perceus borrow inference.
+    #[serde(default)]
+    pub inline_arg: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,6 +340,11 @@ pub struct HirProgram {
     /// The enums of the modules this program imports, named like `imported_structs`.
     #[serde(default)]
     pub imported_enums: Vec<HirEnum>,
+    /// The public constants of the modules this program imports, named like `imported_structs`
+    /// (`module.NAME`). Each value is the literal the constant evaluates to; a constant with no
+    /// scalar or `str` value is left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_consts: Vec<HirConst>,
     /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
     #[serde(default)]
     pub api_status: crate::attributes::ApiStatusTable,
@@ -837,6 +845,23 @@ pub struct HirExpr {
     pub span: ByteSpan,
 }
 
+/// A float method that is one IEEE 754 operation on every target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FloatUnaryOp {
+    Abs,
+    Sqrt,
+}
+
+impl FloatUnaryOp {
+    /// The name of the method, which the MIR and MLIR operations carry too.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Abs => "abs",
+            Self::Sqrt => "sqrt",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HirCallee {
     Function(FnId),
@@ -853,8 +878,8 @@ pub enum HirCallee {
     },
     BuiltinCast(Ty),
     BuiltinClamp(Box<HirExpr>),
-    /// Float absolute value, kept as an operation for IEEE-aware backend lowering.
-    BuiltinFloatAbs(Box<HirExpr>),
+    /// `abs` or `sqrt` of a float, kept as an operation for IEEE-aware backend lowering.
+    BuiltinFloatUnary(FloatUnaryOp, Box<HirExpr>),
     /// Float min/max, kept as an operation so backends can preserve NaNs and signed zero.
     BuiltinFloatMinMax {
         receiver: Box<HirExpr>,

@@ -29,6 +29,8 @@ related: [ARCH-COMP-001, DESIGN-MIR-001, DESIGN-CG-002]
 
 MIR에서 구체 타입이 정해진 호출을 모아 인스턴스를 만들고, 인스턴스 안의 제네릭 호출도 반복해 처리한다. 그 뒤 CFG를 다시 만들어 소유권 패스가 구체 타입을 보게 한다.
 
+메서드 인스턴스는 호출 해석에 쓰는 메서드 이름을 유지하고 CFG 본문 이름에는 구체 수신 타입을 붙인다. 따라서 같은 모듈의 서로 다른 타입이 같은 이름과 타입 인자의 메서드를 가져도 MLIR의 함수 심볼이 충돌하지 않는다. Cranelift의 메서드 탐색과 모듈 간 인스턴스 요청은 기존 이름을 사용한다. [회귀 테스트](../../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs)
+
 ### 모듈 간 인스턴스
 
 1. 호출하는 모듈은 `이름$<인코딩한 타입 인자>`로 호출을 바꾸고 인스턴스 요청을 남긴다.
@@ -67,10 +69,10 @@ MIR에서 구체 타입이 정해진 호출을 모아 인스턴스를 만들고,
 
 | 대상 | 테스트 |
 | --- | --- |
-| 모듈 간 인스턴스, `check`와 실행의 일치 | [week85_check_build_parity_e2e.rs](../../../crates/avocet-cli/tests/week85_check_build_parity_e2e.rs) |
-| 선언 기본값 | [week86_declaration_defaults_e2e.rs](../../../crates/avocet-cli/tests/week86_declaration_defaults_e2e.rs) |
-| 기대 타입 추론 | [week89_generic_inference_e2e.rs](../../../crates/avocet-cli/tests/week89_generic_inference_e2e.rs) |
-| 열린 바인딩 | [open_binding_tests.rs](../../../crates/avocet-hir/tests/open_binding_tests.rs), [storage_matrix_e2e.rs](../../../crates/avocet-cli/tests/storage_matrix_e2e.rs)의 `open_bindings_take_the_type_of_their_use_in_every_backend` |
+| 모듈 간 인스턴스, `check`와 실행의 일치 | [cli_check_build_parity_e2e.rs](../../../crates/avocet-cli/tests/cli_check_build_parity_e2e.rs) |
+| 선언 기본값 | [language_declaration_defaults_e2e.rs](../../../crates/avocet-cli/tests/language_declaration_defaults_e2e.rs) |
+| 기대 타입 추론 | [language_generic_inference_e2e.rs](../../../crates/avocet-cli/tests/language_generic_inference_e2e.rs) |
+| 열린 바인딩 | [open_binding_tests.rs](../../../crates/avocet-hir/tests/open_binding_tests.rs), [memory_storage_matrix_e2e.rs](../../../crates/avocet-cli/tests/memory_storage_matrix_e2e.rs)의 `open_bindings_take_the_type_of_their_use_in_every_backend` |
 
 ## Implementation Status
 

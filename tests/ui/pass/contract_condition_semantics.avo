@@ -1,0 +1,114 @@
+// Contract conditions follow the same rules as function bodies: `and`/`or` evaluate their right
+// operand only when needed, and unsigned integers compare as unsigned.
+
+fn or_division(n: i64) -> i64
+    requires n == 0 or 10 / n > 0
+{
+    return n
+}
+
+fn or_remainder(n: i64) -> i64
+    requires n == 0 or 10 % n == 0
+{
+    return n
+}
+
+fn and_division(n: i64) -> i64
+    requires not (n != 0 and 10 / n > 5)
+{
+    return n
+}
+
+fn nested(a: i64, b: i64) -> i64
+    requires a == 0 or b == 0 or 100 / a / b > 0
+    requires a == 0 or (b != 0 and 100 / b > 0) or b == 0
+{
+    return a + b
+}
+
+fn overflow(n: i64) -> i64
+    requires n > 100 or n * 92233720368547758 >= 0
+    requires n > 100 or n + 9223372036854775707 > 0
+    requires n > -9223372036854775807 or -n > 0 or true
+{
+    return n
+}
+
+fn unsigned_difference(a: u64, b: u64) -> i64
+    requires a < b or a - b >= 0
+{
+    return 1
+}
+
+fn division_result(n: i64) -> i64
+    ensures result == 0 or 10 / result > 0
+{
+    return n
+}
+
+fn above(n: u64) -> i64
+    requires n > 5
+    requires n >= 5
+    requires n != 5
+{
+    return 1
+}
+
+fn below(small: u64, large: u64) -> i64
+    requires small < large
+    requires small <= large
+{
+    return 1
+}
+
+fn unsigned_result(n: u64) -> u64
+    ensures result > 5
+{
+    return n
+}
+
+fn narrow(a: u8, b: u16, c: u32) -> i64
+    requires a > 5
+    requires b > 5
+    requires c > 5
+    requires a >= 200 and b >= 60000 and c >= 4000000000
+{
+    return 1
+}
+
+fn signed(a: i8, b: i16, c: i32, d: i64) -> i64
+    requires a < 5
+    requires b < 5
+    requires c < 5
+    requires d < 5
+    requires a < 0 and b < 0 and c < 0 and d < 0
+{
+    return 1
+}
+
+fn total() -> i64 {
+    let max: u64 = 18446744073709551615
+    let half: u64 = 9223372036854775808
+    let one: u64 = 1
+    let mut sum = or_division(0) + or_division(2) + or_remainder(0) + or_remainder(5)
+    sum += and_division(0) + and_division(2)
+    sum += nested(0, 3) + nested(3, 0) + nested(5, 4)
+    sum += overflow(101) + overflow(3)
+    sum += unsigned_difference(one, max) + unsigned_difference(max, one)
+    sum += division_result(0) + division_result(4)
+    sum += above(max) + above(half) + above(6) + below(one, max) + below(5, half)
+    if unsigned_result(max) == max {
+        sum += 1000
+    }
+    sum += narrow(200, 60000, 4000000000)
+    sum += signed(-100, -30000, -2000000000, -9223372036854775807)
+    return sum
+}
+
+pub fn main() {
+    println(total())
+}
+
+test "contract conditions" {
+    assert total() == 1141
+}

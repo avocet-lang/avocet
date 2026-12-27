@@ -4,12 +4,13 @@ Avocet 언어로 작성되는 공식 표준 라이브러리 디렉터리입니�
 
 `std.fs`, `std.path`, `std.time`, `std.db`, `std.net`, `std.http`, `std.tensor`는 각 모듈의 `.avo` 파일에 `pub extern fn`과 `pub extern async fn`으로 공개 시그니처를 기록합니다. `avocet doc`은 이 선언을 문서 메타데이터로 사용합니다. 호출 시에는 컴파일러와 런타임이 제공하는 내장 구현이 실행됩니다. [외부 함수 선언](../docs/spec/avocet-spec.ko.md#외부-함수-선언)
 
-`std.core`와 `std.collections`은 별도 모듈 import 없이 호출하는 수신자 메서드이며 내장 API 카탈로그에 기록합니다. `avocet doc --stdlib --output target/doc`은 선언 파일과 내장 카탈로그를 함께 렌더링합니다.
+`std.core`와 `std.collections`은 별도 모듈 import 없이 호출하는 수신자 메서드이며, `std.math`는 컴파일러 내장 모듈입니다. 이 API는 내장 카탈로그에 기록합니다. `avocet doc --stdlib --output target/doc`은 선언 파일과 내장 카탈로그를 함께 렌더링합니다.
 
 ## 핵심 모듈 구성 계획 (`stdlib/std/`)
 
 | 모듈 | 역할 | 관련 RFC / 스펙 |
 | :---------------- | :------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------- |
+| `std.math` | 부동소수점 제곱근 `sqrt` (`f32`, `f64`) — 내장 연산 | [수치 계약](../docs/spec/avocet-spec.ko.md#산술-비트-연산-및-수치-메서드) |
 | `std.core` | 내장 문자열·숫자 메서드와 보간 서식 지정자 (`trim`, `split`, `parse_int`, `{x:>8.2}`) — `use` 없이 사용, Week 49 구현 | [avocet-spec.md](../docs/spec/avocet-spec.md) |
 | `std.collections` | 리스트 메서드 (`map`, `filter`, `sorted`, `sort_by`, `fold`, `join`) — Week 49 구현. 맵의 실행 범위는 압축 명세의 지원 레이아웃과 연산을 따름 | [avocet-spec.md](../docs/spec/avocet-spec.md) |
 | `std.fs` | 동기 파일 시스템 I/O (`read_text`, `write_text`, `list_dir`, `remove_dir_all` 등, `Result<T, str>` 반환) — 동기 API는 네이티브·WASI, 비동기 텍스트 I/O는 네이티브 | [avocet-spec.md](../docs/spec/avocet-spec.md) |

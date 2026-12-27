@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-18
+last-reviewed: 2026-12-27
 related: [DESIGN-MEM-002, DESIGN-MEM-001, DESIGN-MIR-001, RFC-0001]
 ---
 
@@ -27,6 +27,7 @@ related: [DESIGN-MEM-002, DESIGN-MEM-001, DESIGN-MIR-001, RFC-0001]
 ## Invariants
 
 - `old`의 메모리를 다시 쓰기 전에 `old`를 읽는 모든 연산이 끝나야 한다. 메서드 호출의 수신 객체(`p.get(id)`의 `p`)와 그 필드로 접근하는 읽기도 사용이다.
+- [인라인 인자의 빌림](perceus.md#인라인-호출의-인자)을 읽는 명령도 원본을 읽는다. 재사용 검사는 그 빌림을 다른 빌림에 넘긴 경우까지 추적한다. 새 구조체의 초기값이 빌림을 읽을 때도 기존 저장소를 재사용하지 않는다.
 - 재사용은 크기와 배치가 같은 타입 사이에서만 한다.
 - 고정된 객체는 재사용하지 않는다.
 - 두 경로의 결과 값은 같다. 차이는 할당 여부뿐이다.
@@ -37,8 +38,8 @@ related: [DESIGN-MEM-002, DESIGN-MEM-001, DESIGN-MIR-001, RFC-0001]
 ## Testing and Verification
 
 - 재사용 지점과 카운트 제거: [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)
-- 수신 객체의 생존: [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `fbip_keeps_values_read_by_receiver_methods_alive`
-- 문자열 연결: [런타임 할당·별칭·고정 주소 검사](../../../runtime/avocet-rt/tests/rt_collections_tests.rs)와 [JIT·Debug·LLVM 실행 검사](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
+- 수신 객체의 생존: [`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs)의 `fbip_keeps_values_read_by_receiver_methods_alive`
+- 문자열 연결: [런타임 할당·별칭·고정 주소 검사](../../../runtime/avocet-rt/tests/rt_collections_tests.rs)와 [JIT·Debug·LLVM 실행 검사](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)
 
 ## Implementation Status
 

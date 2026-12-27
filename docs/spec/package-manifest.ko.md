@@ -98,7 +98,7 @@ path = "vendor/geo"
 | `apple`, `darwin`, `macos` | `[native.macos]` |
 | 그 밖 | 없음: `[native]`만 사용 |
 
-`check`, `test`, `run`의 대상은 호스트다. 다른 플랫폼 이름은 오류다.
+`check --target <TRIPLE>`과 `build --target <TRIPLE>`은 지정한 타깃을 따르며, `--target`을 생략한 `check`와 `test`, `run`의 대상은 호스트다. 다른 플랫폼 이름은 오류다.
 
 ### 5.3 병합
 

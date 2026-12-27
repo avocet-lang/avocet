@@ -66,6 +66,10 @@ avocet run examples/recipes/06-dot-product.avo --release
 avocet run examples/recipes/16-image-roundtrip.avo -- assets/avocet.png received.png
 ```
 
+## Elm 구조 카운터
+
+[Elm 예제](elm/README.md)는 모델과 메시지로 상태를 갱신하고 UI 트리를 텍스트로 렌더링합니다. C 입력 장치의 스레드와 FFI 콜백도 함께 사용합니다.
+
 ## C 라이브러리 직접 호출 (FFI)
 
 [sqlite_query.avo](ffi/sqlite_query.avo)는 바인딩 파일 없이 `use c "sqlite3.h"`로 SQLite를 호출합니다. 버전을 조회하고, 메모리 DB에 테이블을 만들어 행을 넣은 뒤 `prepare_v2`·`step`·`column_*`로 집계합니다. `-I`에 `sqlite3.h`가 있는 디렉터리를, `-l`에 링크할 라이브러리를 지정합니다.
@@ -114,6 +118,12 @@ avocet emit-mlir examples/gpu/scale_add.avo --emit-ptx scale_add.ptx --emit-spir
 `avocet build --fat examples/gpu/scale_add.avo`를 실행하면 같은 커널을 네이티브 실행 파일에 내장합니다. 생성된 실행 파일은 원소 수 `4`와 결과 `[2.5, 4.5, 6.5, 8.5]`를 한 줄씩 세 번 출력합니다. GPU 드라이버가 없으면 CPU 경로로 실행합니다. [원소별 CPU 기준 계산](gpu/scale_add_cpu.avo)은 Wasmtime에서도 호출할 수 있습니다.
 
 `emit-mlir`은 커널 이름을 stderr에, `gpu.module @avocet_kernels`가 포함된 MLIR을 stdout에 출력합니다. CUDA 또는 Vulkan을 지정하고 `avocet run --strict-gpu examples/gpu/scale_add.avo`를 실행하면 작은 예제도 GPU로 보냅니다.
+
+## WebAssembly 컴포넌트
+
+[단어 빈도 패키지](wasm/words/README.md)는 `wasm32-wasip2`로 빌드해 Wasmtime에서 실행하고, 공개 함수를 Python 호스트와 웹 페이지에서 호출합니다. 빌드와 실행 방법은 폴더의 README에 있습니다.
+
+[태양계 시뮬레이션](wasm/solar/README.md)은 Avocet WASM과 JavaScript를 브라우저에서 비교합니다. 빌드와 실행 방법은 해당 README에 있습니다.
 
 ## 공개 예제와 데모 타깃 검증
 

@@ -1,0 +1,17 @@
+pub fn main() {
+    let mut m: {str: i64} = {:}
+    let mut keys: [str] = []
+    for i in 0.. 5000 {
+        keys.push("key-{i * 7919}")
+    }
+    let mut t = 0
+    for r in 0.. 200 {
+        for k in keys {
+            m[k] = (m.get(k) ?? 0) + r
+        }
+    }
+    for k in keys {
+        t += m[k]
+    }
+    println(t)
+}

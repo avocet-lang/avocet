@@ -55,8 +55,8 @@ fn lowers_fetch_pair_and_timeout_into_cancel_safe_async_state_machines() {
     );
     assert_eq!(
         sm.suspend_points.len(),
-        4,
-        "expected 4 await points: pool.acquire, task.scope, t1, t2"
+        6,
+        "expected 6 await points: pool.acquire, task.scope, both spawned calls, t1, t2"
     );
     // `conn` is captured by `defer conn.release()`, so it must remain in the coroutine frame!
     assert!(
@@ -91,7 +91,7 @@ fn lowers_fetch_pair_and_timeout_into_cancel_safe_async_state_machines() {
         .expect("fetch_with_timeout must produce AsyncStateMachine");
     assert_eq!(tsm.task_scopes.len(), 1);
     assert!(tsm.task_scopes[0].has_timeout);
-    assert_eq!(tsm.suspend_points.len(), 1);
+    assert_eq!(tsm.suspend_points.len(), 2, "task.timeout and its call");
 }
 
 #[test]

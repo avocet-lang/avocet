@@ -171,7 +171,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
 #[test]
 fn lowers_two_word_id_abi_and_list_stride_from_shared_layout() {
     let code = r#"
-struct Node {
+pub struct Node {
     value: i64
     next: Id<Node>
 }

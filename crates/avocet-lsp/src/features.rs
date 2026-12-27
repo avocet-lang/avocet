@@ -732,6 +732,10 @@ fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static s
         ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "abs") => {
             ("fn abs(self) -> T".into(), "Returns the absolute value.")
         }
+        ("f32" | "f64", "sqrt") => (
+            "fn sqrt(self) -> T".into(),
+            "Returns the square root, or NaN for a negative value.",
+        ),
         (
             "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64",
             "min" | "max",

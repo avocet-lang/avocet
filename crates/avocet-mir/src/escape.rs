@@ -34,29 +34,17 @@ pub fn run_escape_analysis_pass(program: &mut MirProgram) {
 
 /// Runs Escape Analysis & Stack Promotion with a configurable stack-list element limit.
 pub fn run_escape_analysis_pass_with_limit(program: &mut MirProgram, max_stack_list_elems: usize) {
-    let mut callee_ownership: HashMap<String, Vec<ParamOwnership>> = HashMap::new();
-    for f in &program.functions {
-        callee_ownership.insert(
-            f.cfg.name.clone(),
-            f.cfg.params.iter().map(|p| p.ownership).collect(),
-        );
-    }
-    for imp in &program.impls {
-        for m in &imp.methods {
-            let modes: Vec<ParamOwnership> = m.cfg.params.iter().map(|p| p.ownership).collect();
-            callee_ownership.insert(m.cfg.name.clone(), modes.clone());
-            callee_ownership
-                .entry(format!(".{}", m.sig.name))
-                .or_insert(modes);
-        }
-    }
+    let mut all_structs = program.structs.clone();
+    all_structs.extend(program.imported_structs.iter().cloned());
+    let structs = struct_fields(&all_structs);
 
-    let records = program.structs.clone();
-    let structs = struct_fields(&records);
+    let (table, param_escapes) = compute_param_escape_summaries(program, &structs);
+
     for f in &mut program.functions {
         promote_non_escaping_in_body(
             &mut f.cfg,
-            &callee_ownership,
+            &table,
+            &param_escapes,
             &structs,
             max_stack_list_elems,
         );
@@ -65,7 +53,8 @@ pub fn run_escape_analysis_pass_with_limit(program: &mut MirProgram, max_stack_l
         for m in &mut imp.methods {
             promote_non_escaping_in_body(
                 &mut m.cfg,
-                &callee_ownership,
+                &table,
+                &param_escapes,
                 &structs,
                 max_stack_list_elems,
             );
@@ -74,19 +63,420 @@ pub fn run_escape_analysis_pass_with_limit(program: &mut MirProgram, max_stack_l
     for t in &mut program.tests {
         promote_non_escaping_in_body(
             &mut t.cfg,
-            &callee_ownership,
+            &table,
+            &param_escapes,
             &structs,
             max_stack_list_elems,
         );
     }
 }
 
+/// Resolved module-local callable table used by interprocedural parameter escape analysis.
+///
+/// Entries map to `Some(fn_idx)` only when resolution is unique and order-independent.
+/// Any duplicate/ambiguous key maps to `None`, which is conservatively treated as escaping.
+struct CalleeTable {
+    exact: HashMap<String, Option<usize>>,
+    methods: HashMap<(String, String), Option<usize>>,
+}
+
+impl CalleeTable {
+    fn new() -> Self {
+        Self {
+            exact: HashMap::new(),
+            methods: HashMap::new(),
+        }
+    }
+
+    fn insert_exact(&mut self, name: String, idx: usize) {
+        self.exact
+            .entry(name)
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(idx));
+    }
+
+    fn insert_method(&mut self, recv_ty: String, method_name: String, idx: usize) {
+        self.methods
+            .entry((recv_ty, method_name))
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(idx));
+    }
+}
+
+/// Resolves a CFG call target to a unique module-local function/method index when possible.
+///
+/// Short method names (`.method`) are resolved using the receiver operand's concrete type so
+/// analysis is completely independent of `impl` declaration order. Unknown or ambiguous callees
+/// return `None` and are conservatively treated as escaping all arguments.
+fn resolve_callee(
+    callee: &str,
+    args: &[crate::cfg::MirCfgArg],
+    body: &MirCfgBody,
+    structs: &StructFields<'_>,
+    table: &CalleeTable,
+) -> Option<usize> {
+    if let Some(method_name) = callee.strip_prefix('.') {
+        let recv_place = match args.first().map(|a| &a.operand) {
+            Some(MirOperand::Place(place)) => place,
+            _ => return None,
+        };
+        let recv_ty = place_ty(body, structs, recv_place)?;
+        return table
+            .methods
+            .get(&(recv_ty.to_string(), method_name.to_string()))
+            .copied()
+            .flatten();
+    }
+    table.exact.get(callee).copied().flatten()
+}
+
+/// Computes a conservative interprocedural fixed-point summary `param_escapes[fn_idx][param_idx]`
+/// over all functions and methods in `program`.
+///
+/// - `false` means the parameter is proven not to escape the callee frame (neither returned, nor
+///   stored into `mut` parameters / heap containers / closures / tasks, nor passed to any
+///   escaping or unknown callee).
+/// - `true` means the parameter may escape (or its escape behavior cannot be proven).
+/// - Monotonic updates (`false -> true`) over a finite boolean lattice guarantee termination,
+///   including for direct and mutual recursion.
+fn compute_param_escape_summaries(
+    program: &MirProgram,
+    structs: &StructFields<'_>,
+) -> (CalleeTable, Vec<Vec<bool>>) {
+    let mut table = CalleeTable::new();
+    let mut bodies: Vec<&MirCfgBody> = Vec::new();
+
+    for f in &program.functions {
+        let idx = bodies.len();
+        table.insert_exact(f.cfg.name.clone(), idx);
+        bodies.push(&f.cfg);
+    }
+    for imp in &program.impls {
+        let recv_ty = imp.target_type.to_string();
+        for m in &imp.methods {
+            let idx = bodies.len();
+            table.insert_exact(m.cfg.name.clone(), idx);
+            table.insert_method(recv_ty.clone(), m.sig.name.clone(), idx);
+            bodies.push(&m.cfg);
+        }
+    }
+
+    // Initial state: non-Borrowed (`Owned`/`MutRef`) parameters immediately escape (`true`);
+    // `Borrowed` parameters start at `false` and monotonically rise to `true` when any escape
+    // path is discovered.
+    let mut param_escapes: Vec<Vec<bool>> = bodies
+        .iter()
+        .map(|body| {
+            let has_opaque_capture = body_has_opaque_capture(body);
+            body.params
+                .iter()
+                .map(|p| {
+                    p.ownership != ParamOwnership::Borrowed
+                        || (has_opaque_capture && needs_rc(&p.ty))
+                })
+                .collect()
+        })
+        .collect();
+
+    loop {
+        let mut changed = false;
+        for (fn_idx, body) in bodies.iter().enumerate() {
+            for param_idx in 0..body.params.len() {
+                if param_escapes[fn_idx][param_idx] {
+                    continue;
+                }
+                if param_may_escape_in_body(body, param_idx, structs, &table, &param_escapes) {
+                    param_escapes[fn_idx][param_idx] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    (table, param_escapes)
+}
+
+/// Returns `true` when `body` contains a `Lambda` or `AsyncSpawn` rvalue whose captured bindings
+/// are not listed as explicit CFG operands (which happens when `task_outline` has not run, e.g.
+/// `avocet check`). In that case any RC binding in the function may be captured and must be
+/// treated conservatively as escaping.
+fn body_has_opaque_capture(body: &MirCfgBody) -> bool {
+    body.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|inst| match inst {
+            MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => {
+                matches!(rvalue, MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_))
+            }
+            _ => false,
+        })
+    })
+}
+
+fn operand_carries_taint(
+    op: &MirOperand,
+    tainted: &HashSet<VarKey>,
+    body: &MirCfgBody,
+    structs: &StructFields<'_>,
+) -> bool {
+    let MirOperand::Place(place) = op else {
+        return false;
+    };
+    let Some(root) = root_key(place) else {
+        return false;
+    };
+    if !tainted.contains(&root) {
+        return false;
+    }
+    if exact_key(place).is_some() {
+        return true;
+    }
+    // Reading a scalar field or element (e.g., `p.x` or `xs[0]` for `[i64]`) copies no reference
+    // to the object itself. Any RC-managed or unknown-typed projection carries taint.
+    place_ty(body, structs, place).is_none_or(|ty| needs_rc(&ty))
+}
+
+fn rvalue_carries_taint(
+    rvalue: &MirRvalue,
+    tainted: &HashSet<VarKey>,
+    body: &MirCfgBody,
+    structs: &StructFields<'_>,
+) -> bool {
+    match rvalue {
+        MirRvalue::Use(op)
+        | MirRvalue::UnwrapTry(op)
+        | MirRvalue::PropagateTry(op)
+        | MirRvalue::VariantField { operand: op, .. }
+        | MirRvalue::IterNext(op) => operand_carries_taint(op, tainted, body, structs),
+        MirRvalue::Binary {
+            op: avocet_parser::BinaryOp::Coalesce,
+            left,
+            right,
+        } => {
+            operand_carries_taint(left, tainted, body, structs)
+                || operand_carries_taint(right, tainted, body, structs)
+        }
+        MirRvalue::StructInit { fields, .. }
+        | MirRvalue::StackStructInit { fields, .. }
+        | MirRvalue::AllocAt { fields, .. } => fields
+            .iter()
+            .any(|(_, op)| operand_carries_taint(op, tainted, body, structs)),
+        MirRvalue::ListInit(ops) | MirRvalue::StackListInit(ops) | MirRvalue::TupleInit(ops) => ops
+            .iter()
+            .any(|op| operand_carries_taint(op, tainted, body, structs)),
+        MirRvalue::MapInit(entries) => entries.iter().any(|(k, v)| {
+            operand_carries_taint(k, tainted, body, structs)
+                || operand_carries_taint(v, tainted, body, structs)
+        }),
+        MirRvalue::StrAppendOwned { left, right } => {
+            operand_carries_taint(left, tainted, body, structs)
+                || operand_carries_taint(right, tainted, body, structs)
+        }
+        _ => false,
+    }
+}
+
+/// Checks whether parameter `param_idx` of `body` may escape under the current `param_escapes`
+/// summary table.
+fn param_may_escape_in_body(
+    body: &MirCfgBody,
+    param_idx: usize,
+    structs: &StructFields<'_>,
+    table: &CalleeTable,
+    param_escapes: &[Vec<bool>],
+) -> bool {
+    let param = &body.params[param_idx];
+    if !needs_rc(&param.ty) {
+        return false;
+    }
+
+    let mut var_types: HashMap<VarKey, Ty> = HashMap::new();
+    let mut mut_params: HashSet<VarKey> = HashSet::new();
+    for p in &body.params {
+        let k = VarKey::Local(p.local.0);
+        var_types.insert(k, p.ty.clone());
+        if p.is_mut || p.ownership == ParamOwnership::MutRef {
+            mut_params.insert(k);
+        }
+    }
+    for l in &body.locals {
+        var_types
+            .entry(VarKey::Local(l.id.0))
+            .or_insert_with(|| l.ty.clone());
+    }
+    for t in &body.temps {
+        var_types.insert(VarKey::Temp(t.id.0), t.ty.clone());
+    }
+
+    // 1. Transitive alias/containment taint propagation within `body`.
+    let mut tainted: HashSet<VarKey> = HashSet::new();
+    tainted.insert(VarKey::Local(param.local.0));
+
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for bb in &body.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::Assign { place, rvalue, .. } => {
+                        if let Some(dst_key) = exact_key(place) {
+                            let carries = match rvalue {
+                                MirRvalue::Call { callee, args } => {
+                                    // If a known callee does not escape argument `j`, it cannot
+                                    // return a reference to `j` (returned references mark `j` as
+                                    // escaping). For any other call, the escape check below marks
+                                    // the parameter escaping anyway.
+                                    let _ = (callee, args);
+                                    false
+                                }
+                                other => rvalue_carries_taint(other, &tainted, body, structs),
+                            };
+                            if carries
+                                && var_types.get(&dst_key).is_none_or(needs_rc)
+                                && tainted.insert(dst_key)
+                            {
+                                grew = true;
+                            }
+                        } else if matches!(place, MirPlace::Field { .. } | MirPlace::Index { .. })
+                            && rvalue_carries_taint(rvalue, &tainted, body, structs)
+                            && let Some(root) = root_key(place)
+                            && tainted.insert(root)
+                        {
+                            grew = true;
+                        }
+                    }
+                    MirInst::ListMove { dst, src, .. } => {
+                        if root_key(src).is_some_and(|k| tainted.contains(&k))
+                            && let Some(dst_root) = root_key(dst)
+                            && tainted.insert(dst_root)
+                        {
+                            grew = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // 2. Check all escape sinks for any binding in `tainted`.
+    for bb in &body.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::Assign { place, rvalue, .. } => {
+                    // Conservative return escape: any tainted reference reaching ReturnSlot escapes.
+                    if matches!(place, MirPlace::ReturnSlot)
+                        && rvalue_carries_taint(rvalue, &tainted, body, structs)
+                    {
+                        return true;
+                    }
+                    // Storing into a field/index of a `mut` parameter escapes to the caller.
+                    if matches!(place, MirPlace::Field { .. } | MirPlace::Index { .. })
+                        && root_key(place).is_some_and(|k| mut_params.contains(&k))
+                        && rvalue_carries_taint(rvalue, &tainted, body, structs)
+                    {
+                        return true;
+                    }
+                    if rvalue_escapes_tainted(rvalue, &tainted, body, structs, table, param_escapes)
+                    {
+                        return true;
+                    }
+                }
+                MirInst::Eval { rvalue, .. } => {
+                    if rvalue_escapes_tainted(rvalue, &tainted, body, structs, table, param_escapes)
+                    {
+                        return true;
+                    }
+                }
+                MirInst::CompoundAssign { place, operand, .. } => {
+                    if root_key(place).is_some_and(|k| mut_params.contains(&k))
+                        && operand_carries_taint(operand, &tainted, body, structs)
+                    {
+                        return true;
+                    }
+                }
+                MirInst::ListMove { dst, src, .. } => {
+                    if root_key(src).is_some_and(|k| tainted.contains(&k))
+                        && root_key(dst).is_some_and(|k| mut_params.contains(&k))
+                    {
+                        return true;
+                    }
+                }
+                MirInst::PromoteAtomic { place, .. } | MirInst::FfiPin { place, .. }
+                    if root_key(place).is_some_and(|k| tainted.contains(&k)) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let crate::cfg::MirTerminator::Return { value: Some(op) } = &bb.terminator
+            && operand_carries_taint(op, &tainted, body, structs)
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn rvalue_escapes_tainted(
+    rvalue: &MirRvalue,
+    tainted: &HashSet<VarKey>,
+    body: &MirCfgBody,
+    structs: &StructFields<'_>,
+    table: &CalleeTable,
+    param_escapes: &[Vec<bool>],
+) -> bool {
+    match rvalue {
+        MirRvalue::DropReuse { place, .. } => root_key(place).is_some_and(|k| tainted.contains(&k)),
+        MirRvalue::AllocAt { fields, .. } => fields
+            .iter()
+            .any(|(_, op)| operand_carries_taint(op, tainted, body, structs)),
+        MirRvalue::TupleInit(ops) => ops
+            .iter()
+            .any(|op| operand_carries_taint(op, tainted, body, structs)),
+        MirRvalue::MapInit(entries) => entries.iter().any(|(k, v)| {
+            operand_carries_taint(k, tainted, body, structs)
+                || operand_carries_taint(v, tainted, body, structs)
+        }),
+        MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) => true,
+        MirRvalue::Call { callee, args } => {
+            let summary = resolve_callee(callee, args, body, structs, table)
+                .map(|fn_idx| &param_escapes[fn_idx]);
+            for (i, a) in args.iter().enumerate() {
+                if !operand_carries_taint(&a.operand, tainted, body, structs) {
+                    continue;
+                }
+                let proven_non_escaping =
+                    !a.pass_by_mut && summary.and_then(|s| s.get(i).copied()) == Some(false);
+                if !proven_non_escaping {
+                    return true;
+                }
+            }
+            // Also check mutating builtin calls whose receiver is embedded in `callee`
+            // (e.g., `tainted_list.push(x)`).
+            let mut receiver_mutated = HashSet::new();
+            mark_mutated_receiver(rvalue, body, structs, &mut receiver_mutated);
+            receiver_mutated.iter().any(|k| tainted.contains(k))
+        }
+        _ => false,
+    }
+}
+
 fn promote_non_escaping_in_body(
     body: &mut MirCfgBody,
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    table: &CalleeTable,
+    param_escapes: &[Vec<bool>],
     structs: &StructFields<'_>,
     max_stack_list_elems: usize,
 ) {
+    // If `body` contains a `Lambda` or `AsyncSpawn` without explicit capture operands (e.g.,
+    // before `task_outline`), any local RC value could be captured by the closure/task.
+    if body_has_opaque_capture(body) {
+        return;
+    }
     // 1. Collect variable types and mark parameters as non-promotable (caller-owned/borrowed).
     let mut var_types: HashMap<VarKey, Ty> = HashMap::new();
     let mut non_promotable: HashSet<VarKey> = HashSet::new();
@@ -99,7 +489,9 @@ fn promote_non_escaping_in_body(
     for l in &body.locals {
         let k = VarKey::Local(l.id.0);
         var_types.entry(k).or_insert_with(|| l.ty.clone());
-        if l.is_param || l.borrowed {
+        // Inferred inline borrows have a source in this CFG. The copy and projection
+        // edges below already track the storage they borrow and its slot lifetime.
+        if l.is_param || (l.borrowed && !l.inline_arg) {
             non_promotable.insert(k);
         }
     }
@@ -176,20 +568,10 @@ fn promote_non_escaping_in_body(
                             }
                         }
                     }
-                    // A callee may keep a borrowed argument in the value it returns
-                    // (`column(kids) -> Node.Column(kids)`): when the result leaves the frame,
-                    // so do the arguments.
-                    MirRvalue::Call { args, .. } => {
+                    // A callee whose summary proves parameter `i` non-escaping cannot return a
+                    // reference to it; all other calls mark their argument escaped directly.
+                    MirRvalue::Call { .. } => {
                         non_promotable.insert(dst_key);
-                        if var_types.get(&dst_key).is_some_and(needs_rc) {
-                            for a in args {
-                                if let MirOperand::Place(p) = &a.operand
-                                    && let Some(src_key) = root_key(p)
-                                {
-                                    alias_edges.push((dst_key, src_key));
-                                }
-                            }
-                        }
                     }
                     _ => {
                         non_promotable.insert(dst_key);
@@ -219,15 +601,18 @@ fn promote_non_escaping_in_body(
                     ) {
                         mark_rvalue_vars(rvalue, &mut leaving);
                     }
-                    check_rvalue_leaves(rvalue, callee_ownership, body, structs, &mut leaving);
+                    check_rvalue_leaves(rvalue, table, param_escapes, body, structs, &mut leaving);
                     mark_mutated_receiver(rvalue, body, structs, &mut leaving);
                 }
                 MirInst::Eval { rvalue, .. } => {
-                    check_rvalue_leaves(rvalue, callee_ownership, body, structs, &mut leaving);
+                    check_rvalue_leaves(rvalue, table, param_escapes, body, structs, &mut leaving);
                     mark_mutated_receiver(rvalue, body, structs, &mut leaving);
                 }
                 _ => {}
             }
+        }
+        if let crate::cfg::MirTerminator::Return { value: Some(op) } = &bb.terminator {
+            mark_operand_var(op, &mut leaving);
         }
     }
     let mut grew = true;
@@ -256,6 +641,17 @@ fn promote_non_escaping_in_body(
 
     for bb in &body.blocks {
         for inst in &bb.insts {
+            // Nested copy-on-write can replace a child, which the container must own.
+            if let MirInst::Assign { place, .. } | MirInst::CompoundAssign { place, .. } = inst
+                && let MirPlace::Field { base, .. } | MirPlace::Index { base, .. } = place
+                && matches!(
+                    base.as_ref(),
+                    MirPlace::Field { .. } | MirPlace::Index { .. }
+                )
+                && let Some(k) = root_key(base)
+            {
+                escaped.insert(k);
+            }
             match inst {
                 MirInst::Assign { place, rvalue, .. } => {
                     // Return slot assignment -> escapes!
@@ -271,11 +667,11 @@ fn promote_non_escaping_in_body(
                         mark_rvalue_vars(rvalue, &mut escaped);
                     }
                     // Check rvalue escapes (calls, owning constructors, FBIP drop_reuse, maps/tuples)
-                    check_rvalue_escapes(rvalue, callee_ownership, &mut escaped);
+                    check_rvalue_escapes(rvalue, table, param_escapes, body, structs, &mut escaped);
                     mark_mutated_receiver(rvalue, body, structs, &mut escaped);
                 }
                 MirInst::Eval { rvalue, .. } => {
-                    check_rvalue_escapes(rvalue, callee_ownership, &mut escaped);
+                    check_rvalue_escapes(rvalue, table, param_escapes, body, structs, &mut escaped);
                     mark_mutated_receiver(rvalue, body, structs, &mut escaped);
                 }
                 // Objects crossing a `task.scope` / `s.spawn` thread boundary MUST stay on the
@@ -290,12 +686,24 @@ fn promote_non_escaping_in_body(
                 _ => {}
             }
         }
+        if let crate::cfg::MirTerminator::Return { value: Some(op) } = &bb.terminator {
+            mark_operand_var(op, &mut escaped);
+        }
     }
 
     keep_updated_shared_values_on_heap(
         body,
         structs,
         &var_types,
+        &copy_edges,
+        &alias_edges,
+        &alloc_children,
+        &mut escaped,
+    );
+
+    keep_values_outliving_their_slot_on_heap(
+        body,
+        &alloc_roots,
         &copy_edges,
         &alias_edges,
         &alloc_children,
@@ -682,7 +1090,8 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
             match rvalue {
                 MirRvalue::Use(op)
                 | MirRvalue::Unary { operand: op, .. }
-                | MirRvalue::FloatAbs { operand: op }
+                | MirRvalue::NumericConvert { operand: op, .. }
+                | MirRvalue::FloatUnary { operand: op, .. }
                 | MirRvalue::UnwrapTry(op)
                 | MirRvalue::PropagateTry(op)
                 | MirRvalue::IterNext(op)
@@ -873,16 +1282,13 @@ fn mark_mutated_receiver(
     structs: &StructFields<'_>,
     escaped: &mut HashSet<VarKey>,
 ) {
-    const MUTATING: [&str; 7] = [
-        "push", "insert", "__pop", "__remove", "remove", "clear", "set",
-    ];
     let MirRvalue::Call { callee, args } = rvalue else {
         return;
     };
     let Some((receiver, method)) = callee.rsplit_once('.') else {
         return;
     };
-    if !MUTATING.contains(&method) {
+    if !crate::mir::MUTATING_METHODS.contains(&method) {
         return;
     }
     if receiver.is_empty() {
@@ -893,13 +1299,274 @@ fn mark_mutated_receiver(
         }
         return;
     }
+    mark_spelled_receiver(receiver, body, escaped);
+}
+
+/// Marks the root binding of a receiver that CFG MIR spells in the callee (`b.items`).
+fn mark_spelled_receiver(receiver: &str, body: &MirCfgBody, out: &mut HashSet<VarKey>) {
     let root = receiver.split(['.', '[']).next().unwrap_or(receiver);
     for l in body.locals.iter().filter(|l| l.name == root) {
-        escaped.insert(VarKey::Local(l.id.0));
+        out.insert(VarKey::Local(l.id.0));
     }
     for t in &body.temps {
         if MirPlace::Temp(t.id).to_string() == root {
-            escaped.insert(VarKey::Temp(t.id.0));
+            out.insert(VarKey::Temp(t.id.0));
+        }
+    }
+}
+
+/// Stack slot lifetime invariant (DESIGN-MEM-005):
+/// A `StackStructInit` / `StackListInit` lowers to a single fixed stack slot per allocation site.
+/// If that allocation site lies on a CFG cycle (loop) and any reference to the object (through
+/// copies, field/element aliases, or parent aggregates) is still live immediately before the
+/// allocation executes again, the next iteration would overwrite the live object in place.
+/// Any such allocation stays on the heap. Every backend relies on this check and reuses the slot
+/// without checking again, whichever blocks of the iteration read the value.
+///
+/// An async body is lowered to a poll function that returns at each suspension point. The
+/// coroutine frame keeps the bindings, but not the stack slots they point to, so an object that is
+/// still referenced after a suspension point stays on the heap as well.
+fn keep_values_outliving_their_slot_on_heap(
+    body: &MirCfgBody,
+    alloc_roots: &HashSet<VarKey>,
+    copy_edges: &[(VarKey, VarKey)],
+    alias_edges: &[(VarKey, VarKey)],
+    alloc_children: &HashMap<VarKey, Vec<MirOperand>>,
+    escaped: &mut HashSet<VarKey>,
+) {
+    let n = body.blocks.len();
+    if n == 0 || alloc_roots.is_empty() {
+        return;
+    }
+
+    // 1. Identify blocks that can reach themselves via >= 1 CFG edges (i.e. inside a loop/cycle).
+    let mut in_cycle = vec![false; n];
+    for start in 0..n {
+        let mut visited = vec![false; n];
+        let mut stack: Vec<usize> = body.blocks[start]
+            .terminator
+            .successors()
+            .into_iter()
+            .filter_map(|s| (s.0 < n).then_some(s.0))
+            .collect();
+        while let Some(cur) = stack.pop() {
+            if cur == start {
+                in_cycle[start] = true;
+                break;
+            }
+            if visited[cur] {
+                continue;
+            }
+            visited[cur] = true;
+            for succ in body.blocks[cur].terminator.successors() {
+                if succ.0 < n && !visited[succ.0] {
+                    stack.push(succ.0);
+                }
+            }
+        }
+    }
+
+    // Collect candidate allocation sites: inside cyclic blocks, or anywhere in a body that
+    // suspends.
+    let suspends = body
+        .blocks
+        .iter()
+        .any(|bb| bb.insts.iter().any(MirInst::is_suspension_point));
+    let mut allocs: Vec<(usize, usize, VarKey)> = Vec::new();
+    for (bb_idx, bb) in body.blocks.iter().enumerate() {
+        if !in_cycle[bb_idx] && !suspends {
+            continue;
+        }
+        for (inst_idx, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::Assign { place, rvalue, .. } = inst
+                && matches!(
+                    rvalue,
+                    MirRvalue::StructInit { .. } | MirRvalue::ListInit(_)
+                )
+                && let Some(dst_key) = exact_key(place)
+                && alloc_roots.contains(&dst_key)
+                && !escaped.contains(&dst_key)
+            {
+                allocs.push((bb_idx, inst_idx, dst_key));
+            }
+        }
+    }
+    if allocs.is_empty() {
+        return;
+    }
+
+    // 2. Standard backward liveness over all variables in `body`.
+    let inst_uses = |inst: &MirInst| -> HashSet<VarKey> {
+        let mut out = HashSet::new();
+        // A builtin method names its receiver in the callee, not among the arguments.
+        if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
+            && let MirRvalue::Call { callee, .. } = rvalue
+            && let Some((receiver, _)) = callee.rsplit_once('.')
+        {
+            mark_spelled_receiver(receiver, body, &mut out);
+        }
+        match inst {
+            MirInst::Assign { place, rvalue, .. } => {
+                if !matches!(place, MirPlace::Local { .. } | MirPlace::Temp(_))
+                    && let Some(k) = root_key(place)
+                {
+                    out.insert(k);
+                }
+                mark_rvalue_vars(rvalue, &mut out);
+            }
+            MirInst::Eval { rvalue, .. } => mark_rvalue_vars(rvalue, &mut out),
+            MirInst::CompoundAssign { place, operand, .. } => {
+                out.extend(root_key(place));
+                mark_operand_var(operand, &mut out);
+            }
+            MirInst::ListMove {
+                dst,
+                dst_index,
+                src,
+                src_index,
+                ..
+            } => {
+                out.extend(root_key(dst));
+                out.extend(root_key(src));
+                mark_operand_var(dst_index, &mut out);
+                mark_operand_var(src_index, &mut out);
+            }
+            MirInst::Dup { place, .. }
+            | MirInst::Drop { place, .. }
+            | MirInst::MakeUnique { place, .. }
+            | MirInst::PromoteAtomic { place, .. }
+            | MirInst::FfiPin { place, .. }
+            | MirInst::FfiUnpin { place, .. } => {
+                out.extend(root_key(place));
+            }
+            MirInst::ContractCheck {
+                operand: Some(op), ..
+            } => {
+                mark_operand_var(op, &mut out);
+            }
+            _ => {}
+        }
+        out
+    };
+    let inst_def = |inst: &MirInst| match inst {
+        MirInst::Assign { place, .. } => exact_key(place),
+        _ => None,
+    };
+    let term_uses = |term: &crate::cfg::MirTerminator| -> HashSet<VarKey> {
+        let mut out = HashSet::new();
+        match term {
+            crate::cfg::MirTerminator::SwitchBool { cond: op, .. }
+            | crate::cfg::MirTerminator::SwitchTry { scrutinee: op, .. }
+            | crate::cfg::MirTerminator::SwitchReuse { token: op, .. }
+            | crate::cfg::MirTerminator::SwitchMatch { scrutinee: op, .. }
+            | crate::cfg::MirTerminator::Return { value: Some(op) } => {
+                mark_operand_var(op, &mut out);
+            }
+            _ => {}
+        }
+        out
+    };
+
+    let mut live_in: Vec<HashSet<VarKey>> = vec![HashSet::new(); n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for idx in (0..n).rev() {
+            let bb = &body.blocks[idx];
+            let mut live: HashSet<VarKey> = bb
+                .terminator
+                .successors()
+                .iter()
+                .filter(|s| s.0 < n)
+                .flat_map(|s| live_in[s.0].iter().copied())
+                .collect();
+            live.extend(term_uses(&bb.terminator));
+            for inst in bb.insts.iter().rev() {
+                if let Some(k) = inst_def(inst) {
+                    live.remove(&k);
+                }
+                live.extend(inst_uses(inst));
+            }
+            if live != live_in[idx] {
+                live_in[idx] = live;
+                changed = true;
+            }
+        }
+    }
+
+    // The variables live right before `body.blocks[bb_idx].insts[from]`.
+    let live_before = |bb_idx: usize, from: usize| {
+        let bb = &body.blocks[bb_idx];
+        let mut live: HashSet<VarKey> = bb
+            .terminator
+            .successors()
+            .iter()
+            .filter(|s| s.0 < n)
+            .flat_map(|s| live_in[s.0].iter().copied())
+            .collect();
+        live.extend(term_uses(&bb.terminator));
+        for inst in bb.insts[from..].iter().rev() {
+            if let Some(k) = inst_def(inst) {
+                live.remove(&k);
+            }
+            live.extend(inst_uses(inst));
+        }
+        live
+    };
+    let mut live_after_suspension: HashSet<VarKey> = HashSet::new();
+    for (bb_idx, bb) in body.blocks.iter().enumerate() {
+        for (inst_idx, inst) in bb.insts.iter().enumerate() {
+            if inst.is_suspension_point() {
+                live_after_suspension.extend(live_before(bb_idx, inst_idx + 1));
+            }
+        }
+    }
+
+    // 3. For each allocation site, compute the set of variables that can hold a reference to the
+    //    allocated slot (copies, derived aliases, and enclosing aggregates) and check whether any
+    //    of them is live after a suspension point, or immediately before a cyclic allocation site
+    //    re-executes.
+    for (bb_idx, target_inst_idx, dst_key) in allocs {
+        let mut slot_refs: HashSet<VarKey> = HashSet::new();
+        slot_refs.insert(dst_key);
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for &(dst, src) in copy_edges {
+                if slot_refs.contains(&src) && slot_refs.insert(dst) {
+                    grew = true;
+                }
+                if slot_refs.contains(&dst) && slot_refs.insert(src) {
+                    grew = true;
+                }
+            }
+            for &(dst, src) in alias_edges {
+                if slot_refs.contains(&src) && slot_refs.insert(dst) {
+                    grew = true;
+                }
+            }
+            for (&parent_k, children) in alloc_children {
+                if children.iter().any(|op| {
+                    if let MirOperand::Place(p) = op {
+                        root_key(p).is_some_and(|k| slot_refs.contains(&k))
+                    } else {
+                        false
+                    }
+                }) && slot_refs.insert(parent_k)
+                {
+                    grew = true;
+                }
+            }
+        }
+
+        let reused = || {
+            let live = live_before(bb_idx, target_inst_idx);
+            slot_refs.iter().any(|k| live.contains(k))
+        };
+        if slot_refs.iter().any(|k| live_after_suspension.contains(k))
+            || in_cycle[bb_idx] && reused()
+        {
+            escaped.insert(dst_key);
         }
     }
 }
@@ -909,17 +1576,18 @@ fn mark_mutated_receiver(
 /// along.
 fn check_rvalue_leaves(
     rvalue: &MirRvalue,
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    table: &CalleeTable,
+    param_escapes: &[Vec<bool>],
     body: &MirCfgBody,
     structs: &StructFields<'_>,
     leaving: &mut HashSet<VarKey>,
 ) {
     let MirRvalue::Call { args, .. } = rvalue else {
-        check_rvalue_escapes(rvalue, callee_ownership, leaving);
+        check_rvalue_escapes(rvalue, table, param_escapes, body, structs, leaving);
         return;
     };
     let mut seeds = HashSet::new();
-    check_rvalue_escapes(rvalue, callee_ownership, &mut seeds);
+    check_rvalue_escapes(rvalue, table, param_escapes, body, structs, &mut seeds);
     seeds.retain(|k| {
         args.iter().any(|a| match &a.operand {
             MirOperand::Place(p @ (MirPlace::Field { .. } | MirPlace::Index { .. })) => {
@@ -939,7 +1607,10 @@ fn check_rvalue_leaves(
 
 fn check_rvalue_escapes(
     rvalue: &MirRvalue,
-    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    table: &CalleeTable,
+    param_escapes: &[Vec<bool>],
+    body: &MirCfgBody,
+    structs: &StructFields<'_>,
     escaped: &mut HashSet<VarKey>,
 ) {
     match rvalue {
@@ -965,14 +1636,14 @@ fn check_rvalue_escapes(
             }
         }
         MirRvalue::Call { callee, args } => {
-            let is_owning_ctor = matches!(callee.as_str(), "Ok" | "Err" | "Some");
-            let modes = callee_ownership.get(callee);
+            let summary = resolve_callee(callee, args, body, structs, table)
+                .map(|fn_idx| &param_escapes[fn_idx]);
             for (i, a) in args.iter().enumerate() {
-                // Only passing directly to a known `Borrowed` (non-mut) parameter is non-escaping!
-                let is_known_borrowed = !is_owning_ctor
-                    && !a.pass_by_mut
-                    && modes.and_then(|m| m.get(i).copied()) == Some(ParamOwnership::Borrowed);
-                if !is_known_borrowed {
+                // Only arguments proven non-escaping by the callee's body summary stay eligible
+                // for stack promotion. `Borrowed` calling convention alone never implies no-escape.
+                let proven_non_escaping =
+                    !a.pass_by_mut && summary.and_then(|s| s.get(i).copied()) == Some(false);
+                if !proven_non_escaping {
                     mark_operand_var(&a.operand, escaped);
                 }
             }
@@ -994,7 +1665,7 @@ fn operand_is_stack_safe(
         | MirOperand::ConstBool(_)
         | MirOperand::ConstNone
         | MirOperand::ConstUnit
-        | MirOperand::ConstRef(_)
+        | MirOperand::ConstRef { .. }
         | MirOperand::FnRef { .. }
         | MirOperand::EnumVariant { .. } => true,
         // String literals are static constants in Avocet (`StaticConst`), safe to reference without heap drop.
@@ -1043,7 +1714,8 @@ fn mark_rvalue_vars(rvalue: &MirRvalue, set: &mut HashSet<VarKey>) {
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
-        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::NumericConvert { operand: op, .. }
+        | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)

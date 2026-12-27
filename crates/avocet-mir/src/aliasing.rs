@@ -147,7 +147,9 @@ impl AccessPath {
 }
 
 /// Builds a map of top-level compile-time constant literal values usable for constant index folding.
-pub fn collect_const_index_values(consts: &[HirConst]) -> HashMap<String, String> {
+pub fn collect_const_index_values<'a>(
+    consts: impl IntoIterator<Item = &'a HirConst>,
+) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for c in consts {
         if let Some(val) = eval_hir_const_index(&c.value, &map) {
@@ -403,7 +405,7 @@ fn scan_lambda_body_for_mut_params(
         MirExprKind::Call { callee, args } => {
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     scan_lambda_body_for_mut_params(receiver, locals, shadowed, seen, out);
                 }

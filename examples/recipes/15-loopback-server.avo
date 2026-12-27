@@ -22,8 +22,8 @@ async fn serve() -> Result<(), str> {
     return Ok(())
 }
 
-pub fn main() -> i64 {
-    return match serve() {
+pub async fn main() -> i64 {
+    return match await serve() {
         Ok(_) => 0
         Err(error) => {
             println(error)

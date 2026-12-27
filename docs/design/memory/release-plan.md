@@ -48,7 +48,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 - `ValueLayouts`(`DESIGN-MEM-006`)의 바이트 배치 계산을 중복하거나 대체하지 않는다.
 - `ValueEqPlan`(`DESIGN-MIR-004`)의 동등 비교 의미와 MIR 비교 함수 생성을 병합하지 않는다.
 - 스코프 한정 타입의 저장 금지 진단 자체는 이 계획의 책임이 아니다. 프런트엔드 검사([`scoped_storage.rs`](../../../crates/avocet-mir/src/scoped_storage.rs))가 맡고, 계획은 같은 분류로 독립적으로 다시 거부한다(R7).
-- 상자 없는 `Optional`(PERF-2) 및 WASM 정적 해제 생성(WASM-1)은 후속 과제로 둔다.
+- 상자 없는 `Optional`(PERF-2)은 후속 과제로 둔다.
 
 ## Requirements
 
@@ -75,6 +75,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 - **R5 (해제 가능성과 동시성 안전성의 분리):** `ReleasePlan` 도출 성공은 해당 타입의 스레드 간 전송이나 `task.spawn` 캡처 승격 가능을 보장하지 않는다. `jit_task::promotable`은 `ReleasePlan` 그래프를 순회하면서 별도의 동시성 안전성 술어를 통과한 타입만 허용한다.
 - **R6 (지연 해제 비재귀성):** `avocet_list_drop_with_drop_at`이 호출하는 `drop_at` 내부에서 발생하는 상자 해제는 `avocet_enqueue_deferred_child` / `avocet_drain_deferred`의 재진입 가드를 거쳐 O(1) 스택 깊이를 유지한다.
 - **R7 (스코프 한정 타입의 이중 거부):** 스코프 한정 타입의 분류는 `scoped_capability_kind` 하나다. 프런트엔드는 이 분류로 `find_stored_scoped`가 찾은 저장 위치를 `E6010`/`E2044`로 거부하고, `ReleasePlanner`는 프런트엔드 결과와 무관하게 같은 타입의 계획을 거부한다. 백엔드는 저장 허용 여부를 따로 분류하지 않는다.
+- **R8 (함수 시그니처 검증):** 함수 값이 사용하는 구체 매개변수와 반환 타입도 저장·해제 계획을 가져야 한다. 레코드 필드, enum payload, 제네릭 대입 및 중첩 컬렉션은 같은 유한 그래프에서 확인한다. 이 타입들은 검증 의존성이다. 함수 값 자체의 해제는 기존 클로저 런타임과 캡처 descriptor가 맡는다.
 
 ## Data Structures
 
@@ -168,7 +169,7 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 - **MLIR/LLVM (`0.1.6-w3`):** `lower.rs`의 독립 `release_kind`를 제거하고, `ReleasePlan`에서 직접 release layout 문자열을 인코딩한다(`list_drop_with_drop_at`에 대응하는 `D(K)` 또는 `drop_at` 생성 경로를 `llvm_lower.rs`에 연결).
 - **상자 접근:** MIR의 `variant_field(op, variant, index)`가 variant 번호를 전달하므로, 두 네이티브 백엔드는 `payload_offset`으로 payload를 읽고 쓴다. `(index + 1) × 8` 같은 자체 계산을 두지 않는다.
 - **클로저 캡처:** 캡처마다 이 계획으로 만든 `ValueDescriptorV1`을 [클로저 환경](../codegen/function-values.md#data-structures)에 넣는다.
-- **WASM:** 네이티브 함수 포인터를 쓰지 않으므로 해제 계획의 소비 규약은 `WASM-1`에서 정한다. 상자의 payload 오프셋은 같은 배치 규칙을 쓴다.
+- **WASM:** 네이티브 함수 포인터를 쓰지 않는다. [`wasm_runtime.rs`](../../../crates/avocet-codegen-mlir/src/wasm_runtime.rs)가 계획을 정적 디스크립터로 인코딩하고 런타임 함수 하나가 해석한다([WASM 공통 메모리 관리](../codegen/wasm.md#wasm-공통-메모리-관리)). 상자의 payload 오프셋은 같은 배치 규칙을 쓴다.
 
 ## Performance Considerations
 
@@ -193,11 +194,11 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 - 런타임 범용 리스트 해제(Q1): `avocet_list_drop_with_drop_at` ([`runtime/avocet-rt/src/collections.rs`](../../../runtime/avocet-rt/src/collections.rs), [`core.rs`](../../../runtime/avocet-rt/src/core.rs))
 - Cranelift 단일화: [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs), [`jit_values.rs`](../../../crates/avocet-codegen-cranelift/src/jit_values.rs), [`jit_task.rs`](../../../crates/avocet-codegen-cranelift/src/jit_task.rs), [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)
 - MLIR/LLVM 단일화: [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)
-- 검증 테스트: [`release_plan_tests.rs`](../../../crates/avocet-mir/tests/release_plan_tests.rs), [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs), [`release_plan_e2e.rs`](../../../crates/avocet-cli/tests/release_plan_e2e.rs) (`AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1` 통과)
+- 검증 테스트: [`release_plan_tests.rs`](../../../crates/avocet-mir/tests/release_plan_tests.rs), [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs), [`memory_release_plan_e2e.rs`](../../../crates/avocet-cli/tests/memory_release_plan_e2e.rs) (`AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1` 통과)
 
-`0.1.6-w4`에서 `Pool`, `0.1.6-w5`에서 `Tuple`/`Enum`의 두 워드 payload와 클로저 캡처를 같은 계획으로 옮겼다(3~4단계). 검증: [`pool_id_layout_e2e.rs`](../../../crates/avocet-cli/tests/pool_id_layout_e2e.rs), [`multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs).
+`0.1.6-w4`에서 `Pool`, `0.1.6-w5`에서 `Tuple`/`Enum`의 두 워드 payload와 클로저 캡처를 같은 계획으로 옮겼다(3~4단계). 검증: [`memory_pool_id_layout_e2e.rs`](../../../crates/avocet-cli/tests/memory_pool_id_layout_e2e.rs), [`memory_multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/memory_multiword_boxes_closures_e2e.rs).
 
-`0.1.6-w6`에서 스코프 한정 타입의 프런트엔드 진단을 추가했다(5단계). 분류 `scoped_capability_kind`·`find_stored_scoped`는 [`release_plan.rs`](../../../crates/avocet-mir/src/release_plan.rs)에, 본문 검사는 [`scoped_storage.rs`](../../../crates/avocet-mir/src/scoped_storage.rs)에, 선언 검사는 기존 `ffi_safety.rs`·`async_lower.rs`에 있다. 검증: [`scoped_storage_tests.rs`](../../../crates/avocet-mir/tests/scoped_storage_tests.rs), `release_plan_tests`의 `front_end_storage_rule_and_release_plan_reject_the_same_types`, `release_plan_e2e`의 `check_and_build_reject_stored_scoped_capabilities_in_the_front_end`.
+`0.1.6-w6`에서 스코프 한정 타입의 프런트엔드 진단을 추가했다(5단계). 분류 `scoped_capability_kind`·`find_stored_scoped`는 [`release_plan.rs`](../../../crates/avocet-mir/src/release_plan.rs)에, 본문 검사는 [`scoped_storage.rs`](../../../crates/avocet-mir/src/scoped_storage.rs)에, 선언 검사는 기존 `ffi_safety.rs`·`async_lower.rs`에 있다. 검증: [`scoped_storage_tests.rs`](../../../crates/avocet-mir/tests/scoped_storage_tests.rs), `release_plan_tests`의 `front_end_storage_rule_and_release_plan_reject_the_same_types`, `memory_release_plan_e2e`의 `check_and_build_reject_stored_scoped_capabilities_in_the_front_end`.
 
 ## Known Limitations
 

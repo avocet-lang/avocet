@@ -2,8 +2,12 @@ pub struct BadHolder {
     pub leaked: TaskHandle<i64>
 }
 
-pub async fn leak_via_return() -> TaskHandle<i64> {
-    return task.scope(|s| {
+pub fn leak_via_return(h: TaskHandle<i64>) -> TaskHandle<i64> {
+    return h
+}
+
+pub async fn leak_via_scope() -> i64 {
+    return await task.scope(|s| {
         let h = s.spawn(|| 42)
         h
     })

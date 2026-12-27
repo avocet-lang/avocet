@@ -1,0 +1,313 @@
+// Hotfix 11l: updating a list that `ffi.pin` pinned leaves the buffer C kept unchanged, for each
+// scalar element type and each way to write an element. Every line prints what C still reads
+// and then the updated list.
+use c "ffi_data.h" as fd
+
+struct Holder {
+    items: [i64]
+}
+
+fn kept() -> f64 {
+    return ffi {
+        fd.fd_kept_total()
+    }
+}
+
+fn i8_elements() -> str {
+    let mut xs: [i8] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i8(xs, u64(xs.len))
+    }
+    xs[0] = 100
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn i16_elements() -> str {
+    let mut xs: [i16] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i16(xs, u64(xs.len))
+    }
+    xs[0] = 100
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn i64_elements() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    xs[0] = 100
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn u8_elements() -> str {
+    let mut xs: [u8] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_u8(xs, u64(xs.len))
+    }
+    xs[0] = 100
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn u16_elements() -> str {
+    let mut xs: [u16] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_u16(xs, u64(xs.len))
+    }
+    xs[0] = 100
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn u32_elements() -> str {
+    let mut xs: [u32] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_u32(xs, u64(xs.len))
+    }
+    xs[0] = 100
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn u64_elements() -> str {
+    let mut xs: [u64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_u64(xs, u64(xs.len))
+    }
+    xs[0] = 100
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn f32_elements() -> str {
+    let mut xs: [f32] = [1.0, 2.0, 3.0]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_f32(xs, u64(xs.len))
+    }
+    xs[0] = 100.0
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn f64_elements() -> str {
+    let mut xs: [f64] = [1.0, 2.0, 3.0]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_f64(xs, u64(xs.len))
+    }
+    xs[0] = 100.0
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn bool_elements() -> str {
+    let mut xs: [bool] = [true, true, false]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_bool(xs, u64(xs.len))
+    }
+    xs[0] = false
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn compound() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    xs[0] += 99
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn in_a_loop() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    let mut i = 0
+    while i < xs.len {
+        xs[i] = 100 + i
+        i += 1
+    }
+    return "{kept()} {xs[0]} {xs[1]} {xs[2]}"
+}
+
+fn overwrite(xs: mut [i64], v: i64) {
+    xs[0] = v
+}
+
+fn mut_argument() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    overwrite(xs, 100)
+    overwrite(xs, 101)
+    return "{kept()} {xs[0]} {xs[2]}"
+}
+
+fn after_push() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    xs.push(4)
+    xs[0] = 100
+    return "{kept()} {xs[0]} {xs[3]} {xs.len}"
+}
+
+fn after_pop() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    let last = xs.pop()
+    xs[0] = 100
+    return "{kept()} {xs[0]} {last ?? 0} {xs.len}"
+}
+
+fn shared() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    let mut ys = xs
+    ys[0] = 100
+    xs[1] = 200
+    return "{kept()} {xs[0]} {xs[1]} {ys[0]} {ys[1]}"
+}
+
+fn pinned_twice() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    let second = ffi.pin(xs)
+    xs[0] = 100
+    second.release()
+    xs[1] = 200
+    return "{kept()} {xs[0]} {xs[1]}"
+}
+
+fn parallel_map() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    xs = std.par.map(xs, |x| x * 10)
+    xs[0] = 100
+    return "{kept()} {xs[0]} {xs[1]}"
+}
+
+fn record_field() -> str {
+    let mut h = Holder { items: [1, 2, 3] }
+    let guard = ffi.pin(h.items)
+    defer guard.release()
+    ffi {
+        fd.fd_keep_i64(h.items, u64(h.items.len))
+    }
+    h.items[0] = 100
+    h.items[1] = 200
+    return "{kept()} {h.items[0]} {h.items[1]}"
+}
+
+// The list is updated in place again once nothing pins it.
+fn after_release() -> str {
+    let mut xs: [i64] = [1, 2, 3]
+    let guard = ffi.pin(xs)
+    ffi {
+        fd.fd_keep_i64(xs, u64(xs.len))
+    }
+    xs[0] = 100
+    let before = kept()
+    guard.release()
+    xs[1] = 200
+    return "{before} {xs[0]} {xs[1]} {xs[2]}"
+}
+
+// Heap elements move with the update, so releasing the pin must not release them again.
+fn text_elements(tail: str) -> str {
+    let mut xs = ["a{tail}", "b{tail}"]
+    let guard = ffi.pin(xs)
+    defer guard.release()
+    xs[0] = "c{tail}"
+    xs.push("d{tail}")
+    return "{xs[0]} {xs[1]} {xs[2]}"
+}
+
+fn main() {
+    println("i8_elements = {i8_elements()}")
+    println("i16_elements = {i16_elements()}")
+    println("i64_elements = {i64_elements()}")
+    println("u8_elements = {u8_elements()}")
+    println("u16_elements = {u16_elements()}")
+    println("u32_elements = {u32_elements()}")
+    println("u64_elements = {u64_elements()}")
+    println("f32_elements = {f32_elements()}")
+    println("f64_elements = {f64_elements()}")
+    println("bool_elements = {bool_elements()}")
+    println("compound = {compound()}")
+    println("in_a_loop = {in_a_loop()}")
+    println("mut_argument = {mut_argument()}")
+    println("after_push = {after_push()}")
+    println("after_pop = {after_pop()}")
+    println("shared = {shared()}")
+    println("pinned_twice = {pinned_twice()}")
+    println("parallel_map = {parallel_map()}")
+    println("record_field = {record_field()}")
+    println("after_release = {after_release()}")
+    println("text_elements = {text_elements("!")}")
+}
+
+test "a pinned list keeps its bytes and is released once" {
+    assert i8_elements() == "6 100 3"
+    assert i16_elements() == "6 100 3"
+    assert i64_elements() == "6 100 3"
+    assert u8_elements() == "6 100 3"
+    assert u16_elements() == "6 100 3"
+    assert u32_elements() == "6 100 3"
+    assert u64_elements() == "6 100 3"
+    assert f32_elements() == "6 100 3"
+    assert f64_elements() == "6 100 3"
+    assert bool_elements() == "2 false false"
+    assert compound() == "6 100 3"
+    assert in_a_loop() == "6 100 101 102"
+    assert mut_argument() == "6 101 3"
+    assert after_push() == "6 100 4 4"
+    assert after_pop() == "6 100 3 2"
+    assert shared() == "6 1 200 100 2"
+    assert pinned_twice() == "6 100 200"
+    assert parallel_map() == "6 100 20"
+    assert record_field() == "6 100 200"
+    assert after_release() == "6 100 200 3"
+    assert text_elements("!") == "c! b! d!"
+}

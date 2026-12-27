@@ -639,3 +639,28 @@ pub fn handle_cfg(res: Result<i64, ConfigError>) -> i64 {
         "expected inserted ConfigError.InvalidPort arm in:\n{current}"
     );
 }
+
+#[test]
+fn private_types_in_public_signatures_carry_both_visibility_patches() {
+    let mut server = McpServer::new();
+    let mut check = |content: &str| {
+        server
+            .tool_check(json!({
+                "files": [{"path": "api.avo", "content": content}],
+                "include_patches": true
+            }))
+            .unwrap()
+    };
+    let report = check("struct P { n: i64 }\npub fn get(p: P) -> i64 { return p.n }\n");
+    assert_eq!(
+        report["diagnostics"].as_array().unwrap().len(),
+        1,
+        "{report}"
+    );
+    let diag = &report["diagnostics"][0];
+    assert_eq!(diag["code"], "E4028", "{report}");
+    assert_eq!(diag["patches"][0]["strategy"], "add_pub_modifier");
+    assert_eq!(diag["patches"][1]["strategy"], "remove_pub_modifier");
+    let report = check("pub struct P { n: i64 }\npub fn get(p: P) -> i64 { return p.n }\n");
+    assert_eq!(report["status"], "ok", "{report}");
+}

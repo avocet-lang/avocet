@@ -157,6 +157,10 @@ fn first_invariant_trivial_iff_not_needs_rc_across_representative_types() {
             params: vec![Ty::I64],
             ret: Box::new(Ty::Str),
         },
+        Ty::Fn {
+            params: vec![Ty::U64, Ty::List(Box::new(Ty::U64))],
+            ret: Box::new(Ty::Optional(Box::new(Ty::U64))),
+        },
     ];
 
     for ty in &cases {

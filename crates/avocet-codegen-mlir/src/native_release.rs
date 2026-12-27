@@ -229,11 +229,11 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
         Ty::Named { name, args } if name == "std.arena.Pool" => args
             .first()
             .is_some_and(|elem| supported_ty(ctx, elem) && pool_elem_supported(ctx, elem)),
-        Ty::Named { name, .. }
-            if name.starts_with("std.arena.")
-                || name.starts_with("ffi.")
-                || matches!(name.as_str(), "TaskHandle" | "TaskScope") =>
-        {
+        Ty::Named { name, .. } if name == "TaskScope" => true,
+        Ty::Named { name, args } if name == "TaskHandle" => {
+            args.first().is_none_or(|elem| supported_ty(ctx, elem))
+        }
+        Ty::Named { name, .. } if name.starts_with("std.arena.") || name.starts_with("ffi.") => {
             false
         }
         _ => crate::lower::release_layout(&ctx.layouts, &ctx.enums, ty).is_some_and(|k| k != "w"),
@@ -250,9 +250,6 @@ fn pool_elem_supported(ctx: &TypeCtx<'_>, elem: &Ty) -> bool {
 /// Why `function` cannot be emitted by LLVM because of a type, if it cannot.
 fn unsupported_types(ctx: &TypeCtx<'_>, function: &avocet_mir::MirFn) -> Option<String> {
     let cfg = &function.cfg;
-    if function.sig.is_async {
-        return Some("async function".into());
-    }
     if !supported_ty(ctx, &cfg.return_type) {
         return Some(format!("return type '{}'", cfg.return_type));
     }
@@ -346,7 +343,6 @@ fn prepare(
     let mut cranelift_fns = Vec::new();
     let mut keep_body = HashSet::new();
     let mut generic = HashSet::new();
-    let mut methods = HashSet::new();
     for function in &program.functions {
         if !function.sig.generic_params.is_empty() {
             generic.insert(function.cfg.name.clone());
@@ -379,11 +375,13 @@ fn prepare(
                     .native_exports
                     .contains(&format!("{}.{}", module.name, function.sig.name))
         });
-        let reason = unsupported_types(&ctx, function).or_else(|| {
-            stranded_owned.then(|| {
-                "owned parameter that callers in other modules do not hand over".to_string()
-            })
-        });
+        let reason = forced_cranelift_reason(workspace.map(|m| m.name), &function.cfg.name)
+            .or_else(|| unsupported_types(&ctx, function))
+            .or_else(|| {
+                stranded_owned.then(|| {
+                    "owned parameter that callers in other modules do not hand over".to_string()
+                })
+            });
         match reason {
             Some(reason) => cranelift_fns.push((function.cfg.name.clone(), reason)),
             None => {
@@ -391,39 +389,14 @@ fn prepare(
             }
         }
     }
-    // Methods (Week 94) follow functions, under Cranelift's method symbols. A name two impls
-    // share cannot select one body, and Perceus gives every `.m(...)` call the parameter modes
-    // of the first method named `m`: LLVM calls only a method with those modes.
-    let mut call_modes: HashMap<&str, Vec<ParamOwnership>> = HashMap::new();
-    let mut name_count: HashMap<&str, usize> = HashMap::new();
-    for imp in &program.impls {
-        for m in &imp.methods {
-            call_modes
-                .entry(m.sig.name.as_str())
-                .or_insert_with(|| m.cfg.params.iter().map(|p| p.ownership).collect());
-            *name_count.entry(m.cfg.name.as_str()).or_default() += 1;
-        }
-    }
-    let mut uncallable = HashSet::new();
+    // Methods use their receiver-qualified CFG names and Cranelift's method symbols.
     for (imp_idx, imp) in program.impls.iter().enumerate() {
         for (m_idx, method) in imp.methods.iter().enumerate() {
             if !imp.generic_params.is_empty() || !method.sig.generic_params.is_empty() {
                 generic.insert(method.cfg.name.clone());
                 continue;
             }
-            methods.insert(method.cfg.name.clone());
-            if name_count[method.cfg.name.as_str()] > 1 {
-                cranelift_fns.push((
-                    method.cfg.name.clone(),
-                    "method name shared by several impls".into(),
-                ));
-                continue;
-            }
             let ty = impl_type_name(&imp.target_type);
-            let modes: Vec<_> = method.cfg.params.iter().map(|p| p.ownership).collect();
-            if call_modes.get(method.sig.name.as_str()) != Some(&modes) {
-                uncallable.insert(method.cfg.name.clone());
-            }
             abi.insert(
                 method.cfg.name.clone(),
                 CraneliftAbi {
@@ -449,11 +422,13 @@ fn prepare(
                         .native_exports
                         .contains(&format!("{}.{ty}::{}", module.name, method.sig.name))
             });
-            let reason = unsupported_types(&ctx, method).or_else(|| {
-                stranded_owned.then(|| {
-                    "owned parameter that callers in other modules do not hand over".to_string()
-                })
-            });
+            let reason = forced_cranelift_reason(workspace.map(|m| m.name), &method.cfg.name)
+                .or_else(|| unsupported_types(&ctx, method))
+                .or_else(|| {
+                    stranded_owned.then(|| {
+                        "owned parameter that callers in other modules do not hand over".to_string()
+                    })
+                });
             match reason {
                 Some(reason) => cranelift_fns.push((method.cfg.name.clone(), reason)),
                 None => {
@@ -495,9 +470,7 @@ fn prepare(
     module.functions.retain(|f| !generic.contains(&f.name));
     for func in &mut module.functions {
         // User functions and methods LLVM does not emit keep their signature for calls.
-        if (abi.contains_key(&func.name) || methods.contains(&func.name))
-            && !keep_body.contains(&func.name)
-        {
+        if abi.contains_key(&func.name) && !keep_body.contains(&func.name) {
             func.blocks.clear();
         }
     }
@@ -540,11 +513,10 @@ fn prepare(
                                         && native_ty(&p.ty) == "ptr"
                                 })
                         });
-                        let callable = !uncallable.contains(&callee)
-                            && (target.is_some_and(|f| !f.blocks.is_empty())
-                                || (abi.contains_key(&callee)
-                                    && !replaces_heap
-                                    && import_ok.get(&callee).copied().unwrap_or(true)));
+                        let callable = target.is_some_and(|f| !f.blocks.is_empty())
+                            || (abi.contains_key(&callee)
+                                && !replaces_heap
+                                && import_ok.get(&callee).copied().unwrap_or(true));
                         if callable {
                             Ok(())
                         } else {
@@ -602,7 +574,12 @@ fn collect_callees(ops: &[MlirOp], out: &mut Vec<String>) {
         match op {
             MlirOp::FuncCall { callee, .. } => out.push(callee.clone()),
             // A closure's adapter calls its target (Week 95).
-            MlirOp::AvocetGeneric { op_name, attrs, .. } if op_name == "avocet.closure_new" => {
+            MlirOp::AvocetGeneric { op_name, attrs, .. }
+                if matches!(
+                    op_name.as_str(),
+                    "avocet.closure_new" | "avocet.task_spawn" | "avocet.task_timeout"
+                ) =>
+            {
                 if let Some(target) = string_attr(attrs, "target") {
                     out.push(target.to_string());
                 }
@@ -657,7 +634,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 let _ = (payload_size, payload_align);
                 *ty == MlirType::AvocetStr || is_scalar_list(ty)
             }
-            MlirOp::AvocetDropReuse { .. } | MlirOp::AvocetAllocAt { .. } => true,
+            MlirOp::AvocetDropReuse { .. }
+            | MlirOp::AvocetAllocAt { .. }
+            | MlirOp::AvocetPromoteAtomic { .. } => true,
             MlirOp::MemRefDim { memref_ty, .. } => is_scalar_list(memref_ty),
             MlirOp::MemRefLoad {
                 indices, memref_ty, ..
@@ -686,18 +665,78 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 check_ops(else_ops, module)?;
                 true
             }
+            MlirOp::ScfFor { body_ops, .. } => {
+                check_ops(body_ops, module)?;
+                true
+            }
             MlirOp::AvocetGeneric {
                 op_name,
                 operands,
                 result,
                 attrs,
             } => match op_name.as_str() {
+                "avocet.par_runtime" => {
+                    let list = |ty: &MlirType, elem| {
+                        is_scalar_list(ty) && ty.element_type() == Some(&elem)
+                    };
+                    match (string_attr(attrs, "symbol"), operands.as_slice(), result) {
+                        (
+                            Some("avocet_par_alloc_list_layout"),
+                            [(_, MlirType::Index), (_, MlirType::I64)],
+                            Some((_, ty)),
+                        ) => is_scalar_list(ty),
+                        (
+                            Some("avocet_par_dot_f64"),
+                            [(_, a), (_, b), (_, MlirType::F64)],
+                            Some((_, MlirType::F64)),
+                        ) => list(a, MlirType::F64) && a == b,
+                        (
+                            Some("avocet_par_zip_binop_f64"),
+                            [(_, a), (_, b), (_, MlirType::I64)],
+                            Some((_, out)),
+                        ) => list(a, MlirType::F64) && a == b && a == out,
+                        (
+                            Some("avocet_par_map_affine_f64"),
+                            [(_, a), (_, MlirType::F64), (_, MlirType::F64)],
+                            Some((_, out)),
+                        ) => list(a, MlirType::F64) && a == out,
+                        (
+                            Some("avocet_par_scale_add_f32" | "avocet_par_scale_add_f64"),
+                            [(_, a), (_, b), (_, alpha)],
+                            Some((_, out)),
+                        ) => {
+                            let elem = if string_attr(attrs, "symbol")
+                                == Some("avocet_par_scale_add_f32")
+                            {
+                                MlirType::F32
+                            } else {
+                                MlirType::F64
+                            };
+                            *alpha == elem && list(a, elem) && a == b && a == out
+                        }
+                        (
+                            Some("avocet_par_reduce_sum_f32" | "avocet_par_reduce_sum_f64"),
+                            [(_, a), (_, init)],
+                            Some((_, out)),
+                        ) => {
+                            let elem = if string_attr(attrs, "symbol")
+                                == Some("avocet_par_reduce_sum_f32")
+                            {
+                                MlirType::F32
+                            } else {
+                                MlirType::F64
+                            };
+                            *init == elem && init == out && list(a, elem)
+                        }
+                        _ => false,
+                    }
+                }
                 "avocet.float_neg" => matches!(
                     (operands.as_slice(), result),
                     ([(_, MlirType::F32)], Some((_, MlirType::F32)))
                         | ([(_, MlirType::F64)], Some((_, MlirType::F64)))
                 ),
-                "avocet.float_abs" => matches!(
+                "avocet.float_abs" | "avocet.float_sqrt" => matches!(
                     (operands.as_slice(), result),
                     ([(_, MlirType::F32)], Some((_, MlirType::F32)))
                         | ([(_, MlirType::F64)], Some((_, MlirType::F64)))
@@ -722,6 +761,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 ),
                 "avocet.checked_clamp" => operands.len() == 3,
                 "avocet.alloca"
+                | "avocet.async_slot"
                 | "avocet.load"
                 | "avocet.store"
                 | "avocet.defer_cleanup"
@@ -729,7 +769,32 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 | "avocet.trap"
                 | "avocet.const_str"
                 | "avocet.const_none"
-                | "avocet.token_is_valid" => true,
+                | "avocet.token_is_valid"
+                | "avocet.async_exit_none" => true,
+                // The address of a heap value inside a record, tuple or list (`mut` argument).
+                "avocet.borrow_field" => {
+                    result.is_some()
+                        && operands.len() == 1
+                        && attrs.iter().any(|(key, _)| key == "offset")
+                }
+                "avocet.borrow_index" => matches!(
+                    (operands.as_slice(), result),
+                    ([_, (_, MlirType::I64)], Some((_, MlirType::AvocetPtr)))
+                ),
+                "avocet.ffi_addr_of" => matches!(
+                    (operands.as_slice(), result),
+                    ([(_, MlirType::AvocetPtr)], Some((_, MlirType::AvocetObj)))
+                ),
+                "avocet.task_sleep_ms" => matches!(operands.as_slice(), [(_, MlirType::I64)]),
+                "avocet.task_await" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::AvocetTaskHandle | MlirType::AvocetObj)]
+                ),
+                "avocet.task_spawn" | "avocet.task_timeout" => {
+                    !operands.is_empty()
+                        && string_attr(attrs, "target")
+                            .is_some_and(|target| module.functions.iter().any(|f| f.name == target))
+                }
                 "avocet.str_concat" | "avocet.str_append_owned" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
@@ -808,6 +873,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 t <= f || attrs.iter().any(|(key, _)| key == "signed")
                             })
                     ) || matches!(
+                        // A `bool` as the integer 0 or 1, for a skipped contract operand.
+                        (operands.as_slice(), result),
+                        ([(_, MlirType::I1)], Some((_, MlirType::I64)))
+                            if attrs.iter().any(|(key, value)| {
+                                key == "signed" && *value == MlirAttr::Bool(false)
+                            })
+                    ) || matches!(
                         // A float field value (Week 96).
                         (operands.as_slice(), result),
                         (
@@ -831,6 +903,100 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 // C calls and the callback built-ins (Week 95); `lower` admits only the
                 // arguments they lower.
                 "avocet.c_call" => attrs.iter().any(|(key, _)| key == "sig"),
+                // Python FFI dynamic bridge calls (`use py`, `py.*`, `py.Object`, `PyError`).
+                "avocet.py_call" => {
+                    let has_module = string_attr(attrs, "module").is_some();
+                    let has_path = string_attr(attrs, "path").is_some();
+                    let attr = attrs.iter().find_map(|(k, v)| match v {
+                        MlirAttr::Bool(b) if k == "attr" => Some(*b),
+                        _ => None,
+                    });
+                    let has_ret_kind = attrs
+                        .iter()
+                        .any(|(k, v)| k == "ret_kind" && matches!(v, MlirAttr::Int(_)));
+                    let arg_kinds_ok = attrs
+                        .iter()
+                        .find_map(|(k, v)| match v {
+                            MlirAttr::StrArray(items) if k == "arg_kinds" => Some(items),
+                            _ => None,
+                        })
+                        .is_some_and(|items| {
+                            items.len() == operands.len()
+                                && items.iter().all(|s| s.parse::<i64>().is_ok())
+                        });
+                    let operands_ok = operands.iter().all(|(_, ty)| {
+                        matches!(
+                            ty,
+                            MlirType::I1
+                                | MlirType::I8
+                                | MlirType::I16
+                                | MlirType::I32
+                                | MlirType::I64
+                                | MlirType::F32
+                                | MlirType::F64
+                                | MlirType::AvocetObj
+                                | MlirType::AvocetStr
+                                | MlirType::AvocetList
+                                | MlirType::TensorDyn(_)
+                                | MlirType::MemRefDyn(_)
+                        )
+                    });
+                    has_module
+                        && has_path
+                        && has_ret_kind
+                        && arg_kinds_ok
+                        && operands_ok
+                        && attr.is_some_and(|is_attr| !is_attr || operands.is_empty())
+                        && matches!(result, Some((_, MlirType::AvocetObj)))
+                }
+                "avocet.py_runtime" => {
+                    let has_kind = attrs
+                        .iter()
+                        .any(|(k, v)| k == "kind" && matches!(v, MlirAttr::Int(_)));
+                    let is_list_ptr = |ty: &MlirType| {
+                        matches!(
+                            ty,
+                            MlirType::AvocetList | MlirType::TensorDyn(_) | MlirType::MemRefDyn(_)
+                        )
+                    };
+                    match string_attr(attrs, "symbol") {
+                        Some("avocet_py_available" | "avocet_py_free_threaded") => {
+                            operands.is_empty() && matches!(result, Some((_, MlirType::I1)))
+                        }
+                        Some("avocet_py_version") => {
+                            operands.is_empty() && matches!(result, Some((_, MlirType::AvocetStr)))
+                        }
+                        Some("avocet_py_err_type" | "avocet_py_err_message") => {
+                            matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                                && matches!(result, Some((_, MlirType::AvocetStr)))
+                        }
+                        Some("avocet_py_getattr") => {
+                            matches!(
+                                operands.as_slice(),
+                                [(_, MlirType::AvocetObj), (_, MlirType::AvocetStr)]
+                            ) && matches!(result, Some((_, MlirType::AvocetObj)))
+                        }
+                        Some("avocet_py_len" | "avocet_py_from_dlpack") => {
+                            matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                                && matches!(result, Some((_, MlirType::AvocetObj)))
+                        }
+                        Some("avocet_py_convert" | "avocet_py_dlpack_to_list") => {
+                            has_kind
+                                && matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                                && matches!(result, Some((_, MlirType::AvocetObj)))
+                        }
+                        Some(
+                            "avocet_py_as_buffer"
+                            | "avocet_py_as_writable_buffer"
+                            | "avocet_py_to_dlpack",
+                        ) => {
+                            has_kind
+                                && matches!(operands.as_slice(), [(_, ty)] if is_list_ptr(ty))
+                                && matches!(result, Some((_, MlirType::AvocetObj)))
+                        }
+                        _ => false,
+                    }
+                }
                 // The C call pins its list arguments itself, as Cranelift's does.
                 "avocet.ffi_pin" | "avocet.ffi_unpin" => true,
                 "avocet.callback_new" => {
@@ -1026,6 +1192,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             "list" => MlirType::AvocetList,
                             "ptr" => MlirType::AvocetStr,
                             "bool" => MlirType::I1,
+                            "double" => MlirType::F64,
                             _ => MlirType::I64,
                         };
                         result.as_ref().is_none_or(|(_, ty)| *ty == ret)
@@ -1036,7 +1203,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 .zip(params.iter())
                                 .all(|((_, ty), param)| *ty == arg_ty(param))
                     }),
-                "avocet.call_builtin"
+                "arith.select" => matches!(
+                    (result, operands.as_slice()),
+                    (Some((_, ty)), [(_, MlirType::I1), (_, yes), (_, no)])
+                        if ty == yes && ty == no
+                            && matches!(ty, MlirType::I64 | MlirType::F32 | MlirType::F64)
+                ),
+                "avocet.numeric_convert"
                     if crate::llvm_lower::numeric_cast_target(attrs).is_some() =>
                 {
                     let scalar =
@@ -1110,7 +1283,84 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 )
                         })
                 }
-                "avocet.map_get" => {
+                "avocet.rt_call" => string_attr(attrs, "symbol")
+                    .and_then(avocet_rt::core_fn_index)
+                    .is_some_and(|idx| {
+                        let desc = &avocet_rt::CORE_FNS[idx];
+                        let ptr_like = |ty: &MlirType| {
+                            matches!(
+                                ty,
+                                MlirType::AvocetStr
+                                    | MlirType::AvocetObj
+                                    | MlirType::AvocetList
+                                    | MlirType::AvocetPtr
+                                    | MlirType::AvocetTaskHandle
+                                    | MlirType::TensorDyn(_)
+                                    | MlirType::MemRefDyn(_)
+                            )
+                        };
+                        let arg_ok = |ty: &MlirType, abi: avocet_rt::CoreAbi| match abi {
+                            avocet_rt::CoreAbi::I64 => {
+                                ptr_like(ty)
+                                    || matches!(
+                                        ty,
+                                        MlirType::I64
+                                            | MlirType::I32
+                                            | MlirType::I16
+                                            | MlirType::I8
+                                            | MlirType::I1
+                                            | MlirType::F64
+                                            | MlirType::F32
+                                    )
+                            }
+                            avocet_rt::CoreAbi::I32 => {
+                                matches!(
+                                    ty,
+                                    MlirType::I32
+                                        | MlirType::I64
+                                        | MlirType::I16
+                                        | MlirType::I8
+                                        | MlirType::I1
+                                )
+                            }
+                            avocet_rt::CoreAbi::F64 => matches!(ty, MlirType::F64 | MlirType::F32),
+                        };
+                        let ret_ok = match (desc.ret, result) {
+                            (None, _) => true,
+                            (Some(_), None) => true,
+                            (Some(avocet_rt::CoreAbi::I64), Some((_, ty))) => {
+                                ptr_like(ty)
+                                    || matches!(
+                                        ty,
+                                        MlirType::I64
+                                            | MlirType::I32
+                                            | MlirType::I16
+                                            | MlirType::I8
+                                            | MlirType::I1
+                                            | MlirType::F64
+                                            | MlirType::F32
+                                    )
+                            }
+                            (Some(avocet_rt::CoreAbi::I32), Some((_, ty))) => {
+                                matches!(ty, MlirType::I32 | MlirType::I64 | MlirType::I1)
+                            }
+                            (Some(avocet_rt::CoreAbi::F64), Some((_, ty))) => {
+                                matches!(ty, MlirType::F64 | MlirType::F32)
+                            }
+                        };
+                        let dup_ok = !attrs
+                            .iter()
+                            .any(|(k, v)| k == "dup_elements" && matches!(v, MlirAttr::Bool(true)))
+                            || result.as_ref().is_some_and(|(_, ty)| ptr_like(ty));
+                        operands.len() == desc.params.len()
+                            && operands
+                                .iter()
+                                .zip(desc.params)
+                                .all(|((_, ty), &abi)| arg_ok(ty, abi))
+                            && ret_ok
+                            && dup_ok
+                    }),
+                "avocet.map_get" | "avocet.map_lookup_borrowed" => {
                     matches!(
                         operands.as_slice(),
                         [
@@ -1162,6 +1412,17 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     ) && result.as_ref().is_some_and(|(_, ty)| *ty == MlirType::I1)
                 }
                 // `map.keys()`: an owned list of `bool`, `i64` or `str` keys at its stride.
+                "avocet.map_iter_storage" => operands.is_empty(),
+                "avocet.map_iter_begin" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::AvocetObj), (_, MlirType::AvocetPtr)]
+                ),
+                "avocet.map_iter_next"
+                | "avocet.map_iter_end"
+                | "avocet.map_iter_key"
+                | "avocet.map_iter_value" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetPtr)])
+                }
                 "avocet.map_keys" => {
                     let stride = attrs.iter().find_map(|(key, value)| match value {
                         MlirAttr::Int(v) if key == "stride" => Some(*v),
@@ -1399,6 +1660,33 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Test-only hook (`AVOCET_TEST_CRANELIFT_FNS`) to keep named functions on Cranelift in
+/// mixed-backend ABI tests (`--allow-cranelift-fallback`) without relying on incidental LLVM
+/// limitations. Accepts a comma-separated list of exact names or `*` wildcards (prefix/suffix/
+/// substring), matched against both `name` and `module.name`.
+fn forced_cranelift_reason(module: Option<&str>, name: &str) -> Option<String> {
+    let raw = std::env::var("AVOCET_TEST_CRANELIFT_FNS").ok()?;
+    let qualified = module.map(|m| format!("{m}.{name}"));
+    let matches_pat = |candidate: &str, pat: &str| {
+        if let Some(inner) = pat.strip_prefix('*').and_then(|p| p.strip_suffix('*')) {
+            candidate.contains(inner)
+        } else if let Some(prefix) = pat.strip_suffix('*') {
+            candidate.starts_with(prefix)
+        } else if let Some(suffix) = pat.strip_prefix('*') {
+            candidate.ends_with(suffix)
+        } else {
+            candidate == pat
+        }
+    };
+    raw.split(',')
+        .map(str::trim)
+        .filter(|pat| !pat.is_empty())
+        .any(|pat| {
+            matches_pat(name, pat) || qualified.as_deref().is_some_and(|q| matches_pat(q, pat))
+        })
+        .then(|| "forced to Cranelift by AVOCET_TEST_CRANELIFT_FNS".to_string())
 }
 
 /// Whether every part of a `str_interp` is a part Cranelift's native path formats: a string,

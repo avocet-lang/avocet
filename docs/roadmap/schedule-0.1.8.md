@@ -35,14 +35,17 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 - [x] Git 설정·환경 주입 차단, 지원하지 않는 transport 및 인증 정보 입력 거부, stderr 비노출, filter/hook 차단, submodule/LFS/symlink 거부를 Linux 단위·CLI 회귀로 검증했다.
 - [ ] 모든 보안 정책 경계와 경로 탈출을 플랫폼별로 검증하고 SSH host key·HTTPS certificate 검증을 포함한 전체 회귀를 완료한다.
   - [x] Git tree 상대 경로에서 `..`, 절대 경로, 역슬래시 기반 escape를 거부하는 Linux 단위 테스트를 추가했다.
-  - [ ] Windows drive/prefix 경로와 실제 SSH host-key·HTTPS certificate 검증은 이 Linux 환경에서 실행할 수 없어 스킵했다. Windows 실행기와 제어 가능한 SSH/HTTPS Git endpoint가 필요하다.
-  - 검증: 임시 로컬 Git fixture 기반 보안 테스트; Git stderr credential redaction 테스트
+  - [x] Windows에서 drive/UNC/device prefix와 대체 데이터 스트림 경로 거부, Git tree의 대체 스트림 및 symlink 거부, 대소문자를 섞은 `GIT_*` 설정 주입 차단을 검증했다.
+  - [ ] 실제 SSH host-key 검증과 Windows 기본 Schannel의 HTTPS certificate 검증은 미완료다. 이 호스트에는 SSH 서버가 없고 Schannel은 인증서 검증 전 `SEC_E_NO_CREDENTIALS`로 실패했다.
+  - [x] Windows의 로컬 TLS endpoint에서 시험용 Git 래퍼로 OpenSSL backend를 선택해 자체 서명 인증서 거부와 `GIT_SSL_NO_VERIFY` 주입 차단을 확인했다. 신뢰한 별도 테스트 클라이언트의 접속으로 endpoint를 확인했다. 기본 Schannel과 신뢰된 Git 연결은 검증하지 않았다.
+  - 검증: 임시 로컬 Git fixture 기반 보안 테스트; Git stderr credential redaction 테스트; 로컬 TLS endpoint 수동 검증
 
 ### 0.1.8-w5 — Windows lock과 파일 교체
 
 - [ ] Windows 프로세스 간 workspace lock과 원자 파일 교체를 빌드·실행 검증한다. 교체 실패와 프로세스 중단에서 최종 경로에 완전한 old 또는 new 파일이 남고 복구 진단이 정확한지 확인한다.
-  - [ ] 이 세션에서는 Windows 검증을 스킵했다. 실행 호스트는 Linux이고 `x86_64-pc-windows-*` Rust target, Wine, PowerShell 실행기가 설치되지 않아 Windows 프로세스 lock·원자 교체를 실행할 수 없다. Windows CI에서 수행해야 한다.
-  - 검증: Windows CI에서 `cargo test -p avocet-pkg` 및 CLI 패키지 E2E
+  - [x] Windows MSVC에서 프로세스 간 lock, 실제 파일 공유 충돌에 대한 제한 재시도와 기존 파일 보존, commit 전후 프로세스 중단 및 복구 진단을 확인했다.
+  - [ ] Windows CI 전체 실행과 `cargo test -p avocet-pkg` 전체 결과는 아직 확인하지 않았다. 로컬 전체 테스트는 저장소 매니페스트 순회가 오래 걸려 중단했으며 나머지 테스트를 별도로 실행했다.
+  - 검증: Windows에서 `cargo test -p avocet-pkg -- --skip every_manifest_in_the_repository_parses` 및 `cargo test -p avocet-cli --test pkg_workspace_e2e`; Windows CI 전체 실행은 후속 확인
 
 ### 0.1.8-w6 — 잠금 모드와 일반 CLI 계약
 

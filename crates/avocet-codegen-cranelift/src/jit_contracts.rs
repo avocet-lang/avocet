@@ -8,17 +8,18 @@ use avocet_hir::{HirCallee, HirExpr, HirExprKind, Ty};
 use avocet_mir::MirFn;
 use avocet_parser::{BinaryOp, ContractKind, UnaryOp};
 use cranelift_codegen::ir::{
-    AbiParam, InstBuilder, MemFlags, Type, Value,
+    AbiParam, Block, FuncRef, InstBuilder, MemFlags, Type, Value,
     condcodes::{FloatCC, IntCC},
     types,
 };
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
 
 use super::{
-    ConstVal, LocalRtRefs, LocalStringSource, ProgramMeta, RtFuncs, StringSource, TrapTable,
-    clif_val_ty, collect_old_exprs, emit_checked_integer_binop, emit_native_narrow_check,
-    load_layout_value, parse_float_literal, parse_int_literal, target_type_name, zero_value,
+    ConstVal, LocalRtRefs, LocalStringSource, MapDescriptorCache, NativeTrapExit, ProgramMeta,
+    RtFuncs, StringSource, TrapTable, clif_val_ty, emit_checked_integer_binop, emit_native_check,
+    emit_native_narrow_check, load_layout_value, parse_float_literal, parse_int_literal,
+    target_type_name, zero_value,
 };
 
 struct ContractEmitter<'a, 'b> {
@@ -35,9 +36,13 @@ struct ContractEmitter<'a, 'b> {
     is_aot: bool,
     /// Parameter index (by `LocalId.0`) -> `(incoming value, is_mut, clif_ty)`.
     params: HashMap<usize, (Value, bool, Type)>,
-    old_vars: Vec<Variable>,
-    old_cursor: usize,
+    snapshots: HashMap<ByteSpan, Value>,
+    releases: HashMap<Ty, FuncRef>,
+    owned: Vec<(Value, FuncRef)>,
     result_val: Option<Value>,
+    result_release: Option<FuncRef>,
+    is_capturing: bool,
+    cleanup_blocks: Vec<(Block, Vec<(Value, FuncRef)>)>,
 }
 
 impl<'a, 'b> ContractEmitter<'a, 'b> {
@@ -49,35 +54,54 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
         }
     }
 
-    fn emit_check_or_trap(&mut self, cond: Value, trap_id: u32) {
-        let pass_bb = self.builder.create_block();
-        let fail_bb = self.builder.create_block();
-        self.builder.set_cold_block(fail_bb);
-        self.builder.ins().brif(cond, pass_bb, &[], fail_bb, &[]);
-
-        self.builder.switch_to_block(fail_bb);
-        let operand = self.trap_operand(trap_id);
-        let id_val = self.builder.ins().iconst(types::I64, operand);
-        self.builder.ins().call(self.rt.trap, &[id_val]);
-        let zero = zero_value(&mut self.builder, self.ret_clif_ty);
-        self.builder.ins().return_(&[zero]);
-
-        self.builder.switch_to_block(pass_bb);
+    fn trap_exit(&mut self) -> NativeTrapExit {
+        if self.is_aot
+            || self.owned.is_empty() && self.result_val.zip(self.result_release).is_none()
+        {
+            return NativeTrapExit::Return(self.ret_clif_ty);
+        }
+        let cleanup = self.builder.create_block();
+        self.builder.set_cold_block(cleanup);
+        let releases = self
+            .owned
+            .iter()
+            .copied()
+            .chain(self.result_val.zip(self.result_release));
+        self.cleanup_blocks.push((cleanup, releases.collect()));
+        NativeTrapExit::Cleanup(cleanup)
     }
 
-    fn emit_trap_unwind_check(&mut self) {
-        let call = self.builder.ins().call(self.rt.has_trap, &[]);
-        let trapped = self.builder.inst_results(call)[0];
+    fn emit_abort(&mut self) {
+        if let Some((value, release)) = self.result_val.zip(self.result_release) {
+            self.builder.ins().call(release, &[value]);
+        }
+        for &(value, release) in self.owned.iter().rev() {
+            self.builder.ins().call(release, &[value]);
+        }
+        let zero = zero_value(&mut self.builder, self.ret_clif_ty);
+        self.builder.ins().return_(&[zero]);
+    }
+
+    fn release_since(&mut self, mark: usize) {
+        for (value, release) in self.owned.drain(mark..).rev() {
+            self.builder.ins().call(release, &[value]);
+        }
+    }
+
+    fn emit_check_or_trap(&mut self, cond: Value, trap_id: u32) {
+        let exit = self.trap_exit();
+        let operand = self.trap_operand(trap_id);
+        emit_native_check(&mut self.builder, self.rt.trap, exit, cond, operand);
+    }
+
+    fn abort_if(&mut self, abort: Value) {
         let abort_bb = self.builder.create_block();
         self.builder.set_cold_block(abort_bb);
         let cont_bb = self.builder.create_block();
-        self.builder
-            .ins()
-            .brif(trapped, abort_bb, &[], cont_bb, &[]);
+        self.builder.ins().brif(abort, abort_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(abort_bb);
-        let zero = zero_value(&mut self.builder, self.ret_clif_ty);
-        self.builder.ins().return_(&[zero]);
+        self.emit_abort();
 
         self.builder.switch_to_block(cont_bb);
     }
@@ -155,6 +179,11 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                         let c = self.builder.ins().call(self.rt.str_len, &[base_val]);
                         return Ok(self.builder.inst_results(c)[0]);
                     }
+                    if matches!(base.ty, Ty::Map { .. }) {
+                        let base_val = self.eval_expr(base)?;
+                        let c = self.builder.ins().call(self.rt.map_len, &[base_val]);
+                        return Ok(self.builder.inst_results(c)[0]);
+                    }
                 }
                 let base_val = self.eval_expr(base)?;
                 let sname = target_type_name(&base.ty);
@@ -169,15 +198,11 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                     &fty,
                 ))
             }
-            HirExprKind::Old { .. } => {
-                let var = self
-                    .old_vars
-                    .get(self.old_cursor)
-                    .copied()
-                    .ok_or_else(|| "missing pre-evaluated 'old(...)' snapshot".to_string())?;
-                self.old_cursor += 1;
-                Ok(self.builder.use_var(var))
-            }
+            HirExprKind::Old { .. } if !self.is_capturing => self
+                .snapshots
+                .get(&expr.span)
+                .copied()
+                .ok_or_else(|| "missing pre-evaluated 'old(...)' snapshot".to_string()),
             HirExprKind::Unary { op, operand } => {
                 let val = self.eval_expr(operand)?;
                 match op {
@@ -190,11 +215,12 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                                 .register_integer_overflow(expr.span, operand.ty.to_string());
                             let check = self.trap_operand(id);
                             let zero = self.builder.ins().iconst(types::I64, 0);
+                            let exit = self.trap_exit();
                             let result = emit_checked_integer_binop(
                                 &mut self.builder,
                                 self.rt.trap,
                                 self.rt.riscv64,
-                                self.ret_clif_ty,
+                                exit,
                                 BinaryOp::Sub,
                                 zero,
                                 val,
@@ -206,7 +232,7 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                                 emit_native_narrow_check(
                                     &mut self.builder,
                                     self.rt.trap,
-                                    self.ret_clif_ty,
+                                    exit,
                                     result,
                                     (check, min, max),
                                 );
@@ -258,10 +284,11 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
         } else {
             None
         };
+        let exit = self.trap_exit();
         super::emit_native_numeric_cast(
             &mut self.builder,
             self.rt.trap,
-            self.ret_clif_ty,
+            exit,
             val,
             from_ty,
             to_ty,
@@ -276,7 +303,9 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
         right: &HirExpr,
     ) -> Result<Value, String> {
         if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            let mark = self.owned.len();
             let lhs = self.eval_expr(left)?;
+            self.release_since(mark);
             let rhs_bb = self.builder.create_block();
             let merge_bb = self.builder.create_block();
             self.builder.append_block_param(merge_bb, types::I64);
@@ -293,6 +322,7 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
             }
             self.builder.switch_to_block(rhs_bb);
             let rhs = self.eval_expr(right)?;
+            self.release_since(mark);
             let zero = self.builder.ins().iconst(types::I64, 0);
             let rhs_b = self.builder.ins().icmp(IntCC::NotEqual, rhs, zero);
             let rhs_i64 = self.builder.ins().uextend(types::I64, rhs_b);
@@ -318,7 +348,9 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 }
                 BinaryOp::Add => {
                     let c = self.builder.ins().call(self.rt.str_concat, &[lhs, rhs]);
-                    Ok(self.builder.inst_results(c)[0])
+                    let value = self.builder.inst_results(c)[0];
+                    self.owned.push((value, self.rt.str_drop));
+                    Ok(value)
                 }
                 _ => Err(format!("unsupported string binary op {op:?} in contract")),
             };
@@ -392,11 +424,12 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                     } else {
                         None
                     };
+                    let exit = self.trap_exit();
                     emit_checked_integer_binop(
                         &mut self.builder,
                         self.rt.trap,
                         self.rt.riscv64,
-                        self.ret_clif_ty,
+                        exit,
                         op,
                         lhs,
                         rhs,
@@ -474,10 +507,11 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 .traps
                 .register_integer_overflow(left.span.merge(right.span), left_ty.to_string());
             let operand = self.trap_operand(id);
+            let exit = self.trap_exit();
             emit_native_narrow_check(
                 &mut self.builder,
                 self.rt.trap,
-                self.ret_clif_ty,
+                exit,
                 val,
                 (operand, min, max),
             );
@@ -501,6 +535,7 @@ pub(crate) fn compile_contract_wrapper<M: Module>(
     const_values: &HashMap<String, ConstVal>,
     traps: &mut TrapTable,
     string_src: StringSource<'_>,
+    map_descriptors: &mut MapDescriptorCache,
     ptr_ty: Type,
 ) -> Result<(), String> {
     let ret_clif_ty = clif_val_ty(&mir_fn.sig.return_type);
@@ -514,6 +549,33 @@ pub(crate) fn compile_contract_wrapper<M: Module>(
 
     let is_aot = matches!(string_src, StringSource::Aot(_));
     let rt = rt_funcs.import_into(module, &mut ctx.func);
+    let mut old_exprs = Vec::new();
+    let ensures = mir_fn
+        .contracts
+        .iter()
+        .filter(|c| c.kind == ContractKind::Ensures);
+    for clause in ensures.clone() {
+        avocet_mir::visit_old_snapshots(&clause.condition, &mut |expr| old_exprs.push(expr));
+    }
+    let result_ty = ensures.clone().next().map(|_| &mir_fn.sig.return_type);
+    let mut releases = HashMap::new();
+    for ty in old_exprs.iter().map(|expr| &expr.ty).chain(result_ty) {
+        if avocet_mir::needs_rc(ty) && !releases.contains_key(ty) {
+            let id = map_descriptors.get_or_define_release(module, rt_funcs, meta, ty, ptr_ty)?;
+            releases.insert(ty.clone(), module.declare_func_in_func(id, &mut ctx.func));
+        }
+    }
+    let result_release = releases.get(&mir_fn.sig.return_type).copied();
+    let async_checks = mir_fn.sig.is_async.then(|| {
+        [
+            "avocet_task_current_cancelled",
+            "avocet_task_last_run_completed",
+        ]
+        .map(|symbol| {
+            let index = avocet_rt::core_fn_index(symbol).expect("task runtime symbol");
+            module.declare_func_in_func(rt_funcs.core[index], &mut ctx.func)
+        })
+    });
     let mut eq_fns = HashMap::new();
     for clause in &mir_fn.contracts {
         let mut names = Vec::new();
@@ -557,12 +619,20 @@ pub(crate) fn compile_contract_wrapper<M: Module>(
             ret_clif_ty,
             is_aot,
             params,
-            old_vars: Vec::new(),
-            old_cursor: 0,
+            snapshots: HashMap::new(),
+            releases,
+            owned: Vec::new(),
             result_val: None,
+            result_release,
+            is_capturing: false,
+            cleanup_blocks: Vec::new(),
         };
 
         let ctx_sym = mir_fn.sig.to_context_symbol();
+        if let Some([cancelled, _]) = async_checks {
+            let call = em.builder.ins().call(cancelled, &[]);
+            em.abort_if(em.builder.inst_results(call)[0]);
+        }
 
         // 1. Check `requires` preconditions at entry.
         for clause in &mir_fn.contracts {
@@ -576,38 +646,48 @@ pub(crate) fn compile_contract_wrapper<M: Module>(
                 ctx_sym.clone(),
             );
             let cond = em.eval_expr(&clause.condition)?;
+            em.release_since(0);
             em.emit_check_or_trap(cond, trap_id);
         }
 
         // 2. Snapshot `old(...)` subexpressions in `ensures` clauses before calling body.
-        let mut old_exprs: Vec<&HirExpr> = Vec::new();
-        for clause in &mir_fn.contracts {
-            if clause.kind == ContractKind::Ensures {
-                collect_old_exprs(&clause.condition, &mut old_exprs);
+        em.is_capturing = true;
+        for expr in old_exprs {
+            let HirExprKind::Old { inner, .. } = &expr.kind else {
+                unreachable!()
+            };
+            let mark = em.owned.len();
+            let value = em.eval_expr(inner)?;
+            let release = em.releases.get(&expr.ty).copied();
+            if release.is_some() {
+                em.builder.ins().call(em.rt.dup, &[value]);
             }
+            em.release_since(mark);
+            if let Some(release) = release {
+                em.owned.push((value, release));
+            }
+            em.snapshots.insert(expr.span, value);
         }
-        for (i, old_inner) in old_exprs.into_iter().enumerate() {
-            let val = em.eval_expr(old_inner)?;
-            let var = Variable::from_u32(i as u32);
-            em.builder.declare_var(var, clif_val_ty(&old_inner.ty));
-            em.builder.def_var(var, val);
-            em.old_vars.push(var);
-        }
+        em.is_capturing = false;
 
         // 3. Call the compiled native body.
         let call = em.builder.ins().call(body_ref, &entry_params);
         let ret_val = em.builder.inst_results(call)[0];
         if !em.is_aot {
-            em.emit_trap_unwind_check();
+            let call = em.builder.ins().call(em.rt.has_trap, &[]);
+            em.abort_if(em.builder.inst_results(call)[0]);
+        }
+        if let Some([_, completed]) = async_checks {
+            let call = em.builder.ins().call(completed, &[]);
+            let completed = em.builder.inst_results(call)[0];
+            let cancelled = em.builder.ins().icmp_imm(IntCC::Equal, completed, 0);
+            em.abort_if(cancelled);
         }
 
         // 4. Verify `ensures` postconditions with `result` and `old(...)` snapshots.
         em.result_val = Some(ret_val);
-        em.old_cursor = 0;
-        for clause in &mir_fn.contracts {
-            if clause.kind != ContractKind::Ensures {
-                continue;
-            }
+        let mark = em.owned.len();
+        for clause in ensures {
             let trap_id = em.traps.register_postcondition(
                 mir_fn.sig.name.clone(),
                 clause.raw_text.clone(),
@@ -616,10 +696,20 @@ pub(crate) fn compile_contract_wrapper<M: Module>(
                 ctx_sym.clone(),
             );
             let cond = em.eval_expr(&clause.condition)?;
+            em.release_since(mark);
             em.emit_check_or_trap(cond, trap_id);
         }
 
+        em.release_since(0);
         em.builder.ins().return_(&[ret_val]);
+        for (block, releases) in em.cleanup_blocks {
+            em.builder.switch_to_block(block);
+            for (value, release) in releases.into_iter().rev() {
+                em.builder.ins().call(release, &[value]);
+            }
+            let zero = zero_value(&mut em.builder, ret_clif_ty);
+            em.builder.ins().return_(&[zero]);
+        }
         em.builder.seal_all_blocks();
         em.builder.finalize();
     }

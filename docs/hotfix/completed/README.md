@@ -1,0 +1,50 @@
+# 완료된 Hotfix
+
+[진행 중인 계획 목록](../README.md) · 완료 상태로 기록된 hotfix와 검증 결과다.
+
+| 계획 | 범위 | 상태 |
+| --- | --- | --- |
+| [LLVM의 i32 직접 보간](2026-12-26-llvm-i32-interpolation.md) | `place_avo_ty`의 `std.arena.Id.{index,generation}`·`Pool.len` 보완으로 좁은 정수·`Id` 직접 보간의 엄격 LLVM Release 100% 하강 및 WASM 부호 없는 확장 일치, 혼합 테스트 `AVOCET_TEST_CRANELIFT_FNS` 분리 | 완료 |
+| [같은 이름의 제네릭 메서드가 충돌함](2026-12-26-generic-method-symbols.md) | 구체 수신 타입으로 본문 심볼을 한정해 LLVM Release와 WASM의 중복 심볼 해결 | 완료 |
+| [직접 import하지 않은 모듈의 레코드 invariant 검사 누락](2026-12-26-transitive-record-invariant.md) | 전이 모듈 타입·메서드·트레이트 구현 전달로 2단계 이상 떨어진 레코드의 `invariant`(E3014)·필드/RC/COW/동등비교/JSON 하강과 MCP·LSP 증분 경로 수정 | 완료 |
+| [u64 함수 값](2026-12-26-u64-function-values.md) | `native_callable_value`·`fn_value_words`의 잔여 `u64` 차단 가드 제거 및 단일화, 경계값·트랩·양방향 Cranelift↔LLVM 호출 검증 | 완료 |
+| [WASM 구조체 invariant 검사](2026-12-26-wasm-invariant-unchecked.md) | 레코드 불변식 E3014 검사와 미지원 조건의 E4017 진단 | 완료 |
+| [WASM 다른 모듈 함수 호출](2026-12-26-wasm-cross-module-calls.md) | 도달하는 다른 모듈의 함수·메서드·제네릭 인스턴스를 진입 모듈에 링크, 원래 소스 위치의 `E4017` | 완료 |
+| [네이티브의 상수 리스트 인덱스](2026-12-26-const-list-index.md) | `xs[IDX]`의 읽기·쓰기·복합 대입을 네 백엔드에서 지원 | 완료 |
+| [WASM 다른 모듈 const](2026-12-26-wasm-imported-const.md) | 다른 모듈의 상수 값을 모든 백엔드에 전달, 파생 상수·계약식·`invariant`의 상수, WASM의 `u64` 상수 비교 | 완료 |
+| [WASM 리스트 변경 메서드](2026-12-26-wasm-list-mutations.md) | 리스트 변경의 COW·원소 소유권과 WASM 및 네이티브 좁은 부호 값 일치 | 완료 |
+| [취소된 태스크가 await 없이 호출한 비동기 함수의 빈 결과](2026-12-26-cancelled-task-async-call.md) | 비동기 호출의 `await` 의무화(`E4029`), `\|\| f(x)` 태스크 본문의 접근 위반, `test` 블록과 WASM의 `await` | 완료 |
+| [Duration.div가 변수로 나누는 호출을 거부함](2026-12-26-duration-div-variable.md) | 임의의 `i64` 식으로 나누기, 네 백엔드의 `E3020`·`E3021` 일치와 명세 보충 | 완료 |
+| [표준 라이브러리 API 계약 검증 범위](2026-12-26-stdlib-api-coverage.md) | 공개 API 227개의 정상 결과·`Err`·`none`·트랩 테스트 유무 집계, 증거 목록과 보고서의 자동 검사 | 완료 |
+| [std.par.zip_map의 길이 계약을 검사하지 않음](2026-12-26-par-zip-map-length-contract.md) | 길이가 다른 입력을 잘라 계산하던 결함. 공통 MIR의 `E3012` 검사, 길이를 증명한 호출의 생략, 네이티브 `requires` 트랩의 오류 코드 | 완료 |
+| [합쳐진 내적이 해제된 리스트를 읽음](2026-12-26-fused-dot-freed-lists.md) | `[f64]` 내적이 0을 반환하던 해제 후 읽기. 입력의 해제를 `reduce` 뒤로 미루고, 사이에 호출이나 쓰기가 있으면 합치지 않음 | 완료 |
+| [명세 코드 블록 컴파일 검사](2026-12-26-spec-code-block-check.md) | 두 압축 명세와 문법 문서의 모든 `avocet` 블록 검사, 컴파일러와 어긋난 예제 수정, 영문·한국어 블록 일치 | 완료 |
+| [Map 저장소 테스트의 병렬 간섭](2026-12-26-map-storage-test-interference.md) | 할당 집계와 콜백 상태를 스레드별로 바꿔 다른 스레드의 할당과 `PoisonError` 전파 제거 | 완료 |
+| [복원 테스트 임시 폴더 격리](2026-12-26-restore-test-temp-isolation.md) | 같은 프로세스의 두 테스트가 서로의 임시 폴더를 지우던 간섭 제거, 다른 테스트의 같은 패턴 조사 | 완료 |
+| [맵 원소의 부분 대입이 우변의 변경을 덮어씀](2026-12-26-map-entry-writeback.md) | 맵 항목의 부분 대입·복합 대입과 변경 메서드가 우변·인자의 변경을 유지, 키 검사 시점과 네 백엔드 일치 | 완료 |
+| [공개 함수 시그니처의 비공개 타입](2026-12-26-public-function-private-types.md) | 공통 프런트엔드의 `E4028`과 두 가지 공개 범위 수정 안내, 모든 명령·타깃·LSP·MCP의 일치 | 완료 |
+| [네이티브 비동기 프레임의 가변 매개변수와 값 지원](2026-12-26-native-async-frame-support.md) | 비동기 함수의 `mut` 매개변수, 모든 네이티브 값 타입의 프레임, 부동소수점 태스크 결과·캡처와 취소 정리 | 완료 |
+| [비동기 함수의 스택 값을 중단 뒤에 읽음](2026-12-26-async-stack-values.md) | 중단을 넘는 레코드·리스트를 공통 탈출 분석에서 힙에 유지 | 완료 |
+| [필드와 원소를 가변 인자로 전달](2026-12-26-mutable-place-arguments.md) | 필드·원소·맵 항목의 `mut` 인자, 값 인자 보존과 네 백엔드 일치 | 완료 |
+| [복합 대입의 왼쪽 값 평가 시점](2026-12-26-compound-assignment-evaluation.md) | RFC-0022의 평가 순서를 두 명세와 공통 MIR에 반영 | 완료 |
+| [반복문 레코드의 분기 읽기](2026-12-26-loop-record-branch-reads.md) | 반복문 안 스택 값의 분기 읽기 `E4017`과 슬롯 수명 판정 일원화 | 완료 |
+| [LLVM의 ffi.addr_of 하강](2026-12-26-llvm-ffi-addr-of.md) | C 출력 매개변수와 문자열 리터럴의 LLVM Release 하강 | 완료 |
+| [시프트 복합 대입의 횟수 타입 추론](2026-12-26-compound-shift-count-type.md) | 시프트 횟수 추론과 백엔드 진단 일치 | 완료 |
+| [WIT 공개 이름 충돌](2026-12-26-wit-name-collisions.md) | WASM 공개 인터페이스의 이름 충돌 진단 | 완료 |
+| [원소와 필드 복합 대입의 네이티브 지원 누락](2026-12-26-element-compound-assignment.md) | 좁은 원소·필드·중첩 복합 대입, COW 및 네 백엔드 일치 | 완료 |
+| [MIR 숫자 변환의 명시적 타입 표현](2026-12-26-typed-numeric-conversion.md) | 목적 타입을 가진 MIR 변환과 Cranelift·LLVM·WASM 범위 검사 | 완료 |
+| [깊이가 다른 옵션 비교](2026-12-26-optional-depth-equality.md) | 옵션 깊이가 다른 동등 비교의 공통 타입 진단 | 완료 |
+| [탈출 분석이 호출의 `Borrowed` 인자를 비탈출로 오판해 스택 승격하는 결함](2026-12-26-escape-analysis-borrowed-call-args.md) | `mut` 매개변수·외부 호출 등으로 보관되는 `Borrowed` 인자를 `escape.rs`가 `StackStructInit`/`StackListInit`으로 승격해 Use-After-Return(`0xC0000005`/`0xC0000374`)을 일으키는 결함 (`gui` `examples/m7` `VirtualTable` 포함, 전체 백엔드 공통) | 완료 |
+| [교차 모듈 제네릭 특수화에서 자기 모듈 정규화 타입 누락(`E4017`)](2026-12-26-cross-module-self-qualified-types.md) | 외래 타입 필드가 제네릭 정의 모듈의 타입(`gui.event.Key`)을 정규화 이름으로 참조할 때 `ReleasePlanner` 조회 실패로 발생하는 `E4017` 및 트레이트 구현 메서드 `Owned` 승격 연쇄 `E4017` (`m4`·`m6`) | 완료 |
+| [라이브러리 패키지 빌드 정식 지원 (`avocet build` / `--release`)](2026-12-26-library-package-build.md) | `src/lib.avo` 라이브러리 패키지의 Debug(Cranelift)·Release(LLVM) 전체 모듈 컴파일, 객체 캐시 갱신 및 정적 라이브러리 산출물 생성 지원 | 완료 |
+| [구조체 필드를 인덱스로 쓰는 리스트 원소 대입](2026-12-25-field-index-list-write.md) | 리스트·맵 인덱스 정규화, 중첩 변경 대상 일반화 및 네이티브 코드 생성·소유권 검증 | 완료 |
+| [네이티브 구조체 필드 갱신과 리스트 인덱싱 지원](2026-12-22-restore-revision-native-codegen.md) | restore_revision 예제의 E4017 원인 조사와 네이티브 코드 생성 수정 | 완료 |
+| [네이티브 내장 타입의 Optional 지원 및 소유권 처리 결함 수정](2026-12-22-native-builtin-optional-support.md) | `Duration?`·`Instant?`의 E4017과 옵션·`Result` 상자의 누수 수정, 내장 타입 지원 조사 | 완료 |
+| [제네릭 본문의 동등 비교](2026-12-23-generic-equality-instantiation.md) | 제네릭 `impl` 메서드의 `==`와 제네릭 함수의 `T? == none`이 E4001로 거부되는 회귀. `arena.avo` 검사 실패 포함 | 완료 |
+| [중첩 제네릭 타입의 `>>`](2026-12-23-nested-generic-closing.md) | `Gen<Gen<i64>>`의 닫는 괄호를 시프트로 읽는 E1025 | 완료 |
+| [왼쪽 `none`과 `Result` 비교](2026-12-23-equality-operand-typing.md) | `none == x`의 E4017, `Ok(1) == Err("e")`의 `<error>` 진단 | 완료 |
+| [`Pool<Id<T>>` 코드 생성](2026-12-23-pool-of-id-native-codegen.md) | `check` 통과 뒤의 Cranelift 검증 오류를 E4017로 진단 | 완료 |
+| [0.1.6 풀·`[str]` 실행 속도 회귀](2026-12-25-value-storage-performance-regressions.md) | `0.1.5` 대비 LLVM 11~33%, Cranelift 6~56% 회귀의 커밋별 원인(런타임 감사 분기, `RFC-0023` 중복 분기, Cranelift descriptor 호출 지점, 지연 해제 경유)과 수정. LLVM은 모두 `+3%` 안, Cranelift 2건 잔여 | 완료 |
+| [고정 객체 해제](2026-12-25-pinned-object-release.md) | `ffi.pin`한 레코드·튜플·enum·옵션 상자를 지연 해제 경로가 고정 중에 해제(heap-use-after-free, `0.1.5`부터)하고, FBIP 재사용 경로와 상자 원소 리스트가 보류하지 않아 누수되고, LLVM 쓰기 시 복사가 제자리에서 고치는 결함. 두 백엔드 공통 | 완료 |
+| [동등 비교 테스트 기대값](2026-12-23-equality-test-expectations.md) | 구현과 어긋난 테스트 3개와 옵션 `==`의 LLVM 전환 | 완료 |
+| [가져온 구조체의 `invariant` 검사 누락](2026-12-25-imported-struct-invariant.md) | 다른 모듈의 구조체를 리터럴로 만들 때 `E3014`가 발생하지 않고 잘못된 값으로 계속 실행되는 결함. JIT·Debug·LLVM Release 공통 | 완료 |

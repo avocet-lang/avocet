@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use avocet_codegen_cranelift::{
-    BuildOptions, FfiLinkOptions, build_executable, run_tests_with_ffi,
+    BuildArtifactKind, BuildOptions, FfiLinkOptions, build_executable, run_tests_with_ffi,
 };
 use avocet_diag::SourceFile;
 use avocet_mir::MirProgram;
@@ -124,7 +124,7 @@ fn sqlite_example_runs_in_jit_and_as_native_binary_without_wrappers() {
         &mir,
         &BuildOptions {
             output_path: exe.clone(),
-            emit_object_only: false,
+            artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,
             ffi,
             native_exports: None,

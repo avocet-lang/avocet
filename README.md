@@ -28,6 +28,7 @@ Avocet은 **C의 실행 속도**, **Python의 간결한 문법**, **Rust의 메�
 
 ```sh
 python tools/run-local-tests.py            # 전체 테스트와 속도 측정, 보고서 생성
+python tools/run-local-tests.py --rerun    # 보고서의 실패한 테스트만 다시 실행하고 보고서 갱신
 python tools/run-local-tests.py --speed    # 속도 측정만 실행하고 결과 출력
 python tools/run-local-tests.py --verify   # 보고서가 현재 소스에 유효한지 확인
 python tools/check-docs.py                 # 문서의 링크, 메타데이터, 목록 검사

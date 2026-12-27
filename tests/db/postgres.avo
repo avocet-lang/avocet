@@ -33,7 +33,7 @@ async fn postgres_checks(dsn: str) -> Result<(), str> {
 test "PostgreSQL registration, binding and aborted transactions" {
     let dsn = env.var("AVOCET_TEST_POSTGRES_URL") ?? ""
     assert dsn.len > 0
-    match postgres_checks(dsn) {
+    match await postgres_checks(dsn) {
         Ok(_) => {}
         Err(error) => {
             println(error)

@@ -1,0 +1,18 @@
+pub fn main() {
+    for left in ["", "a", "aa", "a\0", "é", "한", "😀"] {
+        for right in ["", "a", "aa", "a\0", "é", "한", "😀"] {
+            println(left.compare(right))
+            println(left < right)
+            println(left <= right)
+            println(left > right)
+            println(left >= right)
+        }
+    }
+}
+
+test "string ordering" {
+    assert("a".compare("aa") == -1)
+    assert("😀".compare("한") == 1)
+    assert("é".compare("é") == 0)
+    assert("a\0" > "a")
+}

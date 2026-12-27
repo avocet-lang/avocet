@@ -101,11 +101,8 @@ fn insert_make_unique(body: &mut MirCfgBody, structs: &StructFields<'_>) {
                     let MirOperand::Place(place) = &arg.operand else {
                         continue;
                     };
-                    let mut targets = containers(place)
-                        .into_iter()
-                        .filter(|base| matches!(place_ty(body, structs, base), Some(Ty::List(_))))
-                        .cloned()
-                        .collect::<Vec<_>>();
+                    // The callee writes into the object that holds a field or element.
+                    let mut targets = containers(place).into_iter().cloned().collect::<Vec<_>>();
                     if matches!(place_ty(body, structs, place), Some(Ty::List(_))) {
                         targets.push(place.clone());
                     }
@@ -138,6 +135,16 @@ fn binding(place: &MirPlace) -> Option<Binding> {
         MirPlace::Temp(id) => Some(Binding::Temp(*id)),
         _ => None,
     }
+}
+
+/// Native contract lowering keeps a managed entry value alive through the body. A
+/// projected value can share a list through an argument other than the one being updated.
+fn snapshot_may_share(body: &MirCfgBody, inst: &MirInst) -> bool {
+    matches!(
+        inst,
+        MirInst::Assign { place: MirPlace::Temp(temp), rvalue: MirRvalue::OldSnapshot(_), .. }
+            if body.temps.get(temp.0).is_some_and(|temp| crate::needs_rc(&temp.ty))
+    )
 }
 
 #[derive(Clone)]
@@ -200,6 +207,9 @@ fn body_preserves_unique_param(
 ) -> bool {
     for block in &body.blocks {
         for inst in &block.insts {
+            if snapshot_may_share(body, inst) {
+                return false;
+            }
             match inst {
                 MirInst::Dup { place, .. } | MirInst::Drop { place, .. }
                     if binding(place) == Some(param) =>
@@ -412,7 +422,7 @@ fn list_uniqueness_flow(
     while let Some(id) = pending.pop_front() {
         let mut unique = incoming[id.0].clone().unwrap();
         for inst in &body.blocks[id.0].insts {
-            update_list_uniqueness(inst, &mut unique, infos);
+            update_list_uniqueness(body, inst, &mut unique, infos);
         }
         for successor in body.blocks[id.0].terminator.successors() {
             match &mut incoming[successor.0] {
@@ -455,7 +465,7 @@ fn list_uniqueness_flow(
                         }
                     }
                 }
-                if update_list_uniqueness(inst, &mut unique, infos) && collect_redundant {
+                if update_list_uniqueness(body, inst, &mut unique, infos) && collect_redundant {
                     redundant[block_index].insert(inst_index);
                 }
             }
@@ -466,10 +476,14 @@ fn list_uniqueness_flow(
 
 /// Returns true if the instruction is a check whose list is already known to be unique.
 fn update_list_uniqueness(
+    body: &MirCfgBody,
     inst: &MirInst,
     unique: &mut HashSet<Binding>,
     infos: &HashMap<String, FunctionInfo>,
 ) -> bool {
+    if snapshot_may_share(body, inst) {
+        unique.clear();
+    }
     match inst {
         MirInst::MakeUnique {
             place,
@@ -640,6 +654,7 @@ pub(crate) fn place_ty(
         MirPlace::ReturnSlot => Some(body.return_type.clone()),
         MirPlace::Index { base, .. } => match place_ty(body, structs, base)? {
             Ty::List(elem) => Some(*elem),
+            Ty::Map { value, .. } => Some(*value),
             _ => None,
         },
         MirPlace::Field { base, field } => {

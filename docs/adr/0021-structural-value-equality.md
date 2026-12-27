@@ -3,9 +3,9 @@ title: 공통 ValueEqPlan으로 구조적 값 동등 비교를 정한다
 id: ADR-0021
 type: adr
 status: active
-implementation: partial
+implementation: complete
 since: v0.1.4
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-25
 related: [RFC-0019, RFC-0023, ADR-0004, ADR-0024, DESIGN-MIR-004, DESIGN-FE-003, DESIGN-MEM-007]
 ---
 
@@ -32,7 +32,7 @@ IEEE float equality는 구성 요소에 재귀 적용한다. `Id<T>`는 payload 
 - HIR은 generic body의 비교 요구를 보존하고 단형화 때 유효한 plan을 확인해야 한다.
 - backend와 runtime helper는 입력을 clone/move하거나 불필요한 COW 분리를 만들지 않는다.
 - 실제 LLVM Release와 지원 WASM의 결과·진단을 검증해야 하며 fallback은 LLVM 완료 근거가 아니다.
-- 구현·성능·Strict Allocation Audit가 끝날 때까지 LANG-6은 완료가 아니다.
+- 구현·소유권 계측·Nightly ASAN·LSan 및 성능 기준선은 `0.1.7-w6`에서 검증을 완료했다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)).
 - backend가 plan을 해석하는 방식은 [ADR-0024](0024-structural-equality-functions.md)의 MIR 비교 함수로 바뀌었다.
 
 ## Related Documents

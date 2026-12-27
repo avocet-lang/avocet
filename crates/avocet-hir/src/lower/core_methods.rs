@@ -21,9 +21,9 @@ use avocet_parser as ast;
 
 use super::BodyChecker;
 use crate::hir::{
-    BindingOrigin, HirBlock, HirCallee, HirExpr, HirExprKind, HirIterationPlan, HirMatchArm,
-    HirPattern, HirPatternKind, HirRange, HirStmt, HirStringPart, IterationAdapterGraph,
-    IterationAdapterKind, IterationClosureSummary, LocalId,
+    BindingOrigin, FloatUnaryOp, HirBlock, HirCallee, HirExpr, HirExprKind, HirIterationPlan,
+    HirMatchArm, HirPattern, HirPatternKind, HirRange, HirStmt, HirStringPart,
+    IterationAdapterGraph, IterationAdapterKind, IterationClosureSummary, LocalId,
 };
 use crate::ty::Ty;
 
@@ -61,7 +61,7 @@ fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
                     || match callee {
                         HirCallee::Method { receiver, .. } => expr(receiver),
                         HirCallee::BuiltinClamp(receiver) => expr(receiver),
-                        HirCallee::BuiltinFloatAbs(receiver) => expr(receiver),
+                        HirCallee::BuiltinFloatUnary(_, receiver) => expr(receiver),
                         HirCallee::BuiltinFloatMinMax { receiver, .. } => expr(receiver),
                         HirCallee::Dynamic(inner) => expr(inner),
                         _ => false,
@@ -160,7 +160,7 @@ const LIST_METHODS: &[&str] = &[
     "clone",
 ];
 
-const NUMBER_METHODS: &[&str] = &["to_str", "abs", "min", "max", "clamp", "to_fixed"];
+const NUMBER_METHODS: &[&str] = &["to_str", "abs", "min", "max", "clamp", "to_fixed", "sqrt"];
 
 /// Common names from other languages mapped to the Avocet method.
 const ALIASES: &[(&str, &str)] = &[
@@ -519,7 +519,7 @@ fn escapes_closure(e: &HirExpr) -> bool {
             let callee_escapes = match callee {
                 HirCallee::Method { receiver, .. } => escapes_closure(receiver),
                 HirCallee::BuiltinClamp(receiver) => escapes_closure(receiver),
-                HirCallee::BuiltinFloatAbs(receiver) => escapes_closure(receiver),
+                HirCallee::BuiltinFloatUnary(_, receiver) => escapes_closure(receiver),
                 HirCallee::BuiltinFloatMinMax { receiver, .. } => escapes_closure(receiver),
                 HirCallee::Dynamic(inner) => escapes_closure(inner),
                 _ => false,
@@ -838,6 +838,27 @@ impl BodyChecker<'_, '_> {
         if let HirExprKind::Local(_) = value.kind {
             return (Vec::new(), value);
         }
+        self.bind_value(b, name, value)
+    }
+
+    /// Like [`Self::bind`], for a value that is used after `later` has been evaluated: a `mut`
+    /// variable is copied into the temporary when `later` could change it.
+    fn bind_before(
+        &mut self,
+        b: B,
+        name: &str,
+        value: HirExpr,
+        later: &HirExpr,
+    ) -> (Vec<HirStmt>, HirExpr) {
+        match value.kind {
+            HirExprKind::Local(id) if self.locals[id.0].is_mut && !is_effect_free(later, true) => {
+                self.bind_value(b, name, value)
+            }
+            _ => self.bind(b, name, value),
+        }
+    }
+
+    fn bind_value(&mut self, b: B, name: &str, value: HirExpr) -> (Vec<HirStmt>, HirExpr) {
         let ty = value.ty.clone();
         let id = self.tmp(name, &ty, false, b.span);
         (vec![b.let_(id, value)], b.local(id, &ty))
@@ -882,13 +903,18 @@ impl BodyChecker<'_, '_> {
                 };
                 b.method(as_f64, "__to_fixed", lowered, Ty::Str)
             }
-            "abs" => {
+            "abs" | "sqrt" => {
                 self.check_args(method, args, &[]);
                 if t.is_float() {
                     let span = recv.span;
+                    let op = if method.name == "abs" {
+                        FloatUnaryOp::Abs
+                    } else {
+                        FloatUnaryOp::Sqrt
+                    };
                     return HirExpr {
                         kind: HirExprKind::Call {
-                            callee: HirCallee::BuiltinFloatAbs(Box::new(recv)),
+                            callee: HirCallee::BuiltinFloatUnary(op, Box::new(recv)),
                             args: Vec::new(),
                         },
                         ty: t,
@@ -931,7 +957,7 @@ impl BodyChecker<'_, '_> {
                         span,
                     };
                 }
-                let (mut stmts, x) = self.bind(b, "x", recv);
+                let (mut stmts, x) = self.bind_before(b, "x", recv, &other);
                 let (mut s2, y) = self.bind(b, "y", other);
                 stmts.append(&mut s2);
                 let op = if method.name == "min" {
@@ -1324,7 +1350,7 @@ impl BodyChecker<'_, '_> {
             "get" => {
                 let lowered = self.check_args(method, args, &[Ty::I64]);
                 let idx = lowered.into_iter().next().unwrap_or_else(|| b.int(0));
-                let (mut stmts, src) = self.bind(b, "xs", recv);
+                let (mut stmts, src) = self.bind_before(b, "xs", recv, &idx);
                 let (mut s2, i) = self.bind(b, "i", idx);
                 stmts.append(&mut s2);
                 let in_bounds = b.bin(
@@ -1356,8 +1382,10 @@ impl BodyChecker<'_, '_> {
                     .next()
                     .unwrap_or_else(|| b.zero_of(elem));
                 let pred = |x: HirExpr, needle: HirExpr| b.bin(BinaryOp::Eq, x, needle, Ty::Bool);
-                let (mut stmts, needle) = self.bind(b, "needle", needle);
-                let (found_stmts, _, at) = self.scan(b, recv, elem, |x| pred(x, needle.clone()));
+                let (mut stmts, src) = self.bind_before(b, "xs", recv, &needle);
+                let (mut needle_stmts, needle) = self.bind(b, "needle", needle);
+                stmts.append(&mut needle_stmts);
+                let (found_stmts, _, at) = self.scan(b, src, elem, |x| pred(x, needle.clone()));
                 stmts.extend(found_stmts);
                 let tail = if name == "contains" {
                     b.bin(BinaryOp::Ge, at, b.int(0), Ty::Bool)
@@ -1459,6 +1487,13 @@ impl BodyChecker<'_, '_> {
                 let (f, ret) =
                     self.closure_arg(&args[1], vec![acc_ty.clone(), elem.clone()], acc_ty.clone());
                 self.expect_assignable(&acc_ty, &ret, f.span, "fold closure result");
+                // The list is evaluated before the initial value. Its expression stays in the loop
+                // plan, where adapter fusion sees it, when that makes no difference.
+                let (mut stmts, recv) = if is_effect_free(&init, false) {
+                    (Vec::new(), recv)
+                } else {
+                    self.bind_before(b, "xs", recv, &init)
+                };
                 let acc = self.tmp("acc", &acc_ty, true, b.span);
                 let x = self.tmp("x", elem, false, b.span);
                 let step = Self::apply(
@@ -1468,7 +1503,7 @@ impl BodyChecker<'_, '_> {
                     &acc_ty,
                 );
                 let input_ty = recv.ty.clone();
-                let stmts = vec![
+                stmts.extend([
                     b.let_(acc, init),
                     b.for_(
                         x,
@@ -1476,7 +1511,7 @@ impl BodyChecker<'_, '_> {
                         recv.clone(),
                         vec![b.set(acc, &acc_ty, AssignOp::Assign, step)],
                     ),
-                ];
+                ]);
                 let mut graph = IterationAdapterGraph::from_expression(&recv)
                     .unwrap_or_else(|| IterationAdapterGraph::empty(input_ty.clone()));
                 graph.append(
@@ -1940,4 +1975,38 @@ fn validate_format_spec(spec: &str, ty: &Ty) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Whether evaluating `expr` cannot change a variable, print or, unless `may_trap`, trap.
+fn is_effect_free(expr: &HirExpr, may_trap: bool) -> bool {
+    match &expr.kind {
+        HirExprKind::IntLit(_)
+        | HirExprKind::FloatLit(_)
+        | HirExprKind::StringLit(_)
+        | HirExprKind::BoolLit(_)
+        | HirExprKind::NoneLit
+        | HirExprKind::Local(_)
+        | HirExprKind::ConstRef { .. }
+        | HirExprKind::FnRef(_) => true,
+        HirExprKind::ListLit(elems) | HirExprKind::TupleLit(elems) => {
+            elems.iter().all(|e| is_effect_free(e, may_trap))
+        }
+        HirExprKind::Field { base, .. } => is_effect_free(base, may_trap),
+        HirExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => {
+            matches!(
+                operand.kind,
+                HirExprKind::IntLit(_) | HirExprKind::FloatLit(_)
+            ) || may_trap && is_effect_free(operand, may_trap)
+        }
+        HirExprKind::Binary { left, right, .. } => {
+            may_trap && is_effect_free(left, may_trap) && is_effect_free(right, may_trap)
+        }
+        HirExprKind::Index { base, index } => {
+            may_trap && is_effect_free(base, may_trap) && is_effect_free(index, may_trap)
+        }
+        _ => false,
+    }
 }

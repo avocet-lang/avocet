@@ -68,10 +68,10 @@ related: [ADR-0006, DESIGN-CG-001, DESIGN-CG-002, DESIGN-MEM-001, DESIGN-MEM-007
 | 대상 | 테스트 |
 | --- | --- |
 | 크기, 정렬, 간격, 제네릭 대입 | `avocet-hir` 단위 테스트 |
-| ID를 담은 중첩 그래프 | [`std_core_arena_e2e.rs`](../../../crates/avocet-cli/tests/std_core_arena_e2e.rs)와 [교차 백엔드 보고서](../../reports/release-validation/v0.1.0-week82-value-layout-backend-validation.md) |
-| enum·튜플의 두 워드 payload, WASM 대조 | [`multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs) |
-| LLVM 실행 결과 | [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) |
-| 작은 필드와 원소 | [`week96_llvm_c_structs_e2e.rs`](../../../crates/avocet-cli/tests/week96_llvm_c_structs_e2e.rs), [`week91_ffi_data_e2e.rs`](../../../crates/avocet-cli/tests/week91_ffi_data_e2e.rs) |
+| ID를 담은 중첩 그래프 | [`stdlib_core_arena_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_core_arena_e2e.rs)와 [교차 백엔드 보고서](../../reports/release-validation/v0.1.0-week82-value-layout-backend-validation.md) |
+| enum·튜플의 두 워드 payload, WASM 대조 | [`memory_multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/memory_multiword_boxes_closures_e2e.rs) |
+| LLVM 실행 결과 | [`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs) |
+| 작은 필드와 원소 | [`llvm_c_structs_e2e.rs`](../../../crates/avocet-cli/tests/llvm_c_structs_e2e.rs), [`ffi_lists_and_structs_e2e.rs`](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs) |
 
 ## Implementation Status
 

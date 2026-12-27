@@ -40,7 +40,7 @@ CI의 ASAN 작업이 `remediation_r2_deferred` 프로그램의 깊은 구조 해
 
 ## Implementation Status
 
-[`deferred.rs`](../../../runtime/avocet-rt/src/deferred.rs)에 구현되어 있다.
+[`deferred.rs`](../../../runtime/avocet-rt/src/deferred.rs)에 구현되어 있다. 클로저의 해제는 아직 작업 목록을 거치지 않아 첫째 불변식을 어긴다([hotfix](../../hotfix/2026-12-27-closure-chain-release-recursion.md)).
 
 ## Related Documents
 

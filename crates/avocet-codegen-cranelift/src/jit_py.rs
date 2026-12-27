@@ -12,7 +12,8 @@ use avocet_rt::{
     PY_KIND_U32, PY_KIND_U64, PY_KIND_UNIT,
 };
 
-/// Adds the runtime element kind before the native CFG widens its narrow integers to words.
+/// Adds the runtime element kind and narrow return kinds before the native CFG widens its
+/// narrow integers to words.
 pub(super) fn preserve_buffer_element_kinds(
     cfg: &mut MirCfgBody,
     structs: &[HirStruct],
@@ -28,26 +29,42 @@ pub(super) fn preserve_buffer_element_kinds(
             .find(|f| f.name == field)
             .map(|f| f.ty.clone())
     };
+    let py_local = cfg.locals.iter().any(|l| l.name == "py");
     let mut blocks = std::mem::take(&mut cfg.blocks);
     for inst in blocks.iter_mut().flat_map(|block| &mut block.insts) {
-        let (MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. }) = inst else {
-            continue;
+        let (dest, rvalue) = match inst {
+            MirInst::Assign { place, rvalue, .. } => (Some(place as &avocet_mir::MirPlace), rvalue),
+            MirInst::Eval { rvalue, .. } => (None, rvalue),
+            _ => continue,
         };
-        if let MirRvalue::Call { callee, args } = rvalue
-            && matches!(callee.as_str(), "py.as_buffer" | "py.as_writable_buffer")
-            && let [
-                MirCfgArg {
-                    operand: MirOperand::Place(place),
-                    ..
-                },
-            ] = args.as_slice()
-            && let Some(Ty::List(element)) =
-                super::jit_ownership::cfg_place_ty_with(cfg, place, &struct_field)
-        {
-            args.push(MirCfgArg {
-                operand: MirOperand::ConstInt(py_kind(&element).to_string()),
-                pass_by_mut: false,
-            });
+        if let MirRvalue::Call { callee, args } = rvalue {
+            if !py_local
+                && matches!(callee.as_str(), "py.as_buffer" | "py.as_writable_buffer")
+                && let [
+                    MirCfgArg {
+                        operand: MirOperand::Place(place),
+                        ..
+                    },
+                ] = args.as_slice()
+                && let Some(Ty::List(element)) =
+                    super::jit_ownership::cfg_place_ty_with(cfg, place, &struct_field)
+            {
+                args.push(MirCfgArg {
+                    operand: MirOperand::ConstInt(py_kind(&element).to_string()),
+                    pass_by_mut: false,
+                });
+            } else if (!py_local || callee.starts_with("py.__call$"))
+                && module_call(callee).is_some()
+                && let Some(place) = dest
+                && let Some(Ty::Result { ok, .. }) =
+                    super::jit_ownership::cfg_place_ty_with(cfg, place, &struct_field)
+                && matches!(
+                    ok.as_ref(),
+                    Ty::I8 | Ty::I16 | Ty::I32 | Ty::U8 | Ty::U16 | Ty::U32
+                )
+            {
+                *callee = format!("py.__ret${}${callee}", py_kind(&ok));
+            }
         }
     }
     cfg.blocks = blocks;
@@ -87,11 +104,23 @@ pub(super) fn result_ok(ty: &Ty) -> &Ty {
 }
 
 pub(super) fn module_call(callee: &str) -> Option<(&str, &str)> {
-    if callee == "py.eval" {
-        Some(("builtins", "eval"))
+    module_call_with_ret_kind(callee).map(|(module, path, _)| (module, path))
+}
+
+pub(super) fn module_call_with_ret_kind(callee: &str) -> Option<(&str, &str, Option<i64>)> {
+    let (inner, ret_kind) = if let Some(rest) = callee.strip_prefix("py.__ret$") {
+        let (kind_str, inner) = rest.split_once('$')?;
+        let kind = kind_str.parse::<i64>().ok()?;
+        (inner, Some(kind))
     } else {
-        callee.strip_prefix("py.__call$")?.split_once('$')
-    }
+        (callee, None)
+    };
+    let (module, path) = if inner == "py.eval" {
+        ("builtins", "eval")
+    } else {
+        inner.strip_prefix("py.__call$")?.split_once('$')?
+    };
+    Some((module, path, ret_kind))
 }
 
 pub(super) fn argument_supported(ty: &Ty) -> bool {
@@ -100,7 +129,19 @@ pub(super) fn argument_supported(ty: &Ty) -> bool {
         Ty::Named { name, .. } => name == PY_OBJECT,
         _ => matches!(
             ty,
-            Ty::I64 | Ty::F64 | Ty::F32 | Ty::Str | Ty::Bool | Ty::Unit
+            Ty::I8
+                | Ty::I16
+                | Ty::I32
+                | Ty::I64
+                | Ty::U8
+                | Ty::U16
+                | Ty::U32
+                | Ty::U64
+                | Ty::F64
+                | Ty::F32
+                | Ty::Str
+                | Ty::Bool
+                | Ty::Unit
         ),
     }
 }

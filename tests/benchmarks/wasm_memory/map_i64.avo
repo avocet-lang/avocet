@@ -1,0 +1,13 @@
+pub fn main() {
+    let mut m: {i64: i64} = {:}
+    let mut t = 0
+    for r in 0.. 30 {
+        for i in 0.. 100000 {
+            m[i * 7919 % 100003] = i + r
+        }
+        for i in 0.. 100000 {
+            t += m.get(i) ?? 0
+        }
+    }
+    println(t)
+}

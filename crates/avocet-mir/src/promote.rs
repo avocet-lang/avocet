@@ -793,7 +793,7 @@ impl BoundaryFinder<'_> {
 
                 match callee {
                     MirCallee::Method { receiver, .. }
-                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatUnary(_, receiver)
                     | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.walk_expr(receiver),
                     MirCallee::Dynamic(inner) => self.walk_expr(inner),
                     _ => {}
@@ -1025,7 +1025,7 @@ pub(crate) fn collect_expr_local_uses(
         MirExprKind::Call { callee, args } => {
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     collect_expr_local_uses(receiver, defined_inside, referenced);
                 }
