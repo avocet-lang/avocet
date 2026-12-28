@@ -149,6 +149,9 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 
 - **`llvm_lower.rs`의 프로세스 전역 `LLVM_TMP_SEQ` IR 레지스터 명명**: [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs)가 `%stack_field_N`, `%record_field_N`, `%field_ptr_N`(5147, 5184, 5202, 5220줄) 및 `emit_abi_pack_i128`의 `%abi_lo_N`, `%abi_hi_wide_N`, `%abi_hi_N`, `%abi_pair_lo_N`(226-230줄)에 `self.fresh(...)` 대신 프로세스 전역 `static LLVM_TMP_SEQ: AtomicU64`를 사용한다. 단일 모듈 CLI 호출에서는 항상 1부터 시작하지만, 한 프로세스 안에서 여러 모듈을 연속 또는 병렬로 `native_release_ir`에 넘기면 번호가 실행 순서에 의존한다. 이번 작업 범위 밖이므로 `llvm_lower.rs`는 수정하지 않았고, [`baseline.rs`](../../crates/avocet-codegen-mlir/src/lower/baseline.rs)의 `normalize_llvm_global_seq`가 위 7개 접두사의 숫자 접미사를 모듈 내 최초 등장 순으로 `1, 2, ...` 재번호화하여 단일 프로세스 실행 결과를 결정적으로 재현한다.
 
+- **`.github/lsan-suppressions.txt`의 Windows CRLF 줄바꿈**: Windows 체크아웃에서 [`.github/lsan-suppressions.txt`](../../.github/lsan-suppressions.txt)가 CRLF로 저장되어 WSL Linux LSan이 `suppressions=...` 옵션을 파싱할 때 실패한다. 이번 작업 범위 밖이므로 추적 파일은 수정하지 않고, WSL 실행 시 임시 디렉터리에서 LF로 변환한 복사본을 사용한다.
+- **중간 단계 WSL ASAN 실행 조정 (사용자 합의)**: 매 하위 단계마다 873개 입력의 MLIR·LLVM IR·WASM 바이트 0-diff 비교가 보장되므로, 중간 고위험 단계(3b 이후)에서는 Windows 측 게이트(`AVOCET_STRICT_ALLOC_AUDIT=1` E2E, WASM `AVOCET_REQUIRE_WASMTIME=1` E2E, `AVOCET_TEST_REQUIRE_LLVM=1` E2E)를 모두 통과시키고, 장시간 소요되는 WSL ASAN(`verify-map-asan.py` + `run-local-tests.py asan`)은 9단계 완료 후 최종 검증에서 1회 일괄 실행한다. (3b에서는 LLVM 생성 코드 ASAN 38/38 통과까지 확인 후 중단.)
+
 ---
 
 ## 5. 단계별 비교 기록
@@ -162,3 +165,6 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 | 1b | `1f983d5` | `327ebda` | 0건 (`manifest.json`: `47465940…`) | 통과 (4모듈, `pub(super)` 13) | `lower/descriptors.rs`·`map_release_plan_tests` 이동, 관련 E2E 86/86 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
 | 2a | `67e9afa` (`327ebda`) | `6b12517` | 0건 (`manifest.json`: `ebba2609…`) | 통과 (5모듈, `pub(super)` 39) | `lower/layout.rs` 이동 (26개 순수 조회 함수, `&mut self`/`ops` 없음), 관련 E2E 27/27 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
 | 2b | `6b12517` | `283b6ac` | 0건 (`manifest.json`: `ae7d3c3b…`) | 통과 (6모듈, `pub(super)` 44) | `lower/coerce.rs` 이동 (5개 타입 맞춤 메서드, `coerce_int`의 `ops.last_mut()` 보존), `numerics_sized_integer_overflow_e2e` 3/3 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
+| 3a | `882552b` (`283b6ac`) | `4173e6f` | 0건 (`manifest.json`: `88929be0…`) | 통과 (7모듈, `pub(super)` 48) | `lower/slots.rs` 이동 (자유 함수 5개, `replaces_list` 비공개), `language_mutable_place_arguments_e2e` 9/9 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
+| 3b | `4173e6f` | `4b17588` | 0건 (`manifest.json`: `c3490e17…`) | 통과 (8모듈, `pub(super)` 62) | `lower/places.rs` 이동 (15개 메서드, `write_slot_key` 비공개), MVS/Map/heap-release E2E (`AVOCET_STRICT_ALLOC_AUDIT=1`) + WASM E2E 100/100 (`AVOCET_REQUIRE_WASMTIME=1`), WSL ASAN LLVM 38/38 통과 후 최종 검증으로 일괄 이관 |
+| 3c | `4b17588` | `376423f` | 0건 (`manifest.json`: `eac4b36f…`) | 통과 (9모듈, `pub(super)` 69) | `lower/checked_ops.rs` 이동 (7개 메서드 전부 `pub(super)`), `numerics_shift_and_clamp_traps_e2e` + `numerics_integer_boundary_matrix_e2e` 97/97 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
