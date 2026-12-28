@@ -79,5 +79,6 @@ Release에서는 LLVM이 계약 함수를 인라인한다. Cranelift는 인라�
 ## Related Documents
 
 - [ADR-0028](../../adr/0028-contract-clause-calls.md)
+- [ADR-0030](../../adr/0030-trait-contract-inheritance.md): 트레이트 계약의 상속. 아직 구현하지 않았다.
 - [구조적 비교 하강](../frontend/structural-equality-lowering.md)
 - [MIR 최적화 순서](optimization-pipeline.md)
