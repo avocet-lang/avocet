@@ -56,7 +56,7 @@ Release는 `operation 'avocet.enum_variant': main`으로 실패한다. 2026-12-2
     - 스코프 한정 타입(`TaskScope`, `TaskHandle<T>`, `ffi.View<T>`, `ffi.PinGuard<T>`)을 담은 재귀 `enum`: 프런트엔드에서 소스 위치가 있는 `E2044`·`E6010`으로 거부하며 `ReleasePlanner`도 독립적으로 거부한다.
     - 지원하지 않는 Map 키(`{f64: Op}` 또는 `{Op: i64}`)를 담은 재귀 `enum`: `ReleasePlanner`가 `unsupported Map key type`으로 거부하고 네이티브 `check`·`build`가 소스 위치가 있는 `E4017`로 보고한다.
     - `task.spawn` 캡처 승격 대상에 재귀 `enum`을 넣는 경우: `jit_task::promotable`이 `ReleaseClass::Variant`를 보수적으로 거부해 소스 위치가 있는 `E4017`로 보고한다.
-    - 클로저를 거친 깊은 재귀(`enum Op { Leaf, Thunk(fn() -> Op) }`): 유한 깊이 생성·해제는 동작하지만, 클로저 사슬 해제의 비재귀화는 별도 이슈([11j](../2026-12-27-closure-chain-release-recursion.md)) 범위다.
+    - 클로저를 거친 깊은 재귀(`enum Op { Leaf, Thunk(fn() -> Op) }`): 유한 깊이 생성·해제는 동작하지만, 클로저 사슬 해제의 비재귀화는 별도 이슈([11j](2026-12-27-closure-chain-release-recursion.md)) 범위다.
 
 ## 범위
 

@@ -47,7 +47,7 @@ Windows에서 Wasmtime 51.0.2와 clang 23.1.7을 사용했다. `CARGO_BUILD_JOBS
 ## 남은 제한과 미실행 검증
 
 - 공개 WIT 시그니처에 등장하는 함수 값은 `E4017`이다. 가변·스코프 제한 캡처, 비동기 함수 자체를 함수 값으로 만드는 형태와 지원 범위 밖의 호출 ABI는 기존 제한을 따른다. WASM Release용 LLVM 경로는 [별도 설계](../../design/codegen/wasm.md#wasm-llvm-release-연결-계획)이며 이 검증은 자체 WASM 인코더를 사용했다.
-- 네이티브 백엔드는 클로저가 클로저를 캡처한 긴 사슬을 해제할 때 스택이 넘친다. 이 수정 이전부터 있던 결함이며 [별도 hotfix](../2026-12-27-closure-chain-release-recursion.md)로 다룬다. WASM은 작업 목록으로 해제하므로 20만 단계도 정상 종료한다.
+- 네이티브 백엔드는 클로저가 클로저를 캡처한 긴 사슬을 해제할 때 스택이 넘친다. 이 수정 이전부터 있던 결함이며 [별도 hotfix](2026-12-27-closure-chain-release-recursion.md)로 다룬다. WASM은 작업 목록으로 해제하므로 20만 단계도 정상 종료한다.
 - 위에 적은 것 외의 기존 회귀 테스트, 전체 workspace nextest, `tools/run-local-tests.py`는 미실행이다. Linux·macOS, 새니타이저, 전체 저장 타입 행렬과 성능 검증도 미실행이다.
 
 이후 관련 범위의 회귀를 통과했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression.md)

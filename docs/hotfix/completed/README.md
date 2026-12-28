@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [긴 클로저 사슬을 해제할 때 스택이 넘침](2026-12-27-closure-chain-release-recursion.md) | 네이티브 런타임의 클로저 해제가 재귀해 올바른 프로그램이 비정상 종료 | 완료 |
 | [시프트가 덧셈보다 늦게 묶임](2026-12-28-shift-precedence.md) | `1 + 2 << 3`은 24로 결정. 압축 명세와 EBNF를 RFC-0022에 맞춤 | 완료 |
 | [계약식의 함수·메서드 호출이 빌드에서 실패함](2026-12-26-contract-clause-calls.md) | `check`를 통과한 `requires`·`ensures`의 빌드 실패 | 완료 |
 | [강제 종료 뒤 남은 저널 준비 폴더가 `pkg add`를 계속 막음](2026-12-28-leftover-journal-staging.md) | 저널 준비 중 중단되면 이후의 `pkg add`·`remove`가 `os error 183`으로 실패 | 완료 |

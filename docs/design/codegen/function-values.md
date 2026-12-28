@@ -50,7 +50,7 @@ Cranelift와 LLVM이 같은 객체와 호출 규약을 쓰므로 서로 만든 �
 
 ## Implementation Status
 
-네이티브와 WASM 백엔드에서 위 요구사항을 구현했다. WASM의 타깃별 검증은 [함수 값 hotfix](../../hotfix/completed/2026-12-26-wasm-function-values.md)를 따른다. 네이티브 런타임의 클로저 해제는 [지연 해제](../memory/deferred-drop.md)의 공통 작업 목록을 거친다([hotfix](../../hotfix/2026-12-27-closure-chain-release-recursion.md)).
+네이티브와 WASM 백엔드에서 위 요구사항을 구현했다. WASM의 타깃별 검증은 [함수 값 hotfix](../../hotfix/completed/2026-12-26-wasm-function-values.md)를 따른다. 네이티브 런타임의 클로저 해제는 [지연 해제](../memory/deferred-drop.md)의 공통 작업 목록을 거친다([hotfix](../../hotfix/completed/2026-12-27-closure-chain-release-recursion.md)).
 
 ## Known Limitations
 

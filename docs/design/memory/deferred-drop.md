@@ -67,7 +67,7 @@ CI의 ASAN 작업이 `remediation_r2_deferred` 프로그램의 깊은 구조 해
 
 ## Implementation Status
 
-[`deferred.rs`](../../../runtime/avocet-rt/src/deferred.rs)의 공통 작업 목록에 상자, 클로저([`values.rs`](../../../runtime/avocet-rt/src/values.rs)), 맵([`values.rs`](../../../runtime/avocet-rt/src/values.rs)), 풀([`arena.rs`](../../../runtime/avocet-rt/src/arena.rs)), 리스트([`collections.rs`](../../../runtime/avocet-rt/src/collections.rs))를 모두 통합해 구현했다. 클로저와 컨테이너의 통합은 [hotfix](../../hotfix/2026-12-27-closure-chain-release-recursion.md)에서 검증했다.
+[`deferred.rs`](../../../runtime/avocet-rt/src/deferred.rs)의 공통 작업 목록에 상자, 클로저([`values.rs`](../../../runtime/avocet-rt/src/values.rs)), 맵([`values.rs`](../../../runtime/avocet-rt/src/values.rs)), 풀([`arena.rs`](../../../runtime/avocet-rt/src/arena.rs)), 리스트([`collections.rs`](../../../runtime/avocet-rt/src/collections.rs))를 모두 통합해 구현했다. 클로저와 컨테이너의 통합은 [hotfix](../../hotfix/completed/2026-12-27-closure-chain-release-recursion.md)에서 검증했다.
 
 ## Related Documents
 
