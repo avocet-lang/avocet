@@ -946,7 +946,7 @@ def find_release_test_binary(repo_dir: pathlib.Path, target_dir: pathlib.Path) -
             continue
         if (
             msg.get("reason") == "compiler-artifact"
-            and msg.get("target", {}).get("name") == "avocet-codegen-mlir"
+            and msg.get("target", {}).get("name") in ("avocet-codegen-mlir", "avocet_codegen_mlir")
             and msg.get("profile", {}).get("test")
             and msg.get("executable")
         ):

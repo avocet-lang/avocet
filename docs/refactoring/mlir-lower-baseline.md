@@ -1,0 +1,160 @@
+# MLIR `lower.rs` 리팩터링 기준선 기록
+
+> 계획 문서: [MLIR `lower.rs` 구조 개선 계획](mlir-lower-structure.md)
+> 대상: [`crates/avocet-codegen-mlir/src/lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)
+
+이 문서는 단계 0에서 확립한 기준선, 재현 정보, 직접 검증 결과, 성능·메모리 기준값, 그리고 이후 단계별 비교 기록을 보관한다.
+
+---
+
+## 1. 기준선 요약 및 재현 정보
+
+기준선은 단계 0b 직후의 깨끗한 작업 트리에서 두 번 연속 기록(`record`)하고 비교(`compare`)해 **차이 0건**을 확인했다.
+
+| 항목 | 값 |
+| --- | --- |
+| 기준선 커밋 | `42943e511e20b678f3f3725f7c11ca175f9da68f` (`42943e5`, 단계 0b 완료) |
+| 선행 커밋 | `55b0f0b` (단계 0a), `c341fb0` (단계 0 시작 직전) |
+| 작업 트리 변경 | 없음 (`dirty: false`) |
+| 호스트 플랫폼 | Windows 11 x86-64 (`x86_64-pc-windows-msvc`) |
+| 빌드 설정 | `debug` (`test` 프로필), `RUSTFLAGS` 없음 (성능 측정은 `--release`) |
+| 기능 플래그 | `avocet-codegen-mlir/mlir` |
+| `rustc` | `rustc 1.100.1 (20ddd0171 2026-11-25)`, LLVM 23.1.5 |
+| `cargo` | `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
+| `cargo-nextest` | `cargo-nextest 0.9.154 (9849ad241 2026-12-14)` |
+| `clang` (Windows) | `clang version 23.1.7` (`C:\Program Files\LLVM\bin\clang.exe`, `x86_64-pc-windows-msvc`) |
+| Python | `3.13.3` |
+| Wasmtime | `wasmtime 51.0.2 (64d947f7a 2026-12-17)` |
+| `Cargo.lock` SHA-256 | `955d05800d5367bfe89f5c5d7029df35d74965346093ddc60888cc1e5badfc1d` |
+| `lower/baseline.rs` SHA-256 | `b004c1eb25fdb71ca059897eeaf5d99fa5c3d42fdc02075c28c4e888373f901c` |
+| `tools/lowering-baseline.py` SHA-256 | `9456d9cbb47559521175fd94dc2c3a3a22fbb8976a8dbf591556dd8721e5ce52` (0b 기록 시점) / `3807a92b2d76fb3cd773f7a9bc7e65483d440dec57e520a921938e25abc30a95` (0c에서 `measure` 타깃명 수정 후) |
+| `manifest.json` SHA-256 (`42943e5`) | `9e21f0b4dfccdc9bd52b13f940e62ea85e3247b8e8dc49ff4d36e708298178e0` |
+
+### 실행 명령 및 환경 변수
+
+```sh
+python tools/lowering-baseline.py record --out target/lowering-baseline/42943e5
+python tools/lowering-baseline.py record --out target/lowering-baseline/42943e5_check
+python tools/lowering-baseline.py compare target/lowering-baseline/42943e5 target/lowering-baseline/42943e5_check
+python tools/lowering-baseline.py deps
+python tools/lowering-baseline.py measure --samples 15 --warmup 2 --repeats 5 --out target/lowering-baseline/42943e5_measure.json
+```
+
+하네스 내부 실행 명령:
+
+```sh
+AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir --features mlir --lib lower::baseline::lowering_baseline -- --exact --nocapture
+```
+
+### 기록된 입력·산출물 규모 (`42943e5`)
+
+| 항목 | 수량 |
+| --- | ---: |
+| 전체 입력 | 873개 (`tests/`·`examples/` `.avo` 600개 + E2E 원시 문자열 273개) |
+| `lower_and_check` 하강 성공 | 681개 |
+| `lower_and_check_for_codegen` 하강 성공 | 680개 |
+| 관측된 `avocet.*` 연산 이름 | 130개 |
+| 패닉 발생 입력 | 0개 |
+| 기록 파일 수 (덤프·LLVM IR·워크스페이스 IR) | 5,448개 |
+| 다중 모듈 워크스페이스 IR | 4개 (`llvm_transitive_records`, `map_mixed`, `map_narrow_mixed`, `remediation_r2_modules`, 모두 `ok`) |
+
+워크스페이스 LLVM IR SHA-256 (`42943e5`):
+
+| 워크스페이스 | 상태 | LLVM IR SHA-256 |
+| --- | :---: | --- |
+| `llvm_transitive_records` | `ok` | `d24f6fe4bed267d191342f5c07d37ededcb75ed5c7412539f84636b3129dedfa` |
+| `map_mixed` | `ok` | `6db4f5bc12254e790db8da8052a0cc774ceb881f20f2be2099154e45279f8888` |
+| `map_narrow_mixed` | `ok` | `8dd8fc53d8992d8d14238950ed6ba4dadac7a0e0fdaf40e1a96e9cab21a0349f` |
+| `remediation_r2_modules` | `ok` | `0b08b113418ead82784da731f772aa1abdaeeef3c28f50c24b4e5133846023f0` |
+
+### 비교 도구 무결성 검증 (단계 0a)
+
+같은 커밋의 두 기록은 `manifest.json` SHA-256까지 일치했고, 다음 변조 사본 3종은 `compare`가 모두 0이 아닌 종료 코드(`1`)로 거부하는 것을 확인했다.
+
+1. 덤프 파일 1바이트 반전(`flip_byte`): 디스크 해시 불일치 탐지 및 거부
+2. 입력 1건 삭제(`drop_input`): 입력 집합 차이 탐지 및 거부
+3. HIR 진단 메시지 1글자 수정(`mutate_diag`): 진단 차이 탐지 및 거부
+
+---
+
+## 2. 직접 검증 및 `None` 경로 고정 (단계 0b)
+
+### 미커버 8개 연산 처리 결과
+
+| 연산 | 처리 방법 | 위치 | 결과 |
+| --- | --- | --- | --- |
+| `avocet.c_call` | 하네스 입력 포함(`tests/ffi_data`, `tests/ffi_callbacks`) | [`baseline.rs`](../../crates/avocet-codegen-mlir/src/lower/baseline.rs) | 기준선 출현 확인 |
+| `avocet.ffi_read_field` | 하네스 입력 포함(`tests/ffi_data/field_read.avo`) | [`baseline.rs`](../../crates/avocet-codegen-mlir/src/lower/baseline.rs) | 기준선 출현 확인 |
+| `avocet.c_strlen` | 실행 fixture 및 JIT/Debug/Release E2E 추가 | [`c_str_view.avo`](../../tests/ffi_data/c_str_view.avo), [`ffi_lists_and_structs_e2e.rs`](../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs) | 통과 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
+| `avocet.promote_optional_payload` | 옵션 필드 레코드 캡처 승격 테스트 추가 | [`mlir_dialect_tests.rs`](../../crates/avocet-codegen-mlir/tests/mlir_dialect_tests.rs) | 통과 및 기준선 출현 확인 |
+| `avocet.iter_next` | `for "a" in "abc"` 하강 및 `E4017` 거부 테스트 추가 | [`mlir_dialect_tests.rs`](../../crates/avocet-codegen-mlir/tests/mlir_dialect_tests.rs) | 통과 및 기준선 출현 확인 |
+| `avocet.coalesce` | 도달 불가 근거 기록 + MIR 거부 입력·합성 MIR 단위 테스트 | [`baseline.rs`](../../crates/avocet-codegen-mlir/src/lower/baseline.rs) | 통과 |
+| `avocet.match_pattern` | 합성 `MirTerminator::SwitchMatch` MIR 단위 테스트 | [`baseline.rs`](../../crates/avocet-codegen-mlir/src/lower/baseline.rs) | 통과 (합성 `bb0_match_1` 검증 포함) |
+| `avocet.unsupported_mutable_argument` | 미지 타입 기반 `MirPlace::Field` `mut` 인자 합성 MIR 테스트 | [`baseline.rs`](../../crates/avocet-codegen-mlir/src/lower/baseline.rs) | 통과 (WASM·native 모두 확인) |
+
+`avocet.coalesce` 도달 불가 근거:
+- `cfg_builder`가 `??`를 `MirTerminator::SwitchTry`로 하강하므로 일반 제어 흐름에 `MirRvalue::Binary { op: BinaryOp::Coalesce }`가 남지 않는다.
+- 계약 하강은 `BinaryOp::Coalesce`를 지원 연산 목록에서 제외한다.
+- 남은 경로는 `native_par` 커널이지만, MIR 커널 검사(`E5010`)가 옵션 캡처·원소를 거부한다. MIR 진단을 무시하고 `lower_mir_for_native_release`를 호출하거나 합성 `MirRvalue::Binary`를 하강할 때만 `avocet.coalesce`가 방출된다.
+
+### `None` 부수 효과 경로 3종 단위 테스트
+
+| 경로 | 테스트 (`lower::baseline::direct_verification_tests`) | 반환 | 고정된 `ops` / `next_ssa` 변화 |
+| --- | --- | :---: | --- |
+| `task.__timeout` (`Timeout(str)` 미보유 오류 enum) | `none_path_task_timeout_without_timeout_variant_records_side_effects` | `None` | `ConstInt`, `AvocetDup` 2개 추가, `next_ssa +1` |
+| `Duration` 알 수 없는 메서드 | `none_path_duration_unknown_method_records_side_effects` | `None` | `avocet.load` 1개 추가, `next_ssa +1` |
+| native `.__slice` (비-`i64` 인덱스) | `none_path_native_slice_non_i64_index_records_side_effects` | 폴스루 | `avocet.list_slice` 미방출, 폴스루 `ConstBool` 2개 + 일반 호출 폴백 3개, `next_ssa +5` |
+
+---
+
+## 3. 성능, 메모리 및 결정성 기준값 (`42943e5`)
+
+### MIR → MLIR 하강 시간 (`measure`, Release 빌드)
+
+전체 유효 입력 680개, 예열 2회, 표본당 5회 반복, 15표본 측정:
+
+| 지표 | 중앙값 | 범위 (최소 – 최대) | 허용 회귀 기준 |
+| --- | ---: | ---: | --- |
+| 검사 모드 (`inspect_ms`) | 769.835 ms | 758.475 – 847.397 ms | 5% 이내 |
+| WASM 모드 (`wasm_ms`) | 833.865 ms | 821.526 – 1246.975 ms | 5% 이내 |
+| native 모드 (`native_ms`) | 1003.175 ms | 987.521 – 1093.250 ms | 5% 이내 |
+| 합계 (`total_ms`) | 2614.943 ms | 2574.562 – 3187.623 ms | 5% 이내 |
+| Peak RSS (`PeakWorkingSetSize`) | 220.266 MiB | 218.887 – 220.566 MiB | 3% 이내 |
+
+### 대표 프로그램 전체 컴파일 시간·메모리·결정성 (`avocet build --release --verbose`)
+
+각 대상당 예열 1회 + 측정 5회의 중앙값. `clang`/`link` 제외 시간은 `--verbose` 프로파일의 `total - clang - link`다.
+
+| 항목 | 파일 | 전체 (벽시계) | 프로파일 합계 | `clang`·`link` 제외 | Peak RSS | IR/WASM 결정성 | 오브젝트 결정성 |
+| --- | --- | ---: | ---: | ---: | ---: | :---: | :---: |
+| 대형 레코드·enum | `tests/llvm_values/records_enums.avo` | 1553.72 ms | 1539.74 ms | 437.60 ms | 24.16 MiB | 일치 (`00da0bd7…`) | 일치* (`3f393df0…`) |
+| 대형 언어 통합 | `tests/llvm_values/lang_integration.avo` | 1565.12 ms | 1552.36 ms | 441.98 ms | 25.73 MiB | 일치 (`ce7a5a0f…`) | 일치* (`1add86d9…`) |
+| FFI (`--emit-obj`) | `tests/ffi_data/field_read.avo` | 23.13 ms | 10.35 ms | 10.35 ms | 13.89 MiB | 일치 (`93bbb65e…`) | 일치* (`122905ff…`) |
+| 비동기·Map | `tests/llvm_values/map_borrowed_iteration_async.avo` | 1532.92 ms | 1521.00 ms | 428.94 ms | 23.26 MiB | 일치 (`e8ac8f2b…`) | 일치* (`9e7cea55…`) |
+| Pool | `tests/llvm_values/pool_value_kinds.avo` | 1597.63 ms | 1584.75 ms | 442.37 ms | 24.37 MiB | 일치 (`d8c9132f…`) | 일치* (`6f38f63e…`) |
+| `std.par` | `tests/llvm_values/std_par.avo` | 1802.07 ms | 1785.76 ms | 470.93 ms | 29.29 MiB | 일치 (`5309510b…`) | 일치* (`ad2aa1ec…`) |
+| WASM 컴포넌트 | `tests/wasm/component_values.avo` | 18.14 ms | 5.53 ms | 5.53 ms | 12.00 MiB | 일치 (`d0707717…`) | 해당 없음 |
+
+`*` Windows `clang 23.1.7`이 생성하는 COFF `.obj`는 헤더 오프셋 `4..8`(`TimeDateStamp`)에 컴파일 시각(초)을 기록하므로, 1초를 넘겨 재컴파일하면 해당 4바이트만 달라진다. `TimeDateStamp` 4바이트를 0으로 정규화한 뒤 비교하면 6개 대상 모두 100% 비트 일치한다.
+
+### 객체 캐시 재사용 검증 ([객체 캐시 설계](../design/codegen/object-cache.md))
+
+`AVOCET_TEST_REQUIRE_LLVM=1` 환경에서 확인:
+- `packages_object_cache_e2e`: 12/12 통과
+- `llvm_workspace_records_e2e::workspace_release_reuses_llvm_objects_of_unchanged_modules`: 통과
+
+---
+
+## 4. 이번 작업에서 고치지 않고 기록한 발견 사항
+
+- **`llvm_lower.rs`의 프로세스 전역 `LLVM_TMP_SEQ` IR 레지스터 명명**: [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs)가 `%stack_field_N`, `%record_field_N`, `%field_ptr_N`(5147, 5184, 5202, 5220줄) 및 `emit_abi_pack_i128`의 `%abi_lo_N`, `%abi_hi_wide_N`, `%abi_hi_N`, `%abi_pair_lo_N`(226-230줄)에 `self.fresh(...)` 대신 프로세스 전역 `static LLVM_TMP_SEQ: AtomicU64`를 사용한다. 단일 모듈 CLI 호출에서는 항상 1부터 시작하지만, 한 프로세스 안에서 여러 모듈을 연속 또는 병렬로 `native_release_ir`에 넘기면 번호가 실행 순서에 의존한다. 이번 작업 범위 밖이므로 `llvm_lower.rs`는 수정하지 않았고, [`baseline.rs`](../../crates/avocet-codegen-mlir/src/lower/baseline.rs)의 `normalize_llvm_global_seq`가 위 7개 접두사의 숫자 접미사를 모듈 내 최초 등장 순으로 `1, 2, ...` 재번호화하여 단일 프로세스 실행 결과를 결정적으로 재현한다.
+
+---
+
+## 5. 단계별 비교 기록
+
+| 단계 | 부모 커밋 | 후보 커밋 | 기준선 비교 | `deps` | 비고 |
+| --- | --- | --- | :---: | :---: | --- |
+| 0a | `c341fb0` | `55b0f0b` | 하네스 추가 (2회 연속 0건, 변조 3종 거부) | 통과 | 제품 코드 무변경 (`#[cfg(test)] mod baseline;`만 선언) |
+| 0b | `55b0f0b` | `42943e5` | 입력 +3건 (`870 -> 873`), 2회 연속 0건 | 통과 | 8개 연산 직접 검증 + `None` 경로 3종 단위 테스트, 60/60 + FFI E2E 통과 |
+| 0c | `42943e5` | (문서·`measure` 수정 커밋) | 하강 코드 무변경 | 통과 | 본 문서 및 성능·메모리 기준값 기록 |
