@@ -88,5 +88,5 @@ cargo nextest run --offline -p avocet-pkg --stress-count 60 -E "test(transaction
 ### 남은 제한
 
 - 5초 넘게 막히면 여전히 실패한다.
-- 비정상 종료로 `.avocet/transactions/manifest-lock-stage-0`이 남으면 이후 `pkg add`가 `os error 183`으로 계속 실패한다. 이 수정 전부터 있던 별개의 결함이며 고치지 않았다.
+- 비정상 종료로 `.avocet/transactions/manifest-lock-stage-0`이 남으면 이후 `pkg add`가 `os error 183`으로 계속 실패한다. 이 수정 전부터 있던 별개의 결함이며 [다른 계획](2026-12-28-leftover-journal-staging.md)에서 고쳤다.
 - 원격 Windows CI와 전체 작업 공간 테스트는 실행하지 않았다. Linux와 macOS의 구현은 바꾸지 않았다.

@@ -1469,6 +1469,23 @@ pub fn remove_dependency(
     replace_manifest_and_lock(manifest_path, &manifest)
 }
 
+/// Removes staging and committed directories left by a process that was killed. The caller holds
+/// the workspace lock, so none is in use, and only `manifest-lock` itself is needed to recover.
+/// The directory names are unique per process, so one that cannot be removed blocks nothing.
+fn remove_leftover_transactions(transactions: &Path) {
+    let Ok(entries) = fs::read_dir(transactions) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("manifest-lock-stage-") || name.starts_with("manifest-lock-committed-")
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn replace_manifest_and_lock(
     manifest_path: &Path,
     candidate: &Manifest,
@@ -1491,8 +1508,10 @@ fn replace_manifest_and_lock(
     transaction_test_fail("journal-directory-create")?;
     fs::create_dir_all(journal_parent)
         .map_err(|e| format!("failed to create recovery journal directory: {e}"))?;
+    remove_leftover_transactions(journal_parent);
     let staging = journal_parent.join(format!(
-        "manifest-lock-stage-{}",
+        "manifest-lock-stage-{}-{}",
+        std::process::id(),
         ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     transaction_test_fail("journal-staging-create")?;
@@ -1516,6 +1535,7 @@ fn replace_manifest_and_lock(
         transaction_test_fail("journal-lock-marker")?;
         transaction_test_fail("journal-directory-sync")?;
         sync_directory(&staging)?;
+        transaction_test_crash("journal-staged");
         transaction_test_fail("journal-activate")?;
         durable_rename_directory(&staging, &journal)?;
         transaction_test_fail("journal-active")?;
@@ -1619,6 +1639,7 @@ fn finalize_transaction(journal: &Path) -> Result<(), String> {
         ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     durable_rename_directory(journal, &committed)?;
+    transaction_test_crash("after-finalize-rename");
     // Cleanup is best effort after moving the commit marker out of the active journal path.
     let _ = fs::remove_dir_all(committed);
     Ok(())
@@ -4122,6 +4143,77 @@ mod tests {
             }
             let _ = fs::remove_dir_all(root);
         }
+    }
+
+    #[test]
+    fn leftover_transaction_directories_do_not_block_later_changes() {
+        for point in ["journal-staged", "after-finalize-rename"] {
+            let root = std::env::temp_dir().join(format!(
+                "avocet_leftover_staging_{}_{point}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::create_dir_all(root.join("dep/src")).unwrap();
+            let manifest = root.join(MANIFEST_FILE);
+            let original = b"[package]\nname = \"app\"\nentry = \"src/lib.avo\"\n";
+            fs::write(&manifest, original).unwrap();
+            fs::write(root.join("src/lib.avo"), b"pub fn app() {}\n").unwrap();
+            fs::write(
+                root.join("dep/Avocet.toml"),
+                b"[package]\nname = \"dep\"\nentry = \"src/lib.avo\"\n",
+            )
+            .unwrap();
+            fs::write(root.join("dep/src/lib.avo"), b"pub fn dep() {}\n").unwrap();
+            let child = |test: &str, crash: &str| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", test, "--nocapture"])
+                    .current_dir(&root)
+                    .env("AVOCET_TEST_CRASH_ROOT", &root)
+                    .env("AVOCET_TEST_ADD_ROOT", &root)
+                    .env("AVOCET_TEST_CRASH_TXN", crash)
+                    .output()
+                    .unwrap()
+            };
+            let transactions = root.join(".avocet/transactions");
+            let leftovers = || fs::read_dir(&transactions).unwrap().count();
+
+            assert!(
+                !child("tests::transaction_crash_child", point)
+                    .status
+                    .success()
+            );
+            assert_eq!(leftovers(), 1, "{point}");
+            assert!(!transactions.join("manifest-lock").exists(), "{point}");
+            if point == "journal-staged" {
+                assert_eq!(fs::read(&manifest).unwrap(), original);
+            }
+            // Versions before this fix always used this name.
+            fs::create_dir_all(transactions.join("manifest-lock-stage-0")).unwrap();
+
+            // A new process starts its directory numbers from zero again.
+            let retry = child("tests::transaction_add_child", "none");
+            assert!(
+                retry.status.success(),
+                "{point}: {}",
+                String::from_utf8_lossy(&retry.stderr)
+            );
+            assert!(fs::read_to_string(&manifest).unwrap().contains("dep = "));
+            assert_eq!(leftovers(), 0, "{point}");
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn transaction_add_child() {
+        let Ok(root) = std::env::var("AVOCET_TEST_ADD_ROOT") else {
+            return;
+        };
+        let spec = DependencySpec {
+            path: Some("dep".into()),
+            ..DependencySpec::default()
+        };
+        add_dependency(&PathBuf::from(root).join(MANIFEST_FILE), "dep", spec).unwrap();
     }
 
     #[test]
