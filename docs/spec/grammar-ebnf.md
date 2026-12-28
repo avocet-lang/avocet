@@ -86,12 +86,12 @@ MatchArm       = Pattern [ "if" Expr ] "=>" ( Expr | Block ) ;
 
 CoalesceExpr   = LogicOrExpr { "??" LogicOrExpr } ;     (* Option/Result 기본값 연산자 *)
 LogicOrExpr    = LogicAndExpr { "or" LogicAndExpr } ;
-LogicAndExpr   = BitOrExpr { "and" BitOrExpr } ;
+LogicAndExpr   = EqualityExpr { "and" EqualityExpr } ;
+EqualityExpr   = CompareExpr { ( "==" | "!=" ) CompareExpr } ;
+CompareExpr    = BitOrExpr { ( "<" | "<=" | ">" | ">=" ) BitOrExpr } ;
 BitOrExpr      = BitXorExpr { "|" BitXorExpr } ;
 BitXorExpr     = BitAndExpr { "^" BitAndExpr } ;
-BitAndExpr     = EqualityExpr { "&" EqualityExpr } ;
-EqualityExpr   = CompareExpr { ( "==" | "!=" ) CompareExpr } ;
-CompareExpr    = ShiftExpr { ( "<" | "<=" | ">" | ">=" ) ShiftExpr } ;
+BitAndExpr     = ShiftExpr { "&" ShiftExpr } ;
 ShiftExpr      = RangeExpr { ( "<<" | ">>" ) RangeExpr } ;
 RangeExpr      = AddExpr [ ".." AddExpr [ "by" AddExpr ] ] ; (* half-open integer range *)
 AddExpr        = MulExpr { ( "+" | "-" ) MulExpr } ;

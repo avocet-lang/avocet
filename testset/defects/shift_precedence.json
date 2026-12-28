@@ -5,12 +5,12 @@
   "tests": [
     {
       "file": "shift_precedence.avo",
-      "name": "shift binds tighter than addition",
+      "name": "shift binds less tightly than addition",
       "status": "success"
     },
     {
       "file": "shift_precedence.avo",
-      "name": "shift binds tighter than subtraction on its right",
+      "name": "shift binds less tightly than subtraction on its right",
       "status": "success"
     }
   ]
