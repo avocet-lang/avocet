@@ -461,3 +461,121 @@ fn main() {}"#,
     assert_eq!(errors[1]["spans"][0]["line"], 9);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn std_par_check_diagnoses_unsupported_kernels_with_locations() {
+    let dir = scratch("par_check_parity");
+    let source = dir.join("main.avo");
+    let cases: &[(&str, &str, &str, usize)] = &[
+        (
+            "direct recursion",
+            "use std.par\nfn fact(n: i64) -> i64 {\n    if n <= 1 { return 1 }\n    return n * fact(n - 1)\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| fact(x))\n    println(ys[0])\n}\n",
+            "E5010",
+            7,
+        ),
+        (
+            "mutual recursion",
+            "use std.par\nfn even_step(n: i64) -> i64 {\n    if n <= 0 { return 1 }\n    return odd_step(n - 1)\n}\nfn odd_step(n: i64) -> i64 {\n    if n <= 0 { return 0 }\n    return even_step(n - 1)\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| even_step(x))\n    println(ys[0])\n}\n",
+            "E5010",
+            11,
+        ),
+        (
+            "host stdlib call",
+            "use std.par\nuse std.time\npub fn main() {\n    let ys = par.map([1, 2], |x| x + time.unix_ms())\n    println(ys[0])\n}\n",
+            "E5010",
+            4,
+        ),
+        (
+            "unit returning kernel",
+            "use std.par\npub fn main() {\n    let ys = par.map([1, 2], |x| ())\n    println(ys.len)\n}\n",
+            "E5010",
+            3,
+        ),
+        (
+            "callee with contract",
+            "use std.par\nfn pos(x: i64) -> i64\n    requires x >= 0\n{\n    return x + 1\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| pos(x))\n    println(ys[0])\n}\n",
+            "E4017",
+            8,
+        ),
+        (
+            "callee with loop",
+            "use std.par\nfn sum_to(n: i64) -> i64 {\n    let mut acc = 0\n    let mut i = 0\n    while i < n {\n        acc += i\n        i += 1\n    }\n    return acc\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| sum_to(x))\n    println(ys[0])\n}\n",
+            "E4017",
+            12,
+        ),
+        (
+            "mutable local in kernel",
+            "use std.par\npub fn main() {\n    let ys = par.map([1, 2], |x| {\n        let mut y = x\n        y += 1\n        y\n    })\n    println(ys[0])\n}\n",
+            "E4017",
+            5,
+        ),
+        (
+            "match in kernel",
+            "use std.par\npub fn main() {\n    let ys = par.map([1, 2], |x| match x {\n        1 => 10\n        _ => x\n    })\n    println(ys[0])\n}\n",
+            "E4017",
+            3,
+        ),
+        (
+            "non-inline kernel variable",
+            "use std.par\npub fn main() {\n    let f = |x: i64| x + 1\n    let ys = par.map([1, 2], f)\n    println(ys[0])\n}\n",
+            "E4017",
+            4,
+        ),
+    ];
+
+    for &(label, code, expected_code, expected_line) in cases {
+        fs::write(&source, code).unwrap();
+        let output = avocet()
+            .args(["check", "--error-format", "ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{label}: {}", text(&output));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let errors = report["diagnostics"].as_array().unwrap();
+        assert!(!errors.is_empty(), "{label}: {report}");
+        assert_eq!(errors[0]["code"], expected_code, "{label}: {report}");
+        assert_eq!(
+            errors[0]["spans"][0]["line"], expected_line,
+            "{label}: {report}"
+        );
+    }
+
+    // Cross-module unsafe and unsupported callees are diagnosed at the call site too.
+    let helper = dir.join("helper.avo");
+    fs::write(
+        &helper,
+        "pub fn bad(x: f64) -> f64 {\n    let xs = [x]\n    return xs[0]\n}\npub fn guarded(x: i64) -> i64\n    requires x >= 0\n{\n    return x + 1\n}\n",
+    )
+    .unwrap();
+    for (label, call, expected_code) in [
+        ("foreign unsafe", "helper.bad(x)", "E5010"),
+        ("foreign contract", "helper.guarded(x)", "E4017"),
+    ] {
+        let list = if expected_code == "E5010" {
+            "[1.0, 2.0]"
+        } else {
+            "[1, 2]"
+        };
+        fs::write(
+            &source,
+            format!(
+                "use std.par\nuse helper\npub fn main() {{\n    let ys = par.map({list}, |x| {call})\n    println(ys[0])\n}}\n"
+            ),
+        )
+        .unwrap();
+        let output = avocet()
+            .args(["check", "--error-format", "ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{label}: {}", text(&output));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let errors = report["diagnostics"].as_array().unwrap();
+        assert!(!errors.is_empty(), "{label}: {report}");
+        assert_eq!(errors[0]["code"], expected_code, "{label}: {report}");
+        assert_eq!(errors[0]["spans"][0]["line"], 4, "{label}: {report}");
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}

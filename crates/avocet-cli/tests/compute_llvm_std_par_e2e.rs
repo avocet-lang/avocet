@@ -13,6 +13,15 @@ const TRAPS: &[(&str, &str)] = &[
     ("cast-overflow", "E3021"),
     ("reduce-overflow", "E3021"),
     ("ordered-traps", "E3021"),
+    ("clamp-float", "E3025"),
+    ("clamp-nan-lo", "E3025"),
+    ("clamp-nan-hi", "E3025"),
+    ("clamp-int", "E3025"),
+    ("clamp-u32", "E3025"),
+    ("shift-neg", "E3024"),
+    ("shift-wide", "E3024"),
+    ("arg-once-trap", "E3020"),
+    ("clamp-trap-order", "E3025"),
 ];
 
 fn avocet() -> Command {
@@ -188,6 +197,24 @@ fn assert_parallel_ir(ir: &str) {
         fused_reduce.contains("call double @llvm.sqrt.f64"),
         "{fused_reduce}"
     );
+    let fused_rc = body("fused_relu_clamp");
+    assert_eq!(
+        fused_rc
+            .matches("call ptr @avocet_par_alloc_list_layout")
+            .count(),
+        1,
+        "{fused_rc}"
+    );
+    assert!(
+        fused_rc.contains("call double @llvm.maximum.f64"),
+        "{fused_rc}"
+    );
+    let fused_cm = body("fused_clamp_max_reduce");
+    assert!(!fused_cm.contains("@avocet_par_alloc_list"), "{fused_cm}");
+    assert!(
+        fused_cm.contains("call double @llvm.maximum.f64"),
+        "{fused_cm}"
+    );
     let zip = body("checked_zip");
     assert_eq!(
         zip.matches("call void @avocet_aot_trap").count(),
@@ -260,4 +287,107 @@ pub fn main() { println(reduced(zipped(mapped([1, 2])))) }
         );
     }
     assert!(!wasm.exists());
+}
+
+#[test]
+fn std_par_cross_module_user_functions() {
+    let scratch = Scratch::new("cross_module");
+    let base = scratch.0.join("base.avo");
+    let helper = scratch.0.join("helper.avo");
+    let main = scratch.0.join("main.avo");
+    fs::write(
+        &base,
+        r#"const BASE_OFFSET: f64 = 0.5
+
+pub fn shift(x: f64) -> f64 {
+    return x + BASE_OFFSET
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &helper,
+        r#"use base
+
+const BIAS: f64 = 1.0
+
+fn inner(x: f64) -> f64 {
+    let t = x * 2.0
+    if t < 0.0 {
+        return 0.0
+    }
+    return base.shift(t) + BIAS
+}
+
+pub fn shape(x: f64) -> f64 {
+    return inner(x).clamp(0.0, 5.0)
+}
+
+pub fn max_pair(a: f64, b: f64) -> f64 {
+    return a.max(b)
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &main,
+        r#"use std.par
+use helper as h
+
+pub fn main() {
+    let t: f64 = 99.0
+    let xs: [f64] = [-2.0, 1.0, 4.0]
+    let mapped = par.map(xs, |x| {
+        let t = h.shape(x)
+        h.max_pair(t, 1.0)
+    })
+    let direct = par.map(xs, h.shape)
+    let best = par.reduce(mapped, 0.0, |a, x| h.max_pair(a, x))
+    println("{t} {mapped[0]} {mapped[1]} {mapped[2]} {direct[0]} {direct[1]} {best}")
+}
+
+test "cross-module kernel functions" {
+    let xs: [f64] = [-2.0, 1.0, 4.0]
+    let mapped = par.map(xs, |x| h.shape(x))
+    assert mapped[0] == 0.0
+    assert mapped[1] == 3.5
+    assert mapped[2] == 5.0
+}
+"#,
+    )
+    .unwrap();
+
+    let check = avocet().arg("check").arg(&main).output().unwrap();
+    assert!(check.status.success(), "{check:?}");
+
+    let test = avocet().arg("test").arg(&main).output().unwrap();
+    assert!(test.status.success(), "{test:?}");
+    assert!(stdout(&test).contains("1 passed; 0 failed"), "{test:?}");
+
+    let expected = "99 1 3.5 5 0 3.5 5\n";
+    for mode in ["debug", "release"] {
+        let exe = scratch
+            .0
+            .join(format!("{mode}{}", std::env::consts::EXE_SUFFIX));
+        let mut build = avocet();
+        build.arg("build").arg(&main).arg("-o").arg(&exe);
+        if mode == "release" {
+            build.arg("--release");
+        }
+        let build = build.output().unwrap();
+        if mode == "release"
+            && !build.status.success()
+            && std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none()
+            && String::from_utf8_lossy(&build.stderr).contains("LLVM compiler unavailable")
+        {
+            continue;
+        }
+        assert!(build.status.success(), "{mode}: {build:?}");
+        if mode == "release" {
+            assert!(stdout(&build).contains("llvm-modules=3/3"), "{build:?}");
+        }
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success(), "{mode}: {run:?}");
+        assert_eq!(stdout(&run), expected, "{mode}");
+    }
 }

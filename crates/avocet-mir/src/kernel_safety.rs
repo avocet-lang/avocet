@@ -20,6 +20,9 @@ use avocet_hir::{FnId, HirLambdaParam, LocalInfo, Ty};
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt, MirStringPart,
 };
+use crate::par_kernel::{
+    ImportedKernelFns, KernelFnRejection, is_host_std_module, is_kernel_scalar,
+};
 
 /// `std.par` entry points whose closure argument becomes a device kernel, with its position.
 pub fn kernel_arg_index(module: &str, name: &str) -> Option<usize> {
@@ -56,13 +59,27 @@ pub fn run_kernel_safety_pass(
     program: &MirProgram,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    let imported = ImportedKernelFns::new();
+    let _ = run_kernel_safety_pass_with_imports(source, program, &imported, diagnostics);
+}
+
+/// Runs the `E5010` kernel safety check with cross-module kernel summaries and returns the
+/// spans of kernels that received at least one `E5010` diagnostic.
+pub fn run_kernel_safety_pass_with_imports(
+    source: &SourceFile,
+    program: &MirProgram,
+    imported: &ImportedKernelFns,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> HashSet<ByteSpan> {
     let fns: HashMap<FnId, &MirFn> = program.functions.iter().map(|f| (f.sig.id, f)).collect();
     let mut outer = OuterWalker {
         source,
         fns: &fns,
+        imported,
         locals: &[],
         stmt_start: 0,
         diagnostics,
+        e5010_kernels: HashSet::new(),
     };
     for f in &program.functions {
         outer.locals = &f.locals;
@@ -78,6 +95,7 @@ pub fn run_kernel_safety_pass(
         outer.locals = &t.locals;
         outer.walk_block(&t.body);
     }
+    outer.e5010_kernels
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -87,10 +105,12 @@ pub fn run_kernel_safety_pass(
 struct OuterWalker<'a, 'd> {
     source: &'a SourceFile,
     fns: &'a HashMap<FnId, &'a MirFn>,
+    imported: &'a ImportedKernelFns,
     locals: &'a [LocalInfo],
     /// Start offset of the innermost statement being walked (hoisting insertion point).
     stmt_start: usize,
     diagnostics: &'d mut Vec<Diagnostic>,
+    e5010_kernels: HashSet<ByteSpan>,
 }
 
 impl OuterWalker<'_, '_> {
@@ -192,6 +212,7 @@ impl OuterWalker<'_, '_> {
         let mut cx = KernelCx {
             source: self.source,
             fns: self.fns,
+            imported: self.imported,
             locals: self.locals,
             kernel_span: arg.span,
             violations: Vec::new(),
@@ -203,6 +224,15 @@ impl OuterWalker<'_, '_> {
             MirExprKind::Lambda { params, body } => {
                 cx.check_params(params);
                 cx.visit(body);
+                if body.ty == Ty::Unit && cx.violations.is_empty() && cx.hoists.is_empty() {
+                    cx.push(
+                        body.span,
+                        "Parallel kernel returns '()'; 'std.par' kernels must return a scalar value."
+                            .to_string(),
+                        "'()' is not a scalar kernel result",
+                        KernelFix::NonNumericElements,
+                    );
+                }
             }
             MirExprKind::FnRef(id) => {
                 if let Some((span, what)) = cx.probe_fn(*id) {
@@ -218,11 +248,31 @@ impl OuterWalker<'_, '_> {
                     });
                 }
             }
+            MirExprKind::ConstRef { name, .. } if matches!(arg.ty, Ty::Fn { .. }) => {
+                if let Some((module, fn_name)) = name.rsplit_once('.')
+                    && let Some(Err(KernelFnRejection::Unsafe(reason))) = self
+                        .imported
+                        .get(&(module.to_string(), fn_name.to_string()))
+                {
+                    cx.violations.push(Violation {
+                        span: arg.span,
+                        message: format!(
+                            "Function '{name}' passed to 'std.par' is not device-safe: {reason}."
+                        ),
+                        label: format!("'{name}' cannot run as a GPU kernel"),
+                        callee_site: None,
+                        fix: KernelFix::UnsafeCallee,
+                    });
+                }
+            }
             _ => self.walk_expr(arg),
         }
         let KernelCx {
             violations, hoists, ..
         } = cx;
+        if !violations.is_empty() || !hoists.is_empty() {
+            self.e5010_kernels.insert(arg.span);
+        }
         let mut used: HashSet<String> = self.locals.iter().map(|l| l.name.clone()).collect();
         for (read, (first, base_ty)) in hoists {
             let mut binding = read.replace('.', "_").replace("()", "");
@@ -280,6 +330,7 @@ struct Violation {
 struct KernelCx<'a> {
     source: &'a SourceFile,
     fns: &'a HashMap<FnId, &'a MirFn>,
+    imported: &'a ImportedKernelFns,
     /// Locals of the function containing the kernel (to name captures).
     locals: &'a [LocalInfo],
     kernel_span: ByteSpan,
@@ -304,7 +355,7 @@ impl<'a> KernelCx<'a> {
 
     fn check_params(&mut self, params: &[HirLambdaParam]) {
         for p in params {
-            if !is_device_scalar(&p.ty) {
+            if !is_kernel_scalar(&p.ty) && !p.ty.is_error() {
                 self.push(
                     p.span,
                     format!(
@@ -572,6 +623,31 @@ impl<'a> KernelCx<'a> {
                     );
                     return;
                 }
+                if is_host_std_module(module) {
+                    self.push(
+                        span,
+                        format!(
+                            "Parallel kernel calls host function '{module}.{name}'; GPU threads cannot perform host calls."
+                        ),
+                        "host system call inside the kernel",
+                        KernelFix::HostCall,
+                    );
+                    return;
+                }
+                if let Some(Err(KernelFnRejection::Unsafe(reason))) =
+                    self.imported.get(&(module.clone(), name.clone()))
+                {
+                    self.violations.push(Violation {
+                        span,
+                        message: format!(
+                            "Parallel kernel calls '{module}.{name}', which is not device-safe: {reason}."
+                        ),
+                        label: format!("'{module}.{name}' cannot run on the device"),
+                        callee_site: None,
+                        fix: KernelFix::UnsafeCallee,
+                    });
+                    return;
+                }
             }
             MirCallee::Method { .. } => {
                 if args.is_empty() && self.hoistable_root(expr).is_some() {
@@ -594,9 +670,9 @@ impl<'a> KernelCx<'a> {
                     return;
                 }
             }
-            MirCallee::BuiltinCast(_) => {}
-            MirCallee::BuiltinFloatUnary(_, receiver)
-            | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.visit(receiver),
+            MirCallee::BuiltinCast(_)
+            | MirCallee::BuiltinFloatUnary(_, _)
+            | MirCallee::BuiltinFloatMinMax { .. } => {}
         }
         if !is_device_scalar(ty) {
             let fix = if matches!(ty, Ty::Str) {
@@ -629,24 +705,30 @@ impl<'a> KernelCx<'a> {
     /// construct inside it as `(span, description)`.
     fn probe_fn(&mut self, id: FnId) -> Option<(ByteSpan, String)> {
         let f = *self.fns.get(&id)?;
-        if let Some(p) = f.sig.params.iter().find(|p| !is_device_scalar(&p.ty)) {
+        if let Some(p) = f
+            .sig
+            .params
+            .iter()
+            .find(|p| !is_kernel_scalar(&p.ty) && !p.ty.is_error())
+        {
             return Some((
                 f.sig.span,
                 format!("parameter '{}' has heap type '{}'", p.name, p.ty),
             ));
         }
-        if !is_device_scalar(&f.sig.return_type) {
+        if !is_kernel_scalar(&f.sig.return_type) && !f.sig.return_type.is_error() {
             return Some((
                 f.sig.span,
                 format!("it returns heap type '{}'", f.sig.return_type),
             ));
         }
         if !self.visiting.insert(id) {
-            return None;
+            return Some((f.sig.span, format!("recursive call to '{}'", f.sig.name)));
         }
         let mut sub = KernelCx {
             source: self.source,
             fns: self.fns,
+            imported: self.imported,
             locals: &f.locals,
             // Every local of the callee is its own (nothing is captured).
             kernel_span: ByteSpan::new(0, usize::MAX),

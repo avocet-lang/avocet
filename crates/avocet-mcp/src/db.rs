@@ -418,6 +418,66 @@ fn import_registry(
     Some(registry)
 }
 
+#[salsa::tracked]
+fn export_standalone_kernel_fns(
+    db: &dyn salsa::Database,
+    file: VirtualFile,
+) -> Arc<avocet_mir::ImportedKernelFns> {
+    let parsed = parse_virtual_file(db, file);
+    if !parsed.diagnostics.is_empty() {
+        return Arc::new(avocet_mir::ImportedKernelFns::new());
+    }
+    let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+    let mir = avocet_mir::lower_and_check(&source, &hir.program);
+    let empty = avocet_mir::ImportedKernelFns::new();
+    Arc::new(avocet_mir::export_kernel_fns(
+        file.module(db),
+        &mir.program,
+        &empty,
+    ))
+}
+
+#[salsa::tracked]
+fn export_package_kernel_fns(
+    db: &dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+) -> Arc<avocet_mir::ImportedKernelFns> {
+    let analyzed = analyze_virtual_file(db, file, deps);
+    if !analyzed.parse_diagnostics.is_empty() {
+        return Arc::new(avocet_mir::ImportedKernelFns::new());
+    }
+    let imported = collect_imported_kernel_fns(db, file, deps);
+    let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+    let mir = avocet_mir::lower_and_check_with_kernels(&source, &analyzed.hir_program, &imported);
+    Arc::new(avocet_mir::export_kernel_fns(
+        file.module(db),
+        &mir.program,
+        &imported,
+    ))
+}
+
+fn collect_imported_kernel_fns(
+    db: &dyn salsa::Database,
+    root: VirtualFile,
+    deps: VirtualDeps,
+) -> avocet_mir::ImportedKernelFns {
+    let mut visited = HashSet::from([root]);
+    let mut out = avocet_mir::ImportedKernelFns::new();
+    for dep in deps.imports(db) {
+        if !visited.insert(dep.file) {
+            continue;
+        }
+        let exported = match dep.deps {
+            Some(sub_deps) => export_package_kernel_fns(db, dep.file, sub_deps),
+            None => export_standalone_kernel_fns(db, dep.file),
+        };
+        out.extend(exported.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    out
+}
+
 /// Incremental `salsa` query: re-runs full `parse -> hir -> mir` only when `file` or its
 /// imported modules' exported API surfaces change.
 #[salsa::tracked]
@@ -434,7 +494,18 @@ pub fn check_virtual_file(
         diagnostics.extend(analyzed.hir_diagnostics);
 
         let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-        let mir = avocet_mir::lower_and_check_for_codegen(&source, &analyzed.hir_program);
+        let imported_kernels = if avocet_mir::hir_uses_std_par(&analyzed.hir_program)
+            && !deps.imports(db).is_empty()
+        {
+            collect_imported_kernel_fns(db, file, deps)
+        } else {
+            avocet_mir::ImportedKernelFns::new()
+        };
+        let mir = avocet_mir::lower_and_check_with_kernels(
+            &source,
+            &analyzed.hir_program,
+            &imported_kernels,
+        );
         diagnostics.extend(mir.diagnostics);
 
         if diagnostics.is_empty() {

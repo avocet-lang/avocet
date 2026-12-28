@@ -8015,6 +8015,8 @@ impl<'a> FnLowerer<'a> {
                 if !blk.stmts.is_empty() {
                     self.par_unsupported
                         .push("statements in a kernel block".to_string());
+                    let z = self.emit_default_value(&mty, body_ops);
+                    return (z, mty);
                 }
                 if let Some(tail) = &blk.tail_expr {
                     self.lower_par_kernel_expr(

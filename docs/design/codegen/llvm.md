@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-27
+last-reviewed: 2026-12-28
 related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0012, ADR-0026, RFC-0003, RFC-0012]
 ---
 
@@ -82,9 +82,11 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 ### `std.par` CPU 커널
 
-[`native_par.rs`](../../../crates/avocet-codegen-mlir/src/native_par.rs)는 `map`, `zip_map`, `reduce`의 인라인 스칼라 람다를 실행용 MLIR로 하강한다. 지역 값은 호출 시 읽고 람다 객체를 할당하지 않는다. 반복 범위는 첫 리스트의 길이로 한정한다. `zip_map`의 공통 MIR 길이 검사 또는 길이 증명이 두 번째 입력의 경계를 보장한다. 결과 리스트는 원소의 저장 폭으로 한 번 할당하며, 입력과 결과의 수명은 공통 MIR 해제를 따른다. 산술, 변환, 분기는 네이티브 검사와 단축 평가를 사용한다.
+공통 MIR([`par_kernel.rs`](../../../crates/avocet-mir/src/par_kernel.rs))은 `map`, `zip_map`, `reduce` 커널 내부의 비재귀 순수 스칼라 사용자 함수 호출(같은 모듈과 다른 모듈, 연쇄 호출, 지역·모듈 상수 접기, 이른 `return`의 분기식 정규화 포함)을 인라인 스칼라 커널 본문으로 전개한다. 인자는 호출 위치에서 왼쪽부터 한 번씩 새 지역 변수에 묶어 단일 평가와 이름 충돌 방지를 보장한다. 재귀 호출, 커널 안전 규칙(`E5010`) 위반, 호스트 표준 라이브러리 호출, 커널 하강이 지원하지 않는 구문·호출·제약(`E4017`, 예: 계약이 있는 함수, 루프, 가변 지역 대입, `match`, 지원하지 않는 메서드)은 `check`에서 위치와 함께 거부한다.
 
-양쪽 네이티브 백엔드는 공통 패턴 검사로 affine map, scale-add, 부동소수점 합과 `f64` 내적의 SIMD 런타임을 선택한다. LLVM은 추가로 인접한 map 계열 호출과 `map` 또는 `reduce`가 트랩 없는 부동소수점 커널이고 중간 리스트를 한 번만 쓸 때 융합한다. 제자리에서 계산 순서를 바꿔도 되는 경우에만 중간 리스트를 생략한다. 실행용 모듈의 지원 검사 결과가 호스트 Release 빌드 여부를 결정한다. [언어 명세](../../spec/avocet-spec.ko.md#62-mlir-데이터-병렬화-stdpar--cpu-simd--gpu-오프로드) · [백엔드 회귀](../../../crates/avocet-cli/tests/compute_llvm_std_par_e2e.rs) · [검증 기록](../../hotfix/completed/2026-12-26-llvm-std-par.md)
+[`native_par.rs`](../../../crates/avocet-codegen-mlir/src/native_par.rs)는 전개된 인라인 스칼라 람다를 실행용 MLIR로 하강한다. 지역 값은 호출 시 읽고 람다 객체를 할당하지 않는다. 반복 범위는 첫 리스트의 길이로 한정한다. `zip_map`의 공통 MIR 길이 검사 또는 길이 증명이 두 번째 입력의 경계를 보장한다. 결과 리스트는 원소의 저장 폭으로 한 번 할당하며, 입력과 결과의 수명은 공통 MIR 해제를 따른다. 산술, 변환, 분기, 비트 연산, 검사형 시프트(`avocet.checked_shift`, `E3024`), 부동소수점 `min`·`max`(`avocet.float_minmax`), 정수·부동소수점 `clamp`(`avocet.checked_clamp`, `E3025`)는 커널 밖의 일반 코드와 같은 검사, NaN·부호 있는 0 규칙, 단축 평가를 사용한다.
+
+양쪽 네이티브 백엔드는 공통 패턴 검사로 affine map, scale-add, 부동소수점 합과 `f64` 내적의 SIMD 런타임을 선택한다. SIMD 계수 끌어올리기와 LLVM 융합은 트랩 가능성이 없는 부동소수점 커널(증명된 상수 경계의 `clamp`와 부동소수점 `min`·`max` 포함, 동적 `clamp` 경계와 검사형 정수 연산 제외)에만 적용하므로 빈 입력에서의 평가 생략과 트랩 순서를 보존한다. LLVM은 인접한 map 계열 호출과 `map` 또는 `reduce`가 트랩 없는 부동소수점 커널이고 중간 리스트를 한 번만 쓸 때 융합한다. 제자리에서 계산 순서를 바꿔도 되는 경우에만 중간 리스트를 생략한다. 실행용 모듈의 지원 검사 결과가 호스트 Release 빌드 여부를 결정한다. [언어 명세](../../spec/avocet-spec.ko.md#62-mlir-데이터-병렬화-stdpar--cpu-simd--gpu-오프로드) · [백엔드 회귀](../../../crates/avocet-cli/tests/compute_llvm_std_par_e2e.rs) · [검증 기록](../../hotfix/completed/2026-12-26-llvm-std-par.md)
 
 ### Python FFI 동적 브리지
 
@@ -104,7 +106,7 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 
 - 비동기 함수의 `ffi.addr_of`
 
-`std.par` 인라인 커널에서 일반 사용자 함수 호출은 네이티브 CPU 하강에서 여전히 제한된다. WASM은 `std.par` 커널과 Python FFI 사용을 `E4017`로 진단한다.
+`std.par` 인라인 커널에서 재귀 함수, 계약·루프·가변 지역 대입을 포함하는 함수, 지원하지 않는 메서드는 `check`에서 진단한다(`E5010`/`E4017`). 새로 지원한 부동소수점 `min`·`max`, `clamp`, 전개된 사용자 함수 커널의 GPU 오프로드는 아직 지원하지 않으며 CPU에서 실행한다. WASM은 `std.par` 커널과 Python FFI 사용을 `E4017`로 진단한다.
 
 ## Related Documents
 

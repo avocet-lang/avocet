@@ -1591,6 +1591,7 @@ fn compile_workspace_to_mir_stages(
 struct LoweredModule {
     instances: Vec<avocet_mir::GenericInstance>,
     called_modes: Vec<(String, Option<Vec<avocet_mir::ParamOwnership>>)>,
+    exported_kernels: avocet_mir::ImportedKernelFns,
     diagnostics: Vec<avocet_diag::Diagnostic>,
     requests: Vec<avocet_mir::GenericInstance>,
     program: avocet_mir::MirProgram,
@@ -1647,6 +1648,7 @@ fn lower_workspace_mir(
     let mut diagnostics = Vec::new();
     let mut requests = Vec::new();
     let mut imported_modes = ImportedModes::new();
+    let mut imported_kernels = avocet_mir::ImportedKernelFns::new();
     for ((input, hir), slot) in inputs.iter().zip(hirs).zip(lowered.iter_mut()) {
         let src = &input.source;
         let module_name = &input.module.name;
@@ -1671,17 +1673,31 @@ fn lower_workspace_mir(
                 .collect();
         } else {
             let generics = avocet_mir::CrossModuleGenerics::new(module_name, exports, own.clone());
-            let (mir_res, needed) =
-                avocet_mir::lower_module_with_generics(src, hir, &imported_modes, &generics);
+            let (mir_res, needed) = avocet_mir::lower_module_with_generics_and_kernels(
+                src,
+                hir,
+                &imported_modes,
+                &generics,
+                &imported_kernels,
+            );
+            let exported_kernels =
+                avocet_mir::export_kernel_fns(module_name, &mir_res.program, &imported_kernels);
             *slot = Some(LoweredModule {
                 instances: own,
                 called_modes: called_modes(&mir_res.program, &imported_modes),
+                exported_kernels,
                 diagnostics: mir_res.diagnostics,
                 requests: needed,
                 program: mir_res.program,
             });
         }
         let module = slot.as_ref().expect("lowered above");
+        imported_kernels.extend(
+            module
+                .exported_kernels
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
         requests.extend(module.requests.iter().cloned());
         let mir_res = module;
         for f in &mir_res.program.functions {

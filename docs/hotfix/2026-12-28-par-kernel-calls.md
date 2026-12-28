@@ -1,6 +1,6 @@
 # Hotfix: `std.par` 커널의 함수 호출과 부동소수점 `min`·`max`가 빌드에서 실패함
 
-상태: `초안` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `구현 완료, 회귀 대기` | 담당: `에이전트` | 작성일: `2026-12-28`
 
 ## 문제
 
@@ -64,20 +64,20 @@ pub fn main() {
 
 ## 수정 계획
 
-1. [ ] `check`가 허용하는 커널 식과 두 백엔드가 처리하는 식을 비교해 빠진 항목을 모두 찾는다.
-2. [ ] 부동소수점 `min`·`max`와 `clamp`를 두 백엔드에 추가한다. NaN과 부호 있는 0의 결과를 일반 코드와 맞춘다.
-3. [ ] 사용자 함수 호출은 공통 MIR에서 커널 본문에 전개하는 방법을 먼저 검토한다. 재귀하거나 커널 규칙을 어기는 함수는 `check`에서 거부한다.
-4. [ ] 추가한 식이 있는 커널에서 SIMD 경로 선택과 융합이 올바른지 확인한다.
+1. [x] `check`가 허용하는 커널 식과 두 백엔드가 처리하는 식을 비교해 빠진 항목을 모두 찾는다.
+2. [x] 부동소수점 `min`·`max`와 `clamp`를 두 백엔드에 추가한다. NaN과 부호 있는 0의 결과를 일반 코드와 맞춘다.
+3. [x] 사용자 함수 호출은 공통 MIR에서 커널 본문에 전개하는 방법을 먼저 검토한다. 재귀하거나 커널 규칙을 어기는 함수는 `check`에서 거부한다.
+4. [x] 추가한 식이 있는 커널에서 SIMD 경로 선택과 융합이 올바른지 확인한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `cargo nextest run -p avocet-cli --test compute_llvm_std_par_e2e` | 위 표의 모든 식이 JIT, Debug, Release에서 같은 값 | 미실행 |
-| 경계 조건 | NaN, `-0.0`, 무한대, 빈 입력, 잘못된 `clamp` 경계 | 커널 밖의 결과나 진단과 같음 | 미실행 |
-| `check`와 빌드의 일치 | `cargo nextest run -p avocet-cli --test cli_check_build_parity_e2e` | `check`를 통과한 커널은 빌드됨 | 미실행 |
-| 성능 | `scale_add`, `dot_reduce` 전후 비교 | 의미 있는 저하 없음 | 미실행 |
-| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 미실행 |
+| 재현 사례 | `cargo nextest run -p avocet-cli --test compute_llvm_std_par_e2e` | 위 표의 모든 식이 JIT, Debug, Release에서 같은 값 | 통과. Windows x86-64. Linux는 미실행 |
+| 경계 조건 | NaN, `-0.0`, 무한대, 빈 입력, 잘못된 `clamp` 경계 | 커널 밖의 결과나 진단과 같음 | 통과. NaN, `-0.0`, 무한대, 좁은 정수, 빈 입력의 커널 안팎 결과가 JIT, Debug, Release에서 같음 |
+| `check`와 빌드의 일치 | `cargo nextest run -p avocet-cli --test cli_check_build_parity_e2e` | `check`를 통과한 커널은 빌드됨 | 통과 |
+| 성능 | `scale_add`, `dot_reduce` 전후 비교 | 의미 있는 저하 없음 | 중앙값 `scale_add` 75.9 → 75.6 ms, `dot_reduce` 146.2 → 146.4 ms(Windows, 교대로 40회) |
+| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 문제 0건 |
 
 ## 위험과 복구
 
@@ -87,4 +87,22 @@ pub fn main() {
 
 ## 결과
 
-미구현.
+구현과 관련 범위의 검증을 마쳤다. 전체 회귀는 실행하지 않았다.
+
+### 구현 요약
+
+- **공통 MIR 커널 전개 및 `check` 일치([`par_kernel.rs`](../../crates/avocet-mir/src/par_kernel.rs), [`kernel_safety.rs`](../../crates/avocet-mir/src/kernel_safety.rs), [`codegen_support.rs`](../../crates/avocet-mir/src/codegen_support.rs), [`lib.rs`](../../crates/avocet-mir/src/lib.rs))**:
+  - 비재귀 순수 스칼라 사용자 함수(같은 모듈·다른 모듈·연쇄 호출·직접 함수 참조·지역/모듈/비공개 상수 접기·이른 `return` 정규화)를 공통 MIR에서 커널 본문에 전개한다. 인자는 호출 위치에서 왼쪽부터 새 지역 변수에 묶어 한 번만 평가하고 이름 충돌을 막는다.
+  - `check`가 재귀 호출, `std.*` 호스트 호출, 다른 모듈의 안전 규칙 위반, `Unit` 반환 커널을 `E5010`으로, 계약·루프·가변 지역 대입·`match`·비인라인 커널·지원하지 않는 메서드를 `E4017`로 소스 위치와 함께 진단한다.
+  - `expr_uses_local`, `clamp_expr_bounds_proven_valid`, `float_kernel_without_traps`를 보완해 동적 `clamp` 경계와 검사형 정수 연산이 빈 입력 끌어올리기나 융합으로 트랩 순서를 바꾸지 않도록 막았다.
+- **Cranelift·LLVM CPU 커널 하강([`jit_par.rs`](../../crates/avocet-codegen-cranelift/src/jit_par.rs), [`native_par.rs`](../../crates/avocet-codegen-mlir/src/native_par.rs), [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs))**:
+  - 부동소수점 `min`·`max`(`fmin`/`fmax`, `avocet.float_minmax`), 정수·부동소수점 `clamp`(`emit_checked_clamp`, `avocet.checked_clamp`, `E3025`), 정수 비트 연산(`&`, `|`, `^`), 검사형 시프트(`emit_checked_shift`, `avocet.checked_shift`, `E3024`), 좁은 부호 없는 `~`, 블록 내 지역 `const`, 단위 `if`를 양쪽 백엔드에 추가했다.
+- **모듈 간 커널 요약 전달([`main.rs`](../../crates/avocet-cli/src/main.rs), [`db.rs`](../../crates/avocet-mcp/src/db.rs))**: 작업 공간·형제 모듈과 MCP/LSP 증분 검사에서 의존 모듈의 공개 함수 커널 요약을 전달한다.
+- **회귀 테스트 추가**: [`std_par.avo`](../../tests/llvm_values/std_par.avo), [`compute_llvm_std_par_e2e.rs`](../../crates/avocet-cli/tests/compute_llvm_std_par_e2e.rs), [`cli_check_build_parity_e2e.rs`](../../crates/avocet-cli/tests/cli_check_build_parity_e2e.rs), [`lib.rs`](../../crates/avocet-mir/src/lib.rs).
+
+### 남은 제한 및 미검증 항목
+
+- 새 식(`min`/`max`, `clamp`, 전개된 사용자 함수)의 GPU 오프로드는 범위 제외이며 CPU에서 실행한다.
+- 제네릭 함수는 커널에서 호출할 수 없다. 수정 전과 같이 `check`가 `E5010`으로 거부한다.
+- `par.reduce`의 초깃값이 음수 리터럴이면 부호 반전이 별도 연산이 되어 앞의 `map`과 융합하지 않는다. 결과는 같다.
+- 검증(2026-12-28, Windows x86-64): avocet-mir, 두 코드 생성 크레이트, avocet-mcp 226건과 CLI의 커널·계약·수치·모듈·LLVM 값·Release FFI E2E 232건이 통과했다. clippy 경고와 `cargo fmt --check` 차이는 없다. Linux는 실행하지 않았다.

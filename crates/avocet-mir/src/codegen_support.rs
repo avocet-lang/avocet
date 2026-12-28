@@ -8,7 +8,7 @@
 //! Lambdas that remain after outlining are allowed only in inline kernels. A general native
 //! closure captures immutable values, and never captures a scoped task capability.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, Patch, SourceFile, SpanRole};
 use avocet_hir::Ty;
@@ -18,6 +18,7 @@ use crate::kernel_safety::kernel_arg_index;
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt, MirStringPart,
 };
+use crate::par_kernel::{KernelFnRejection, validate_kernel_call};
 
 /// Reports every construct in `program` that code generation does not support yet.
 pub fn run_codegen_support_pass(
@@ -25,10 +26,30 @@ pub fn run_codegen_support_pass(
     program: &MirProgram,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    let e5010_kernels = HashSet::new();
+    let kernel_rejections = HashMap::new();
+    run_codegen_support_pass_with_kernels(
+        source,
+        program,
+        &e5010_kernels,
+        &kernel_rejections,
+        diagnostics,
+    );
+}
+
+pub(crate) fn run_codegen_support_pass_with_kernels(
+    source: &SourceFile,
+    program: &MirProgram,
+    e5010_kernels: &HashSet<ByteSpan>,
+    kernel_rejections: &HashMap<ByteSpan, KernelFnRejection>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     let mut v = Visitor {
         source,
         out: diagnostics,
         reported: HashSet::new(),
+        e5010_kernels,
+        kernel_rejections,
         async_frame: false,
         in_defer: false,
     };
@@ -51,6 +72,10 @@ struct Visitor<'a, 'd> {
     out: &'d mut Vec<Diagnostic>,
     /// Hot inlining can copy a body into its callers; report each source span once.
     reported: HashSet<ByteSpan>,
+    /// Kernels already diagnosed with `E5010`; avoid duplicate `E4017` reports on them.
+    e5010_kernels: &'a HashSet<ByteSpan>,
+    /// Reasons why user functions called in `std.par` kernels could not be expanded.
+    kernel_rejections: &'a HashMap<ByteSpan, KernelFnRejection>,
     async_frame: bool,
     in_defer: bool,
 }
@@ -62,7 +87,11 @@ impl Visitor<'_, '_> {
     }
 
     fn report(&mut self, expr: &MirExpr, what: &str, label: &str) {
-        if !self.reported.insert(expr.span) {
+        self.report_span(expr.span, what, label);
+    }
+
+    fn report_span(&mut self, span: ByteSpan, what: &str, label: &str) {
+        if !self.reported.insert(span) {
             return;
         }
         self.out.push(
@@ -71,7 +100,7 @@ impl Visitor<'_, '_> {
                 format!("Native code generation does not support {what} yet."),
             )
             .with_span(self.source.diagnostic_span(
-                expr.span,
+                span,
                 SpanRole::Primary,
                 Some(label.to_string()),
                 true,
@@ -153,25 +182,48 @@ impl Visitor<'_, '_> {
                 );
             }
             MirExprKind::Call { callee, args } => {
-                let kernel_arg = match callee {
-                    MirCallee::ImportedFunction { module, name } if module == "task" => {
-                        let supported = name.starts_with("__scope$")
-                            || name.starts_with("__spawn$")
-                            || name.starts_with("__timeout$")
-                            || self.async_frame
-                                && match name.as_str() {
-                                    "sleep_ms" => !self.in_defer && args.len() == 1,
-                                    "is_cancelled" => args.is_empty(),
-                                    _ => false,
-                                };
-                        if !supported {
-                            self.report(e, "task calls", "task execution");
+                if let MirCallee::ImportedFunction { module, name } = callee
+                    && let Some(kernel_idx) = kernel_arg_index(module, name)
+                {
+                    for (i, a) in args.iter().enumerate() {
+                        if i != kernel_idx {
+                            self.expr(&a.expr);
                         }
-                        None
                     }
-                    MirCallee::ImportedFunction { module, name } => kernel_arg_index(module, name),
-                    _ => None,
-                };
+                    let already_e5010 = args
+                        .get(kernel_idx)
+                        .is_some_and(|a| self.e5010_kernels.contains(&a.expr.span));
+                    if !already_e5010 {
+                        let mut errors = Vec::new();
+                        validate_kernel_call(
+                            name,
+                            args,
+                            e.span,
+                            self.kernel_rejections,
+                            &mut errors,
+                        );
+                        for err in errors {
+                            self.report_span(err.span, &err.what, &err.label);
+                        }
+                    }
+                    return;
+                }
+                if let MirCallee::ImportedFunction { module, name } = callee
+                    && module == "task"
+                {
+                    let supported = name.starts_with("__scope$")
+                        || name.starts_with("__spawn$")
+                        || name.starts_with("__timeout$")
+                        || self.async_frame
+                            && match name.as_str() {
+                                "sleep_ms" => !self.in_defer && args.len() == 1,
+                                "is_cancelled" => args.is_empty(),
+                                _ => false,
+                            };
+                    if !supported {
+                        self.report(e, "task calls", "task execution");
+                    }
+                }
                 match callee {
                     MirCallee::Method { receiver, .. }
                     | MirCallee::BuiltinFloatUnary(_, receiver)
@@ -192,7 +244,7 @@ impl Visitor<'_, '_> {
                     },
                     _ => {}
                 }
-                for (i, a) in args.iter().enumerate() {
+                for a in args {
                     // C and Python write through the address of a variable (`ffi.addr_of`, D4).
                     if a.pass_by_mut
                         && matches!(callee, MirCallee::ImportedFunction { module, .. }
@@ -205,14 +257,7 @@ impl Visitor<'_, '_> {
                             "pass a mutable local variable",
                         );
                     }
-                    if Some(i) == kernel_arg
-                        && let MirExprKind::Lambda { body, .. } = &a.expr.kind
-                    {
-                        // `std.par` kernels are outlined from the inline lambda.
-                        self.expr(body);
-                    } else {
-                        self.expr(&a.expr);
-                    }
+                    self.expr(&a.expr);
                 }
             }
             MirExprKind::StringInterp(parts) => {

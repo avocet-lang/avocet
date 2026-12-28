@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use avocet_diag::ByteSpan;
 use avocet_hir::{HirLambdaParam, LocalId, Ty};
-use avocet_mir::par_kernel::float_kernel_without_traps;
+use avocet_mir::par_kernel::{clamp_expr_bounds_proven_valid, float_kernel_without_traps};
 use avocet_mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirStmt};
 use avocet_parser::{BinaryOp, UnaryOp};
 use cranelift_codegen::ir::{
@@ -16,11 +16,12 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::FunctionBuilder;
 
 use super::{
-    LocalRtRefs, ProgramMeta, TrapTable, clif_val_ty, emit_checked_integer_binop,
-    emit_native_narrow_check, emit_native_numeric_cast, list_elem_addr as elem_addr,
-    list_element_stride, load_elem_word, load_layout_value, match_map_affine_expr,
-    match_reduce_add_expr, match_scale_add_expr, match_zip_binop_expr, parse_float_literal,
-    parse_int_literal, sign_extend_narrow, store_elem_word, target_type_name, unsigned_order,
+    LocalRtRefs, ProgramMeta, TrapTable, clif_val_ty, emit_bit_not, emit_cfg_bitop,
+    emit_checked_clamp, emit_checked_integer_binop, emit_checked_shift, emit_native_narrow_check,
+    emit_native_numeric_cast, integer_bit_width, list_elem_addr as elem_addr, list_element_stride,
+    load_elem_word, load_layout_value, match_map_affine_expr, match_reduce_add_expr,
+    match_scale_add_expr, match_zip_binop_expr, parse_float_literal, parse_int_literal,
+    sign_extend_narrow, store_elem_word, target_type_name, unsigned_order,
 };
 
 /// Collects every inline lambda in `block`, indexed by source span, so CFG `MirRvalue::Lambda`
@@ -258,6 +259,8 @@ struct KernelEnv<'a> {
     meta: &'a ProgramMeta<'a>,
     locals: HashMap<usize, Value>,
     trap: cranelift_codegen::ir::FuncRef,
+    record_shift_context: cranelift_codegen::ir::FuncRef,
+    record_clamp_context: cranelift_codegen::ir::FuncRef,
     riscv64: bool,
     ret_clif_ty: Type,
     traps: &'a mut TrapTable,
@@ -373,7 +376,7 @@ impl KernelEnv<'_> {
                         let c = builder.ins().icmp_imm(IntCC::Equal, v, 0);
                         Ok(builder.ins().uextend(types::I64, c))
                     }
-                    UnaryOp::BitNot => Ok(builder.ins().bnot(v)),
+                    UnaryOp::BitNot => Ok(emit_bit_not(builder, v, &operand.ty)),
                     UnaryOp::Await => Err("'await' is not allowed inside std.par kernels".into()),
                 }
             }
@@ -450,6 +453,35 @@ impl KernelEnv<'_> {
                         | BinaryOp::Mul
                         | BinaryOp::Div
                         | BinaryOp::Mod => self.checked(builder, *op, lv, rv, &left.ty, expr.span),
+                        BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                            emit_cfg_bitop(builder, *op, lv, rv, &left.ty)
+                        }
+                        BinaryOp::Shl | BinaryOp::Shr => {
+                            let width = integer_bit_width(&left.ty);
+                            let id = self.traps.register_invalid_shift_count(
+                                expr.span,
+                                left.ty.to_string(),
+                                right.ty.to_string(),
+                                width,
+                            );
+                            let trap_operand = if self.is_aot {
+                                self.traps.aot_operand(id)
+                            } else {
+                                i64::from(id)
+                            };
+                            emit_checked_shift(
+                                builder,
+                                self.record_shift_context,
+                                self.trap,
+                                self.ret_clif_ty,
+                                rv,
+                                &left.ty,
+                                &right.ty,
+                                width,
+                                trap_operand,
+                            );
+                            emit_cfg_bitop(builder, *op, lv, rv, &left.ty)
+                        }
                         BinaryOp::Eq => {
                             let c = builder.ins().icmp(IntCC::Equal, lv, rv);
                             builder.ins().uextend(types::I64, c)
@@ -521,6 +553,49 @@ impl KernelEnv<'_> {
                 })
             }
             MirExprKind::Call {
+                callee: MirCallee::BuiltinFloatMinMax { receiver, is_max },
+                args,
+            } if args.len() == 1 => {
+                let lhs = self.eval(builder, receiver)?;
+                let rhs = self.eval(builder, &args[0].expr)?;
+                Ok(if *is_max {
+                    builder.ins().fmax(lhs, rhs)
+                } else {
+                    builder.ins().fmin(lhs, rhs)
+                })
+            }
+            MirExprKind::Call {
+                callee:
+                    MirCallee::Method {
+                        receiver, method, ..
+                    },
+                args,
+            } if method == "$numeric_clamp" && args.len() == 2 => {
+                let val = self.eval(builder, receiver)?;
+                let lo = self.eval(builder, &args[0].expr)?;
+                let hi = self.eval(builder, &args[1].expr)?;
+                let id = self
+                    .traps
+                    .register_invalid_clamp_bounds(expr.span, expr.ty.to_string());
+                let trap_operand = if self.is_aot {
+                    self.traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                };
+                Ok(emit_checked_clamp(
+                    builder,
+                    self.record_clamp_context,
+                    self.trap,
+                    self.ret_clif_ty,
+                    val,
+                    lo,
+                    hi,
+                    &expr.ty,
+                    clamp_expr_bounds_proven_valid(&expr.ty, &args[0].expr, &args[1].expr),
+                    trap_operand,
+                ))
+            }
+            MirExprKind::Call {
                 callee: MirCallee::BuiltinCast(target_ty),
                 args,
             } => {
@@ -588,6 +663,7 @@ impl KernelEnv<'_> {
                     let v = self.eval(builder, value)?;
                     self.locals.insert(local_id.0, v);
                 }
+                MirStmt::Const(_) => {}
                 MirStmt::Expr(e) => {
                     let _ = self.eval(builder, e)?;
                 }
@@ -664,6 +740,8 @@ pub(super) fn emit_std_par_call(
                 let mut env = KernelEnv {
                     meta,
                     trap: rt.trap,
+                    record_shift_context: rt.record_shift_context,
+                    record_clamp_context: rt.record_clamp_context,
                     riscv64: rt.riscv64,
                     ret_clif_ty,
                     traps,
@@ -747,6 +825,8 @@ pub(super) fn emit_std_par_call(
             let mut env = KernelEnv {
                 meta,
                 trap: rt.trap,
+                record_shift_context: rt.record_shift_context,
+                record_clamp_context: rt.record_clamp_context,
                 riscv64: rt.riscv64,
                 ret_clif_ty,
                 traps,
@@ -794,6 +874,8 @@ pub(super) fn emit_std_par_call(
                 let mut env = KernelEnv {
                     meta,
                     trap: rt.trap,
+                    record_shift_context: rt.record_shift_context,
+                    record_clamp_context: rt.record_clamp_context,
                     riscv64: rt.riscv64,
                     ret_clif_ty,
                     traps,
@@ -853,6 +935,8 @@ pub(super) fn emit_std_par_call(
             let mut env = KernelEnv {
                 meta,
                 trap: rt.trap,
+                record_shift_context: rt.record_shift_context,
+                record_clamp_context: rt.record_clamp_context,
                 riscv64: rt.riscv64,
                 ret_clif_ty,
                 traps,
@@ -925,6 +1009,8 @@ pub(super) fn emit_std_par_call(
             let mut env = KernelEnv {
                 meta,
                 trap: rt.trap,
+                record_shift_context: rt.record_shift_context,
+                record_clamp_context: rt.record_clamp_context,
                 riscv64: rt.riscv64,
                 ret_clif_ty,
                 traps,
