@@ -14,7 +14,10 @@ use std::time::{Instant, SystemTime};
 use avocet_mir::MirProgram;
 
 use crate::aot::{ObjectOptions, compile_module_object, compile_to_object};
-use crate::jit::jit_ffi::FfiLinkOptions;
+use crate::meta::{NativeExport, target_type_name};
+use crate::prepare::prepare_program;
+use crate::support::ffi::FfiLinkOptions;
+use crate::support::project as jit_project;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -67,7 +70,7 @@ pub struct BuildOptions {
     /// The native exports of a project's native check ([`crate::native_codegen_selection`]):
     /// the exports its modules' objects converge to. With them, every module of a project
     /// compiles once and in parallel; without them, in dependency order until they converge.
-    pub native_exports: Option<HashMap<String, crate::jit::NativeExport>>,
+    pub native_exports: Option<HashMap<String, NativeExport>>,
     /// The directory of the persistent Cranelift function cache of a project build
     /// (DESIGN-CG-007), or `None` to compile every function. Single-file builds ignore it.
     pub object_cache: Option<PathBuf>,
@@ -396,60 +399,58 @@ fn compile_project_objects(
         .and_then(|s| s.to_str())
         .unwrap_or("avocet_pkg")
         .to_string();
-    let compile = |mod_name: &String,
-                   mir: &MirProgram,
-                   native_exports: &HashMap<String, crate::jit::NativeExport>| {
-        let is_entry = *mod_name == entry_module;
-        compile_module_object(
-            mod_name,
-            mir,
-            modules,
-            is_entry,
-            &ObjectOptions {
-                module_name: base_name.clone(),
-                require_main: is_entry && opts.artifact_kind == BuildArtifactKind::Executable,
-                emit_c_main: is_entry
-                    && emit_c_main
-                    && opts.artifact_kind == BuildArtifactKind::Executable,
-                target_triple: opts.target_triple.clone(),
-                llvm_symbols: llvm
-                    .and_then(|symbols| symbols.get(mod_name))
-                    .cloned()
-                    .unwrap_or_default(),
-                function_cache: opts.object_cache.as_deref().map(|dir| {
-                    crate::object_cache::cranelift_pack_path(
-                        dir,
-                        mod_name,
-                        opts.target_triple.as_deref(),
-                    )
-                }),
-            },
-            fat,
-            native_exports,
-        )
-    };
+    let compile =
+        |mod_name: &String, mir: &MirProgram, native_exports: &HashMap<String, NativeExport>| {
+            let is_entry = *mod_name == entry_module;
+            compile_module_object(
+                mod_name,
+                mir,
+                modules,
+                is_entry,
+                &ObjectOptions {
+                    module_name: base_name.clone(),
+                    require_main: is_entry && opts.artifact_kind == BuildArtifactKind::Executable,
+                    emit_c_main: is_entry
+                        && emit_c_main
+                        && opts.artifact_kind == BuildArtifactKind::Executable,
+                    target_triple: opts.target_triple.clone(),
+                    llvm_symbols: llvm
+                        .and_then(|symbols| symbols.get(mod_name))
+                        .cloned()
+                        .unwrap_or_default(),
+                    function_cache: opts.object_cache.as_deref().map(|dir| {
+                        crate::object_cache::cranelift_pack_path(
+                            dir,
+                            mod_name,
+                            opts.target_triple.as_deref(),
+                        )
+                    }),
+                },
+                fat,
+                native_exports,
+            )
+        };
     // Pre-populate native exports for every module so a dependency specialization that calls
     // back into a caller's impl method (`lib.first_name$app_2eUser` calling `app.User::name`)
     // sees the caller's native export on the very first compilation pass.
     let mut native_exports = HashMap::new();
     for (mod_name, raw_mir) in modules {
-        let mir = crate::jit::prepare_program(raw_mir);
-        let local_types = crate::jit::jit_project::local_types(&mir);
-        let qualify =
-            |ty: &avocet_hir::Ty| crate::jit::jit_project::qualify_ty(ty, mod_name, &local_types);
+        let mir = prepare_program(raw_mir);
+        let local_types = jit_project::local_types(&mir);
+        let qualify = |ty: &avocet_hir::Ty| jit_project::qualify_ty(ty, mod_name, &local_types);
         for f in &mir.functions {
             if f.sig.generic_params.is_empty() && (f.sig.is_pub || f.sig.is_default_thunk()) {
                 native_exports.insert(
                     format!("{mod_name}.{}", f.sig.name),
-                    crate::jit::NativeExport {
+                    NativeExport {
                         return_type: qualify(&f.sig.return_type),
-                        owned_params: crate::jit::jit_project::owned_param_flags(f),
+                        owned_params: jit_project::owned_param_flags(f),
                     },
                 );
             }
         }
         for imp in mir.impls.iter().filter(|imp| imp.generic_params.is_empty()) {
-            let tname = crate::jit::target_type_name(&imp.target_type);
+            let tname = target_type_name(&imp.target_type);
             let local = !tname.contains('.') && local_types.contains(tname.as_str());
             if !local {
                 continue;
@@ -461,9 +462,9 @@ fn compile_project_objects(
             {
                 native_exports.insert(
                     format!("{mod_name}.{tname}::{}", m.sig.name),
-                    crate::jit::NativeExport {
+                    NativeExport {
                         return_type: qualify(&m.sig.return_type),
-                        owned_params: crate::jit::jit_project::owned_param_flags(m),
+                        owned_params: jit_project::owned_param_flags(m),
                     },
                 );
             }

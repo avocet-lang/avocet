@@ -10,7 +10,7 @@
 use cranelift_codegen::entity::SecondaryMap;
 use cranelift_codegen::ir::{Function, Inst, InstructionData, Opcode, Value, ValueDef};
 
-pub(super) fn remove_unused_slot_loads(func: &mut Function) {
+pub(crate) fn remove_unused_slot_loads(func: &mut Function) {
     let mut work: Vec<Inst> = func
         .layout
         .blocks()

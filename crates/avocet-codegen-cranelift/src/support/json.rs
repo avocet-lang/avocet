@@ -3,7 +3,7 @@
 use avocet_hir::{HirStruct, Ty};
 use avocet_rt::json::JsonType;
 
-pub(super) fn runtime_symbol(callee: &str) -> Option<&'static str> {
+pub(crate) fn runtime_symbol(callee: &str) -> Option<&'static str> {
     match callee.split_once('$')?.0 {
         "std.json.encode" => Some("avocet_json_encode"),
         "std.json.decode" => Some("avocet_json_decode"),
@@ -49,7 +49,7 @@ fn layout(structs: &[HirStruct], ty: &Ty, active: &mut Vec<String>) -> Result<Js
                 .collect::<Result<_, _>>()?,
         ),
         Ty::Map { key, value }
-            if **key == Ty::Str && super::jit_values::json_map_value_supported(value) =>
+            if **key == Ty::Str && crate::support::values::json_map_value_supported(value) =>
         {
             JsonType::Map(Box::new(layout(structs, value, active)?))
         }

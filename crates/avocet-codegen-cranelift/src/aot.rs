@@ -19,13 +19,20 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::jit::{
-    ConstVal, MapDescriptorCache, NativeExport, ProgramMeta, StringSource, clif_val_ty,
-    compile_fbip_unique_leaf_fn, compile_native_cfg_fn, compile_user_fn, declare_runtime_funcs,
-    eval_consts, is_leaf_fbip_candidate, jit_contracts, static_string_data, target_type_name,
+use crate::cfg::{
+    compile_fbip_unique_leaf_fn, compile_native_cfg_fn, compile_user_fn, is_leaf_fbip_candidate,
     use_fbip_cfg_path,
 };
+use crate::meta::{NativeExport, ProgramMeta, index_by_name, target_type_name};
+use crate::prepare::{eval_consts, is_native_builtin_import, prepare_program};
 use crate::runtime::TrapTable;
+use crate::runtime_abi::declare_runtime_funcs;
+use crate::strings::{StringSource, static_string_data};
+use crate::support::ffi::declare_foreign_fns;
+use crate::support::ownership::MapDescriptorCache;
+use crate::support::{contracts as jit_contracts, json as jit_json, project as jit_project};
+use crate::value_ops::clif_val_ty;
+use avocet_hir::const_eval::ConstVal;
 
 /// Separates entry checks from a unique-owner FBIP leaf. The wrapper checks the original
 /// preconditions before the leaf can overwrite the first argument.
@@ -125,7 +132,7 @@ pub(crate) fn compile_to_object(
     fat: Option<&avocet_hal::FatBinary>,
 ) -> Result<AotObjectArtifact, String> {
     let start = Instant::now();
-    let mir = crate::jit::prepare_program(raw_mir);
+    let mir = prepare_program(raw_mir);
 
     let mut flag_builder = settings::builder();
     flag_builder
@@ -299,7 +306,7 @@ pub(crate) fn compile_to_object(
         methods,
         imported_fns: HashMap::new(),
         fn_ids,
-        foreign_fns: crate::jit::declare_foreign_fns(&mut module, &mir, ptr_ty)?,
+        foreign_fns: declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
@@ -468,7 +475,7 @@ pub(crate) fn compile_module_object(
     let start = Instant::now();
     let raw_project: Vec<(&str, &MirProgram)> =
         project.iter().map(|(n, m)| (n.as_str(), *m)).collect();
-    let mir = crate::jit::prepare_program(raw_mir);
+    let mir = prepare_program(raw_mir);
     let own = raw_project
         .iter()
         .position(|(n, _)| *n == module_name)
@@ -479,8 +486,8 @@ pub(crate) fn compile_module_object(
         .enumerate()
         .map(|(i, &(n, m))| (n, if i == own { &mir } else { m }))
         .collect();
-    let (project_structs, project_enums) = crate::jit::jit_project::project_types(own, &view);
-    let foreign = crate::jit::jit_project::foreign_methods(own, &raw_project);
+    let (project_structs, project_enums) = jit_project::project_types(own, &view);
+    let foreign = jit_project::foreign_methods(own, &raw_project);
 
     let mut flag_builder = settings::builder();
     flag_builder
@@ -515,8 +522,8 @@ pub(crate) fn compile_module_object(
     let const_values = eval_consts(&mir)?;
     let string_data_ids = emit_rodata_strings(&mut module, &mir, &project_structs, &const_values)?;
 
-    let struct_by_name = crate::jit::index_by_name(project_structs.iter().map(|s| s.name.as_str()));
-    let enum_by_name = crate::jit::index_by_name(project_enums.iter().map(|e| e.name.as_str()));
+    let struct_by_name = index_by_name(project_structs.iter().map(|s| s.name.as_str()));
+    let enum_by_name = index_by_name(project_enums.iter().map(|e| e.name.as_str()));
 
     // Export all concrete functions so sibling/dependent modules can link against them.
     let mut fn_ids: Vec<Option<FuncId>> = Vec::with_capacity(mir.functions.len());
@@ -682,7 +689,7 @@ pub(crate) fn compile_module_object(
             .map_err(|e| format!("failed to import method '{}::{}': {e}", f.key.0, f.key.1))?;
         foreign_ids.insert((f.module, f.imp_idx, f.meth_idx), id);
     }
-    crate::jit::jit_project::add_foreign_methods(
+    jit_project::add_foreign_methods(
         &foreign,
         |f| foreign_ids.get(&(f.module, f.imp_idx, f.meth_idx)).copied(),
         &mut methods,
@@ -698,7 +705,7 @@ pub(crate) fn compile_module_object(
         methods,
         imported_fns,
         fn_ids,
-        foreign_fns: crate::jit::declare_foreign_fns(&mut module, &mir, ptr_ty)?,
+        foreign_fns: declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
@@ -822,7 +829,7 @@ pub(crate) fn compile_single_unit_object(
     module_name: &str,
     loc: avocet_mir::FnMirLoc,
 ) -> Result<Vec<u8>, String> {
-    let mir = crate::jit::prepare_program(raw_mir);
+    let mir = prepare_program(raw_mir);
 
     let mut flag_builder = settings::builder();
     flag_builder
@@ -1021,7 +1028,7 @@ pub(crate) fn compile_single_unit_object(
         methods,
         imported_fns,
         fn_ids,
-        foreign_fns: crate::jit::declare_foreign_fns(&mut module, &mir, ptr_ty)?,
+        foreign_fns: declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
@@ -1324,7 +1331,7 @@ fn collect_json_layouts(
                 rvalue: MirRvalue::Call { callee, .. },
                 ..
             } = inst
-                && let Some(schema) = crate::jit::jit_json::descriptor(callee, structs)?
+                && let Some(schema) = jit_json::descriptor(callee, structs)?
             {
                 out.insert(schema);
             }
@@ -1638,7 +1645,7 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
         MirExprKind::Call { callee, args } => {
             if let MirCallee::ImportedFunction { module, name } = callee
                 && kernel_arg_index(module, name).is_none()
-                && !crate::jit::is_native_builtin_import(module, name)
+                && !is_native_builtin_import(module, name)
                 && !matches!(
                     module.as_str(),
                     "std.json" | "std.net" | "std.http" | "std.db" | "std.tensor"

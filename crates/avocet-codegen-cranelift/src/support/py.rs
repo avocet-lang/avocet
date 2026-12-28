@@ -14,7 +14,7 @@ use avocet_rt::{
 
 /// Adds the runtime element kind and narrow return kinds before the native CFG widens its
 /// narrow integers to words.
-pub(super) fn preserve_buffer_element_kinds(
+pub(crate) fn preserve_buffer_element_kinds(
     cfg: &mut MirCfgBody,
     structs: &[HirStruct],
     imported_structs: &[HirStruct],
@@ -47,7 +47,7 @@ pub(super) fn preserve_buffer_element_kinds(
                     },
                 ] = args.as_slice()
                 && let Some(Ty::List(element)) =
-                    super::jit_ownership::cfg_place_ty_with(cfg, place, &struct_field)
+                    crate::support::ownership::cfg_place_ty_with(cfg, place, &struct_field)
             {
                 args.push(MirCfgArg {
                     operand: MirOperand::ConstInt(py_kind(&element).to_string()),
@@ -57,7 +57,7 @@ pub(super) fn preserve_buffer_element_kinds(
                 && module_call(callee).is_some()
                 && let Some(place) = dest
                 && let Some(Ty::Result { ok, .. }) =
-                    super::jit_ownership::cfg_place_ty_with(cfg, place, &struct_field)
+                    crate::support::ownership::cfg_place_ty_with(cfg, place, &struct_field)
                 && matches!(
                     ok.as_ref(),
                     Ty::I8 | Ty::I16 | Ty::I32 | Ty::U8 | Ty::U16 | Ty::U32
@@ -75,7 +75,7 @@ fn named_is(ty: &Ty, name: &str) -> bool {
 }
 
 /// Runtime conversion kind (`avocet_rt::PY_KIND_*`) of an Avocet type.
-pub(super) fn py_kind(ty: &Ty) -> i64 {
+pub(crate) fn py_kind(ty: &Ty) -> i64 {
     match ty {
         Ty::I64 => PY_KIND_I64,
         Ty::F64 => PY_KIND_F64,
@@ -96,18 +96,18 @@ pub(super) fn py_kind(ty: &Ty) -> i64 {
 }
 
 /// `T` of a `Result<T, PyError>` call type.
-pub(super) fn result_ok(ty: &Ty) -> &Ty {
+pub(crate) fn result_ok(ty: &Ty) -> &Ty {
     match ty {
         Ty::Result { ok, .. } => ok,
         other => other,
     }
 }
 
-pub(super) fn module_call(callee: &str) -> Option<(&str, &str)> {
+pub(crate) fn module_call(callee: &str) -> Option<(&str, &str)> {
     module_call_with_ret_kind(callee).map(|(module, path, _)| (module, path))
 }
 
-pub(super) fn module_call_with_ret_kind(callee: &str) -> Option<(&str, &str, Option<i64>)> {
+pub(crate) fn module_call_with_ret_kind(callee: &str) -> Option<(&str, &str, Option<i64>)> {
     let (inner, ret_kind) = if let Some(rest) = callee.strip_prefix("py.__ret$") {
         let (kind_str, inner) = rest.split_once('$')?;
         let kind = kind_str.parse::<i64>().ok()?;
@@ -123,7 +123,7 @@ pub(super) fn module_call_with_ret_kind(callee: &str) -> Option<(&str, &str, Opt
     Some((module, path, ret_kind))
 }
 
-pub(super) fn argument_supported(ty: &Ty) -> bool {
+pub(crate) fn argument_supported(ty: &Ty) -> bool {
     match ty {
         Ty::List(elem) => !matches!(elem.as_ref(), Ty::List(_)) && argument_supported(elem),
         Ty::Named { name, .. } => name == PY_OBJECT,
@@ -146,7 +146,7 @@ pub(super) fn argument_supported(ty: &Ty) -> bool {
     }
 }
 
-pub(super) fn method(receiver: &Ty, name: &str) -> Option<(&'static str, Option<i64>)> {
+pub(crate) fn method(receiver: &Ty, name: &str) -> Option<(&'static str, Option<i64>)> {
     if named_is(receiver, PY_ERROR) {
         return match name {
             ".type_name" => Some(("avocet_py_err_type", None)),

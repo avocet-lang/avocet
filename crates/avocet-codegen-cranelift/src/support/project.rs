@@ -13,7 +13,10 @@ use avocet_hir::{HirEnum, HirStruct, Ty};
 use avocet_mir::{MirFn, MirProgram};
 use cranelift_module::FuncId;
 
-use crate::jit::{ProgramMeta, prepare_program, target_type_name};
+use crate::cfg::{contracted_fbip_general, use_fbip_cfg_path};
+use crate::meta::{NativeExport, ProgramMeta, target_type_name};
+use crate::prepare::prepare_program;
+use crate::support::{ffi as jit_ffi, ownership as jit_ownership};
 
 /// Apply the host's ownership CFG selection without emitting code.
 ///
@@ -30,7 +33,7 @@ pub struct NativeSelection {
     pub diagnostics: Vec<Diagnostic>,
     /// The functions and methods each module's object offers to native bodies of other modules
     /// (`module.fn`, `module.Type::method`), as the build selects them.
-    pub exports: HashMap<String, crate::jit::NativeExport>,
+    pub exports: HashMap<String, NativeExport>,
 }
 
 /// [`native_codegen_diagnostics`] that also returns the project's native exports, so a Release
@@ -75,7 +78,7 @@ pub fn native_codegen_diagnostics_prepared(
 /// with a type implemented by that importer, so their native exports may flow back to a
 /// dependency. Keep the historical project fixed point for those closures.
 struct NativeProjectSelection {
-    module_exports: Vec<HashMap<String, crate::jit::NativeExport>>,
+    module_exports: Vec<HashMap<String, NativeExport>>,
     module_diagnostics: Vec<Vec<Diagnostic>>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -84,7 +87,7 @@ struct NativeProjectSelection {
 /// native export and the function or method behind it. Selection consults the imported
 /// exports, functions and methods only through the names a body calls.
 type CalledImports = Vec<(
-    Option<crate::jit::NativeExport>,
+    Option<NativeExport>,
     Option<(FuncId, Ty, bool)>,
     Option<Vec<bool>>,
     Option<FuncId>,
@@ -93,13 +96,13 @@ type CalledImports = Vec<(
 /// A module's selection from an earlier pass, with what it read.
 struct ModuleSelection {
     called: CalledImports,
-    exports: HashMap<String, crate::jit::NativeExport>,
+    exports: HashMap<String, NativeExport>,
     diagnostics: Vec<Diagnostic>,
 }
 
 fn native_project_selection(
     modules: &[(&str, &SourceFile, &MirProgram)],
-    dependency_exports: &HashMap<String, crate::jit::NativeExport>,
+    dependency_exports: &HashMap<String, NativeExport>,
 ) -> NativeProjectSelection {
     let has_generic_bodies = modules.iter().any(|(_, _, mir)| {
         mir.functions
@@ -234,7 +237,7 @@ fn native_project_selection(
                 methods,
                 imported_fns: imported_fns.clone(),
                 fn_ids,
-                foreign_fns: super::jit_ffi::plan_foreign_fns(mir, &mut ids),
+                foreign_fns: jit_ffi::plan_foreign_fns(mir, &mut ids),
                 owned_cfg_fns: HashSet::new(),
                 cfg_callees: HashMap::new(),
                 owned_params: Vec::new(),
@@ -254,14 +257,14 @@ fn native_project_selection(
                 .filter(|(function, id)| {
                     !meta.owned_cfg_fns.contains(id)
                         && !(native_ids.contains(id)
-                            && (super::use_fbip_cfg_path(function)
-                                || super::contracted_fbip_general(function).is_some()))
+                            && (use_fbip_cfg_path(function)
+                                || contracted_fbip_general(function).is_some()))
                 })
                 .map(|(function, _)| (&function.cfg, function.sig.span))
                 .chain(
                     mir.tests
                         .iter()
-                        .filter(|test| !super::jit_ownership::use_owned_cfg_test(&test.cfg, &meta))
+                        .filter(|test| !jit_ownership::use_owned_cfg_test(&test.cfg, &meta))
                         .map(|test| (&test.cfg, test.span)),
                 );
             let mut module_diags = Vec::new();
@@ -310,8 +313,8 @@ fn native_project_selection(
 /// Returns the current module's span-bearing diagnostics and span-free native exports separately.
 pub fn native_module_selection(
     modules: &[(&str, &SourceFile, &MirProgram)],
-    dependency_exports: &HashMap<String, crate::jit::NativeExport>,
-) -> (HashMap<String, crate::jit::NativeExport>, Vec<Diagnostic>) {
+    dependency_exports: &HashMap<String, NativeExport>,
+) -> (HashMap<String, NativeExport>, Vec<Diagnostic>) {
     if modules.iter().any(|(_, _, mir)| {
         mir.functions
             .iter()
@@ -334,8 +337,8 @@ pub fn native_module_selection(
 
 fn native_module_selection_once(
     modules: &[(&str, &SourceFile, &MirProgram)],
-    dependency_exports: &HashMap<String, crate::jit::NativeExport>,
-) -> (HashMap<String, crate::jit::NativeExport>, Vec<Diagnostic>) {
+    dependency_exports: &HashMap<String, NativeExport>,
+) -> (HashMap<String, NativeExport>, Vec<Diagnostic>) {
     let Some((name, source, mir)) = modules.last().copied() else {
         return (HashMap::new(), Vec::new());
     };
@@ -423,7 +426,7 @@ fn native_module_selection_once(
         methods,
         imported_fns,
         fn_ids: own_fn_ids,
-        foreign_fns: super::jit_ffi::plan_foreign_fns(mir, &mut ids),
+        foreign_fns: jit_ffi::plan_foreign_fns(mir, &mut ids),
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
@@ -443,14 +446,13 @@ fn native_module_selection_once(
         .filter(|(function, id)| {
             !meta.owned_cfg_fns.contains(id)
                 && !(native_ids.contains(id)
-                    && (super::use_fbip_cfg_path(function)
-                        || super::contracted_fbip_general(function).is_some()))
+                    && (use_fbip_cfg_path(function) || contracted_fbip_general(function).is_some()))
         })
         .map(|(function, _)| (&function.cfg, function.sig.span))
         .chain(
             mir.tests
                 .iter()
-                .filter(|test| !super::jit_ownership::use_owned_cfg_test(&test.cfg, &meta))
+                .filter(|test| !jit_ownership::use_owned_cfg_test(&test.cfg, &meta))
                 .map(|test| (&test.cfg, test.span)),
         );
     let mut diagnostics = Vec::new();
@@ -608,7 +610,7 @@ pub(crate) fn unsupported_body(
 ) -> avocet_diag::Diagnostic {
     use avocet_diag::{Diagnostic, ErrorCode, SpanRole};
     let target = host_target();
-    let Some(rejection) = super::jit_ownership::rejection(cfg) else {
+    let Some(rejection) = jit_ownership::rejection(cfg) else {
         return Diagnostic::builder(
             ErrorCode::E4017,
             format!("Native code for '{target}' does not support this body yet."),

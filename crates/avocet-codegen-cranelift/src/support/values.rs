@@ -5,12 +5,14 @@ use avocet_mir::{ReleaseClass, ReleasePlan, RuntimeRelease};
 use avocet_rt::MapKeyKind;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::Module;
+use cranelift_module::{FuncId, Module};
 
-use super::{FuncId, ProgramMeta, RtFuncs, clif_val_ty};
+use crate::meta::ProgramMeta;
+use crate::runtime_abi::RtFuncs;
+use crate::value_ops::{clif_val_ty, load_layout_value};
 
 /// Whether `ty` is a `Map<str, V>` value type supported by the JSON serializer (`jit_json.rs`).
-pub(super) fn json_map_value_supported(ty: &Ty) -> bool {
+pub(crate) fn json_map_value_supported(ty: &Ty) -> bool {
     matches!(
         ty,
         Ty::Str | Ty::I64 | Ty::U64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit
@@ -18,7 +20,7 @@ pub(super) fn json_map_value_supported(ty: &Ty) -> bool {
         || matches!(ty, Ty::Map { key, .. } if map_key(key))
 }
 
-pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
+pub(crate) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
     match ty {
         Ty::I64 | Ty::U64 | Ty::Bool => Some(MapKeyKind::Scalar),
         Ty::Str => Some(MapKeyKind::String),
@@ -26,14 +28,14 @@ pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
     }
 }
 
-pub(super) fn map_key(ty: &Ty) -> bool {
+pub(crate) fn map_key(ty: &Ty) -> bool {
     avocet_mir::map_value::is_supported_map_key(ty)
 }
 
 /// Returns the direct `CORE_FNS` drop symbol for a [`ReleasePlan`] when one exists (runtime
 /// handles other than `str` and lists of closures). All other managed plans use either inline
 /// fast-path list/str drops or `compile_planned_release`.
-pub(super) fn drop_symbol_from_plan(plan: &ReleasePlan) -> Option<&'static str> {
+pub(crate) fn drop_symbol_from_plan(plan: &ReleasePlan) -> Option<&'static str> {
     match &plan.root().release {
         ReleaseClass::Runtime(RuntimeRelease::String) => None,
         ReleaseClass::Runtime(kind) => Some(kind.clone().drop_symbol()),
@@ -51,25 +53,25 @@ pub(super) fn drop_symbol_from_plan(plan: &ReleasePlan) -> Option<&'static str> 
 
 /// Convenience wrapper deriving the direct `CORE_FNS` drop symbol from `meta`'s cached
 /// [`ReleasePlanner`].
-pub(super) fn drop_symbol(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<&'static str> {
+pub(crate) fn drop_symbol(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<&'static str> {
     let plan = meta.plan_release(ty).ok()?;
     drop_symbol_from_plan(&plan)
 }
 
-pub(super) fn is_native_handle_call(callee: &str) -> bool {
+pub(crate) fn is_native_handle_call(callee: &str) -> bool {
     matches!(callee, "std.process.run" | "std.fs.write_bytes")
         || ["std.net.", "std.http.", "std.db.", "std.tensor."]
             .iter()
             .any(|prefix| callee.starts_with(prefix))
 }
 
-pub(super) fn closure_target(callee: &str) -> Option<&str> {
+pub(crate) fn closure_target(callee: &str) -> Option<&str> {
     callee.strip_prefix("value.__closure$")
 }
 
 /// A call argument or stored value in the representation of its declared type `ty`:
 /// a float literal at the declared width, a literal `none` as a whole `Id<T>?`.
-pub(super) fn coerce_arg(
+pub(crate) fn coerce_arg(
     b: &mut FunctionBuilder<'_>,
     value: cranelift_codegen::ir::Value,
     ty: &Ty,
@@ -82,7 +84,7 @@ pub(super) fn coerce_arg(
     }
 }
 
-pub(super) fn signature(mut sig: Signature, params: &[Ty], ret: &Ty) -> Signature {
+pub(crate) fn signature(mut sig: Signature, params: &[Ty], ret: &Ty) -> Signature {
     sig.params.push(AbiParam::new(types::I64));
     sig.params
         .extend(params.iter().map(|ty| AbiParam::new(clif_val_ty(ty))));
@@ -93,7 +95,7 @@ pub(super) fn signature(mut sig: Signature, params: &[Ty], ret: &Ty) -> Signatur
 /// The entry of a closure of `target`: it takes the closure and the call's arguments, adds the
 /// reference an owned parameter consumes, loads the captures from the environment laid out as
 /// `env` and calls `target`.
-pub(super) fn compile_adapter<M: Module>(
+pub(crate) fn compile_adapter<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
     target: FuncId,
@@ -132,7 +134,7 @@ pub(super) fn compile_adapter<M: Module>(
         let call = b.ins().call(env_fn, &[closure]);
         let values = b.inst_results(call)[0];
         for (ty, offset) in captures.iter().zip(&env.field_offsets) {
-            args.push(super::load_layout_value(&mut b, values, *offset as i32, ty));
+            args.push(load_layout_value(&mut b, values, *offset as i32, ty));
         }
     }
     let call = b.ins().call(target, &args);

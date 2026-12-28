@@ -9,13 +9,13 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{FuncRef, InstBuilder, Value, types};
 use cranelift_frontend::FunctionBuilder;
 
-use super::jit_ownership::SysOp;
+use crate::support::ownership::SysOp;
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 
 /// The native CFG lowering of `op` on `vals`. `runtime` is the imported function of
 /// [`SysOp::symbol`].
-pub(super) fn emit_sys_op(
+pub(crate) fn emit_sys_op(
     builder: &mut FunctionBuilder<'_>,
     op: SysOp,
     vals: &[Value],
