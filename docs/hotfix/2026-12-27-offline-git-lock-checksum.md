@@ -81,7 +81,7 @@ Git 의존성 `dep` 하나를 `branch = "main"`으로 선언한 패키지 `app`�
 
 - 회귀 가능성이 있는 영역: `--locked`의 불일치 판정, lock v1에서 v2로의 이행, 빌드 캐시 지문. 해석 결과의 체크섬이 채워지면 캐시가 snapshot을 직접 해시하지 않으므로, (가)를 고르면 오프라인에서 고친 snapshot을 캐시가 놓칠 수 있다. `offline_builds_reuse_the_cache_until_a_package_source_changes`가 이를 검사한다.
 - 실패 시 복구 또는 변경 되돌리기: 정책 해석의 변경을 되돌린다. 지워진 체크섬은 온라인에서 `avocet pkg lock`을 실행하면 복구된다.
-- 배포 순서나 호환성 제약(해당 시): lockfile 형식은 바꾸지 않는다.
+- 배포 순서나 호환성 제약(해당 시): lockfile 형식은 바꾸지 않는다. [0.1.8-w10](../roadmap/schedule-0.1.8.md)에 배정했으며 0.1.8 릴리스 검증보다 먼저 끝낸다.
 
 ## 결과
 

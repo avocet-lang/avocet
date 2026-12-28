@@ -90,10 +90,33 @@
 - [ ] 사용하지 않는 런타임 링크 제외, 링크 시간 단축과 일반 CI 패키지 스모크를 검증한다.
 - [ ] [RFC-0024](../rfcs/0024-package-resolution-and-update.md)의 lock 기반 의존성 해석 및 업데이트 정책을 구현한다. journal 복구, 프로세스 간 snapshot 수명, Git 보안, Windows lock/원자 교체를 먼저 검증하고 CLI 모드·선택 업데이트·LSP/MCP 제한 분석을 완성한다.
 - [ ] resolver, CLI, compiler, test runner, doc, LSP, MCP가 같은 잠금 그래프와 immutable source snapshot 계약을 사용하며 변경·실패 경계 회귀를 통과한다.
+- [ ] Git 의존성이 있는 패키지에서 [오프라인 잠금 체크섬 결함](../hotfix/2026-12-27-offline-git-lock-checksum.md)을 고친다(`PKG-1`).
+- [ ] LSP/MCP가 lock 누락·오래됨·cache miss의 원인을 구분해 진단한다(`PKG-4`).
+- [ ] 개발 트리의 링커가 빌드 프로필로 런타임을 고른다(`TOOL-1`·`TOOL-2` 측정의 선행 작업).
+- 작업 순서: TOOL-5 → TOOL-1·TOOL-2 → TOOL-3 → 릴리스 검증. 체크섬 수정도 릴리스 검증보다 먼저 끝낸다.
 - 근거: [TOOL-1~3·TOOL-5](#작업-정의-및-완료-조건).
 - 구현 계획과 검증 기준: [0.1.8 일정](schedule-0.1.8.md) 및 [패키지 관리자 설계](../design/tooling/package-manager.md).
 
-### 0.1.9 — 패키지의 C 소스 빌드
+### 0.1.9 — 패키지 C 커널의 텐서 접근
+
+[RFC-0031](../rfcs/0031-native-tensor-abi.md)의 1단계를 구현한다. 네이티브 백엔드의 CPU 텐서가 범위이며, 함수 테이블과 `parallel_for`, CUDA 텐서는 포함하지 않는다.
+
+- [ ] FFI-10: C 호출의 읽기 인자가 같은 호출의 `mut` 갱신을 보는 결함을 고친다.
+- [ ] FFI-11: 런타임에 텐서의 읽기·쓰기 대여를 구현한다.
+- [ ] FFI-12: `tensor.zeros`와 `is_exported`를 추가한다.
+- [ ] FFI-13: `DLTensor` 매개변수를 투영하고 툴체인 헤더를 배포한다.
+- [ ] FFI-14: 공통 MIR과 두 네이티브 백엔드에 대여를 통합한다.
+- [ ] FFI-15: Windows와 Linux에서 별도로 빌드한 C 라이브러리와 `ml` 패키지의 실제 커널로 검증한다.
+- [ ] LLVM Release가 [C 구조체 포인터의 필드 읽기](../hotfix/2026-12-28-llvm-c-struct-field-read.md)를 지원한다.
+- [ ] LLVM Release가 [재귀 `enum`](../hotfix/2026-12-28-llvm-recursive-enum.md)을 지원한다.
+- [ ] [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`](../hotfix/2026-12-28-par-kernel-calls.md)가 빌드되고, 지원하지 않는 호출은 `check`가 진단한다.
+- 선행 조건:
+  - RFC-0031의 승인. FFI-10과 헤더 결함의 수정은 승인을 기다리지 않는다.
+  - FFI-13의 헤더 배포: [헤더 조건부 컴파일 결함](../hotfix/2026-12-28-c-header-conditionals.md)의 수정과 0.1.8의 TOOL-3.
+  - FFI-15의 Windows 배포 패키지 검증: 0.1.8의 TOOL-5.
+- 근거: [FFI-10~15](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.9.md), [FFI 설계](../design/runtime/ffi.md).
+
+### 0.1.10 — 패키지의 C 소스 빌드
 
 [RFC-0029](../rfcs/0029-native-build-support.md)의 1단계를 구현한다. Windows MSVC와 Linux GNU 호스트의 C 공유 라이브러리가 범위이며, 정적 라이브러리, C++, macOS와 크로스 컴파일은 포함하지 않는다.
 
@@ -103,8 +126,8 @@
 - [ ] PKG-9: `build`·`run`·`test`의 링크와 로딩, 작업 공간 빌드 캐시에 통합하고 CLI 레퍼런스와 안내서를 갱신한다.
 - [ ] PKG-10: `terminal` 패키지를 새 선언으로 옮기고 이를 Git 의존성으로 쓰는 앱을 Windows와 Linux에서 검증한다.
 - PKG-6~9는 함께 배포한다. 캐시 검증과 원자적 게시 없이 네이티브 빌드를 먼저 활성화하지 않는다.
-- 선행 조건: 0.1.8의 PKG-1, PKG-2, TOOL-5.
-- 근거: [PKG-6~10](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.9.md), [ADR-0027](../adr/0027-declarative-native-builds.md), [네이티브 빌드 설계](../design/tooling/native-build.md).
+- 선행 조건: 0.1.8의 PKG-1, PKG-2, TOOL-5. PKG-8의 툴체인 헤더 처리는 0.1.9의 FFI-13.
+- 근거: [PKG-6~10](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.10.md), [ADR-0027](../adr/0027-declarative-native-builds.md), [네이티브 빌드 설계](../design/tooling/native-build.md).
 
 ## 공통 완료 조건
 
@@ -136,16 +159,22 @@
 | TOOL-2 | 0.1.8 | 작은 파일의 Debug 빌드 링크 시간이 150 ms 이하가 되도록 개선한다. |
 | TOOL-3 | 0.1.8 | 일반 CI에서 배포 패키지 스모크 검사를 수행한다. |
 | TOOL-5 | 0.1.8 | Rust가 없거나 다른 `rustc` 버전이어도 Windows 패키지로 네이티브 빌드가 된다. |
-| PKG-1 | 0.1.8 | RFC-0024의 lock v2·공통 resolver·일반 CLI lock 조정 계약을 구현한다. 유효한 잠금 SHA를 빌드 중 최신화하지 않고 `--locked`, `--offline`, `--frozen`의 조합과 실패를 회귀 검증한다. |
+| PKG-1 | 0.1.8 | RFC-0024의 lock v2·공통 resolver·일반 CLI lock 조정 계약을 구현한다. 유효한 잠금 SHA를 빌드 중 최신화하지 않고 `--locked`, `--offline`, `--frozen`의 조합과 실패를 회귀 검증한다. Git 의존성이 있어도 `--frozen`이 유효한 lockfile을 받아들이고 `--offline`이 체크섬을 바꾸지 않는다. |
 | PKG-2 | 0.1.8 | Git source digest와 실제 immutable snapshot을 각각 검증한다. 프로세스 간 workspace lock, journal 영속성, 원자 교체 및 강제 종료 복구가 기존 또는 새 lock pair를 보존하고, 사용 중 snapshot은 변경·삭제되지 않는다. |
 | PKG-3 | 0.1.8 | 전체·선택 업데이트가 최소 변경 규칙, 동일 저장소/ref 후보 SHA 고정, dry-run 불변 및 명확한 업데이트 결과 보고를 만족한다. `pkg add/remove/tree`의 정상 오류와 중단 복구를 검증한다. |
-| PKG-4 | 0.1.8 | LSP/MCP는 lock/cache만 읽으며 lock 누락·오래됨·cache miss에서 미확정 외부 의존성을 선택하지 않고 제한 분석 및 진단을 제공한다. |
+| PKG-4 | 0.1.8 | LSP/MCP는 lock/cache만 읽으며 lock 누락·오래됨·cache miss에서 미확정 외부 의존성을 선택하지 않고 제한 분석 및 진단을 제공한다. 진단은 세 원인을 구분하고 해결 명령을 안내한다. |
 | PKG-5 | 0.1.8 | Git transport/config/helper/filter/hook/submodule/LFS/symlink/credential 정책과 Windows lock·원자 파일 교체를 정상·경계·실패 회귀로 검증한다. |
-| PKG-6 | 0.1.9 | 유효한 선언은 직렬화 왕복에서 유지되고, 잘못된 키·경로·이름과 미지원 `cpp`·`static`은 오류가 된다. 선언이 없는 기존 매니페스트의 fingerprint는 바뀌지 않는다. `check`, `doc`, LSP, MCP는 컴파일러를 실행하지 않는다. |
-| PKG-7 | 0.1.9 | 일반 PowerShell, `cmd`, Git Bash와 Linux 셸에서 추가 환경 설정 없이 C 공유 라이브러리를 만든다. 불완전한 SDK를 건너뛰고, Windows DLL은 Debug와 Release 모두 `/MD`를 쓰며, 도구 누락과 미지원 대상은 정해진 오류를 낸다. |
-| PKG-8 | 0.1.9 | 입력이 같으면 컴파일러를 실행하지 않고, 소스·헤더·옵션·도구가 바뀌면 다시 빌드한다. 동시 빌드, 강제 종료, 산출물 손상 회귀를 통과하고 Git 스냅샷은 변하지 않는다. |
-| PKG-9 | 0.1.9 | Git·path 패키지의 `build`·`run`·`test`가 Cranelift와 LLVM에서 같은 결과를 낸다. 라이브러리 패키지의 `build`도 C 오류를 보고하고, C 변경이 작업 공간 캐시에 반영되며, 기존 `[native]` 회귀를 통과한다. |
-| PKG-10 | 0.1.9 | `terminal` 자체의 `build`·`test`와 `todo` 앱의 `build`·`run`·`test`가 두 플랫폼에서 수동 빌드 단계 없이 성공하고, 결과와 빌드 시간을 보고서에 남긴다. |
+| FFI-10 | 0.1.9 | 같은 변수를 `mut`과 읽기 인자로 넘긴 C 호출에서 읽기 인자가 이전 값을 유지하고, 겹치지 않는 호출에는 복사가 늘지 않는다. |
+| FFI-11 | 0.1.9 | 단독 소유한 저장소는 할당 없이 제자리에서 쓰고, 공유하거나 DLPack으로 가져온 저장소는 복사한다. 대여 중에는 저장소가 해제되거나 넘어가지 않는다. |
+| FFI-12 | 0.1.9 | `zeros`가 리스트를 할당하지 않고 텐서를 만들며 잘못된 형상은 `Err`를 반환한다. `is_exported`는 모든 별칭에서 넘긴 상태를 반환한다. |
+| FFI-13 | 0.1.9 | `check`가 올바른 텐서 인자를 받고 잘못된 배치와 `mut` 인자를 진단한다. 헤더의 조건부 컴파일을 평가해 `dlpack.h`를 C와 같게 읽는다. 배포 패키지에서 헤더를 추가 옵션 없이 찾는다. |
+| FFI-14 | 0.1.9 | JIT, Debug, LLVM Release가 같은 결과를 내고, 넘길 수 없는 텐서는 C를 호출하기 전에 `E3027`로 트랩한다. |
+| FFI-15 | 0.1.9 | RFC-0031의 1단계 검증 표를 두 플랫폼에서 통과하고, 실제 커널의 결과와 시간을 보고서에 남긴다. 배포 패키지로도 빌드하고 실행한다. |
+| PKG-6 | 0.1.10 | 유효한 선언은 직렬화 왕복에서 유지되고, 잘못된 키·경로·이름과 미지원 `cpp`·`static`은 오류가 된다. 선언이 없는 기존 매니페스트의 fingerprint는 바뀌지 않는다. `check`, `doc`, LSP, MCP는 컴파일러를 실행하지 않는다. |
+| PKG-7 | 0.1.10 | 일반 PowerShell, `cmd`, Git Bash와 Linux 셸에서 추가 환경 설정 없이 C 공유 라이브러리를 만든다. 불완전한 SDK를 건너뛰고, Windows DLL은 Debug와 Release 모두 `/MD`를 쓰며, 도구 누락과 미지원 대상은 정해진 오류를 낸다. |
+| PKG-8 | 0.1.10 | 입력이 같으면 컴파일러를 실행하지 않고, 소스·헤더·옵션·도구가 바뀌면 다시 빌드한다. 동시 빌드, 강제 종료, 산출물 손상 회귀를 통과하고 Git 스냅샷은 변하지 않는다. |
+| PKG-9 | 0.1.10 | Git·path 패키지의 `build`·`run`·`test`가 Cranelift와 LLVM에서 같은 결과를 낸다. 라이브러리 패키지의 `build`도 C 오류를 보고하고, C 변경이 작업 공간 캐시에 반영되며, 기존 `[native]` 회귀를 통과한다. |
+| PKG-10 | 0.1.10 | `terminal` 자체의 `build`·`test`와 `todo` 앱의 `build`·`run`·`test`가 두 플랫폼에서 수동 빌드 단계 없이 성공하고, 결과와 빌드 시간을 보고서에 남긴다. |
 | WASM-1 | 0.1.7 | 외부 시스템을 사용하지 않는 지원 픽스처가 WASM에서도 네이티브와 같은 결과를 낸다. |
 | TOOL-4 | 0.1.7 | `check`가 WASI 미지원 기능을 빌드 전에 진단한다. |
 | LLVM-1 | 0.1.7 | 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강과 정책을 검증한다. |
