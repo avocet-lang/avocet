@@ -1,0 +1,20 @@
+struct Limits {
+    retries: u8?
+}
+
+test "a narrow literal fills an optional slot" {
+    let limits = Limits { retries: 5 }
+    let ratio: f32? = 1.5
+    assert limits.retries == Some(5)
+    assert ratio == Some(1.5)
+}
+
+test "a result fills an optional slot" {
+    let outcome: Result<i64, str>? = Ok(1)
+    assert outcome == Some(Ok(1))
+}
+
+test "a lambda fills an optional slot" {
+    let step: (fn(i64) -> i64)? = |x| x + 1
+    assert step != none
+}

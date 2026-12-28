@@ -1,0 +1,15 @@
+use std.time
+
+test "seconds past the nanosecond range trap" {
+    let limit = time.sec(9223372036854775807)
+    assert limit < time.sec(0)
+}
+
+test "milliseconds past the nanosecond range trap" {
+    let limit = time.ms(9223372036854775807)
+    assert limit < time.sec(0)
+}
+
+test "the largest whole second count is accepted" {
+    assert time.sec(9223372036).as_secs() == 9223372036
+}

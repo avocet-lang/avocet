@@ -1,0 +1,14 @@
+fn store(value: i64?) -> (i64?)? {
+    let slot: (i64?)? = value
+    return slot
+}
+
+test "a stored none keeps its depth" {
+    let empty: i64? = none
+    assert store(empty) != none
+}
+
+test "a present optional is wrapped once more" {
+    let present: i64? = 4
+    assert store(present) == Some(Some(4))
+}

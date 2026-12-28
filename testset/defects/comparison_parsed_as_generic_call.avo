@@ -1,0 +1,10 @@
+fn both(left: bool, right: bool) -> bool {
+    return left and right
+}
+
+test "spaced comparisons are separate arguments" {
+    let low = 1
+    let mid = 2
+    let high = 9
+    assert both(low < mid, high > (mid + 1))
+}

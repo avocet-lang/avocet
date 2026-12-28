@@ -1,0 +1,14 @@
+fn code(level: i64) -> i64 {
+    return level * 10
+}
+
+test "a map literal can start with a negative key" {
+    let labels = {-1: "below", 0: "ground"}
+    assert labels[-1] == "below"
+    assert labels.len == 2
+}
+
+test "a map literal can start with a computed key" {
+    let labels = {code(1): "ten", 0: "zero"}
+    assert labels[10] == "ten"
+}

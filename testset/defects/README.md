@@ -1,0 +1,7 @@
+# 결함 재현 케이스
+
+[hotfix 계획](../../docs/hotfix/README.md) 가운데 2026-12-28에 등록한 결함 31건의 재현 코드다. 이름이 같은 `.json`은 결함을 고친 뒤의 기대 결과다. 아직 고치지 않은 결함은 이 기대와 다르게 동작한다.
+
+- 케이스 하나를 실행한다: `avocet test --offline testset/defects/const_cycle.avo`
+- `polymorphic_recursion.avo`는 고치기 전까지 끝나지 않고 메모리를 초당 600MiB 이상 쓴다. 메모리 한도 없이 실행하지 않는다.
+- 계획 문서의 `avocet run --offline -- testset/defects`는 케이스를 만든 별도 프로젝트의 실행기를 부르는 명령이다. 이 저장소에는 그 실행기가 없다.

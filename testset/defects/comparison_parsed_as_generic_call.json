@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "comparison_parsed_as_generic_call.avo",
+      "name": "spaced comparisons are separate arguments",
+      "status": "success"
+    }
+  ]
+}

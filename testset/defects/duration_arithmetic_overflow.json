@@ -1,0 +1,30 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "duration_arithmetic_overflow.avo",
+      "name": "adding past the longest duration traps",
+      "status": "failure",
+      "error_code": "E3021"
+    },
+    {
+      "file": "duration_arithmetic_overflow.avo",
+      "name": "subtracting past the shortest duration traps",
+      "status": "failure",
+      "error_code": "E3021"
+    },
+    {
+      "file": "duration_arithmetic_overflow.avo",
+      "name": "multiplying past the longest duration traps",
+      "status": "failure",
+      "error_code": "E3021"
+    },
+    {
+      "file": "duration_arithmetic_overflow.avo",
+      "name": "durations in range add up",
+      "status": "success"
+    }
+  ]
+}

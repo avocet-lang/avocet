@@ -19,7 +19,38 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 
 | 순서 | 등급 | 계획 | 범위 | 상태 |
 | --- | --- | --- | --- | --- |
+| 10c | P0 | [불변 리스트를 변경 메서드로 바꿀 수 있음](2026-12-28-immutable-list-mutation.md) | `let` 변수와 읽기 전용 매개변수의 `push`·`pop` 등이 호출자의 값을 바꾸고, 캡처한 리스트에서는 이중 해제 | 초안 |
+| 10d | P0 | [`Result<T?, E>`에 `Ok(value)`를 넣으면 접근 위반이 발생함](2026-12-28-result-optional-payload.md) | `check`를 통과한 `Result<T?, E>` 값을 읽으면 접근 위반 | 초안 |
+| 10e | P0 | [`T?` 값을 `(T?)?` 자리에 넣으면 감싸지 않음](2026-12-28-nested-optional-wrapping.md) | `check`를 통과한 `(T?)?` 값을 읽으면 접근 위반. `none`은 다른 값이 됨 | 초안 |
 | 11j | P1 | [긴 클로저 사슬을 해제할 때 스택이 넘침](2026-12-27-closure-chain-release-recursion.md) | 네이티브 런타임의 클로저 해제가 재귀해 올바른 프로그램이 비정상 종료 | 초안 |
+| 11s | P1 | [`any`·`all`·`find`가 순회 중에 바뀐 원본을 읽음](2026-12-28-predicate-source-mutation.md) | 클로저가 원본을 바꾸면 틀린 답을 내거나 끝나지 않음 | 초안 |
+| 11t | P1 | [실수를 `i64`로 바꿀 때 범위를 검사하지 않음](2026-12-28-float-to-i64-range.md) | 범위 밖의 값과 NaN이 `E3021` 없이 다른 값이 됨 | 초안 |
+| 11u | P1 | [`Duration`의 덧셈과 뺄셈이 넘치면 부호가 바뀜](2026-12-28-duration-arithmetic-overflow.md) | JIT·Debug는 순환하고 Release의 `+`·`-`는 트랩해 백엔드마다 다름. 명세에 규칙 추가 필요 | 초안 |
+| 11v | P1 | [`time.sec`와 `time.ms`가 큰 값을 잘못된 기간으로 바꿈](2026-12-28-duration-unit-overflow.md) | 긴 제한 시간이 음수가 됨. 11u와 같은 규칙으로 처리 | 초안 |
+| 11w | P1 | [트레이트 메서드의 계약을 검사하지 않음](2026-12-28-trait-method-contract.md) | 위반을 진단 없이 무시. 선행 조건: 구현이 계약을 물려받는지 결정 | 초안 |
+| 11x | P1 | [시프트가 덧셈보다 늦게 묶임](2026-12-28-shift-precedence.md) | `1 + 2 << 3`이 24. 명세가 RFC-0022·EBNF와 반대. 선행 조건: 어느 쪽을 고칠지 결정 | 초안 |
+| 11y | P1 | [다형 재귀 함수에서 컴파일이 끝나지 않고 메모리를 소진함](2026-12-28-polymorphic-recursion.md) | `check`와 빌드가 끝나지 않고 초당 600MiB 이상 사용. 한도와 오류 코드 필요 | 초안 |
+| 11z | P1 | [깊게 중첩한 블록에서 컴파일러가 비정상 종료함](2026-12-28-deep-block-nesting.md) | 수천 겹의 블록이나 긴 메서드 사슬에서 진단 없이 스택이 넘침 | 초안 |
+| 12a | P1 | [뒤에 선언한 상수를 참조하면 빌드가 실패함](2026-12-28-const-forward-reference.md) | 선언 순서에 따라 올바른 프로그램이 `E4017`이나 위치 없는 오류로 실패 | 초안 |
+| 12b | P1 | [상수의 순환 참조를 진단하지 않음](2026-12-28-const-cycle.md) | 쓰지 않는 순환 상수가 `check`를 통과한 뒤 빌드에서 실패. 12a와 함께 처리 | 초안 |
+| 12c | P1 | [계약식의 `??`와 값 생성식이 빌드에서 실패함](2026-12-28-contract-coalesce.md) | 11e에서 대부분 해결됨. 값을 담는 enum 생성은 아직 `E4030`으로 잘못 거부 | 초안 |
+| 12d | P1 | [계약식의 비트 연산과 시프트가 빌드에서 실패함](2026-12-28-contract-bitwise.md) | 11e에서 해결됨(네 백엔드에서 확인). 종료 처리만 남음 | 초안 |
+| 12e | P1 | [계약식의 리스트 인덱스가 빌드에서 실패함](2026-12-28-contract-list-index.md) | 11e에서 해결됨(네 백엔드에서 확인). 종료 처리만 남음 | 초안 |
+| 12f | P1 | [`T?` 자리의 값에 기대 타입 `T`가 전달되지 않음](2026-12-28-optional-slot-expected-type.md) | `let n: u8? = 5`, `[i64]? = []` 등을 거부하거나 코드 생성에서 실패 | 초안 |
+| 12g | P1 | [네이티브가 여러 종류의 불변식을 거부함](2026-12-28-invariant-conditions.md) | 리스트 길이, 옵션, 중첩 필드 등을 쓰는 불변식이 있으면 구조체를 만들 수 없음 | 초안 |
+| 12h | P1 | [`async` 블록의 `return`을 바깥 함수의 타입으로 검사함](2026-12-28-async-block-return-type.md) | 결과 타입이 바깥 함수와 다른 `async` 블록을 `E4001`로 거부 | 초안 |
+| 12i | P1 | [비교식 두 개를 제네릭 호출로 읽음](2026-12-28-comparison-parsed-as-generic-call.md) | `both(a < b, c > (d))`를 거부 | 초안 |
+| 12j | P1 | [조건식 안의 호출 인자에 구조체 리터럴을 쓸 수 없음](2026-12-28-struct-literal-in-condition-call.md) | `if fits(Size { w: 1 })`를 `E1025`로 거부 | 초안 |
+| 12k | P1 | [맵 리터럴의 첫 키가 식이면 블록으로 읽음](2026-12-28-map-literal-first-key.md) | `{-1: "below"}`를 `E1023`으로 거부 | 초안 |
+| 12l | P1 | [비트 연산식의 리터럴이 기대 타입을 받지 못함](2026-12-28-bitwise-literal-expected-type.md) | `let mask: u8 = 1 << 3`을 `E4001`로 거부 | 초안 |
+| 12m | P1 | [`contains`와 `index_of`가 구조적 동등성을 지원하지 않음](2026-12-28-contains-structural-equality.md) | 원소가 레코드, 튜플, 옵션, 리스트면 `E4014` | 초안 |
+| 12n | P1 | [`sorted`가 `bool`, 좁은 정수, `f32`를 지원하지 않음](2026-12-28-sorted-element-types.md) | 네이티브에서 `E4017` | 초안 |
+| 12o | P1 | [네이티브가 `u64.to_str()`을 지원하지 않음](2026-12-28-u64-to-str.md) | `E4017`. 보간은 동작 | 초안 |
+| 12p | P1 | [`println(duration)`을 거부함](2026-12-28-duration-direct-output.md) | `E4001`. 보간은 동작 | 초안 |
+| 12q | P1 | [타입 자리의 `T??`를 해석하지 못함](2026-12-28-double-optional-type.md) | `i64??`를 `E1020`으로 거부 | 초안 |
+| 12r | P1 | [`-> ()` 함수에서 `return ()`을 거부함](2026-12-28-unit-return-value.md) | `E4001` | 초안 |
+| 12s | P1 | [패턴의 정수 리터럴 범위를 검사하지 않음](2026-12-28-pattern-literal-range.md) | `u8`의 `match`에서 `300`이나 `-1`을 받아들임 | 초안 |
+| 12t | P1 | [사용자 타입의 연관 함수를 호출할 수 없음](2026-12-28-associated-function-call.md) | 선언은 통과하고 호출은 `E4002`. 선행 조건: 지원할지, 선언을 거부할지 결정 | 초안 |
 | 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 갓 만든 실행 파일의 실행이나 덮어쓰기가 간헐적으로 실패. Windows CI에서도 발생 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |

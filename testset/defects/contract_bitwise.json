@@ -1,0 +1,18 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "contract_bitwise.avo",
+      "name": "a precondition can test a bit",
+      "status": "success"
+    },
+    {
+      "file": "contract_bitwise.avo",
+      "name": "a failed bit precondition traps",
+      "status": "failure",
+      "error_code": "E3012"
+    }
+  ]
+}

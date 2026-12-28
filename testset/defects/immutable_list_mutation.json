@@ -1,0 +1,8 @@
+{
+  "compile": {
+    "status": "failure",
+    "file": "immutable_list_mutation.avo",
+    "error_code": "E2042"
+  },
+  "tests": []
+}

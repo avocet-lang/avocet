@@ -1,0 +1,16 @@
+async fn measure(value: i64) -> i64 {
+    await task.sleep_ms(1)
+    return value * 2
+}
+
+async fn report(value: i64) -> str {
+    let total = await task.scope(|s| async {
+        let job = s.spawn(|| measure(value))
+        return await job
+    })
+    return "total={total}"
+}
+
+test "an async block returns its own type" {
+    assert await report(4) == "total=8"
+}

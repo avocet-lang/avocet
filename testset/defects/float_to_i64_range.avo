@@ -1,0 +1,22 @@
+fn to_ticks(seconds: f64) -> i64 {
+    return i64(seconds)
+}
+
+test "a float above the i64 range traps" {
+    let ticks = to_ticks(1e19)
+    assert ticks == 0
+}
+
+test "nan has no i64 value" {
+    let zero = 0.0
+    assert to_ticks(zero / zero) == 1
+}
+
+test "nan has no i32 value" {
+    let zero = 0.0
+    assert i32(zero / zero) == 1
+}
+
+test "a float inside the range truncates toward zero" {
+    assert to_ticks(-2.9) == -2
+}

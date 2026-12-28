@@ -1,0 +1,13 @@
+fn half(size: i64) -> i64
+    requires size & 1 == 0
+{
+    return size / 2
+}
+
+test "a precondition can test a bit" {
+    assert half(8) == 4
+}
+
+test "a failed bit precondition traps" {
+    assert half(7) == 3
+}

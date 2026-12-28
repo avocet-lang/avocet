@@ -1,0 +1,10 @@
+fn first_after_clear(items: [i64]) -> i64 {
+    items.clear()
+    return items.len
+}
+
+test "a read-only parameter cannot clear the caller's list" {
+    let items = [1, 2, 3]
+    let _ = first_after_clear(items)
+    assert items.len == 3
+}

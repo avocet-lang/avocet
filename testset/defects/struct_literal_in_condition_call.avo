@@ -1,0 +1,24 @@
+struct Size {
+    w: i64
+    h: i64
+}
+
+fn area(size: Size) -> i64 {
+    return size.w * size.h
+}
+
+test "a call in an if condition takes a struct literal" {
+    let mut large = false
+    if area(Size { w: 4, h: 5 }) > 10 {
+        large = true
+    }
+    assert large
+}
+
+test "a call in a match value takes a struct literal" {
+    let label = match area(Size { w: 1, h: 2 }) {
+        2 => "two"
+        _ => "other"
+    }
+    assert label == "two"
+}

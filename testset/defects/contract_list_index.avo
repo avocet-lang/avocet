@@ -1,0 +1,14 @@
+fn head(items: [i64]) -> i64
+    requires items.len > 0
+    requires items[0] > 0
+{
+    return items[0]
+}
+
+test "a precondition can read a list element" {
+    assert head([4, 5]) == 4
+}
+
+test "a failed element precondition traps" {
+    assert head([-1]) == -1
+}

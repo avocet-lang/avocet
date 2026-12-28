@@ -1,0 +1,14 @@
+fn page_size(limit: i64?) -> i64
+    requires (limit ?? 1) > 0
+{
+    return limit ?? 20
+}
+
+test "a precondition can use a fallback" {
+    assert page_size(none) == 20
+    assert page_size(Some(5)) == 5
+}
+
+test "a failed fallback precondition traps" {
+    assert page_size(Some(-3)) == -3
+}

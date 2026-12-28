@@ -1,0 +1,22 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "sorted_element_types.avo",
+      "name": "narrow integers sort by value",
+      "status": "success"
+    },
+    {
+      "file": "sorted_element_types.avo",
+      "name": "bool sorts false before true",
+      "status": "success"
+    },
+    {
+      "file": "sorted_element_types.avo",
+      "name": "f32 sorts by value",
+      "status": "success"
+    }
+  ]
+}

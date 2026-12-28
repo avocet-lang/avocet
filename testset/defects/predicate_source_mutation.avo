@@ -1,0 +1,26 @@
+test "any visits the list it was called on" {
+    let mut queue = [1, 2, 3]
+    let found = queue.any(|x| {
+        queue.clear()
+        x == 3
+    })
+    assert found
+}
+
+test "all visits the list it was called on" {
+    let mut queue = [1, 2, 3]
+    let small = queue.all(|x| {
+        queue.clear()
+        x < 3
+    })
+    assert not small
+}
+
+test "find visits the list it was called on" {
+    let mut queue = [1, 2, 3]
+    let found = queue.find(|x| {
+        queue.clear()
+        x == 3
+    })
+    assert found == Some(3)
+}

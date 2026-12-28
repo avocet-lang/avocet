@@ -1,0 +1,20 @@
+use std.time
+
+test "adding past the longest duration traps" {
+    let longest = time.ns(9223372036854775807)
+    assert longest + time.ns(1) < longest
+}
+
+test "subtracting past the shortest duration traps" {
+    let shortest = time.ns(-9223372036854775808)
+    assert shortest - time.ns(1) > shortest
+}
+
+test "multiplying past the longest duration traps" {
+    let longest = time.ns(9223372036854775807)
+    assert longest.mul(2) < longest
+}
+
+test "durations in range add up" {
+    assert time.ms(1) + time.us(500) == time.us(1500)
+}

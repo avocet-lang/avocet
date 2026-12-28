@@ -1,0 +1,23 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "invariant_conditions.avo",
+      "name": "an invariant can read a list length",
+      "status": "success"
+    },
+    {
+      "file": "invariant_conditions.avo",
+      "name": "an invariant can read a nested field",
+      "status": "success"
+    },
+    {
+      "file": "invariant_conditions.avo",
+      "name": "a broken list length invariant traps",
+      "status": "failure",
+      "error_code": "E3014"
+    }
+  ]
+}
