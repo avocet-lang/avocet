@@ -615,7 +615,8 @@ impl<'a, 'b> Walk<'a, 'b> {
                     self.expr(base);
                     self.method(base, field, span);
                 }
-                HirExprKind::Error => {}
+                // A variant constructor only builds a value; the arguments are judged separately.
+                HirExprKind::Error | HirExprKind::EnumVariant { .. } => {}
                 HirExprKind::FnRef(id) => self.call(&HirCallee::Function(*id), span),
                 _ => {
                     self.expr(callee);

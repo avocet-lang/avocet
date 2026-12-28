@@ -1,6 +1,6 @@
 # Hotfix: 계약식의 비트 연산과 시프트가 빌드에서 실패함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `구현 완료, 회귀 대기` | 담당: `에이전트` | 작성일: `2026-12-28`
 
 심각도: `S4` | 진단 항목: `CON-4` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -90,18 +90,18 @@ test "workaround" {
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 본문의 정수 연산 하강을 재사용한다. 시프트 횟수 검사(`E3024`)도 함께 적용한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 본문의 정수 연산 하강을 재사용한다. 시프트 횟수 검사(`E3024`)도 함께 적용한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a precondition can test a bit” 통과, “a failed bit precondition traps” `E3012` | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `avocet test --offline testset/defects/contract_bitwise.avo` | 컴파일 성공, “a precondition can test a bit” 통과, “a failed bit precondition traps” `E3012` | 통과 |
+| 관련 회귀 | 컴파일러 저장소의 관련 범위 테스트 | 기존 케이스 모두 통과 | 대기 |
 
 ## 결과
 
-구현 전이다.
+[11e](completed/2026-12-26-contract-clause-calls.md)가 계약식을 본문과 같은 MIR 함수로 하강하면서 해결됐다. 별도 수정은 없다. `language_contract_clause_calls_e2e`가 JIT, Debug, LLVM Release, WASM에서 같은 결과를 확인한다. 비트 연산과 시프트를 쓰는 조건, 위반(`E3012`), 범위를 벗어난 시프트 횟수(`E3024`)를 포함한다.

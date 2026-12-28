@@ -9,6 +9,17 @@ enum Shape {
     Empty
 }
 
+enum Label {
+    Text(str)
+    Pair([str], i64)
+    Blank
+}
+
+enum Slot<T> {
+    Full(T)
+    Vacant
+}
+
 struct Point {
     x: i64
     y: i64
@@ -126,6 +137,24 @@ fn expressions(n: i64, u: u64, xs: [i64], shape: Shape, text: str?) -> i64
     return n
 }
 
+fn label(text: str, n: i64) -> Label {
+    if n == 0 {
+        return Label.Blank
+    }
+    return Label.Text("{text}{n}")
+}
+
+// Building a variant is not a call of a function value.
+fn constructors(n: i64, text: str) -> Label
+    requires Shape.Circle(n) == Shape.Circle(3) and area(Shape.Square(n)) == 9
+    requires Slot.Full(n) != Slot.Vacant and Slot.Full<str>(text) == Slot.Full("a")
+    requires Label.Pair([text, "{n}"], n) == Label.Pair(["a", "3"], 3)
+    ensures result == Label.Text("{text}{n}") and result == label(text, n)
+    ensures old(Label.Text(text)) != result
+{
+    return label(text, n)
+}
+
 fn structures(a: Point, b: Point, h: Holder) -> Point
     requires a != b and a == (Point { x: 1, y: 2 })
     requires h.items == [h.name, "b"]
@@ -197,6 +226,7 @@ test "calls and expressions in contract clauses" {
     assert functions(10, [1, 2, 3]) == 10
     let max: u64 = 18446744073709551615
     assert expressions(5, max, [1, 2, 3], Shape.Circle(2), none) == 5
+    assert constructors(3, "a") == Label.Text("a3")
     let a = Point { x: 1, y: 2 }
     let kept = structures(a, Point { x: 2, y: 1 }, Holder { name: "a", items: ["a", "b"] })
     assert kept.norm() == 5
@@ -235,4 +265,8 @@ pub async fn main() {
     println(waits(time.ms(3)))
     println(moved(moved(p, 1), 2).x)
     println(await later("n", 4))
+    match constructors(3, "a") {
+        Label.Text(text) => { println(text) }
+        _ => { println("failed") }
+    }
 }

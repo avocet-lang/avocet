@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const EXPECTED: &str = "-1\n10\n5\n2\n3\n3 7\n2\nfailed\nb\n3\n6\nn:4\n";
+const EXPECTED: &str = "-1\n10\n5\n2\n3\n3 7\n2\nfailed\nb\n3\n6\nn:4\na3\n";
 
 const FUNCTIONS: &str = r#"struct Point {
     x: i64
@@ -23,6 +23,11 @@ impl Point {
         self.x += by
         return self.x
     }
+}
+
+enum Slot {
+    Full(str)
+    Empty
 }
 
 fn positive(n: i64) -> bool { return n > 0 }
@@ -45,7 +50,7 @@ fn halve(n: i64) -> i64? {
 
 /// Clauses of `fn f(n: i64) -> i64`, which returns `n`: name, clause, argument, and the code
 /// that a call raises.
-const TRAPS: [(&str, &str, &str, &str); 18] = [
+const TRAPS: [(&str, &str, &str, &str); 20] = [
     ("builtin", "requires n.abs() > 5", "1", "E3012"),
     ("function", "requires positive(n)", "0", "E3012"),
     ("result", "ensures positive(result)", "0", "E3013"),
@@ -73,7 +78,14 @@ const TRAPS: [(&str, &str, &str, &str); 18] = [
         "-1",
         "E3012",
     ),
+    (
+        "payload",
+        "requires Slot.Full(\"{n}\") == Slot.Full(\"1\")",
+        "2",
+        "E3012",
+    ),
     ("bits", "requires n & 6 != 0 and n << 1 != 8", "4", "E3012"),
+    ("shift", "requires 1 << n > 0", "64", "E3024"),
     // A trap in a clause keeps its own code, and so does the contract of a called function.
     ("divide", "requires tenth(n) > 0", "0", "E3020"),
     ("index", "requires [1, 2][n] > 0", "9", "E3023"),
@@ -343,7 +355,7 @@ fn clauses_call_functions_of_other_modules() {
     let dir = scratch("modules");
     let library = |body: &str| {
         let text = format!(
-            "pub struct Item {{\n    pub n: i64\n}}\n\nimpl Item {{\n    pub fn fine(self) -> bool \
+            "pub enum Kind {{\n    One(i64)\n    Other\n}}\n\npub struct Item {{\n    pub n: i64\n}}\n\nimpl Item {{\n    pub fn fine(self) -> bool \
              {{ return self.n > 0 }}\n}}\n\npub const LOW: i64 = 1\n\npub fn quiet(n: i64) -> \
              bool {{\n    {body}\n    return n > LOW\n}}\n\npub fn same<T>(xs: [T], n: i64) -> \
              bool {{ return xs.len == n }}\n"
@@ -355,6 +367,7 @@ fn clauses_call_functions_of_other_modules() {
 
 fn f(item: lib.Item, names: [str]) -> i64
     requires item.fine() and lib.quiet(item.n) and lib.same(names, 1)
+    requires lib.Kind.One(item.n) != lib.Kind.Other
     ensures old(lib.same(names, 1)) and result == item.n
 { return item.n }
 

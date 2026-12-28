@@ -10,6 +10,15 @@ use std.par
 use std.process
 use std.time
 struct Box { n: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+    Tagged(str, i64)
+}
+enum Slot<T> {
+    Full(T)
+    Empty
+}
 trait Size { fn size(self) -> i64 }
 impl Size for Box { fn size(self) -> i64 { return self.n } }
 impl Box {
@@ -42,6 +51,7 @@ fn builds(n: i64) -> i64 {
     let _ = xs.pop()
     return xs.len
 }
+fn line(n: i64) -> Shape { return Shape.Line(n) }
 fn makes_pool(n: i64) -> bool {
     let mut pool: arena.Pool<i64> = arena.Pool.new()
     let _ = pool.insert(n)
@@ -95,6 +105,9 @@ fn functions_without_side_effects_are_allowed() {
         "requires (if n > 0 { xs[0] } else { 1 }) > 0",
         "requires match o { Some(v) => positive(v), none => true }",
         "requires ({\"a\": 1}).keys()[0] == \"a\"",
+        "requires Shape.Line(n) != Shape.Dot and line(n) == Shape.Line(n)",
+        "requires Slot.Full(n) == Slot.Full(1) and Slot.Full<i64>(n) != Slot.Empty",
+        "ensures old(Shape.Tagged(s, n)) == Shape.Tagged(s, result)",
         "ensures positive(result) and old(xs.sorted()).len == xs.len",
         "ensures old(xs.filter(|x| x > n)).len > 0",
     ] {
@@ -165,6 +178,7 @@ fn values_and_control_flow_that_clauses_reject() {
     for clause in [
         "requires g(n)",
         "requires (|x: i64| x > 0)(n)",
+        "requires Slot.Full(noisy(n)) == Slot.Full(true)",
         "requires odd(n)",
         "requires positive(o?)",
         "requires match o { Some(v) => v > 0, none => { return 1 } }",
