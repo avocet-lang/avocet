@@ -1038,11 +1038,6 @@ fn collect_inst_uses(inst: &MirInst, vars: &BTreeMap<VarKey, VarMeta>, out: &mut
         | MirInst::FfiPin { place, .. }
         | MirInst::FfiUnpin { place, .. } => collect_place_uses(place, vars, out),
         MirInst::ContractCheck {
-            kind:
-                crate::ContractCheckKind::Invariant {
-                    phase: crate::InvariantPhase::Construct | crate::InvariantPhase::FieldAssign,
-                    ..
-                },
             operand: Some(operand),
             ..
         } => collect_operand_uses(operand, vars, out),

@@ -849,6 +849,10 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
             places_overlap(place, target) || index_reads_place(place, target) || op_reads(operand)
         }
         MirInst::Dup { place, .. } => places_overlap(place, target),
+        MirInst::ContractCheck {
+            operand: Some(operand),
+            ..
+        } => op_reads(operand),
         _ => false,
     }
 }

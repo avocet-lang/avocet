@@ -1,6 +1,6 @@
 # Hotfix: `assert`가 조건으로 읽는 값을 먼저 해제함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-28`
 
 ## 문제
 
@@ -102,17 +102,17 @@ error[E3023]: index_out_of_bounds (index=0, len=0)
 ## 수정 계획
 
 1. [x] 원인과 재현 범위를 확인한다.
-2. [ ] `collect_inst_uses`가 피연산자가 있는 모든 `ContractCheck`를 사용으로 세게 한다. 불변식과 `ensures`에서 중복 해제나 누수가 생기지 않는지 확인한다.
-3. [ ] 리스트, 중첩 필드, Map, 임시값, 메시지, 비동기 사례의 회귀 테스트를 JIT, Debug, LLVM Release, WASM에 추가한다. 레코드와 Map은 실행 결과로 드러나지 않으므로 MIR에서 해제가 검사 뒤에 오는지도 검사한다.
-4. [ ] 설계 문서, CHANGELOG와 이 계획의 결과를 갱신한다.
+2. [x] `collect_inst_uses`가 피연산자가 있는 모든 `ContractCheck`를 사용으로 세게 한다. 불변식과 `ensures`에서 중복 해제나 누수가 생기지 않는지 확인한다.
+3. [x] 리스트, 중첩 필드, Map, 임시값, 메시지, 비동기 사례의 회귀 테스트를 JIT, Debug, LLVM Release, WASM에 추가한다. 레코드와 Map은 실행 결과로 드러나지 않으므로 MIR에서 해제가 검사 뒤에 오는지도 검사한다.
+4. [x] 설계 문서, CHANGELOG와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | 위 입력의 `avocet test`와 Debug·Release·WASM 빌드 | 모두 통과 | 미실행 |
-| 거짓 조건 | `g: false`인 같은 입력 | 모든 백엔드에서 `assert` 위반으로 실패 | 미실행 |
-| 해제 순서 | 새 MIR 테스트 | 해제가 검사 뒤에 옴 | 미실행 |
+| 재현 사례 | `memory_assert_operand_e2e` | JIT, Debug, Release, WASM에서 모두 통과 | 통과. 수정 전에는 네 테스트가 모두 실패 |
+| 거짓 조건 | 같은 테스트의 `g: false` 입력 | 모든 백엔드에서 `assert` 위반으로 실패 | 통과. WASM 컴포넌트의 트랩에는 이름이 없어 실행 중단만 확인 |
+| 해제 순서 | `perceus_liveness_tests` | 해제와 재사용이 검사 뒤에 옴 | 통과. 수정 전에는 실패 |
 | 할당 감사 | `map-counters`를 켠 `avocet-rt`와 CLI의 메모리 테스트 | 누수와 중복 해제 없음 | 미실행 |
 | 관련 회귀 | `avocet-mir`, `avocet-codegen-cranelift`, `avocet-codegen-mlir`와 CLI의 `memory_*`, `language_*`, `cli_aot*`, `async_*`, `llvm_*`, `wasm_*` | 모두 통과 | 미실행 |
 | 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 미실행 |
@@ -125,4 +125,9 @@ error[E3023]: index_out_of_bounds (index=0, len=0)
 
 ## 결과
 
-등록만 했다. 구현과 검증은 수행하지 않았다.
+- [`perceus.rs`](../../crates/avocet-mir/src/perceus.rs)의 `collect_inst_uses`가 피연산자가 있는 모든 `ContractCheck`를 사용으로 센다.
+- [`fbip.rs`](../../crates/avocet-mir/src/fbip.rs)의 `inst_reads_place`도 같은 피연산자를 읽기로 센다. 앞의 수정만 하면 재사용 단계가 검사 뒤의 해제를 검사 앞으로 당긴다. 그러면 `let next = R { ... }` 뒤의 `assert prev.g`가 새 레코드의 값을 읽어 네 백엔드에서 잘못 실패했다.
+- `Requires`와 `Ensures`의 계약식, 함수 경계의 불변식 검사는 피연산자 없이 만들어지므로 이 결함과 무관하다. 피연산자가 있는 나머지는 `std.par.zip_map`의 길이 검사와 범위 간격 검사이며, 임시 `bool`을 읽는다.
+- 스택 승격(`escape.rs`)은 이미 피연산자를 사용으로 센다. LLVM 하강의 슬롯 계산은 세지 않지만, 분기에서 다시 대입한 값과 다른 블록에서 읽는 값이 올바르게 동작해 고치지 않았다.
+
+Linux와 macOS 실행은 미실행이다.

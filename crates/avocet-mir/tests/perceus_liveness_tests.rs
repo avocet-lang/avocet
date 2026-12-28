@@ -17,6 +17,45 @@ use std::path::{Path, PathBuf};
 use avocet_diag::SourceFile;
 use avocet_mir::{MirInst, MirRvalue, ParamOwnership};
 
+#[test]
+fn contract_operand_is_live_until_check() {
+    let src = SourceFile::new(
+        "contract_liveness.avo",
+        "struct N { g: bool }\nfn mk() -> N { return N { g: true } }\nfn f() {\n    let r = mk()\n    assert r.g\n}\nfn map_case() {\n    let m: {str: N} = {\"a\": mk()}\n    assert m[\"a\"].g\n}\n".to_string(),
+    );
+    let parsed = avocet_parser::parse(&src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let mir = avocet_mir::lower_and_check(&src, &hir.program);
+    assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+    let dump = mir.program.dump_cfg();
+    let check = dump.find("assert(r.g)").expect(&dump);
+    let drop = dump.find("drop(r)").expect(&dump);
+    assert!(drop > check, "{dump}");
+    let body = dump.split("fn map_case(").nth(1).expect(&dump);
+    let check = body.find("assert(m[").expect(body);
+    let drop = body.find("drop(m)").expect(body);
+    assert!(drop > check, "{body}");
+}
+
+#[test]
+fn reuse_waits_for_an_assert_that_reads_the_old_record() {
+    let src = SourceFile::new(
+        "contract_reuse.avo",
+        "struct R { key: str, g: bool }\nfn mk() -> R { return R { key: \"a\", g: true } }\nfn f() -> R {\n    let prev = mk()\n    let next = R { key: \"b\", g: false }\n    assert prev.g\n    return next\n}\n".to_string(),
+    );
+    let parsed = avocet_parser::parse(&src);
+    let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+    let mir = avocet_mir::lower_and_check(&src, &hir.program);
+    assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+    let dump = mir.program.dump_cfg();
+    let body = dump.split("fn f(").nth(1).expect(&dump);
+    let check = body.find("assert(prev.g)").expect(body);
+    assert!(!body[..check].contains("drop_reuse(prev)"), "{body}");
+    assert!(!body[..check].contains("drop(prev)"), "{body}");
+}
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
