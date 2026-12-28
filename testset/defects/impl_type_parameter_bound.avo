@@ -1,0 +1,28 @@
+trait Score {
+    fn score(self) -> i64
+}
+
+struct Player {
+    points: i64
+}
+
+impl Score for Player {
+    fn score(self) -> i64 {
+        return self.points
+    }
+}
+
+struct Ranked<T> {
+    item: T
+}
+
+impl<T: Score> Ranked<T> {
+    fn rank(self) -> i64 {
+        return self.item.score() + 1
+    }
+}
+
+test "an impl bound is available in its methods" {
+    let ranked = Ranked { item: Player { points: 4 } }
+    assert ranked.rank() == 5
+}

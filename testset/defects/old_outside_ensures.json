@@ -1,0 +1,8 @@
+{
+  "compile": {
+    "status": "failure",
+    "file": "old_outside_ensures.avo",
+    "error_code": "E1027"
+  },
+  "tests": []
+}

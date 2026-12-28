@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "const_optional.avo",
+      "name": "a constant holds none",
+      "status": "success"
+    },
+    {
+      "file": "const_optional.avo",
+      "name": "a constant wraps a plain value",
+      "status": "success"
+    }
+  ]
+}

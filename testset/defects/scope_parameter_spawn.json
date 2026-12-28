@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "scope_parameter_spawn.avo",
+      "name": "a helper spawns in the scope it receives",
+      "status": "success"
+    }
+  ]
+}

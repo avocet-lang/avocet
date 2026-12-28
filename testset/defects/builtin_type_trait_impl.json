@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "builtin_type_trait_impl.avo",
+      "name": "a trait method is callable on an integer",
+      "status": "success"
+    },
+    {
+      "file": "builtin_type_trait_impl.avo",
+      "name": "a built-in type satisfies a trait bound",
+      "status": "success"
+    }
+  ]
+}

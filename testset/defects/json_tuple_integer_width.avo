@@ -1,0 +1,15 @@
+fn encode_level(level: u8, on: bool) -> str {
+    return std.json.encode((level, on))
+}
+
+test "a tuple with a narrow integer encodes its value" {
+    assert encode_level(7, true) == "[7,true]"
+}
+
+test "a tuple of narrow integers decodes" {
+    let sum = match std.json.decode<(u8, u8)>("[1,2]") {
+        Ok(pair) => pair.0 + pair.1
+        Err(_) => 0
+    }
+    assert sum == 3
+}

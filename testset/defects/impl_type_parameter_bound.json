@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "impl_type_parameter_bound.avo",
+      "name": "an impl bound is available in its methods",
+      "status": "success"
+    }
+  ]
+}

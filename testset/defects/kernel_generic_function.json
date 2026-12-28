@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "kernel_generic_function.avo",
+      "name": "a kernel calls a generic function with scalars",
+      "status": "success"
+    }
+  ]
+}

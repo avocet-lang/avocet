@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "closure_mut_parameter.avo",
+      "name": "a closure updates its mut argument",
+      "status": "success"
+    }
+  ]
+}

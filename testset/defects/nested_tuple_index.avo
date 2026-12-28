@@ -1,0 +1,10 @@
+test "nested tuple elements are read with chained indexes" {
+    let t = ((1, 2), 3)
+    assert t.0.1 == 2
+}
+
+test "nested tuple elements are assigned with chained indexes" {
+    let mut t = ((1, 2), 3)
+    t.0.1 = 5
+    assert t == ((1, 5), 3)
+}

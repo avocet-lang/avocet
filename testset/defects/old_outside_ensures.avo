@@ -1,0 +1,9 @@
+fn withdraw(balance: mut i64, amount: i64) -> i64 {
+    balance -= amount
+    return old(balance)
+}
+
+test "old is only valid in a postcondition" {
+    let mut balance = 100
+    assert withdraw(balance, 30) == 100
+}

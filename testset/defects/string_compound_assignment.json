@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "string_compound_assignment.avo",
+      "name": "a string supports +=",
+      "status": "success"
+    },
+    {
+      "file": "string_compound_assignment.avo",
+      "name": "a duration supports +=",
+      "status": "success"
+    }
+  ]
+}

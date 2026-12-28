@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "ok_none_equality.avo",
+      "name": "results that hold none are equal",
+      "status": "success"
+    }
+  ]
+}

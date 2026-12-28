@@ -1,0 +1,17 @@
+test "push wraps a plain value" {
+    let mut readings: [i64?] = [none]
+    readings.push(3)
+    assert readings == [none, Some(3)]
+}
+
+test "insert wraps a plain value" {
+    let mut readings: [i64?] = [none]
+    readings.insert(0, 3)
+    assert readings == [Some(3), none]
+}
+
+test "a pool wraps a plain value" {
+    let mut pool = Pool.new<i64?>()
+    let id = pool.insert(3)
+    assert pool.get(id) == Some(Some(3))
+}

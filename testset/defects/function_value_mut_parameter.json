@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "function_value_mut_parameter.avo",
+      "name": "a function with a mut parameter is a value",
+      "status": "success"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+struct Item {
+    id: i64
+}
+
+trait Named {
+    fn label(self) -> str
+}
+
+trait Priced {
+    fn label(self) -> str
+}
+
+impl Named for Item {
+    fn label(self) -> str {
+        return "item {self.id}"
+    }
+}
+
+impl Priced for Item {
+    fn label(self) -> str {
+        return "price {self.id}"
+    }
+}
+
+fn name_of<T: Named>(value: T) -> str {
+    return value.label()
+}
+
+fn price_of<T: Priced>(value: T) -> str {
+    return value.label()
+}
+
+test "a bound selects the method of its trait" {
+    assert name_of(Item { id: 7 }) == "item 7"
+    assert price_of(Item { id: 7 }) == "price 7"
+}

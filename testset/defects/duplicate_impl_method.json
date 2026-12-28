@@ -1,0 +1,8 @@
+{
+  "compile": {
+    "status": "failure",
+    "file": "duplicate_impl_method.avo",
+    "error_code": "E4004"
+  },
+  "tests": []
+}

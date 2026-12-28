@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "clone_method.avo",
+      "name": "a cloned record is independent",
+      "status": "success"
+    },
+    {
+      "file": "clone_method.avo",
+      "name": "a cloned list is independent",
+      "status": "success"
+    }
+  ]
+}

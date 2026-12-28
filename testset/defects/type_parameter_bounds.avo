@@ -1,0 +1,12 @@
+trait Score {
+    fn score(self) -> i64
+}
+
+struct Ranked<T: Score> {
+    item: T
+}
+
+test "a struct type argument must satisfy its bound" {
+    let ranked = Ranked { item: 1 }
+    assert ranked.item == 1
+}

@@ -1,0 +1,8 @@
+{
+  "compile": {
+    "status": "failure",
+    "file": "main_signature.avo",
+    "error_code": "E4001"
+  },
+  "tests": []
+}
