@@ -1,6 +1,6 @@
 # Hotfix: `assert`가 조건으로 읽는 값을 먼저 해제함
 
-상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `미정` | 작성일: `2026-12-28` | 완료일: `2026-12-28`
 
 ## 문제
 
@@ -74,7 +74,7 @@ error[E3023]: index_out_of_bounds (index=0, len=0)
 - 영향받는 사용자·기능·타깃: `bool` 필드를 `assert`로 확인하는 모든 코드. `test` 블록에서 흔한 형태다. 모든 백엔드가 같은 MIR을 쓴다.
 - 원인 판단: 확인됨. Perceus가 마지막 사용을 찾을 때 `assert` 검사의 피연산자를 세지 않는다.
 - 근거:
-  - [`perceus.rs`](../../crates/avocet-mir/src/perceus.rs)의 `collect_inst_uses`는 `MirInst::ContractCheck` 가운데 불변식의 생성·필드 대입 검사만 피연산자를 사용으로 센다. `Assert`, `Requires`, `Ensures`와 나머지 불변식 검사는 무시한다.
+  - [`perceus.rs`](../../../crates/avocet-mir/src/perceus.rs)의 `collect_inst_uses`는 `MirInst::ContractCheck` 가운데 불변식의 생성·필드 대입 검사만 피연산자를 사용으로 센다. `Assert`, `Requires`, `Ensures`와 나머지 불변식 검사는 무시한다.
   - 비교를 거친 조건은 결과가 임시 `bool`에 먼저 저장된다. 필드를 바로 읽는 조건은 피연산자가 `v[0].g`라는 자리 그대로 검사에 전달되어 문제가 드러난다.
   - `avocet emit-mlir` 출력에서 `avocet.drop(%0)`이 `v[0].g`의 `avocet.contract_cond`보다 앞에 온다. 레코드와 Map 사례도 같다.
   - 모든 `ContractCheck` 피연산자를 세도록 임시로 바꾸자 위 재현 사례와 변형 14개가 JIT에서, `v[0].g`·`mk()[0].g`·비동기 사례가 Debug와 Release에서 통과했다. 이 변경은 되돌렸다.
@@ -91,12 +91,12 @@ error[E3023]: index_out_of_bounds (index=0, len=0)
 
 ### 제외
 
-- `requires v[0].g`처럼 색인이 있는 계약식을 빌드가 거부하는 문제. 이 계획의 조사 중 Debug에서 `unsupported expression in contract clause`를 확인했다. 계약식의 지원 범위는 [계약식 호출 계획](2026-12-26-contract-clause-calls.md)과 함께 검토한다.
+- `requires v[0].g`처럼 색인이 있는 계약식을 빌드가 거부하는 문제. 이 계획의 조사 중 Debug에서 `unsupported expression in contract clause`를 확인했다. 계약식의 지원 범위는 [계약식 호출 계획](../2026-12-26-contract-clause-calls.md)과 함께 검토한다.
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.ko.md)의 `assert`. 의미론은 바뀌지 않는다.
-- 설계: [Perceus](../design/memory/perceus.md). 검사 피연산자도 사용으로 센다는 규칙이 없으면 추가한다.
+- 명세: [압축 명세](../../spec/avocet-spec.ko.md)의 `assert`. 의미론은 바뀌지 않는다.
+- 설계: [Perceus](../../design/memory/perceus.md). 검사 피연산자도 사용으로 센다는 규칙이 없으면 추가한다.
 - 기존 회귀 테스트: `memory_*`, `language_*`, `cli_aot*`. `assert`가 `bool` 필드를 바로 읽으면서 마지막 사용인 사례는 없다.
 
 ## 수정 계획
@@ -113,9 +113,9 @@ error[E3023]: index_out_of_bounds (index=0, len=0)
 | 재현 사례 | `memory_assert_operand_e2e` | JIT, Debug, Release, WASM에서 모두 통과 | 통과. 수정 전에는 네 테스트가 모두 실패 |
 | 거짓 조건 | 같은 테스트의 `g: false` 입력 | 모든 백엔드에서 `assert` 위반으로 실패 | 통과. WASM 컴포넌트의 트랩에는 이름이 없어 실행 중단만 확인 |
 | 해제 순서 | `perceus_liveness_tests` | 해제와 재사용이 검사 뒤에 옴 | 통과. 수정 전에는 실패 |
-| 할당 감사 | `map-counters`를 켠 `avocet-rt`와 CLI의 메모리 테스트 | 누수와 중복 해제 없음 | 미실행 |
-| 관련 회귀 | `avocet-mir`, `avocet-codegen-cranelift`, `avocet-codegen-mlir`와 CLI의 `memory_*`, `language_*`, `cli_aot*`, `async_*`, `llvm_*`, `wasm_*` | 모두 통과 | 미실행 |
-| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 미실행 |
+| 할당 감사 | `map-counters`를 켠 `avocet-rt`와 CLI의 메모리 테스트 | 누수와 중복 해제 없음 | 통과. 아래 회귀 검증 참조 |
+| 관련 회귀 | `avocet-mir`, `avocet-codegen-cranelift`, `avocet-codegen-mlir`와 CLI의 `memory_*`, `language_*`, `cli_aot*`, `async_*`, `llvm_*`, `wasm_*` | 모두 통과 | 통과. 기존 간헐 실패 1건은 아래 회귀 검증 참조 |
+| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 통과. clippy 포함 |
 
 ## 위험과 복구
 
@@ -125,9 +125,11 @@ error[E3023]: index_out_of_bounds (index=0, len=0)
 
 ## 결과
 
-- [`perceus.rs`](../../crates/avocet-mir/src/perceus.rs)의 `collect_inst_uses`가 피연산자가 있는 모든 `ContractCheck`를 사용으로 센다.
-- [`fbip.rs`](../../crates/avocet-mir/src/fbip.rs)의 `inst_reads_place`도 같은 피연산자를 읽기로 센다. 앞의 수정만 하면 재사용 단계가 검사 뒤의 해제를 검사 앞으로 당긴다. 그러면 `let next = R { ... }` 뒤의 `assert prev.g`가 새 레코드의 값을 읽어 네 백엔드에서 잘못 실패했다.
+- [`perceus.rs`](../../../crates/avocet-mir/src/perceus.rs)의 `collect_inst_uses`가 피연산자가 있는 모든 `ContractCheck`를 사용으로 센다.
+- [`fbip.rs`](../../../crates/avocet-mir/src/fbip.rs)의 `inst_reads_place`도 같은 피연산자를 읽기로 센다. 앞의 수정만 하면 재사용 단계가 검사 뒤의 해제를 검사 앞으로 당긴다. 그러면 `let next = R { ... }` 뒤의 `assert prev.g`가 새 레코드의 값을 읽어 네 백엔드에서 잘못 실패했다.
 - `Requires`와 `Ensures`의 계약식, 함수 경계의 불변식 검사는 피연산자 없이 만들어지므로 이 결함과 무관하다. 피연산자가 있는 나머지는 `std.par.zip_map`의 길이 검사와 범위 간격 검사이며, 임시 `bool`을 읽는다.
 - 스택 승격(`escape.rs`)은 이미 피연산자를 사용으로 센다. LLVM 하강의 슬롯 계산은 세지 않지만, 분기에서 다시 대입한 값과 다른 블록에서 읽는 값이 올바르게 동작해 고치지 않았다.
 
 Linux와 macOS 실행은 미실행이다.
+
+이후 관련 범위의 회귀를 통과했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression-2.md)

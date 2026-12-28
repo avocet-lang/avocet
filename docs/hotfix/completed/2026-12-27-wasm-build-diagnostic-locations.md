@@ -1,6 +1,6 @@
 # Hotfix: WASM `build`의 하강 오류에 소스 위치가 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-27`
+상태: `completed` | 담당: `미정` | 작성일: `2026-12-27` | 완료일: `2026-12-28`
 
 ## 문제
 
@@ -47,7 +47,7 @@ error: WebAssembly (wasm32-wasip2) lowering failed: lib.bad: unsupported wasm32-
 
 - 영향받는 사용자·기능·타깃: `wasm32-wasip2`로 빌드하는 사용자, `build`의 JSON 진단을 읽는 도구. 네이티브 타깃은 해당하지 않는다.
 - 원인: `build`는 오류 문자열에 정해 둔 연산 이름(`avocet.closure_new`, `$closure$` 등)이 있을 때만 진단으로 바꾼다. 목록에 없는 오류는 그대로 출력한다.
-- 근거: [`main.rs`](../../crates/avocet-cli/src/main.rs)의 `emit_wasm_artifacts`가 이 목록을 갖고 있다. 같은 파일의 `wasm_lowering_diagnostics`는 `check`에서 이미 위치를 찾아 변환한다.
+- 근거: [`main.rs`](../../../crates/avocet-cli/src/main.rs)의 `emit_wasm_artifacts`가 이 목록을 갖고 있다. 같은 파일의 `wasm_lowering_diagnostics`는 `check`에서 이미 위치를 찾아 변환한다.
 - 명세상 제한인지 구현 결함인지: 연산을 지원하지 않는 것은 문서화된 제한이고, `build`와 `check`의 진단이 다른 것은 구현 결함이다.
 
 ## 범위
@@ -66,11 +66,11 @@ error: WebAssembly (wasm32-wasip2) lowering failed: lib.bad: unsupported wasm32-
 ## 관련 계약과 설계
 
 - 명세: 변경 없음
-- 설계 또는 ADR: [WASM 코드 생성](../design/codegen/wasm.md)
+- 설계 또는 ADR: [WASM 코드 생성](../../design/codegen/wasm.md)
 - 기존 회귀 테스트·사례:
-  - [`wasm_cross_module_e2e.rs`](../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs): `std.par` 커널의 위치를 `check`에서만 검사한다.
-  - [`stdlib_db_e2e.rs`](../../crates/avocet-cli/tests/stdlib_db_e2e.rs): `build`의 현재 텍스트를 기대하는 단언이 있어 갱신이 필요할 수 있다.
-  - [`wasm_function_values_e2e.rs`](../../crates/avocet-cli/tests/wasm_function_values_e2e.rs): 함수 값에서 `check`와 `build`의 일치를 검사한다.
+  - [`wasm_cross_module_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs): `std.par` 커널의 위치를 `check`에서만 검사한다.
+  - [`stdlib_db_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_db_e2e.rs): `build`의 현재 텍스트를 기대하는 단언이 있어 갱신이 필요할 수 있다.
+  - [`wasm_function_values_e2e.rs`](../../../crates/avocet-cli/tests/wasm_function_values_e2e.rs): 함수 값에서 `check`와 `build`의 일치를 검사한다.
 
 ## 수정 계획
 
@@ -85,7 +85,7 @@ error: WebAssembly (wasm32-wasip2) lowering failed: lib.bad: unsupported wasm32-
 | --- | --- | --- | --- |
 | 재현 사례 | `wasm_build_diagnostics_e2e` | 코드, 위치, 종료 코드가 같음 | 통과: 가져온 모듈, 비공개 DB·비동기 함수, 여러 함수 |
 | JSON 출력 | `wasm_build_diagnostics_e2e` | 유효한 JSON과 `E4017` 진단, check와 동일 | 통과 |
-| 관련 회귀 | `avocet-codegen-mlir`와 `wasm32-wasip2`를 쓰는 CLI 테스트 전체 | 모두 통과 | 607건 통과. `build`의 이전 종료 코드나 stderr 출력을 기대하던 5건은 `check`와 같은 기대로 고쳤다. 나머지 범위의 회귀는 대기 |
+| 관련 회귀 | `avocet-codegen-mlir`와 `wasm32-wasip2`를 쓰는 CLI 테스트 전체 | 모두 통과 | 607건 통과. `build`의 이전 종료 코드나 stderr 출력을 기대하던 5건은 `check`와 같은 기대로 고쳤다. 나머지 범위는 아래 회귀 검증 참조 |
 | 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 통과: Markdown 414개 |
 | 수정 전후 비교 | 저장소의 `.avo` 파일 611개를 수정 전후 `check`·`build`로 실행 | 성공한 산출물이 같고 진단이 후퇴하지 않음 | 통과: 성공한 383개의 산출물이 바이트까지 같다. 종료 코드 2로 끝나던 89개가 `check`와 같은 진단과 종료 코드 1로 바뀌었다 |
 | Clippy | `cargo clippy --offline -p avocet-cli -p avocet-codegen-mlir --all-targets` | 통과 | 통과 |
@@ -103,3 +103,5 @@ error: WebAssembly (wasm32-wasip2) lowering failed: lib.bad: unsupported wasm32-
 위치를 찾지 못한 오류의 처리는 바꾸지 않았다. `check`는 파일 첫머리의 `E4017`로, `build`는 일반 오류와 종료 코드 2로 보고한다. 출력 파일 쓰기 오류도 기존 메시지와 종료 코드 2를 유지한다.
 
 링커·WASM 검증 오류의 주입 시험과 Linux 실행은 미실행이다.
+
+이후 관련 범위의 회귀를 통과했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression-2.md)

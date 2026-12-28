@@ -76,6 +76,6 @@ cargo nextest run -p avocet-cli --test benchmark_simd_e2e --test stdlib_db_e2e -
 
 - `benchmark_simd_e2e`: Cranelift 대체 없이 빌드하고 `llvm-fns`의 두 수가 같은지 검사한다. 기존 심볼 검사는 Cranelift가 만드는 `--emit-obj` 오브젝트를 보므로, 측정하는 실행 파일의 LLVM IR도 같은 커널을 호출하는지 함께 검사한다. 시작 시간의 기준 프로그램도 LLVM Release로 빌드한다. 다른 LLVM 테스트처럼, `AVOCET_TEST_REQUIRE_LLVM`이 없고 LLVM 도구도 없으면 건너뛴다.
 - `stdlib_db_e2e`: 공개 시그니처의 `E4017`과 위치, `pub`을 뺀 함수의 `std.db.acquire` 진단을 각각 검사한다.
-- `wasm_cross_module_e2e`: 지원하지 않는 시그니처의 함수 값을 쓰는 본문으로 바꿨다. 원래처럼 `check`와 `build`가 모두 `lib.avo`의 위치에 두 건을 낸다. `std.par` 커널은 `check`만 위치를 알리므로 `check`에서 따로 검사한다. `build`의 차이는 [별도 hotfix](../2026-12-27-wasm-build-diagnostic-locations.md)로 등록했다.
+- `wasm_cross_module_e2e`: 지원하지 않는 시그니처의 함수 값을 쓰는 본문으로 바꿨다. 원래처럼 `check`와 `build`가 모두 `lib.avo`의 위치에 두 건을 낸다. `std.par` 커널은 `check`만 위치를 알리므로 `check`에서 따로 검사한다. `build`의 차이는 [별도 hotfix](2026-12-27-wasm-build-diagnostic-locations.md)로 등록했다.
 
 수정 계획의 4단계는 원격 CI의 전체 테스트로 확인했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression.md)

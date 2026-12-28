@@ -112,7 +112,7 @@
 - [x] [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`](../hotfix/completed/2026-12-28-par-kernel-calls.md)가 빌드되고, 지원하지 않는 호출은 `check`가 진단한다.
 - 선행 조건:
   - RFC-0031의 승인. FFI-10과 헤더 결함의 수정은 승인을 기다리지 않는다.
-  - FFI-13의 헤더 배포: [헤더 조건부 컴파일 결함](../hotfix/2026-12-28-c-header-conditionals.md)의 수정과 0.1.8의 TOOL-3.
+  - FFI-13의 헤더 배포: [헤더 조건부 컴파일 결함](../hotfix/completed/2026-12-28-c-header-conditionals.md)의 수정과 0.1.8의 TOOL-3.
   - FFI-15의 Windows 배포 패키지 검증: 0.1.8의 TOOL-5.
 - 근거: [FFI-10~15](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.9.md), [FFI 설계](../design/runtime/ffi.md).
 

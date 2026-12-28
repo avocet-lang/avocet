@@ -3,7 +3,7 @@
 /.venv/
 /commit_message.txt
 /docs/**/*.pdf
-/PROMPTS.md
+PROMPTS.md
 /target/
 .avocet/
 __pycache__/
