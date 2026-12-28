@@ -32,3 +32,5 @@
 | [0026](0026-strict-llvm-release-policy-and-async-lowering.md) | 호스트 Release 빌드를 기본 fail-closed LLVM으로 전환하고 명시적 Cranelift 폴백 옵션을 둔다 |
 | [0027](0027-declarative-native-builds.md) | 패키지의 C 소스는 선언형으로 소스 밖에서 빌드한다 |
 | [0028](0028-contract-clause-calls.md) | 계약식에는 판정된 함수와 순수한 내장 연산을 허용한다 |
+| [0029](0029-associated-function-calls.md) | 사용자 타입의 연관 함수를 타입 이름으로 호출한다 |
+| [0030](0030-trait-contract-inheritance.md) | 트레이트 메서드의 계약을 구현 메서드가 물려받는다 |
