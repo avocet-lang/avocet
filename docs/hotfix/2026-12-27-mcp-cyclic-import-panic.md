@@ -76,7 +76,7 @@ pub fn fb(n: i64) -> i64 { return a.fa(n) }
 | --- | --- | --- | --- |
 | 재현 사례 | 위 두 파일을 `avocet mcp`와 `avocet lsp`로 검사 | 프로세스가 유지되고 `check`와 같은 진단을 냄 | 미실행 |
 | 관련 회귀 | `cargo test -p avocet-mcp -p avocet-lsp` | 모두 통과 | 미실행 |
-| 편집 지연 | [LSP hover 지연](2026-12-27-lsp-hover-latency.md)의 측정 | 10ms 기준을 유지 | 미실행 |
+| 편집 지연 | [LSP hover 지연](completed/2026-12-27-lsp-hover-latency.md)의 측정 | 10ms 기준을 유지 | 미실행 |
 | 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 미실행 |
 
 ## 위험과 복구

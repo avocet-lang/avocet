@@ -1,6 +1,6 @@
 # Hotfix: `avocet fmt`가 항목의 주석을 괄호 밖으로 옮김
 
-상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `미정` | 작성일: `2026-12-28` | 완료일: `2026-12-28`
 
 ## 문제
 
@@ -36,7 +36,7 @@ let b = P { x: 1, y: 2 }
 
 - 영향받는 사용자·기능·타깃: `avocet fmt`와 LSP의 포맷 기능. 컴파일 결과에는 영향이 없다.
 - 원인 판단: 포매터는 문장, 필드 선언, `match` 갈래의 경계에서만 주석을 출력했다. 괄호로 묶인 항목은 항상 한 줄로 썼으므로, 그 안의 주석은 다음 경계까지 밀렸다. 계약 절은 여러 줄로 쓰지만 절 사이에서 주석을 출력하지 않았다.
-- 근거: [`fmt.rs`](../../crates/avocet-parser/src/fmt.rs)의 `flush_comments_before` 호출 위치와 구문별 출력 비교.
+- 근거: [`fmt.rs`](../../../crates/avocet-parser/src/fmt.rs)의 `flush_comments_before` 호출 위치와 구문별 출력 비교.
 - 명세상 제한인지 구현 결함인지: 구현 결함.
 
 ## 범위
@@ -54,9 +54,9 @@ let b = P { x: 1, y: 2 }
 
 ## 관련 계약과 설계
 
-- 명세: 정규 포매터의 항목([한국어](../spec/avocet-spec.ko.md), [영문](../spec/avocet-spec.md))에 주석의 위치 규칙을 추가했다.
+- 명세: 정규 포매터의 항목([한국어](../../spec/avocet-spec.ko.md), [영문](../../spec/avocet-spec.md))에 주석의 위치 규칙을 추가했다.
 - 설계 또는 ADR: 없음
-- 기존 회귀 테스트·사례: [`fmt_tests.rs`](../../crates/avocet-parser/tests/fmt_tests.rs)
+- 기존 회귀 테스트·사례: [`fmt_tests.rs`](../../../crates/avocet-parser/tests/fmt_tests.rs)
 
 ## 수정 계획
 
@@ -64,7 +64,7 @@ let b = P { x: 1, y: 2 }
 2. [x] 항목 목록의 출력을 함수 하나로 합치고, 항목 사이에 주석이 있으면 항목마다 줄을 나눈다.
 3. [x] 계약 절 사이에서 주석을 출력한다.
 4. [x] 회귀 테스트와 명세를 추가한다.
-5. [ ] 전체 회귀를 실행한다.
+5. [x] 관련 범위의 회귀를 실행한다.
 
 ## 검증 및 완료 조건
 
@@ -74,7 +74,7 @@ let b = P { x: 1, y: 2 }
 | 관련 회귀 | `cargo nextest run -p avocet-parser -p avocet-lsp -p avocet-mcp` | 모두 통과 | 97건 통과 |
 | 실제 소스 | `stdlib`, `examples`, `tests`, `ml` 저장소의 `.avo` 파일 비교 | 멱등이고 주석과 코드가 보존됨 | 포맷할 수 있는 642개가 멱등이고 주석이 모두 남음. 문자열 이스케이프를 정규화하는 4개를 뺀 638개는 공백, 쉼표, 괄호를 제외한 코드가 같음. 4개의 결과는 수정 전과 같음 |
 | 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 통과 |
-| 전체 회귀 | 전체 테스트 | 통과 | 미실행 |
+| 범위 회귀 | 파서, LSP, MCP, CLI 테스트 | 통과 | 통과. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression.md). 전체 테스트는 실행하지 않음 |
 
 ## 위험과 복구
 

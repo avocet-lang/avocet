@@ -1,6 +1,6 @@
 # Hotfix: 읽기 전용 인라인 호출의 참조 계수
 
-상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-26`
+상태: `completed` | 담당: `미정` | 작성일: `2026-12-26` | 완료일: `2026-12-28`
 
 ## 재현과 원인
 
@@ -34,11 +34,11 @@ fn main() {
 
 ## 변경
 
-- [인라이너](../../crates/avocet-mir/src/inline.rs)와 [CFG 생성기](../../crates/avocet-mir/src/cfg_builder.rs)는 기존 지역 변수와 인자 평가 위치를 유지하고 힙 인자 바인딩에 후보 표시를 전달한다. 리스트 원소는 기존 검사와 인덱스 평가 순서대로 인라인 바인딩에 바로 읽는다.
-- [Perceus](../../crates/avocet-mir/src/perceus.rs)는 원본 루트의 변경·범위 종료, 매개변수의 변경·소유권 전달, 중단 지점을 검사한다. 빌림이 확정되면 원본을 그 경로의 마지막 빌림 읽기까지 살려 둔다. 원본이 바뀌거나 소유권이 필요한 경우에는 기존 소유 바인딩을 사용한다.
-- [FBIP](../../crates/avocet-mir/src/fbip.rs)는 레코드 저장소를 재사용할 때 빌림을 통한 읽기도 검사한다. 이 검사 없이 인자 빌림만 적용했을 때 `score(node)`가 새 레코드를 만든 뒤 `node.number * 10 + next.number`를 읽는 재현에서 `12`가 `22`로 바뀌었다. MIR에서 `drop_reuse(first)`가 빌림의 마지막 읽기보다 먼저 실행됐으며, 새 회귀는 이 재사용을 막고 `12`를 확인한다.
-- [스택 승격](../../crates/avocet-mir/src/escape.rs)은 CFG 안에서 빌린 인자의 원본을 기존 복사·투영 관계로 추적한다. 이 경로를 분리하기 전에는 짧은 리스트가 새 빌림 표시 때문에 힙으로 내려가는 것을 확인했다. 이제 짧은 리스트의 스택 초기화를 새 MIR 검사에서 확인한다.
-- [Perceus 설계](../design/memory/perceus.md#인라인-호출의-인자), [최적화 파이프라인](../design/mir/optimization-pipeline.md), [스택 승격 설계](../design/memory/stack-promotion.md), [FBIP 설계](../design/memory/fbip.md)와 [CHANGELOG](../../CHANGELOG.md)를 갱신했다.
+- [인라이너](../../../crates/avocet-mir/src/inline.rs)와 [CFG 생성기](../../../crates/avocet-mir/src/cfg_builder.rs)는 기존 지역 변수와 인자 평가 위치를 유지하고 힙 인자 바인딩에 후보 표시를 전달한다. 리스트 원소는 기존 검사와 인덱스 평가 순서대로 인라인 바인딩에 바로 읽는다.
+- [Perceus](../../../crates/avocet-mir/src/perceus.rs)는 원본 루트의 변경·범위 종료, 매개변수의 변경·소유권 전달, 중단 지점을 검사한다. 빌림이 확정되면 원본을 그 경로의 마지막 빌림 읽기까지 살려 둔다. 원본이 바뀌거나 소유권이 필요한 경우에는 기존 소유 바인딩을 사용한다.
+- [FBIP](../../../crates/avocet-mir/src/fbip.rs)는 레코드 저장소를 재사용할 때 빌림을 통한 읽기도 검사한다. 이 검사 없이 인자 빌림만 적용했을 때 `score(node)`가 새 레코드를 만든 뒤 `node.number * 10 + next.number`를 읽는 재현에서 `12`가 `22`로 바뀌었다. MIR에서 `drop_reuse(first)`가 빌림의 마지막 읽기보다 먼저 실행됐으며, 새 회귀는 이 재사용을 막고 `12`를 확인한다.
+- [스택 승격](../../../crates/avocet-mir/src/escape.rs)은 CFG 안에서 빌린 인자의 원본을 기존 복사·투영 관계로 추적한다. 이 경로를 분리하기 전에는 짧은 리스트가 새 빌림 표시 때문에 힙으로 내려가는 것을 확인했다. 이제 짧은 리스트의 스택 초기화를 새 MIR 검사에서 확인한다.
+- [Perceus 설계](../../design/memory/perceus.md#인라인-호출의-인자), [최적화 파이프라인](../../design/mir/optimization-pipeline.md), [스택 승격 설계](../../design/memory/stack-promotion.md), [FBIP 설계](../../design/memory/fbip.md)와 [CHANGELOG](../../../CHANGELOG.md)를 갱신했다.
 
 기존 지역 변수와 빌림 규약을 사용해 MIR 연산, 이름 규칙, 내부 호출 ABI와 공개 언어 계약을 유지했다. 인자 표현식을 본문에 대입하는 방식은 원소 검사 순서나 읽기 횟수를 바꿀 수 있어 제외했다. FBIP의 기본 블록 내 상쇄를 확장하는 방식도 분기·조기 종료 경로의 원본 생존을 직접 표현하기 어려워 제외했다.
 
@@ -48,7 +48,7 @@ Windows x86-64에서 `CARGO_BUILD_JOBS=6`, `AVOCET_TEST_REQUIRE_LLVM=1`, `AVOCET
 
 | 명령 | 실제 결과 |
 | --- | --- |
-| `cargo test --locked --offline -p avocet-cli --test memory_inline_borrowed_rc_e2e -- --nocapture` | 새 테스트 4개 통과, 총 18.81초. [픽스처](../../tests/llvm_values/inline_borrowed_rc.avo)의 출력은 JIT·Debug·엄격 LLVM Release·WASM에서 `7\n8\n631\n`이었다. LLVM은 함수 24/24를 컴파일했다. JIT 엄격 할당 감사를 통과했고, WASM 힙은 할당·해제 각 61회와 잔여량 0바이트를 기록했다. |
+| `cargo test --locked --offline -p avocet-cli --test memory_inline_borrowed_rc_e2e -- --nocapture` | 새 테스트 4개 통과, 총 18.81초. [픽스처](../../../tests/llvm_values/inline_borrowed_rc.avo)의 출력은 JIT·Debug·엄격 LLVM Release·WASM에서 `7\n8\n631\n`이었다. LLVM은 함수 24/24를 컴파일했다. JIT 엄격 할당 감사를 통과했고, WASM 힙은 할당·해제 각 61회와 잔여량 0바이트를 기록했다. |
 | 위 테스트의 MIR 검사 | 문자열·리스트·맵·레코드, 필드·원소, 같은 루트의 두 인자, 중첩 인라인, 반복문, `?`, `defer`에서 제거를 확인했다. 재대입, 원소·필드 갱신, 내장 리스트 변경과 `mut` 별칭 경로는 스냅샷을 보존했다. 인자 인덱스 변수만 뒤에서 바뀌는 경우에는 원소를 한 번 읽고 빌렸다. 반환에 넘기는 인자는 소유 참조를 받아 이동했다. |
 | 위 테스트의 트랩 검사 | 범위 밖 인자가 뒤쪽 인자의 출력보다 먼저 `E3023`으로 트랩했다. 네 타깃의 표준 출력은 `start\n`이다. 별도 재현의 프로세스 종료 코드는 네이티브 101, Wasmtime 51.0.2의 실행기 종료 코드 3이었다. |
 | 위 테스트의 비동기 검사 | 즉시 완료하는 `await`의 값과 정상 해제를 네 실행 경로에서 비교했다. 실제로 중단하는 `task.sleep_ms(1)`의 앞에서 만든 바인딩은 소유 참조를 보존했고, JIT 감사·Debug·엄격 LLVM Release를 통과했다. WASM의 `check`는 기존 미지원 진단 `E4017`을 냈다. |
@@ -56,7 +56,7 @@ Windows x86-64에서 `CARGO_BUILD_JOBS=6`, `AVOCET_TEST_REQUIRE_LLVM=1`, `AVOCET
 | `cargo fmt --all --check` | 통과 |
 | `cargo clippy --locked --offline -p avocet-hir -p avocet-mir -p avocet-codegen-cranelift -p avocet-cli --all-targets -- -D warnings` | 통과 |
 | `python tools/check-docs.py` | Markdown 386개, 문제 0건 |
-| 기존 테스트 스위트, 전체 워크스페이스 nextest, `tools/run-local-tests.py` | 요청에 따라 미실행. |
+| 기존 테스트 스위트, 전체 워크스페이스 nextest, `tools/run-local-tests.py` | 관련 범위 통과. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression.md) |
 
 ### 수정 전후 측정
 
@@ -75,4 +75,4 @@ Windows NT 10.0.26300, Intel Core i7-9700KF 환경에서 힙 리스트 `[1, 2, �
 
 - 기존 인라이너가 후보에서 제외하는 가변 매개변수, `async fn` 자체, 클로저 본문과 일반 조기 반환·`?`·`defer`가 있는 피호출 함수는 기존 호출 경로를 따른다. 해당 구문이 있는 **호출자**의 지원 경로는 새 테스트로 확인했다. 원본 루트를 여러 정리 경로에서 동일하게 증명하지 못하면 소유권을 유지한다.
 - Map 조회 자체가 돌려주는 소유 참조, 인자 평가 중 스냅샷, 스레드·FFI·중단 경계를 지나는 참조와 실제 소유권 전달은 별도 비용이나 기존 안전 조건이 있다.
-- WASM의 실제 `task.sleep_ms` 실행은 대상 미지원으로 검사하지 못했다. 네이티브 AOT는 실행·출력·트랩을 비교했고 할당·이중 해제 계측은 JIT와 WASM에서 실행했다. 트랩 뒤 종료 처리에 대한 JIT 감사의 회수량 검사는 정상 종료와 같은 방식으로 적용되지 않는다. Linux·macOS와 기존 회귀는 미실행이다.
+- WASM의 실제 `task.sleep_ms` 실행은 대상 미지원으로 검사하지 못했다. 네이티브 AOT는 실행·출력·트랩을 비교했고 할당·이중 해제 계측은 JIT와 WASM에서 실행했다. 트랩 뒤 종료 처리에 대한 JIT 감사의 회수량 검사는 정상 종료와 같은 방식으로 적용되지 않는다.

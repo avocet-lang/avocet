@@ -101,7 +101,7 @@ Benchmark workloads separate list iteration, default Map traversal, any explicit
 
 ## Implementation Status
 
-Contract accepted. Map iteration uses a shared snapshot owner, pattern projections and exit cleanup. LLVM Release advances a [borrowed cursor](#native-llvm-map-cursor). Cranelift JIT and Debug AOT and WASM use a key list and keyed reads on the same snapshot. [Map traversal E2E](../../../crates/avocet-cli/tests/collections_map_borrowed_iteration_e2e.rs) checks the four execution paths and LLVM allocation scaling. The [hotfix record](../../hotfix/2026-12-26-llvm-map-borrowed-iteration.md) has the commands, results and target limits.
+Contract accepted. Map iteration uses a shared snapshot owner, pattern projections and exit cleanup. LLVM Release advances a [borrowed cursor](#native-llvm-map-cursor). Cranelift JIT and Debug AOT and WASM use a key list and keyed reads on the same snapshot. [Map traversal E2E](../../../crates/avocet-cli/tests/collections_map_borrowed_iteration_e2e.rs) checks the four execution paths and LLVM allocation scaling. The [hotfix record](../../hotfix/completed/2026-12-26-llvm-map-borrowed-iteration.md) has the commands, results and target limits.
 
 The earlier [map iteration fixtures](../../../tests/llvm_values/map_iteration_kinds.avo) cover key types, nested loops, empty maps, snapshot mutation and early return. [List mutation](../../../tests/llvm_values/list_mutation.avo) and the [LLVM collections E2E](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs) cover `pop`, `insert`, `remove`, `clear`, empty and `0..=len` boundaries, the out-of-range `insert` trap, COW snapshots and removed string ownership.
 

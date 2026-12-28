@@ -1,12 +1,12 @@
 # Hotfix: LLVM Map 빌린 순회
 
-상태: `구현 완료, 회귀 대기` | 작성일: `2026-12-26`
+상태: `completed` | 작성일: `2026-12-26` | 완료일: `2026-12-28`
 
 ## 재현과 원인
 
 `ea7ff65`와 작업 시작 당시 스테이지에 있던 변경을 포함한 격리 worktree에서 수정 전 컴파일러와 런타임을 새로 빌드했다. 수정 전 엄격 LLVM Release IR에는 순회 진입의 `avocet_map_keys_v1`, 항목마다 호출하는 `avocet_map_get_owned_v1`과 16바이트 튜플의 `avocet_alloc`이 있었다. 문자열 키는 키 목록을 만들 때마다 새 문자열로 복제됐다. 정수 맵의 512만 번 방문에서 소유 조회 512만 회, 계측 할당 5,125,001회를 확인했다.
 
-[RFC-0018](../rfcs/0018-common-iteration-design.md)은 Accepted 상태다. 수정 전에도 Cranelift와 LLVM의 **동등 비교**는 `avocet_map_iter_*_v1`을 사용했다. `for`와 이를 생성하는 Map `enumerate()`는 공통 MIR의 키 목록과 소유 조회 경로를 사용했다. 공개 순회 계약은 [영문 명세](../spec/avocet-spec.md)와 [한국어 명세](../spec/avocet-spec.ko.md)의 시작 스냅샷, 단일 평가, 미지정 방문 순서를 따른다.
+[RFC-0018](../../rfcs/0018-common-iteration-design.md)은 Accepted 상태다. 수정 전에도 Cranelift와 LLVM의 **동등 비교**는 `avocet_map_iter_*_v1`을 사용했다. `for`와 이를 생성하는 Map `enumerate()`는 공통 MIR의 키 목록과 소유 조회 경로를 사용했다. 공개 순회 계약은 [영문 명세](../../spec/avocet-spec.md)와 [한국어 명세](../../spec/avocet-spec.ko.md)의 시작 스냅샷, 단일 평가, 미지정 방문 순서를 따른다.
 
 ## 구현과 선택
 
@@ -15,15 +15,15 @@
 - 문자열 키는 삽입 때 복구 가능한 한 번의 할당으로 원자적 참조 계수를 가진 표준 `str`에 저장한다. 새 `avocet_map_iter_str_key_v1`은 기존 커서가 반환한 바이트 뷰를 해당 문자열로 투영한다. 키 해시와 비교는 같은 바이트를 사용한다. 문자열 헤더, 길이, NUL과 표준 문자열 용량 때문에 삽입 시 키 저장 비용은 커질 수 있다.
 - 기존 스택 커서 ABI와 MIR 정리 경로를 재사용했다. 힙 반복자 객체는 순회마다 할당이 필요하다. 키 전용 바이트 표현에 머물면 문자열을 읽을 때 순회 중 복사하거나 문자열 ABI를 이원화해야 한다. 기존 소유 키 목록은 명시적인 `Map.keys()`와 Cranelift·WASM의 순회에 계속 쓰인다.
 
-[공통 순회 설계](../design/mir/iteration-plan.md#native-llvm-map-cursor) · [범용 Map 저장](../design/memory/generic-map-value-storage.md#string-keys-and-borrowed-iteration) · [백엔드 일치](../quality/backend-parity.md) · [성능 목표](../quality/performance-targets.md)
+[공통 순회 설계](../../design/mir/iteration-plan.md#native-llvm-map-cursor) · [범용 Map 저장](../../design/memory/generic-map-value-storage.md#string-keys-and-borrowed-iteration) · [백엔드 일치](../../quality/backend-parity.md) · [성능 목표](../../quality/performance-targets.md)
 
 | 범위 | 변경 파일 |
 | --- | --- |
-| MIR과 Cranelift | [`cfg_builder.rs`](../../crates/avocet-mir/src/cfg_builder.rs), [`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs), [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs) |
-| LLVM | [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`native_release.rs`](../../crates/avocet-codegen-mlir/src/native_release.rs) |
-| 런타임 | [`values.rs`](../../runtime/avocet-rt/src/values.rs), [`collections.rs`](../../runtime/avocet-rt/src/collections.rs), [`alloc.rs`](../../runtime/avocet-rt/src/alloc.rs) |
-| 새 테스트 | [`collections_map_borrowed_iteration_e2e.rs`](../../crates/avocet-cli/tests/collections_map_borrowed_iteration_e2e.rs), [동기 입력](../../tests/llvm_values/map_borrowed_iteration.avo), [비동기 입력](../../tests/llvm_values/map_borrowed_iteration_async.avo) |
-| 설계와 참조 | [공통 순회 설계](../design/mir/iteration-plan.md), [범용 Map 저장](../design/memory/generic-map-value-storage.md), [LLVM 설계](../design/codegen/llvm.md), [타깃 지원표](../reference/target-support.md), [hotfix 목록](README.md), [CHANGELOG](../../CHANGELOG.md) |
+| MIR과 Cranelift | [`cfg_builder.rs`](../../../crates/avocet-mir/src/cfg_builder.rs), [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs), [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs) |
+| LLVM | [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`native_release.rs`](../../../crates/avocet-codegen-mlir/src/native_release.rs) |
+| 런타임 | [`values.rs`](../../../runtime/avocet-rt/src/values.rs), [`collections.rs`](../../../runtime/avocet-rt/src/collections.rs), [`alloc.rs`](../../../runtime/avocet-rt/src/alloc.rs) |
+| 새 테스트 | [`collections_map_borrowed_iteration_e2e.rs`](../../../crates/avocet-cli/tests/collections_map_borrowed_iteration_e2e.rs), [동기 입력](../../../tests/llvm_values/map_borrowed_iteration.avo), [비동기 입력](../../../tests/llvm_values/map_borrowed_iteration_async.avo) |
+| 설계와 참조 | [공통 순회 설계](../../design/mir/iteration-plan.md), [범용 Map 저장](../../design/memory/generic-map-value-storage.md), [LLVM 설계](../../design/codegen/llvm.md), [타깃 지원표](../../reference/target-support.md), [hotfix 목록](../README.md), [CHANGELOG](../../../CHANGELOG.md) |
 
 ## 수정 전후 교대 측정
 
@@ -66,4 +66,6 @@ python target/map-iteration-hotfix/measure.py
 - 기존 회귀 테스트, 전체 workspace nextest, `tools/run-local-tests.py`는 미실행이다. Linux·macOS·ARM64 실행과 ASan·LSan, 전체 성능 게이트도 미실행이다.
 - Cranelift와 WASM의 키 목록과 소유 조회는 후속 최적화 범위다. LLVM도 항목 전체를 일급 튜플로 전달하거나 저장하면 소유 튜플을 만든다. 여기에는 빌린 인자로 전체 튜플을 넘기는 경우가 포함된다. 명시적인 `Map.keys()`와 eager `enumerate()`의 출력도 할당한다.
 - `break`와 `continue`는 현재 언어에서 정의되지 않는다. 복구 불가능한 본문 트랩은 RFC-0018의 기존 종료 계약을 따르므로 이후 정리를 보장하는 경로로 계측하지 않았다. WASM의 `task.sleep_ms`와 `task.timeout`에는 실행 가능한 정지·취소 경로가 없다.
-- 문자열 키를 표준 `str`로 보관하면서 키마다 헤더, 길이, 용량이 더해져 삽입과 조회가 느려졌다. 같은 컴파일러로 [Map COW trivial 값 복제](2026-12-26-map-cow-trivial-clone.md) 이전의 런타임과 비교한 엄격 Release 중앙값(15회 교대, 두 번 측정)은 문자열 키 2만 개 삽입 × 100회에서 393.4→428.8 ms와 401.7→433.1 ms(약 8~9%), 문자열 키 20만 개 맵의 300만 회 조회에서 416.8→438.5 ms와 422.4→445.5 ms(약 5%)이다. 조회 프로그램의 최대 메모리는 28.2→31.4 MB이다. 조회 비용은 [Map 조회 오버헤드](2026-12-26-map-lookup-overhead.md)에서 함께 다룬다.
+- 문자열 키를 표준 `str`로 보관하면서 키마다 헤더, 길이, 용량이 더해져 삽입과 조회가 느려졌다. 같은 컴파일러로 [Map COW trivial 값 복제](2026-12-26-map-cow-trivial-clone.md) 이전의 런타임과 비교한 엄격 Release 중앙값(15회 교대, 두 번 측정)은 문자열 키 2만 개 삽입 × 100회에서 393.4→428.8 ms와 401.7→433.1 ms(약 8~9%), 문자열 키 20만 개 맵의 300만 회 조회에서 416.8→438.5 ms와 422.4→445.5 ms(약 5%)이다. 조회 프로그램의 최대 메모리는 28.2→31.4 MB이다. 조회 비용은 [Map 조회 오버헤드](../2026-12-26-map-lookup-overhead.md)에서 함께 다룬다.
+
+이후 관련 범위의 회귀를 통과했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression.md)

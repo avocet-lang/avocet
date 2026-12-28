@@ -56,7 +56,7 @@ Windows x86-64에서 확인한 결과다.
 
 ### 제외
 
-- LLVM의 `old(...)` 하강. [별도 계획](2026-12-26-llvm-old-contracts.md)에서 다룬다.
+- LLVM의 `old(...)` 하강. [별도 계획](completed/2026-12-26-llvm-old-contracts.md)에서 다룬다.
 
 ## 관련 계약과 설계
 

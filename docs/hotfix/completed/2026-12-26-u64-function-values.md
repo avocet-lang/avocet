@@ -51,7 +51,7 @@ pub fn main() {
 
 ## 영향과 원인
 
-- **영향받는 사용자·기능·타깃:** 호스트 네이티브 타깃(Cranelift JIT·Debug AOT, LLVM Release)에서 `u64`를 직접 또는 컨테이너·제네릭 인자 안에 포함한 시그니처(`fn(u64) -> u64`, `fn() -> u64`, `fn([u64]) -> u64?`, `{i64: fn(u64) -> ()}` 등)의 함수 값을 선언·생성·전달·저장·호출할 수 없었다. WASM(`wasm32-wasip2`)은 함수 값 전반을 아직 지원하지 않으며 [WASM 함수 값](../2026-12-26-wasm-function-values.md)에서 별도로 다룬다.
+- **영향받는 사용자·기능·타깃:** 호스트 네이티브 타깃(Cranelift JIT·Debug AOT, LLVM Release)에서 `u64`를 직접 또는 컨테이너·제네릭 인자 안에 포함한 시그니처(`fn(u64) -> u64`, `fn() -> u64`, `fn([u64]) -> u64?`, `{i64: fn(u64) -> ()}` 등)의 함수 값을 선언·생성·전달·저장·호출할 수 없었다. WASM(`wasm32-wasip2`)은 함수 값 전반을 아직 지원하지 않으며 [WASM 함수 값](2026-12-26-wasm-function-values.md)에서 별도로 다룬다.
 - **원인 판단 (확인됨):**
   - [함수 값과 클로저](../../design/codegen/function-values.md#known-limitations)에 적혀 있던 원래 제한 사유("`u64` 바인딩이 네이티브 소유권 경로 밖에 있기 때문")는 커밋 `8b70683`에서 `u64`가 소유권 CFG 경로로 편입되면서 이미 해소되었다([Cranelift 백엔드](../../design/codegen/cranelift.md#invariants), [명세 6절](../../spec/avocet-spec.ko.md#현재-백엔드-제한-사항)).
   - 그럼에도 두 곳의 잔여 차단 가드가 `u64` 함수 값을 막고 있었다:
@@ -72,7 +72,7 @@ pub fn main() {
 ### 제외
 
 - C FFI 콜백의 `uint64_t`·`size_t` 매개변수·반환 지원([C와 Python FFI](../../design/runtime/ffi.md#known-limitations)).
-- WASM(`wasm32-wasip2`)의 함수 값 지원([WASM 함수 값](../2026-12-26-wasm-function-values.md)).
+- WASM(`wasm32-wasip2`)의 함수 값 지원([WASM 함수 값](2026-12-26-wasm-function-values.md)).
 
 ## 관련 계약과 설계
 
@@ -118,5 +118,5 @@ pub fn main() {
 ### 남은 제한 및 미검증 범위
 
 - C FFI 콜백의 `uint64_t`·`size_t` 매개변수·반환은 이번 hotfix 범위 밖이며 기존 `E4001` 계약을 유지한다([`ffi_callbacks_e2e.rs`](../../../crates/avocet-cli/tests/ffi_callbacks_e2e.rs)).
-- WASM(`wasm32-wasip2`)은 함수 값 전반을 아직 지원하지 않으며 [WASM 함수 값](../2026-12-26-wasm-function-values.md)에서 별도로 다룬다.
+- WASM(`wasm32-wasip2`)은 함수 값 전반을 아직 지원하지 않으며 [WASM 함수 값](2026-12-26-wasm-function-values.md)에서 별도로 다룬다.
 - 이번 검증은 Windows `x86_64-pc-windows-msvc`(Cranelift JIT·Debug AOT, LLVM `-O3` Release)에서 수행했으며 Linux·macOS 장비 실행은 미검증 상태다.

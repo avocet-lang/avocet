@@ -1,6 +1,6 @@
 # Hotfix: LLVM Release가 고정된 리스트의 버퍼를 덮어씀
 
-상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-27`
+상태: `completed` | 담당: `미정` | 작성일: `2026-12-27` | 완료일: `2026-12-28`
 
 ## 문제
 
@@ -10,11 +10,11 @@
 
 ### 기대 동작
 
-[명세](../spec/avocet-spec.ko.md)의 FFI 리스트 규칙대로, 고정된 리스트를 바꾸면 새 버퍼에 쓰고 C는 고정한 버퍼의 원래 값을 계속 읽는다. 모든 네이티브 백엔드의 결과가 같다.
+[명세](../../spec/avocet-spec.ko.md)의 FFI 리스트 규칙대로, 고정된 리스트를 바꾸면 새 버퍼에 쓰고 C는 고정한 버퍼의 원래 값을 계속 읽는다. 모든 네이티브 백엔드의 결과가 같다.
 
 ### 재현
 
-[`lists.avo`](../../tests/ffi_data/lists.avo)의 `pinned_update_copies`다. `fd_keep`은 받은 포인터를 보관하고 `fd_kept_sum`은 그 버퍼의 합을 돌려준다.
+[`lists.avo`](../../../tests/ffi_data/lists.avo)의 `pinned_update_copies`다. `fd_keep`은 받은 포인터를 보관하고 `fd_kept_sum`은 그 버퍼의 합을 돌려준다.
 
 ```avocet
 use c "ffi_data.h" as fd
@@ -29,7 +29,7 @@ fn pinned_update_copies() -> i64 {
 }
 ```
 
-기대값은 `6100`이고 LLVM Release는 `105100`을 출력한다. 전체 회귀에서 `ffi_lists_and_structs_e2e`의 `lists_and_structs_agree_on_every_path`가 이 차이로 실패했다([보고서](../reports/local-tests/latest.md)). 2026-12-27에 Windows x86-64에서 별도로 확인한 결과는 다음과 같다.
+기대값은 `6100`이고 LLVM Release는 `105100`을 출력한다. 전체 회귀에서 `ffi_lists_and_structs_e2e`의 `lists_and_structs_agree_on_every_path`가 이 차이로 실패했다([보고서](../../reports/local-tests/latest.md)). 2026-12-27에 Windows x86-64에서 별도로 확인한 결과는 다음과 같다.
 
 | 고정 중의 변경 | Debug | LLVM Release |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ fn pinned_update_copies() -> i64 {
 ## 영향과 원인
 
 - 영향받는 사용자·기능·타깃: 네이티브 LLVM Release에서 `ffi.pin`으로 스칼라 리스트를 C에 맡기고, 고정을 풀기 전에 원소를 바꾸는 프로그램. C가 다른 스레드에서 버퍼를 읽으면 데이터 경합도 된다. WASM은 C FFI를 지원하지 않는다.
-- 원인 판단: [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs)의 `MemRefStore` 하강이 원소를 버퍼에 직접 쓴다. 고정을 검사해 버퍼를 분리하는 코드는 런타임의 [`avocet_list_set`과 `avocet_list_set_bytes`](../../runtime/avocet-rt/src/collections.rs)에 있으므로 거치지 않는다. 쓰기 전에 부르는 `avocet_cow_list`는 참조가 하나인지만 보고 고정은 보지 않는다.
+- 원인 판단: [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)의 `MemRefStore` 하강이 원소를 버퍼에 직접 쓴다. 고정을 검사해 버퍼를 분리하는 코드는 런타임의 [`avocet_list_set`과 `avocet_list_set_bytes`](../../../runtime/avocet-rt/src/collections.rs)에 있으므로 거치지 않는다. 쓰기 전에 부르는 `avocet_cow_list`는 참조가 하나인지만 보고 고정은 보지 않는다.
 - 도입 시점:
   - `i64`의 직접 쓰기 조건은 `11823d6`에서 들어왔다. 기존 테스트는 `i32`만 검사해 드러나지 않았다.
   - `d400a9e`([LLVM의 std.par 하강](2026-12-26-llvm-std-par.md))가 실행 모듈의 모든 스칼라 원소로 직접 쓰기를 넓혔다. 이분 탐색에서 `4ebbf74`는 `i32`가 정상이고 `d400a9e`부터 실패한다.
@@ -63,14 +63,14 @@ fn pinned_update_copies() -> i64 {
 
 ### 제외
 
-- 맵과 풀. 고정 중에 제자리에서 고치는 것이 [현재 설계](../design/runtime/ffi.md#고정pin)다.
+- 맵과 풀. 고정 중에 제자리에서 고치는 것이 [현재 설계](../../design/runtime/ffi.md#고정pin)다.
 - 깊은 고정 지원.
 
 ## 관련 계약과 설계
 
-- 명세: [한국어](../spec/avocet-spec.ko.md), [영문](../spec/avocet-spec.md)의 7절
-- 설계: [FFI의 고정](../design/runtime/ffi.md#고정pin), [Copy-on-Write](../design/memory/copy-on-write.md), [LLVM](../design/codegen/llvm.md)
-- 기존 회귀 테스트·사례: [`ffi_lists_and_structs_e2e.rs`](../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs), [`memory_pinned_release_e2e.rs`](../../crates/avocet-cli/tests/memory_pinned_release_e2e.rs)
+- 명세: [한국어](../../spec/avocet-spec.ko.md), [영문](../../spec/avocet-spec.md)의 7절
+- 설계: [FFI의 고정](../../design/runtime/ffi.md#고정pin), [Copy-on-Write](../../design/memory/copy-on-write.md), [LLVM](../../design/codegen/llvm.md)
+- 기존 회귀 테스트·사례: [`ffi_lists_and_structs_e2e.rs`](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs), [`memory_pinned_release_e2e.rs`](../../../crates/avocet-cli/tests/memory_pinned_release_e2e.rs)
 
 ## 수정 계획
 
@@ -100,7 +100,7 @@ fn pinned_update_copies() -> i64 {
 
 이 방법을 쓸 수 있는 근거는 다음과 같다.
 
-- 기존 리스트에 원소를 쓰는 명령은 [`uniqueness.rs`](../../crates/avocet-mir/src/uniqueness.rs)가 그 앞에 `make_unique`를 넣는다. LLVM의 `push`, `pop`, `insert`, `remove`, `clear` 하강도 자기 앞에 넣는다.
+- 기존 리스트에 원소를 쓰는 명령은 [`uniqueness.rs`](../../../crates/avocet-mir/src/uniqueness.rs)가 그 앞에 `make_unique`를 넣는다. LLVM의 `push`, `pop`, `insert`, `remove`, `clear` 하강도 자기 앞에 넣는다.
 - 중복 검사를 없애는 분석은 고정, 고정 해제, 리스트를 받는 알 수 없는 호출 뒤에 증명을 버린다. 그래서 고정과 쓰기 사이의 검사는 생략되지 않는다.
 - `std.par` 하강의 쓰기는 새로 할당한 결과 리스트에만 한다.
 - 스택에 둔 리스트에는 검사가 없지만, 고정하는 값은 탈출 분석이 힙에 둔다.
@@ -117,4 +117,6 @@ fn pinned_update_copies() -> i64 {
 | `scale_add` | 100.8 | 103.2 |
 | `dot_reduce` | 285.7 | 290.1 |
 
-첫 행이 빨라진 것은 흔한 경우를 헤더가 0인지 한 번 비교해 끝내도록 했기 때문이다. `scale_add`와 `dot_reduce`는 이 비교를 넣기 전에 쟀다. 나머지 CPU 벤치마크 7종도 같은 시점에 재서 −0.5%~+2.1%였다. 전체 회귀는 아직 실행하지 않았다.
+첫 행이 빨라진 것은 흔한 경우를 헤더가 0인지 한 번 비교해 끝내도록 했기 때문이다. `scale_add`와 `dot_reduce`는 이 비교를 넣기 전에 쟀다. 나머지 CPU 벤치마크 7종도 같은 시점에 재서 −0.5%~+2.1%였다.
+
+이후 관련 범위의 회귀를 통과했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression.md)

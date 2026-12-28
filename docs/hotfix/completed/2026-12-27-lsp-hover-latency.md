@@ -1,12 +1,12 @@
 # Hotfix: 편집 뒤 LSP hover가 다섯 배 느려짐
 
-상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-27`
+상태: `completed` | 담당: `미정` | 작성일: `2026-12-27` | 완료일: `2026-12-28`
 
 ## 문제
 
 ### 현재 동작
 
-여러 모듈로 된 프로젝트에서 파일을 편집한 직후의 hover가 약 6 ms에서 31 ms로, `didChange` 처리가 약 51 ms에서 82 ms로 느려졌다. 전체 회귀의 속도 검사 `beta2_mcp_and_lsp_latency_regression_10k`가 hover 상한 10 ms를 넘어 실패했다([보고서](../reports/local-tests/latest.md)).
+여러 모듈로 된 프로젝트에서 파일을 편집한 직후의 hover가 약 6 ms에서 31 ms로, `didChange` 처리가 약 51 ms에서 82 ms로 느려졌다. 전체 회귀의 속도 검사 `beta2_mcp_and_lsp_latency_regression_10k`가 hover 상한 10 ms를 넘어 실패했다([보고서](../../reports/local-tests/latest.md)).
 
 ### 기대 동작
 
@@ -30,9 +30,9 @@ cargo test --release -p avocet-cli --test release_editor_servers_and_vsix_e2e --
 ## 영향과 원인
 
 - 영향받는 사용자·기능·타깃: 여러 파일을 연 편집기의 LSP 사용자. 컴파일 결과에는 영향이 없다. 같은 검사의 MCP 측정은 상한 안에 있다.
-- 원인 판단: 같은 Salsa 입력을 두 함수가 서로 다른 값으로 번갈아 쓴다. [`server.rs`](../../crates/avocet-lsp/src/server.rs)의 `deps_for`는 가져온 모듈의 `deps`를 비워(`None`) 저장하고, `collect_modules`는 채워서(`Some`) 다시 저장한다. 값이 매번 달라지므로 내용이 바뀌지 않은 모듈까지 다시 분석한다.
+- 원인 판단: 같은 Salsa 입력을 두 함수가 서로 다른 값으로 번갈아 쓴다. [`server.rs`](../../../crates/avocet-lsp/src/server.rs)의 `deps_for`는 가져온 모듈의 `deps`를 비워(`None`) 저장하고, `collect_modules`는 채워서(`Some`) 다시 저장한다. 값이 매번 달라지므로 내용이 바뀌지 않은 모듈까지 다시 분석한다.
 - 근거: 이 검사의 편집 20번 동안 `set_imports`가 1,560번 실행됐고, `Some`이 든 값과 들지 않은 값이 780번씩이었다. 되쓰기만 빼면 수정 전 속도로 돌아온다.
-- 도입 시점: `774960b`([전이 레코드 불변식](completed/2026-12-26-transitive-record-invariant.md)). 간접으로 가져온 레코드의 불변식을 검사하려고 되쓰기를 추가했다.
+- 도입 시점: `774960b`([전이 레코드 불변식](2026-12-26-transitive-record-invariant.md)). 간접으로 가져온 레코드의 불변식을 검사하려고 되쓰기를 추가했다.
 - 명세상 제한인지 구현 결함인지: 구현 결함.
 
 ## 범위
@@ -48,8 +48,8 @@ cargo test --release -p avocet-cli --test release_editor_servers_and_vsix_e2e --
 
 ## 관련 계약과 설계
 
-- 기준: [성능 목표](../quality/performance-targets.md)
-- 기존 회귀 테스트·사례: [`release_editor_servers_and_vsix_e2e.rs`](../../crates/avocet-cli/tests/release_editor_servers_and_vsix_e2e.rs), [`lsp_protocol_tests.rs`](../../crates/avocet-lsp/tests/lsp_protocol_tests.rs)의 전이 불변식 검사
+- 기준: [성능 목표](../../quality/performance-targets.md)
+- 기존 회귀 테스트·사례: [`release_editor_servers_and_vsix_e2e.rs`](../../../crates/avocet-cli/tests/release_editor_servers_and_vsix_e2e.rs), [`lsp_protocol_tests.rs`](../../../crates/avocet-lsp/tests/lsp_protocol_tests.rs)의 전이 불변식 검사
 
 ## 수정 계획
 
@@ -73,11 +73,11 @@ cargo test --release -p avocet-cli --test release_editor_servers_and_vsix_e2e --
 
 ## 결과
 
-`deps_for`가 가져온 파일의 의존성을 먼저 준비하고 채운 형태로 한 번만 저장한다. `collect_modules`의 되쓰기는 없앴다. 간접으로 가져온 정의는 저장된 입력을 따라가므로 계속 검사한다. 설계는 [증분 네이티브 선택](../design/tooling/incremental-native-selection.md#algorithms)에 적었다.
+`deps_for`가 가져온 파일의 의존성을 먼저 준비하고 채운 형태로 한 번만 저장한다. `collect_modules`의 되쓰기는 없앴다. 간접으로 가져온 정의는 저장된 입력을 따라가므로 계속 검사한다. 설계는 [증분 네이티브 선택](../../design/tooling/incremental-native-selection.md#algorithms)에 적었다.
 
 - **순환 가져오기:** 서로를 가져오는 파일들 사이의 가져오기에는 의존성을 넣지 않는다. 어느 파일에서 시작해도 형태가 같고 Salsa 질의가 순환하지 않는다. CLI는 이런 프로그램을 거부한다.
 - **매니페스트 탐색:** 되쓰기만 없앤 상태의 hover는 9.2–9.8 ms였다. 요청마다 파일별로 되풀이하던 매니페스트 탐색을 디렉터리마다 한 번으로 줄여 2.3–2.4 ms가 됐다.
 - **`didChange`:** 모든 의존성이 채워져 증분 네이티브 선택을 쓸 수 있으므로 `8b13f0d`의 약 51 ms보다도 빨라졌다.
-- **MCP:** `deps_for`가 저장된 입력을 다시 쓰므로 같은 반복이 없다. 편집 한 번에 입력 하나만 바뀌는지 검사하는 테스트를 추가했다. 확인하다가 서로를 가져오는 파일에서 MCP가 패닉을 일으키는 기존 결함을 찾아 [별도 hotfix](2026-12-27-mcp-cyclic-import-panic.md)로 등록했다.
+- **MCP:** `deps_for`가 저장된 입력을 다시 쓰므로 같은 반복이 없다. 편집 한 번에 입력 하나만 바뀌는지 검사하는 테스트를 추가했다. 확인하다가 서로를 가져오는 파일에서 MCP가 패닉을 일으키는 기존 결함을 찾아 [별도 hotfix](../2026-12-27-mcp-cyclic-import-panic.md)로 등록했다.
 
-전체 회귀는 아직 실행하지 않았다.
+관련 회귀도 통과했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression.md)

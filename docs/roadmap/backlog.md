@@ -42,20 +42,20 @@ hotfix를 진행하면서 찾았으나 언어 규칙이나 설계의 결정이 �
 
 LLVM 픽스처 및 Release 정책의 기존 완료 기록은 [0.1.7-w8~w9](schedule-0.1.7.md)와 [ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md)을 참고한다.
 
-- [LLVM의 계약 old 하강](../hotfix/2026-12-26-llvm-old-contracts.md)
-- [LLVM의 std.par 하강](../hotfix/2026-12-26-llvm-std-par.md)
+- [LLVM의 계약 old 하강](../hotfix/completed/2026-12-26-llvm-old-contracts.md)
+- [LLVM의 std.par 하강](../hotfix/completed/2026-12-26-llvm-std-par.md)
 - [LLVM의 i32 직접 보간](../hotfix/completed/2026-12-26-llvm-i32-interpolation.md)
-- [LLVM의 동명 impl 메서드](../hotfix/2026-12-26-llvm-impl-method-names.md)
+- [LLVM의 동명 impl 메서드](../hotfix/completed/2026-12-26-llvm-impl-method-names.md)
 - [LLVM의 재귀 enum](../hotfix/2026-12-28-llvm-recursive-enum.md)
 - [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`](../hotfix/2026-12-28-par-kernel-calls.md)
-- [LLVM의 Python FFI 동적 브리지](../hotfix/2026-12-26-llvm-python-ffi-bridge.md)
+- [LLVM의 Python FFI 동적 브리지](../hotfix/completed/2026-12-26-llvm-python-ffi-bridge.md)
 - [LLVM 교차 타깃과 오브젝트 방출](../hotfix/2026-12-26-llvm-cross-target-objects.md)
-- [WASM 함수 값](../hotfix/2026-12-26-wasm-function-values.md)
+- [WASM 함수 값](../hotfix/completed/2026-12-26-wasm-function-values.md)
 - [WASM 다른 모듈 const](../hotfix/completed/2026-12-26-wasm-imported-const.md)
 - [u64 함수 값](../hotfix/completed/2026-12-26-u64-function-values.md)
-- [읽기 전용 인라인 호출의 참조 계수](../hotfix/2026-12-26-inline-borrowed-rc.md)
+- [읽기 전용 인라인 호출의 참조 계수](../hotfix/completed/2026-12-26-inline-borrowed-rc.md)
 - [반복문 레코드의 분기 읽기](../hotfix/completed/2026-12-26-loop-record-branch-reads.md)
-- [네이티브 맵의 미지원 값](../hotfix/2026-12-26-native-map-unsupported-values.md)
+- [네이티브 맵의 미지원 값](../hotfix/completed/2026-12-26-native-map-unsupported-values.md)
 - [태스크 스코프를 넘는 옵션 캡처](../hotfix/2026-12-26-task-scope-optional-captures.md)
 - [WASM 리스트 변경 메서드](../hotfix/completed/2026-12-26-wasm-list-mutations.md)
 
@@ -63,8 +63,8 @@ LLVM 픽스처 및 Release 정책의 기존 완료 기록은 [0.1.7-w8~w9](sched
 
 기존 목록의 우선순위를 유지한다. 버전이 배정된 `Option`·`Result` 표현은 [0.2 마일스톤](milestone-0.2.md)에 있다.
 
-- [Map COW trivial 값 복제](../hotfix/2026-12-26-map-cow-trivial-clone.md)
-- [LLVM Map 빌린 순회](../hotfix/2026-12-26-llvm-map-borrowed-iteration.md)
+- [Map COW trivial 값 복제](../hotfix/completed/2026-12-26-map-cow-trivial-clone.md)
+- [LLVM Map 빌린 순회](../hotfix/completed/2026-12-26-llvm-map-borrowed-iteration.md)
 - [Cranelift Map 빌린 투영](../hotfix/2026-12-26-cranelift-map-borrowed-projection.md)
 - [Map 조회의 Some 상자 할당](../hotfix/2026-12-26-map-option-allocation.md)
 - [Map 조회 오버헤드](../hotfix/2026-12-26-map-lookup-overhead.md)

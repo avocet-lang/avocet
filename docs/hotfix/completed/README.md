@@ -4,6 +4,23 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [계약식의 단축 평가와 부호 없는 비교 오류](2026-12-27-contract-condition-semantics.md) | LLVM Release와 WASM에서 위반을 놓치거나 올바른 계약에서 트랩 | 완료 |
+| [LLVM Release가 고정된 리스트의 버퍼를 덮어씀](2026-12-27-llvm-pinned-list-writes.md) | `ffi.pin` 중에 원소를 바꾸면 C가 보관한 값이 바뀜 | 완료 |
+| [로컬 Git 저장소를 복사하는 동안 파일이 바뀌면 의존성 해석이 실패함](2026-12-27-local-git-copy-race.md) | 커밋 직후 백그라운드 Git이 파일을 지우면 해석이 간헐적으로 실패. macOS CI에서 발생 | 완료 |
+| [`avocet fmt`가 항목의 주석을 괄호 밖으로 옮김](2026-12-28-fmt-item-comments.md) | 필드, 인자, 매개변수, 계약 절의 주석이 설명하는 대상에서 떨어짐 | 완료 |
+| [지원 범위가 넓어진 뒤 낡은 회귀 기대값](2026-12-27-outdated-regression-expectations.md) | 전체 회귀 실패 6건의 테스트 갱신 | 완료 |
+| [테스트가 매니페스트 이름을 소문자로 써서 Linux에서 실패함](2026-12-27-test-manifest-name-case.md) | Linux CI에서 항상 실패하는 테스트 2건의 파일 이름 | 완료 |
+| [LLVM의 동명 impl 메서드](2026-12-26-llvm-impl-method-names.md) | 동명 메서드 호출의 수신 타입별 소유권과 백엔드 일치 | 완료 |
+| [LLVM의 계약 old 하강](2026-12-26-llvm-old-contracts.md) | 진입 스냅샷, 힙 값 소유권과 네이티브 트랩 일치 | 완료 |
+| [LLVM의 std.par 하강](2026-12-26-llvm-std-par.md) | 인라인 CPU 커널, 융합, 트랩과 소유권 일치 | 완료 |
+| [LLVM의 Python FFI 동적 브리지](2026-12-26-llvm-python-ffi-bridge.md) | `use py`·`py.*`·`py.Object`·`PyError` 하강과 소유권·예외·핀 일치 | 완료 |
+| [WASM 공개 함수가 다른 모듈의 타입을 쓰지 못함](2026-12-26-wit-foreign-types.md) | 진입 모듈 공개 시그니처의 다른 모듈 레코드·enum WIT 방출, 충돌·미지원 진단 일치 | 완료 |
+| [WASM 함수 값](2026-12-26-wasm-function-values.md) | 게스트 함수 값·클로저 호출, 소유권, 공개 WIT 진단 | 완료 |
+| [네이티브 맵의 미지원 값](2026-12-26-native-map-unsupported-values.md) | 함수 값의 구체 시그니처 및 WASM 저장 진단 | 완료 |
+| [읽기 전용 인라인 호출의 참조 계수](2026-12-26-inline-borrowed-rc.md) | 컴파일러와 백엔드 | 완료 |
+| [Map COW trivial 값 복제](2026-12-26-map-cow-trivial-clone.md) | 성능 최적화 | 완료 |
+| [LLVM Map 빌린 순회](2026-12-26-llvm-map-borrowed-iteration.md) | 성능 최적화 | 완료 |
+| [편집 뒤 LSP hover가 다섯 배 느려짐](2026-12-27-lsp-hover-latency.md) | LSP의 의존성 입력을 반복해서 무효화함 | 완료 |
 | [변수를 자기 자신에 대입하면 값이 누수됨](2026-12-27-self-assignment-leak.md) | `s = s`와 `xs = xs[0].children`에서 덮어쓴 참조를 모든 백엔드에서 한 번 해제 | 완료 |
 | [오프라인 빌드가 소스를 고친 뒤에도 이전 바이너리를 재사용함](2026-12-27-offline-build-cache-stale-source.md) | `--offline`·`--frozen`의 작업 공간 빌드 캐시 지문에 패키지 소스 내용을 반영 | 완료 |
 | [문자열 키 Map의 삽입이 느려짐](2026-12-27-map-string-key-insert.md) | `v0.1.6` 대비 8~9% 저하를 키 복사 제거, 해시 한 번, 묶음 해제로 해소 | 완료 |

@@ -45,7 +45,7 @@ error: AOT build failed: LLVM Release cannot lower 4 of 9 functions:
 
 ### 제외
 
-- 필드·원소의 주소, WASM의 C FFI, [Python FFI 브리지](../2026-12-26-llvm-python-ffi-bridge.md).
+- 필드·원소의 주소, WASM의 C FFI, [Python FFI 브리지](2026-12-26-llvm-python-ffi-bridge.md).
 
 ## 관련 계약과 설계
 

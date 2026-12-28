@@ -135,7 +135,7 @@ Map 엔트리에 스칼라, 복합 값, 다중 워드 값을 자료형별 `Value
 - **복사 실패:** 콜백을 가진 값과 `Indirect` 값은 엔트리별로 복제해 독립 저장소와 callback 계약을 유지한다. 테이블 또는 Map 객체의 할당 실패는 `MAP_ALLOC`을 반환하며 출력 위치에 쓰지 않는다. 실패 시 `NativeMap::drop`과 `OwnedSlot::drop`이 부분 복사본을 정리한다. 공유 COW가 소비한 입력 참조도 해제한다.
 - **재배치·해제:** HashMap 재배치는 raw move로 소유권을 이전한다. 마지막 참조 해제 시 모든 초기화된 엔트리에 `drop_at`을 적용하고 깊은 중첩 구조는 [지연 해제](deferred-drop.md)를 따른다.
 
-버킷·시드·키 소유권은 [런타임 단위 테스트](../../../runtime/avocet-rt/src/values.rs)와 [할당 실패 테스트](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)가 검사한다. 공통 동작은 [네 백엔드 종단 간 테스트](../../../crates/avocet-cli/tests/collections_map_cow_trivial_e2e.rs)와 [hotfix 검증 기록](../../hotfix/2026-12-26-map-cow-trivial-clone.md)에 연결한다.
+버킷·시드·키 소유권은 [런타임 단위 테스트](../../../runtime/avocet-rt/src/values.rs)와 [할당 실패 테스트](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)가 검사한다. 공통 동작은 [네 백엔드 종단 간 테스트](../../../crates/avocet-cli/tests/collections_map_cow_trivial_e2e.rs)와 [hotfix 검증 기록](../../hotfix/completed/2026-12-26-map-cow-trivial-clone.md)에 연결한다.
 
 ## Interfaces and Contracts
 
@@ -199,7 +199,7 @@ See [native LLVM Map cursor](../mir/iteration-plan.md#native-llvm-map-cursor) fo
 
 - 동적 JIT 모듈 해제는 지원하지 않으며 descriptor/callback 수명은 프로그램 또는 JIT 세션 전체다.
 - 미지원 맵 키(`{u8: i64}`)나 이를 포함한 함수 시그니처(`fn({u8: i64}) -> ()`) 등 언어 공통 값 표현/ABI 제한 대상은 `E4017`을 유지한다.
-- 상자 없는 `Option`/`Result`(PERF-2)와 Cranelift의 `map[k].field` 빌린 투영은 후속 최적화 항목이다. LLVM 순회의 실행 및 성능 검증은 [hotfix 기록](../../hotfix/2026-12-26-llvm-map-borrowed-iteration.md)을 따른다.
+- 상자 없는 `Option`/`Result`(PERF-2)와 Cranelift의 `map[k].field` 빌린 투영은 후속 최적화 항목이다. LLVM 순회의 실행 및 성능 검증은 [hotfix 기록](../../hotfix/completed/2026-12-26-llvm-map-borrowed-iteration.md)을 따른다.
 
 ## Related Documents
 

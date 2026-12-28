@@ -40,7 +40,7 @@ pub fn main() {
 
 - 영향받는 사용자·기능·타깃: 네이티브 백엔드의 `std.par` 사용자. 최댓값 리덕션, ReLU, 값 제한처럼 흔한 수치 커널을 쓸 수 없다.
 - 원인 판단: Cranelift의 커널 하강([`jit_par.rs`](../../crates/avocet-codegen-cranelift/src/jit_par.rs))은 부동소수점 단항 함수와 변환만 처리하고 `BuiltinFloatMinMax`, `Method`, `Function` 호출은 오류로 처리한다. LLVM의 커널 하강([`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs))도 나머지 호출을 `function call`로 거부한다. `check`에는 같은 제한이 없다.
-- 근거: 위 표와 소스. 사용자 함수의 제한은 [LLVM의 std.par 하강](2026-12-26-llvm-std-par.md#남은-제한)에도 기록되어 있다.
+- 근거: 위 표와 소스. 사용자 함수의 제한은 [LLVM의 std.par 하강](completed/2026-12-26-llvm-std-par.md#남은-제한)에도 기록되어 있다.
 - 명세상 제한인지 구현 결함인지: 구현 결함. 명세가 허용하는 식을 빌드하지 못한다.
 
 ## 범위

@@ -1,6 +1,6 @@
 # Hotfix: 로컬 Git 저장소를 복사하는 동안 파일이 바뀌면 의존성 해석이 실패함
 
-상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-27`
+상태: `completed` | 담당: `미정` | 작성일: `2026-12-27` | 완료일: `2026-12-28`
 
 ## 문제
 
@@ -29,7 +29,7 @@ Windows x86-64의 개발 빌드에서 40회 중 1회가 위와 같은 오류(os 
 ## 영향과 원인
 
 - 영향받는 사용자·기능·타깃: 로컬 경로의 Git 의존성을 온라인으로 해석하거나 갱신하는 모든 명령. 플랫폼과 관계없다. `https`와 `ssh` 의존성은 `git clone`을 쓰므로 영향이 없다.
-- 원인 판단: [`avocet-pkg`의 `lib.rs`](../../crates/avocet-pkg/src/lib.rs)에서 `clone_local_git_repo`가 부르는 `copy_dir_recursive`는 디렉터리 목록을 읽은 뒤 파일을 하나씩 복사한다. 그 사이 사라진 파일을 오류로 처리한다.
+- 원인 판단: [`avocet-pkg`의 `lib.rs`](../../../crates/avocet-pkg/src/lib.rs)에서 `clone_local_git_repo`가 부르는 `copy_dir_recursive`는 디렉터리 목록을 읽은 뒤 파일을 하나씩 복사한다. 그 사이 사라진 파일을 오류로 처리한다.
 - 가설: 잠금 파일을 무시해도 충분하지 않다. 복사 중에 Git이 객체를 다시 묶으면 일부 객체가 빠진 사본이 생길 수 있다. 재현하지는 않았다.
 - 명세상 제한인지 구현 결함인지: 구현 결함.
 
@@ -42,14 +42,14 @@ Windows x86-64의 개발 빌드에서 40회 중 1회가 위와 같은 오류(os 
 ### 제외
 
 - `https`와 `ssh` 의존성, snapshot 생성과 체크섬
-- [오프라인 해석의 체크섬 문제](2026-12-27-offline-git-lock-checksum.md)
+- [오프라인 해석의 체크섬 문제](../2026-12-27-offline-git-lock-checksum.md)
 - 테스트에서만 `git maintenance`를 끄는 우회. 사용자의 실패가 남는다.
 
 ## 관련 계약과 설계
 
 - 명세: 변경 없음
-- 설계 또는 ADR: [패키지 관리자](../design/tooling/package-manager.md). 로컬 저장소를 가져오는 방법이 적혀 있지 않으므로 이 작업에서 추가한다.
-- 기존 회귀 테스트·사례: `avocet-pkg` 단위 테스트의 `lock_v1_*`, [`packages_workspace_e2e.rs`](../../crates/avocet-cli/tests/packages_workspace_e2e.rs), [`lsp_package_dependency_tests.rs`](../../crates/avocet-lsp/tests/lsp_package_dependency_tests.rs)
+- 설계 또는 ADR: [패키지 관리자](../../design/tooling/package-manager.md). 로컬 저장소를 가져오는 방법이 적혀 있지 않으므로 이 작업에서 추가한다.
+- 기존 회귀 테스트·사례: `avocet-pkg` 단위 테스트의 `lock_v1_*`, [`packages_workspace_e2e.rs`](../../../crates/avocet-cli/tests/packages_workspace_e2e.rs), [`lsp_package_dependency_tests.rs`](../../../crates/avocet-lsp/tests/lsp_package_dependency_tests.rs)
 
 ## 수정 계획
 
@@ -73,7 +73,7 @@ Windows x86-64의 개발 빌드에서 40회 중 1회가 위와 같은 오류(os 
 | 재현 사례 | 위 재현 절차를 200회 이상 | 실패 0회 | Windows에서 200회 중 0회. 캐시 재사용을 추가하기 전의 구현으로 실행했다. `git fetch` 부분은 그 뒤로 바뀌지 않았다 |
 | 참조 종류 | 브랜치, 태그, 커밋, 참조 없음, 강제로 옮긴 브랜치의 잠긴 SHA | 수정 전과 같은 커밋을 얻음 | `local_git_dependency_resolves_every_reference_through_git` 통과 |
 | 관련 회귀 | `cargo test -p avocet-pkg`, `cargo test -p avocet-cli --test packages_workspace_e2e`, `cargo test -p avocet-lsp --test lsp_package_dependency_tests` | 모두 통과 | Linux와 Windows에서 통과 |
-| 원격 CI | Linux, macOS, Windows의 전체 테스트 | 통과 | 미실행. macOS는 CI에서만 확인할 수 있음 |
+| 원격 CI | Linux, macOS, Windows의 전체 테스트 | 통과 | 통과. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression.md) |
 | 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 통과 |
 
 ## 위험과 복구
@@ -83,7 +83,7 @@ Windows x86-64의 개발 빌드에서 40회 중 1회가 위와 같은 오류(os 
 
 ## 결과
 
-(가)를 골라 [`avocet-pkg`](../../crates/avocet-pkg/src/lib.rs)의 `clone_local_git_repo`를 `fetch_local_git_repo`로 바꾸고 `copy_dir_recursive`를 지웠다. 규칙은 [패키지 관리자 설계](../design/tooling/package-manager.md#의존성-원본)에 있다.
+(가)를 골라 [`avocet-pkg`](../../../crates/avocet-pkg/src/lib.rs)의 `clone_local_git_repo`를 `fetch_local_git_repo`로 바꾸고 `copy_dir_recursive`를 지웠다. 규칙은 [패키지 관리자 설계](../../design/tooling/package-manager.md#의존성-원본)에 있다.
 
 - 잠긴 전체 SHA가 캐시에 있으면 원본을 읽지 않는다. 첫 구현은 매번 `git fetch`를 실행해 Linux에서 `warm_cached_git_resolution_does_not_start_network_git_commands`가 실패했다.
 - `pkg update`는 원본을 한 번만 읽는다. 첫 구현은 두 번 읽어 Linux에서 `selected_update_preserves_unselected_sha_and_reuses_shared_git_ref_candidate`가 실패했다.

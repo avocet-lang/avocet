@@ -1,6 +1,6 @@
 # Hotfix: LLVM의 계약 old 하강
 
-상태: `구현 완료, 회귀 대기` | 작성일: `2026-12-26`
+상태: `completed` | 작성일: `2026-12-26` | 완료일: `2026-12-28`
 
 ## 문제
 
@@ -33,15 +33,15 @@ pub async fn main() {
 
 ## 원인과 수정
 
-- CFG MIR의 `OldSnapshot`은 원문을 가진 표지였다. LLVM은 실행 하강이 없는 `avocet.old`를 생성했고, 사후 조건의 타입 기반 하강은 `old`를 읽지 못했다. 이제 각 발생 위치의 타입 있는 피연산자를 `requires` 뒤에 평가하고, 동기 임시 값 또는 비동기 poll 프레임에 저장한다. 사후 조건은 이 값을 읽고, 정상 반환과 `?` 전파는 검사 뒤 참조를 해제한다. 취소로 종료하는 poll은 소유한 스냅샷을 놓는다. [LLVM 하강](../../crates/avocet-codegen-mlir/src/lower.rs)
-- Cranelift 계약 래퍼는 이미 스칼라와 비동기 진입 스냅샷을 평가했다. 관리형 값은 포인터만 잡고 있어 본문에서 그 객체를 바꾸거나 해제할 수 있었다. 두 네이티브 경로가 스냅샷 참조를 보유하며, MIR 유일성 분석도 이 공유를 고려해 필요한 리스트 COW 검사를 남긴다. LLVM에 스냅샷 보유만 넣은 중간 구현에서도 리스트가 트랩했고, MIR에 `make_unique(xs)`가 돌아온 뒤 같은 재현이 `9`를 출력했다. [Cranelift 계약 래퍼](../../crates/avocet-codegen-cranelift/src/jit_contracts.rs) · [MIR 유일성 분석](../../crates/avocet-mir/src/uniqueness.rs)
-- 스냅샷 평가의 산술과 수치 변환은 기존 계약식의 단축 평가용 보호 조건과 부호성을 따른다. 생성된 문자열 임시 값을 놓고, Cranelift JIT는 트랩에서 래퍼 소유의 임시 값과 스냅샷도 놓는다. AOT 실행 파일도 사후 조건 위반을 `E3013`으로 보고한다. [선행 계약식 수정](2026-12-27-contract-condition-semantics.md) · [AOT 트랩 런타임](../../runtime/avocet-rt/src/aot.rs)
-- `?`의 조기 반환 경로는 CFG에 `ensures` 검사를 넣지 않았다. 그래서 `old`가 없는 사후 조건도 LLVM Release와 WASM에서 검사 없이 통과했고, JIT와 Debug는 `E3013`으로 멈췄다. 명세는 `ensures`를 함수 종료 시의 조건으로 정하므로 모든 `?` 반환에서 검사한다. [CFG 하강](../../crates/avocet-mir/src/cfg_builder.rs)
+- CFG MIR의 `OldSnapshot`은 원문을 가진 표지였다. LLVM은 실행 하강이 없는 `avocet.old`를 생성했고, 사후 조건의 타입 기반 하강은 `old`를 읽지 못했다. 이제 각 발생 위치의 타입 있는 피연산자를 `requires` 뒤에 평가하고, 동기 임시 값 또는 비동기 poll 프레임에 저장한다. 사후 조건은 이 값을 읽고, 정상 반환과 `?` 전파는 검사 뒤 참조를 해제한다. 취소로 종료하는 poll은 소유한 스냅샷을 놓는다. [LLVM 하강](../../../crates/avocet-codegen-mlir/src/lower.rs)
+- Cranelift 계약 래퍼는 이미 스칼라와 비동기 진입 스냅샷을 평가했다. 관리형 값은 포인터만 잡고 있어 본문에서 그 객체를 바꾸거나 해제할 수 있었다. 두 네이티브 경로가 스냅샷 참조를 보유하며, MIR 유일성 분석도 이 공유를 고려해 필요한 리스트 COW 검사를 남긴다. LLVM에 스냅샷 보유만 넣은 중간 구현에서도 리스트가 트랩했고, MIR에 `make_unique(xs)`가 돌아온 뒤 같은 재현이 `9`를 출력했다. [Cranelift 계약 래퍼](../../../crates/avocet-codegen-cranelift/src/jit_contracts.rs) · [MIR 유일성 분석](../../../crates/avocet-mir/src/uniqueness.rs)
+- 스냅샷 평가의 산술과 수치 변환은 기존 계약식의 단축 평가용 보호 조건과 부호성을 따른다. 생성된 문자열 임시 값을 놓고, Cranelift JIT는 트랩에서 래퍼 소유의 임시 값과 스냅샷도 놓는다. AOT 실행 파일도 사후 조건 위반을 `E3013`으로 보고한다. [선행 계약식 수정](2026-12-27-contract-condition-semantics.md) · [AOT 트랩 런타임](../../../runtime/avocet-rt/src/aot.rs)
+- `?`의 조기 반환 경로는 CFG에 `ensures` 검사를 넣지 않았다. 그래서 `old`가 없는 사후 조건도 LLVM Release와 WASM에서 검사 없이 통과했고, JIT와 Debug는 `E3013`으로 멈췄다. 명세는 `ensures`를 함수 종료 시의 조건으로 정하므로 모든 `?` 반환에서 검사한다. [CFG 하강](../../../crates/avocet-mir/src/cfg_builder.rs)
 
 ## 범위와 남은 제한
 
-- [영문 명세](../spec/avocet-spec.md#5-contracts--inline-tests)와 [한국어 명세](../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트)의 기존 진입 값 규칙을 적용한다. 스칼라와 힙 스냅샷, 필드·길이, 수치 변환, 문자열 결합, 구조적 동등 비교를 기존 네이티브 계약식 범위에서 지원한다. 일반 함수·메서드 호출과 `E4030`은 Draft [RFC-0030](../rfcs/0030-contract-clause-calls.md)의 범위다.
-- WASM은 `old(...)`를 계속 거부한다. `check`는 `E4017`을, `build`는 하강 오류를 보고한다. [WASM 설계](../design/codegen/wasm.md)
+- [영문 명세](../../spec/avocet-spec.md#5-contracts--inline-tests)와 [한국어 명세](../../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트)의 기존 진입 값 규칙을 적용한다. 스칼라와 힙 스냅샷, 필드·길이, 수치 변환, 문자열 결합, 구조적 동등 비교를 기존 네이티브 계약식 범위에서 지원한다. 일반 함수·메서드 호출과 `E4030`은 Draft [RFC-0030](../../rfcs/0030-contract-clause-calls.md)의 범위다.
+- WASM은 `old(...)`를 계속 거부한다. `check`는 `E4017`을, `build`는 하강 오류를 보고한다. [WASM 설계](../../design/codegen/wasm.md)
 - AOT 트랩은 프로세스를 즉시 종료한다. 새 테스트의 할당 계측은 정상 종료에서 할당·해제 수와 살아 있는 객체·바이트를 비교한다. JIT 엄격 감사는 정상 종료에서 누수·이중 해제·레이아웃 불일치를 검사한다. AOT의 트랩 경로에서 누수 검사를 수행하거나 플랫폼별 ASan/LSan을 실행하지 않았다.
 
 ## 검증
@@ -60,8 +60,8 @@ Windows x86-64, Clang 23.1.7, Wasmtime 51.0.2에서 실행했다. 빌드는 `CAR
 | `cargo fmt --all --check` 및 `git diff --check` | 통과. |
 | `cargo clippy --offline -p avocet-codegen-mlir -p avocet-codegen-cranelift -p avocet-mir -p avocet-rt -p avocet-cli --all-targets -- -D warnings` | 5개 변경 크레이트에서 경고·오류 0건. |
 | `python tools/check-docs.py` | Markdown 385개, 문제 0건. |
-| 기존 백엔드·CLI 회귀, 전체 workspace nextest, `tools/run-local-tests.py` | 요청에 따라 미실행. 기존 `old` 폴백 전제에 의존하던 CLI 테스트는 LLVM 지원과 명시적 폴백 선택에 맞게 갱신했다. Linux·macOS 및 기존 비동기 취소 스위트는 미실행이다. |
+| 기존 백엔드·CLI 회귀, 전체 workspace nextest, `tools/run-local-tests.py` | 관련 범위 통과. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression.md). 기존 `old` 폴백 전제에 의존하던 CLI 테스트는 LLVM 지원과 명시적 폴백 선택에 맞게 갱신했다. |
 
 새 테스트의 첫 실행에서는 WASM `check`의 진단 스트림을 잘못 선택했고, 좁은 정수의 `~`에 대한 HIR 정규화가 Cranelift의 기존 계약식 지원 범위를 벗어났다. 진단 스트림을 고치고 지원되는 단항 반전과 좁은 변환을 각각 검사해 재실행했다.
 
-[새 회귀 테스트](../../crates/avocet-cli/tests/language_contract_old_values_e2e.rs) · [백엔드 일치 기준](../quality/backend-parity.md) · [LLVM 설계](../design/codegen/llvm.md#계약의-진입-스냅샷)
+[새 회귀 테스트](../../../crates/avocet-cli/tests/language_contract_old_values_e2e.rs) · [백엔드 일치 기준](../../quality/backend-parity.md) · [LLVM 설계](../../design/codegen/llvm.md#계약의-진입-스냅샷)

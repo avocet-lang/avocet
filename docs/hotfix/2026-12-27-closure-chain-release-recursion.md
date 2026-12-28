@@ -45,7 +45,7 @@ JIT(`avocet run`)는 직접 캡처한 200,000단계에서 같은 오류를 확�
 - 원인 판단: [`avocet_closure_drop`](../../runtime/avocet-rt/src/values.rs)이 `avocet_drop_with_dtor`로 `drop_captures`를 바로 호출한다. 캡처한 값이 클로저이면 그 `drop_at`이 다시 `avocet_closure_drop`을 불러 단계마다 스택을 쓴다. 다른 재귀 구조가 쓰는 [지연 해제](../design/memory/deferred-drop.md) 작업 목록을 거치지 않는다.
 - 근거: 위 표와 런타임 소스. 튜플, `Option`, 레코드가 끼면 그 상자의 해제가 작업 목록에 들어가 사슬이 끊긴다. 리스트와 맵은 요소의 `drop_at`을 바로 호출하므로 클로저와 번갈아 재귀한다. 각 경로의 호출 순서를 디버거로 확인하지는 않았다.
 - 명세상 제한인지 구현 결함인지: 구현 결함. 지연 해제 설계의 불변식 "해제에 쓰는 호출 스택의 깊이는 구조의 깊이와 관계없이 일정하다"를 어긴다.
-- 발견 경위: [WASM 함수 값](2026-12-26-wasm-function-values.md)을 검토하면서 네 백엔드를 비교하다 발견했다. 그 변경 이전 컴파일러에서도 재현된다.
+- 발견 경위: [WASM 함수 값](completed/2026-12-26-wasm-function-values.md)을 검토하면서 네 백엔드를 비교하다 발견했다. 그 변경 이전 컴파일러에서도 재현된다.
 
 ## 범위
 
