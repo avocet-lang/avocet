@@ -81,7 +81,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 ### 0.1.8-w10 — 오프라인 잠금 체크섬 수정 (PKG-1)
 
-- [ ] Git 의존성이 있는 패키지에서 `--frozen`이 유효한 lockfile을 받아들이고 `--offline`이 체크섬을 지우지 않게 고친다. [hotfix 계획](../hotfix/2026-12-27-offline-git-lock-checksum.md)의 완료 조건을 통과한다.
+- [x] Git 의존성이 있는 패키지에서 `--frozen`이 유효한 lockfile을 받아들이고 `--offline`이 체크섬을 지우지 않게 고친다. [hotfix 계획](../hotfix/2026-12-27-offline-git-lock-checksum.md)의 완료 조건을 통과한다.
   - 선행 조건: 없음. w11~w13과 독립적이지만 w14의 릴리스 검증보다 먼저 끝낸다.
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli --test packages_workspace_e2e --test packages_docs_registry_and_build_cache_e2e`
 

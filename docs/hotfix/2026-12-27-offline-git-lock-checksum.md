@@ -1,6 +1,6 @@
 # Hotfix: 오프라인 해석이 Git 의존성의 잠금 체크섬을 지움
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-27`
+상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-27`
 
 ## 문제
 
@@ -63,19 +63,20 @@ Git 의존성 `dep` 하나를 `branch = "main"`으로 선언한 패키지 `app`�
 
 ## 수정 계획
 
-1. [ ] 두 방식 중 하나를 정한다. (가) 출처와 SHA가 같으면 기존 lockfile의 체크섬을 이어 쓴다. (나) 오프라인에서도 로컬 Git 저장소로 체크섬을 계산한다. (가)는 비용이 없지만 snapshot 변조를 찾지 못하고, (나)는 변조를 찾지만 명령마다 Git을 실행하고 저장소가 cache에 있어야 한다.
-2. [ ] 체크섬이 비어 있는 기존 lockfile의 오프라인 동작을 정한다.
-3. [ ] `avocet-pkg`의 정책 해석을 고치고, 재현 표의 순서를 회귀 테스트로 추가한다.
-4. [ ] 오프라인 체크섬의 규칙을 패키지 관리자 설계에 적고, 이 계획의 결과를 갱신한다.
+1. [x] 두 방식 중 하나를 정한다. (가) 출처와 SHA가 같으면 기존 lockfile의 체크섬을 이어 쓴다. (나) 오프라인에서도 로컬 Git 저장소로 체크섬을 계산한다. (가)는 비용이 없지만 snapshot 변조를 찾지 못하고, (나)는 변조를 찾지만 명령마다 Git을 실행하고 저장소가 cache에 있어야 한다.
+2. [x] 체크섬이 비어 있는 기존 lockfile의 오프라인 동작을 정한다.
+3. [x] `avocet-pkg`의 정책 해석을 고치고, 재현 표의 순서를 회귀 테스트로 추가한다.
+4. [x] 오프라인 체크섬의 규칙을 패키지 관리자 설계에 적고, 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | 재현 표의 1~8 | 모두 종료 코드 0이고 `Avocet.lock`의 바이트가 그대로임 | 미실행 |
-| 선언 변경 | 매니페스트를 바꾼 뒤 `--frozen` | `LOCK_OUT_OF_DATE`로 실패하고 lockfile을 쓰지 않음 | 미실행 |
-| 관련 회귀 | `cargo test -p avocet-pkg`, `cargo test -p avocet-cli --test packages_workspace_e2e --test packages_docs_registry_and_build_cache_e2e` | 모두 통과 | 미실행 |
-| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 미실행 |
+| 재현 사례 | 재현 표의 1~8 | 모두 종료 코드 0이고 `Avocet.lock`의 바이트가 그대로임 | 통과. `offline_and_frozen_preserve_git_lock_checksum_across_commands` |
+| 선언 변경 | 매니페스트를 바꾼 뒤 `--frozen` | `LOCK_OUT_OF_DATE`로 실패하고 lockfile을 쓰지 않음 | 통과. 같은 테스트와 `avocet-pkg` 단위 테스트 |
+| 관련 회귀 | `cargo test -p avocet-pkg`, `cargo test -p avocet-cli --test packages_workspace_e2e --test packages_docs_registry_and_build_cache_e2e` | 모두 통과 | 통과(nextest 69건). Windows x86-64 |
+| 포맷 검사 | `cargo fmt --check` | 통과 | 통과 |
+| 문서 검사 | `python tools/check-docs.py` | 통과 | 통과 |
 
 ## 위험과 복구
 
@@ -85,4 +86,12 @@ Git 의존성 `dep` 하나를 `branch = "main"`으로 선언한 패키지 `app`�
 
 ## 결과
 
-등록만 했다. 구현과 검증은 수행하지 않았다.
+(가) 방식을 채택해 [`avocet-pkg`](../../crates/avocet-pkg/src/lib.rs)의 `--offline`·`--frozen` 정책 해석을 수정하고 규칙을 [패키지 관리자 설계](../design/tooling/package-manager.md#오프라인-잠금-체크섬)와 [작업 공간 빌드 캐시 설계](../design/tooling/workspace-build-cache.md#algorithms)에 반영했다.
+
+- `ResolvedPackage`에 `locked_checksum: Option<String>`을 분리해, 오프라인에서 이어 쓴 Git 체크섬을 `to_lockfile()` 보존용으로만 쓰고 검증된 내용 체크섬(`ResolvedPackage.checksum`)은 계속 비워 둔다. 이로써 작업 공간 빌드 캐시는 오프라인에서 디스크의 패키지·snapshot 파일을 직접 해시한다.
+- lock v2에서 `source`, `rev`, `version`, `declaration_fingerprint`가 일치하고 유효한 `sha256:`(소문자 16진수 64자) 체크섬이 있을 때만 이어 쓴다. 체크섬이 비어 있거나 형식이 잘못된 lockfile, lock v1의 Git 의존성, 매니페스트 지문 불일치는 빈 값이나 v1 체크섬을 조용히 쓰지 않고 `LOCK_OUT_OF_DATE`로 실패하며 lockfile을 수정하지 않는다.
+- `--frozen`(`Resolve::Frozen`)은 lockfile 누락이나 매니페스트의 Git 출처 변경에서도 `LOCK_OUT_OF_DATE`로 실패하고 lockfile을 쓰지 않는다. LSP/MCP용 `resolve_workspace_offline`과 `pkg lock --check`·`--verify-sources`의 의미는 유지했다.
+- 단위 테스트(`offline_git_lock_checksum_*`)와 CLI E2E 회귀 테스트(`offline_and_frozen_preserve_git_lock_checksum_across_commands`, `offline_and_frozen_preserve_git_lock_checksum_in_workspace`), 빌드 캐시 테스트(`offline_builds_reuse_the_cache_until_a_package_source_changes`)의 초기 `pkg lock` 바이트 비교를 추가·보강했다.
+- `cargo fmt --check`, `cargo clippy --offline -p avocet-pkg -p avocet-cli --all-targets -- -D warnings`, `python tools/check-docs.py`도 통과했다. Linux와 macOS, 전체 회귀는 실행하지 않았다.
+
+남은 제한: `--offline`과 `--frozen`은 기존 lock v2의 Git 체크섬을 이어 쓰므로 snapshot 파일의 변조를 Git 객체와 대조하지 않는다(무결성 검증은 온라인 해석이나 `avocet pkg lock --check --verify-sources`를 사용한다).

@@ -2074,9 +2074,9 @@ impl BuildCache {
     }
 }
 
-/// The checksum of a package's contents. Offline resolution leaves `checksum` empty, so it is
-/// computed here from the files on disk. `None` when they cannot be hashed, which turns the
-/// build cache off.
+/// The verified checksum of a package's contents. Offline resolution leaves `checksum` empty
+/// (keeping any carried-over lockfile checksum separate in `locked_checksum`), so it is computed
+/// here from the files on disk. `None` when they cannot be hashed, which turns the build cache off.
 fn package_content_checksum(package: &pkg::ResolvedPackage) -> Option<String> {
     if !package.checksum.is_empty() {
         return Some(package.checksum.clone());

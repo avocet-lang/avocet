@@ -5,8 +5,8 @@ type: design
 status: active
 implementation: complete
 since: v0.1.4
-last-reviewed: 2026-12-26
-related: [DESIGN-CG-001, DESIGN-FE-002, ADR-0022]
+last-reviewed: 2026-12-28
+related: [DESIGN-CG-001, DESIGN-FE-002, DESIGN-TOOL-001, ADR-0022]
 ---
 
 # 작업 공간 빌드 캐시와 경고 재출력
@@ -44,7 +44,7 @@ related: [DESIGN-CG-001, DESIGN-FE-002, ADR-0022]
 입력 지문은 다음을 해시한다.
 
 - 형식 문자열 `avocet-cli-build-cache-v8-static-lib`
-- 해석된 모든 패키지의 이름, 버전, 내용 체크섬(매니페스트와 `.avo` 파일). `--offline`과 `--frozen`의 해석은 체크섬을 비워 두므로 캐시가 디스크의 패키지 파일로 직접 계산한다. 이 값은 지문에만 쓰고 Lockfile에는 쓰지 않는다. 계산할 수 없으면 캐시를 쓰지 않는다.
+- 해석된 모든 패키지의 이름, 버전, 내용 체크섬(매니페스트와 `.avo` 파일). `--offline`과 `--frozen`의 해석은 검증된 내용 체크섬(`ResolvedPackage.checksum`)을 비워 두므로(기존 `Avocet.lock`에서 이어 쓴 Git 체크섬은 `locked_checksum`에만 보관해 Lockfile 보존에만 쓴다) 캐시가 디스크의 패키지·snapshot 파일로 직접 계산한다. 이 값은 지문에만 쓰고 Lockfile에는 쓰지 않는다. 계산할 수 없으면 캐시를 쓰지 않는다.
 - `[native]` 설정, FFI 옵션, `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`, 헤더·라이브러리 검색 위치와 runtime 파일의 크기와 수정 시각
 - 작업 공간 루트 경로. 저장한 경고는 소스를 절대 경로로 가리키므로 옮기거나 복사한 작업 공간은 적중하지 않는다.
 - 진입 패키지, 출력 경로, 타깃, 프로필, 산출물 종류(`Executable`·`StaticLibrary`·`ObjectFile`), GPU 옵션

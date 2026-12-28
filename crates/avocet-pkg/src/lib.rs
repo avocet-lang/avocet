@@ -288,7 +288,13 @@ pub struct ResolvedPackage {
     pub exports: Vec<String>,
     pub has_main_entry: bool,
     pub source: PackageSource,
+    /// Verified content checksum computed from package sources or Git blobs during this
+    /// resolution. Empty when resolution did not verify source contents (offline modes).
     pub checksum: String,
+    /// Unverified checksum carried over from an existing lock v2 entry for an unchanged Git
+    /// dependency during offline resolution. Used only to preserve `Avocet.lock`; must not be
+    /// treated as a verified content digest.
+    pub locked_checksum: Option<String>,
     pub declaration_fingerprint: String,
     pub dependencies: Vec<String>,
     pub is_workspace_member: bool,
@@ -420,9 +426,15 @@ impl ResolvedWorkspace {
                     PackageSource::Git { rev, .. } => Some(rev.clone()),
                     PackageSource::Path(_) => None,
                 },
-                checksum: match p.source {
+                checksum: match &p.source {
                     PackageSource::Path(_) => String::new(),
-                    _ => p.checksum.clone(),
+                    PackageSource::Git { .. } => {
+                        if !p.checksum.is_empty() {
+                            p.checksum.clone()
+                        } else {
+                            p.locked_checksum.clone().unwrap_or_default()
+                        }
+                    }
                 },
                 declaration_fingerprint: p.declaration_fingerprint.clone(),
                 dependencies: p.dependencies.clone(),
@@ -1691,10 +1703,10 @@ pub fn resolve_workspace_with_policy(
 ) -> Result<ResolvedWorkspace, String> {
     let _workspace_lock = WorkspaceLock::acquire(manifest_path.parent().unwrap_or(Path::new(".")))?;
     recover_transaction(manifest_path)?;
-    let mode = if offline {
-        Resolve::OfflineStrict
-    } else {
-        Resolve::Fetch
+    let mode = match (locked, offline) {
+        (true, true) => Resolve::Frozen,
+        (false, true) => Resolve::OfflineStrict,
+        (_, false) => Resolve::Fetch,
     };
     let resolved = resolve_workspace_with(manifest_path, mode, None)?;
     if locked {
@@ -1821,6 +1833,7 @@ enum Resolve {
     UpdateDryRun,
     Offline,
     OfflineStrict,
+    Frozen,
     LockCheck,
     VerifySources,
 }
@@ -1856,6 +1869,11 @@ fn resolve_workspace_with(
                     .map(|p| (p.name.clone(), p))
                     .collect(),
             )
+        } else if mode == Resolve::Frozen {
+            return Err(format!(
+                "LOCK_OUT_OF_DATE: '{}' is required by --locked",
+                lock_path.display()
+            ));
         } else {
             (LOCKFILE_VERSION, HashMap::new())
         };
@@ -1869,6 +1887,7 @@ fn resolve_workspace_with(
         has_main_entry: bool,
         source: PackageSource,
         checksum: String,
+        locked_checksum: Option<String>,
         declaration_fingerprint: String,
         dep_names: Vec<String>,
         is_workspace_member: bool,
@@ -1887,6 +1906,58 @@ fn resolve_workspace_with(
     }
 
     impl ResolverState {
+        fn carry_over_git_checksum(
+            &self,
+            pkg_name: &str,
+            version: &str,
+            source: &PackageSource,
+            declaration_fingerprint: &str,
+        ) -> Result<String, String> {
+            let lock_path = self.workspace_root.join(LOCKFILE_NAME);
+            if self.lockfile_version != LOCKFILE_VERSION {
+                return Err(format!(
+                    "LOCK_OUT_OF_DATE: '{}' uses lockfile version {}; run `avocet pkg lock` online to migrate Git dependency '{pkg_name}'",
+                    lock_path.display(),
+                    self.lockfile_version
+                ));
+            }
+            let PackageSource::Git { rev, .. } = source else {
+                return Err(format!(
+                    "LOCK_OUT_OF_DATE: expected Git source for '{pkg_name}'"
+                ));
+            };
+            let Some(locked) = self.locked_packages.get(pkg_name) else {
+                return Err(format!(
+                    "LOCK_OUT_OF_DATE: '{}' has no locked entry for Git dependency '{pkg_name}'; run `avocet pkg lock` online",
+                    lock_path.display()
+                ));
+            };
+            if rev.is_empty()
+                || locked.source != source.lock_source_string()
+                || locked.rev.as_deref() != Some(rev.as_str())
+            {
+                return Err(format!(
+                    "LOCK_OUT_OF_DATE: '{}' does not match source or revision for Git dependency '{pkg_name}'; run `avocet pkg lock` online",
+                    lock_path.display()
+                ));
+            }
+            if locked.version != version
+                || locked.declaration_fingerprint != declaration_fingerprint
+            {
+                return Err(format!(
+                    "LOCK_OUT_OF_DATE: '{}' does not match manifest for Git dependency '{pkg_name}'; run `avocet pkg lock` online",
+                    lock_path.display()
+                ));
+            }
+            if !is_valid_sha256_digest(&locked.checksum) {
+                return Err(format!(
+                    "LOCK_OUT_OF_DATE: '{}' is missing a valid checksum for Git dependency '{pkg_name}'; run `avocet pkg lock` online",
+                    lock_path.display()
+                ));
+            }
+            Ok(locked.checksum.clone())
+        }
+
         fn load_recursive(
             &mut self,
             pkg_dir: &Path,
@@ -1938,27 +2009,45 @@ fn resolve_workspace_with(
             let entry_src = fs::read_to_string(&entry_file)
                 .map_err(|e| format!("failed to read '{}': {e}", entry_file.display()))?;
             let has_main_entry = source_has_main_entry(&entry_src);
-            let checksum = match self.mode {
-                Resolve::Fetch | Resolve::Update | Resolve::UpdateDryRun => match &source {
-                    PackageSource::Git { rev, .. } => {
-                        let repository = repository_path(&self.workspace_root, &pkg_name);
-                        compute_git_tree_checksum(
-                            &repository,
-                            &pkg_dir,
-                            rev,
-                            self.mode != Resolve::UpdateDryRun,
-                        )?
+            let (checksum, locked_checksum) = match self.mode {
+                Resolve::Fetch | Resolve::Update | Resolve::UpdateDryRun => {
+                    let computed = match &source {
+                        PackageSource::Git { rev, .. } => {
+                            let repository = repository_path(&self.workspace_root, &pkg_name);
+                            compute_git_tree_checksum(
+                                &repository,
+                                &pkg_dir,
+                                rev,
+                                self.mode != Resolve::UpdateDryRun,
+                            )?
+                        }
+                        PackageSource::Path(_) => compute_package_checksum(&pkg_dir)?,
+                    };
+                    (computed, None)
+                }
+                Resolve::Offline | Resolve::LockCheck => (String::new(), None),
+                Resolve::OfflineStrict | Resolve::Frozen => match &source {
+                    PackageSource::Path(_) => (String::new(), None),
+                    PackageSource::Git { .. } => {
+                        let carried = self.carry_over_git_checksum(
+                            &pkg_name,
+                            &meta.version,
+                            &source,
+                            &declaration_fingerprint,
+                        )?;
+                        (String::new(), Some(carried))
                     }
-                    PackageSource::Path(_) => compute_package_checksum(&pkg_dir)?,
                 },
-                Resolve::Offline | Resolve::OfflineStrict | Resolve::LockCheck => String::new(),
-                Resolve::VerifySources => match &source {
-                    PackageSource::Git { rev, .. } => {
-                        let repository = repository_path(&self.workspace_root, &pkg_name);
-                        compute_git_tree_checksum(&repository, &pkg_dir, rev, true)?
-                    }
-                    PackageSource::Path(_) => compute_package_checksum(&pkg_dir)?,
-                },
+                Resolve::VerifySources => {
+                    let computed = match &source {
+                        PackageSource::Git { rev, .. } => {
+                            let repository = repository_path(&self.workspace_root, &pkg_name);
+                            compute_git_tree_checksum(&repository, &pkg_dir, rev, true)?
+                        }
+                        PackageSource::Path(_) => compute_package_checksum(&pkg_dir)?,
+                    };
+                    (computed, None)
+                }
             };
 
             // Reserve entry before recursing so mutual dependencies don't infinitely recurse
@@ -1975,6 +2064,7 @@ fn resolve_workspace_with(
                     has_main_entry,
                     source,
                     checksum,
+                    locked_checksum,
                     declaration_fingerprint,
                     dep_names: Vec::new(),
                     is_workspace_member,
@@ -2125,6 +2215,7 @@ fn resolve_workspace_with(
                 has_main_entry: pkg.has_main_entry,
                 source: pkg.source,
                 checksum: pkg.checksum,
+                locked_checksum: pkg.locked_checksum,
                 declaration_fingerprint: pkg.declaration_fingerprint,
                 dependencies: pkg.dep_names,
                 is_workspace_member: pkg.is_workspace_member,
@@ -2266,11 +2357,28 @@ fn resolve_dependency_source(
             }
             Resolve::Offline
             | Resolve::OfflineStrict
+            | Resolve::Frozen
             | Resolve::LockCheck
             | Resolve::VerifySources => {
-                let checkout = if let Some(lock) = locked.filter(|l| l.source == requested_source) {
-                    snapshot_path(workspace_root, dep_name, lock.rev.as_deref().unwrap_or(""))
-                } else {
+                if matches!(mode, Resolve::OfflineStrict | Resolve::Frozen)
+                    && lockfile_version != LOCKFILE_VERSION
+                {
+                    return Err(format!(
+                        "LOCK_OUT_OF_DATE: '{}' uses lockfile version {lockfile_version}; run `avocet pkg lock` online to migrate Git dependency '{dep_name}'",
+                        workspace_root.join(LOCKFILE_NAME).display()
+                    ));
+                }
+                let Some((locked_rev, checkout)) = locked.and_then(|l| {
+                    let rev = l.rev.as_deref()?;
+                    (l.source == requested_source && !rev.is_empty())
+                        .then(|| (rev, snapshot_path(workspace_root, dep_name, rev)))
+                }) else {
+                    if mode == Resolve::Frozen {
+                        return Err(format!(
+                            "LOCK_OUT_OF_DATE: '{}' has no locked revision matching dependency '{dep_name}'; remove --locked or run `avocet pkg lock`",
+                            workspace_root.join(LOCKFILE_NAME).display()
+                        ));
+                    }
                     if matches!(mode, Resolve::LockCheck | Resolve::OfflineStrict) {
                         return Err(format!(
                             "SOURCE_UNAVAILABLE: lock has no resolved source for dependency '{dep_name}'"
@@ -2279,17 +2387,17 @@ fn resolve_dependency_source(
                     return Ok(None);
                 };
                 if !checkout.join(MANIFEST_FILE).is_file() {
-                    if matches!(mode, Resolve::LockCheck | Resolve::OfflineStrict) {
+                    if matches!(
+                        mode,
+                        Resolve::LockCheck | Resolve::OfflineStrict | Resolve::Frozen
+                    ) {
                         return Err(format!(
                             "SOURCE_UNAVAILABLE: cached source for dependency '{dep_name}' is missing"
                         ));
                     }
                     return Ok(None);
                 }
-                (
-                    canonicalize_clean(&checkout)?,
-                    locked.and_then(|l| l.rev.clone()).unwrap_or_default(),
-                )
+                (canonicalize_clean(&checkout)?, locked_rev.to_owned())
             }
         };
         return Ok(Some((
@@ -2946,6 +3054,12 @@ fn normalize_rel_path(base: &Path, target: &Path) -> String {
             .map(|c| c.as_os_str().to_string_lossy().into_owned()),
     );
     parts.join("/")
+}
+
+fn is_valid_sha256_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 fn compute_manifest_fingerprint(manifest: &Manifest) -> String {
@@ -4763,5 +4877,353 @@ greeter = { git = "https://example.com/greeter.git", tag = "v0.1.0" }
         assert!(validate_cache_package_name("terminal").is_ok());
         assert!(validate_cache_package_name("../escape").is_err());
         assert!(validate_cache_package_name("a/b").is_err());
+    }
+
+    fn init_git_dep_fixture(repo: &Path, name: &str, body: &str) -> String {
+        git_fixture(repo);
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(
+            repo.join(MANIFEST_FILE),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n"),
+        )
+        .unwrap();
+        fs::write(repo.join("src/lib.avo"), body).unwrap();
+        git_fixture_run(repo, &["add", "."]);
+        git_fixture_run(repo, &["commit", "--quiet", "-m", "initial"]);
+        git_fixture_run(repo, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn offline_git_lock_checksum_preserves_lock_without_marking_checksum_verified() {
+        let root = std::env::temp_dir().join(format!(
+            "avocet_offline_checksum_carry_{}_{}",
+            std::process::id(),
+            ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        remove_dir_all_force(&root);
+        let repo = root.join("repo");
+        let app = root.join("app");
+        let rev = init_git_dep_fixture(&repo, "dep", "pub fn value() -> i64 { return 1 }\n");
+        let git_url = repo.to_string_lossy().replace('\\', "/");
+
+        fs::create_dir_all(app.join("src")).unwrap();
+        let manifest = app.join(MANIFEST_FILE);
+        fs::write(
+            &manifest,
+            format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\ndep = {{ git = \"{git_url}\", branch = \"main\" }}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.avo"),
+            "use dep\nfn main() { println(dep.value()) }\n",
+        )
+        .unwrap();
+
+        let online = resolve_workspace(&manifest).unwrap();
+        let online_dep = online.package_by_name("dep").unwrap();
+        assert!(is_valid_sha256_digest(&online_dep.checksum));
+        assert!(online_dep.locked_checksum.is_none());
+        let expected_checksum = online_dep.checksum.clone();
+        let lock_path = app.join(LOCKFILE_NAME);
+        let lock_bytes = fs::read(&lock_path).unwrap();
+
+        for (locked, offline) in [(true, true), (false, true)] {
+            let resolved = resolve_workspace_with_policy(&manifest, locked, offline).unwrap();
+            let dep = resolved.package_by_name("dep").unwrap();
+            assert!(
+                dep.checksum.is_empty(),
+                "carried-over checksum must not be exposed as a verified content checksum"
+            );
+            assert_eq!(
+                dep.locked_checksum.as_deref(),
+                Some(expected_checksum.as_str())
+            );
+            assert!(matches!(&dep.source, PackageSource::Git { rev: got, .. } if got == &rev));
+            let lock = resolved.to_lockfile();
+            let locked_dep = lock.packages.iter().find(|p| p.name == "dep").unwrap();
+            assert_eq!(locked_dep.checksum, expected_checksum);
+            assert_eq!(fs::read(&lock_path).unwrap(), lock_bytes);
+        }
+
+        // Editor offline resolution stays unchanged and does not carry over checksums.
+        let editor = resolve_workspace_offline(&manifest).unwrap();
+        let editor_dep = editor.package_by_name("dep").unwrap();
+        assert!(editor_dep.checksum.is_empty());
+        assert!(editor_dep.locked_checksum.is_none());
+        assert_eq!(fs::read(&lock_path).unwrap(), lock_bytes);
+
+        remove_dir_all_force(&root);
+    }
+
+    #[test]
+    fn offline_git_lock_checksum_rejects_empty_and_mismatched_entries_without_writing() {
+        let root = std::env::temp_dir().join(format!(
+            "avocet_offline_checksum_reject_{}_{}",
+            std::process::id(),
+            ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        remove_dir_all_force(&root);
+        let repo = root.join("repo");
+        let app = root.join("app");
+        let rev = init_git_dep_fixture(&repo, "dep", "pub fn value() -> i64 { return 1 }\n");
+        let git_url = repo.to_string_lossy().replace('\\', "/");
+
+        fs::create_dir_all(app.join("src")).unwrap();
+        let manifest = app.join(MANIFEST_FILE);
+        let base_manifest = format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\ndep = {{ git = \"{git_url}\", branch = \"main\" }}\n"
+        );
+        fs::write(&manifest, &base_manifest).unwrap();
+        fs::write(
+            app.join("src/main.avo"),
+            "use dep\nfn main() { println(dep.value()) }\n",
+        )
+        .unwrap();
+
+        let online = resolve_workspace(&manifest).unwrap();
+        let expected_checksum = online.package_by_name("dep").unwrap().checksum.clone();
+        let lock_path = app.join(LOCKFILE_NAME);
+        let good_lock_bytes = fs::read(&lock_path).unwrap();
+
+        // 1. Existing lockfile with empty or malformed Git checksum fails offline/frozen and
+        // never writes a blank checksum; online resolution recovers it while preserving SHA.
+        for bad_checksum in ["", "sha256:not-valid"] {
+            let mut damaged =
+                Lockfile::parse(std::str::from_utf8(&good_lock_bytes).unwrap()).unwrap();
+            damaged
+                .packages
+                .iter_mut()
+                .find(|p| p.name == "dep")
+                .unwrap()
+                .checksum = bad_checksum.to_owned();
+            let damaged_bytes = damaged.to_toml_string().into_bytes();
+            fs::write(&lock_path, &damaged_bytes).unwrap();
+
+            for (locked, offline) in [(false, true), (true, true), (true, false)] {
+                let err = resolve_workspace_with_policy(&manifest, locked, offline).unwrap_err();
+                assert!(
+                    err.contains("LOCK_OUT_OF_DATE"),
+                    "bad='{bad_checksum}' locked={locked} offline={offline}: {err}"
+                );
+                assert_eq!(fs::read(&lock_path).unwrap(), damaged_bytes);
+            }
+
+            let recovered = resolve_workspace(&manifest).unwrap();
+            let recovered_dep = recovered.package_by_name("dep").unwrap();
+            assert_eq!(recovered_dep.checksum, expected_checksum);
+            assert!(
+                matches!(&recovered_dep.source, PackageSource::Git { rev: got, .. } if got == &rev)
+            );
+            assert_eq!(fs::read(&lock_path).unwrap(), good_lock_bytes);
+        }
+
+        // 2. Changing the Git source in Avocet.toml: --frozen fails with LOCK_OUT_OF_DATE,
+        // --offline fails with SOURCE_UNAVAILABLE, and neither writes Avocet.lock.
+        let changed_source = base_manifest.replace("branch = \"main\"", "branch = \"other\"");
+        fs::write(&manifest, &changed_source).unwrap();
+        let frozen_err = resolve_workspace_with_policy(&manifest, true, true).unwrap_err();
+        assert!(frozen_err.contains("LOCK_OUT_OF_DATE"), "{frozen_err}");
+        assert_eq!(fs::read(&lock_path).unwrap(), good_lock_bytes);
+        let offline_err = resolve_workspace_with_policy(&manifest, false, true).unwrap_err();
+        assert!(offline_err.contains("SOURCE_UNAVAILABLE"), "{offline_err}");
+        assert_eq!(fs::read(&lock_path).unwrap(), good_lock_bytes);
+
+        // 3. Changing the root package version: --frozen fails with LOCK_OUT_OF_DATE without
+        // writing; --offline updates app's entry while keeping dep's carried-over checksum.
+        let bumped_manifest = base_manifest.replace("version = \"0.1.0\"", "version = \"0.2.0\"");
+        fs::write(&manifest, &bumped_manifest).unwrap();
+        let frozen_bump = resolve_workspace_with_policy(&manifest, true, true).unwrap_err();
+        assert!(frozen_bump.contains("LOCK_OUT_OF_DATE"), "{frozen_bump}");
+        assert_eq!(fs::read(&lock_path).unwrap(), good_lock_bytes);
+
+        let offline_bump = resolve_workspace_with_policy(&manifest, false, true).unwrap();
+        assert!(
+            offline_bump
+                .package_by_name("dep")
+                .unwrap()
+                .checksum
+                .is_empty()
+        );
+        let bumped_lock = Lockfile::parse(&fs::read_to_string(&lock_path).unwrap()).unwrap();
+        assert_eq!(
+            bumped_lock
+                .packages
+                .iter()
+                .find(|p| p.name == "app")
+                .unwrap()
+                .version,
+            "0.2.0"
+        );
+        assert_eq!(
+            bumped_lock
+                .packages
+                .iter()
+                .find(|p| p.name == "dep")
+                .unwrap()
+                .checksum,
+            expected_checksum
+        );
+
+        // Restore manifest and lockfile for remaining checks.
+        fs::write(&manifest, &base_manifest).unwrap();
+        fs::write(&lock_path, &good_lock_bytes).unwrap();
+
+        // 4. Editing the snapshot's Avocet.toml changes dep's declaration_fingerprint, so the
+        // checksum is not carried over and both --offline and --frozen fail with LOCK_OUT_OF_DATE.
+        let snap = snapshot_path(&app, "dep", &rev);
+        clear_readonly_recursive(&snap);
+        let snap_manifest = snap.join(MANIFEST_FILE);
+        let original_snap_manifest = fs::read(&snap_manifest).unwrap();
+        fs::write(
+            &snap_manifest,
+            "[package]\nname = \"dep\"\nversion = \"0.9.0\"\nentry = \"src/lib.avo\"\n",
+        )
+        .unwrap();
+        for locked in [false, true] {
+            let err = resolve_workspace_with_policy(&manifest, locked, true).unwrap_err();
+            assert!(err.contains("LOCK_OUT_OF_DATE"), "locked={locked}: {err}");
+            assert_eq!(fs::read(&lock_path).unwrap(), good_lock_bytes);
+        }
+        fs::write(&snap_manifest, &original_snap_manifest).unwrap();
+
+        // 5. Missing Avocet.lock fails --frozen with LOCK_OUT_OF_DATE and does not create one.
+        fs::remove_file(&lock_path).unwrap();
+        let missing_err = resolve_workspace_with_policy(&manifest, true, true).unwrap_err();
+        assert!(missing_err.contains("LOCK_OUT_OF_DATE"), "{missing_err}");
+        assert!(!lock_path.exists());
+
+        remove_dir_all_force(&root);
+    }
+
+    #[test]
+    fn offline_git_lock_checksum_workspace_and_lock_v1_migration() {
+        // Part A: Multi-package workspace with a shared Git dependency.
+        let ws_root = std::env::temp_dir().join(format!(
+            "avocet_offline_checksum_ws_{}_{}",
+            std::process::id(),
+            ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        remove_dir_all_force(&ws_root);
+        let repo = ws_root.join("repo");
+        let ws = ws_root.join("ws");
+        let _rev = init_git_dep_fixture(&repo, "dep", "pub fn value() -> i64 { return 7 }\n");
+        let git_url = repo.to_string_lossy().replace('\\', "/");
+
+        fs::create_dir_all(ws.join("packages/lib/src")).unwrap();
+        fs::create_dir_all(ws.join("packages/app/src")).unwrap();
+        let root_manifest = ws.join(MANIFEST_FILE);
+        fs::write(
+            &root_manifest,
+            "[workspace]\nmembers = [\"packages/lib\", \"packages/app\"]\ndefault-member = \"packages/app\"\n",
+        )
+        .unwrap();
+        fs::write(
+            ws.join("packages/lib/Avocet.toml"),
+            format!(
+                "[package]\nname = \"lib\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n\n[dependencies]\ndep = {{ git = \"{git_url}\", branch = \"main\" }}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            ws.join("packages/lib/src/lib.avo"),
+            "use dep\npub fn doubled() -> i64 { return dep.value() * 2 }\n",
+        )
+        .unwrap();
+        let app_manifest = ws.join("packages/app/Avocet.toml");
+        fs::write(
+            &app_manifest,
+            format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nlib = {{ path = \"../lib\" }}\ndep = {{ git = \"{git_url}\", branch = \"main\" }}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            ws.join("packages/app/src/main.avo"),
+            "use lib\nuse dep\nfn main() { println(lib.doubled() + dep.value()) }\n",
+        )
+        .unwrap();
+
+        let online = resolve_workspace(&root_manifest).unwrap();
+        let expected_checksum = online.package_by_name("dep").unwrap().checksum.clone();
+        assert!(is_valid_sha256_digest(&expected_checksum));
+        let ws_lock = ws.join(LOCKFILE_NAME);
+        let ws_lock_bytes = fs::read(&ws_lock).unwrap();
+
+        for (locked, offline) in [(true, false), (true, true), (false, true)] {
+            let resolved = resolve_workspace_with_policy(&root_manifest, locked, offline).unwrap();
+            let dep = resolved.package_by_name("dep").unwrap();
+            if offline {
+                assert!(dep.checksum.is_empty());
+                assert_eq!(
+                    dep.locked_checksum.as_deref(),
+                    Some(expected_checksum.as_str())
+                );
+            } else {
+                assert_eq!(dep.checksum, expected_checksum);
+            }
+            assert_eq!(fs::read(&ws_lock).unwrap(), ws_lock_bytes);
+        }
+
+        // Changing a member manifest rejects --frozen without modifying workspace Avocet.lock.
+        let original_app_manifest = fs::read_to_string(&app_manifest).unwrap();
+        fs::write(
+            &app_manifest,
+            original_app_manifest.replace("version = \"0.1.0\"", "version = \"0.2.0\""),
+        )
+        .unwrap();
+        let ws_frozen_err = resolve_workspace_with_policy(&root_manifest, true, true).unwrap_err();
+        assert!(
+            ws_frozen_err.contains("LOCK_OUT_OF_DATE"),
+            "{ws_frozen_err}"
+        );
+        assert_eq!(fs::read(&ws_lock).unwrap(), ws_lock_bytes);
+        remove_dir_all_force(&ws_root);
+
+        // Part B: Lock v1 must not silently carry over a v1 checksum offline; after online
+        // migration to v2, offline and frozen succeed and keep the v2 lockfile byte-identical.
+        let v1_root = std::env::temp_dir().join(format!(
+            "avocet_offline_checksum_v1_{}_{}",
+            std::process::id(),
+            ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        remove_dir_all_force(&v1_root);
+        fs::create_dir_all(&v1_root).unwrap();
+        let (v1_manifest, original_rev) = legacy_git_workspace(&v1_root, "branch", None);
+        let v1_repo = v1_root.join("repo");
+        let v1_url = sanitize_git_url(&v1_repo.to_string_lossy().replace('\\', "/"));
+        let v1_lock_path = v1_manifest.parent().unwrap().join(LOCKFILE_NAME);
+        let v1_lock_text = format!(
+            "lockfile_version = 1\n\n[[package]]\nname = \"legacy_dep\"\nversion = \"0.1.0\"\nsource = \"git:{v1_url}#main\"\nrev = \"{original_rev}\"\nchecksum = \"sha256:legacy\"\ndependencies = []\n"
+        );
+        fs::write(&v1_lock_path, &v1_lock_text).unwrap();
+        let v1_lock_bytes = fs::read(&v1_lock_path).unwrap();
+
+        for locked in [false, true] {
+            let err = resolve_workspace_with_policy(&v1_manifest, locked, true).unwrap_err();
+            assert!(
+                err.contains("LOCK_OUT_OF_DATE"),
+                "v1 locked={locked}: {err}"
+            );
+            assert_eq!(fs::read(&v1_lock_path).unwrap(), v1_lock_bytes);
+        }
+
+        let migrated = resolve_workspace(&v1_manifest).unwrap();
+        let migrated_dep = migrated.package_by_name("legacy_dep").unwrap();
+        assert!(is_valid_sha256_digest(&migrated_dep.checksum));
+        assert!(
+            matches!(&migrated_dep.source, PackageSource::Git { rev: got, .. } if got == &original_rev)
+        );
+        let v2_lock_bytes = fs::read(&v1_lock_path).unwrap();
+        let parsed_v2 = Lockfile::parse(std::str::from_utf8(&v2_lock_bytes).unwrap()).unwrap();
+        assert_eq!(parsed_v2.lockfile_version, LOCKFILE_VERSION);
+
+        for (locked, offline) in [(true, true), (false, true), (true, false)] {
+            resolve_workspace_with_policy(&v1_manifest, locked, offline).unwrap();
+            assert_eq!(fs::read(&v1_lock_path).unwrap(), v2_lock_bytes);
+        }
+
+        remove_dir_all_force(&v1_root);
     }
 }
