@@ -4587,15 +4587,17 @@ fn run_fmt(paths: &[PathBuf], check: bool, stdout: bool, error_format: ErrorForm
         };
         match avocet_parser::format_source(&source) {
             Ok(formatted) => {
-                let original_normalized = source.content().replace("\r\n", "\n");
+                // Line endings alone do not make a file unformatted.
+                let changed =
+                    source.content().replace("\r\n", "\n") != formatted.replace("\r\n", "\n");
                 if stdout {
                     print!("{formatted}");
                 } else if check {
-                    if original_normalized != formatted {
+                    if changed {
                         println!("would reformat {}", path.display());
                         needs_formatting = true;
                     }
-                } else if original_normalized != formatted {
+                } else if changed {
                     if let Err(err) = fs::write(path, formatted) {
                         eprintln!("error: failed to write '{}': {err}", path.display());
                         return ExitCode::from(2);

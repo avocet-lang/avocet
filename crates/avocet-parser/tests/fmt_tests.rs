@@ -385,3 +385,339 @@ fn fmt_breaks_long_attribute_argument_lists() {
     let result = SourceFile::new("long_attribute.avo", &formatted);
     assert_eq!(format_source(&result).unwrap(), formatted);
 }
+
+#[test]
+fn fmt_writes_ranges_without_spaces_around_the_dots() {
+    let body = |ranges: &[&str]| {
+        let loops: String = ranges
+            .iter()
+            .map(|range| format!("    for i in {range} {{\n        println(i)\n    }}\n"))
+            .collect();
+        format!("fn f(n: i64, xs: [i64]) {{\n{loops}}}\n")
+    };
+    let expected = body(&[
+        "0..LIMIT",
+        "LIMIT..n",
+        "0..n + 1",
+        "0..-n",
+        "0..xs.len",
+        "0..n by 2",
+    ]);
+    for input in [
+        expected.clone(),
+        body(&[
+            "0.. LIMIT",
+            "LIMIT ..n",
+            "0 .. (n + 1)",
+            "0.. -n",
+            "0 .. xs.len",
+            "0.. n by 2",
+        ]),
+    ] {
+        let source = SourceFile::new("ranges.avo", input);
+        assert_eq!(format_source(&source).unwrap(), expected);
+    }
+}
+
+#[test]
+fn fmt_keeps_crlf_line_endings_with_multiline_comments_and_strings() {
+    let messy = "/* outer\n   comment */\nfn   f() -> str {\n    let x = \"\"\"\nfirst\n  second\"\"\"\n    return   x\n}\n";
+    let expected = format_source(&SourceFile::new("lf.avo", messy)).unwrap();
+    assert!(!expected.contains('\r'));
+
+    let crlf = SourceFile::new("crlf.avo", messy.replace('\n', "\r\n"));
+    let formatted = format_source(&crlf).unwrap();
+    assert_eq!(formatted, expected.replace('\n', "\r\n"));
+    let again = SourceFile::new("crlf.avo", formatted.clone());
+    assert_eq!(format_source(&again).unwrap(), formatted);
+
+    // With mixed endings, the string keeps its value and the code uses LF.
+    let mixed = SourceFile::new("mixed.avo", messy.replace("first\n", "first\r\n"));
+    assert_eq!(
+        format_source(&mixed).unwrap(),
+        expected.replace("first\n", "first\r\n")
+    );
+}
+
+/// Formats `input`, checks that a second pass changes nothing, and returns the result.
+fn format_twice(input: &str) -> String {
+    let formatted = format_source(&SourceFile::new("comments.avo", input)).unwrap();
+    let again = SourceFile::new("comments.avo", &formatted);
+    assert_eq!(format_source(&again).unwrap(), formatted);
+    formatted
+}
+
+#[test]
+fn fmt_keeps_line_comments_beside_their_delimited_items() {
+    let canonical = r#"enum E {
+    A(
+        i64, // count
+        str,
+    )
+    B {
+        // position
+        x: i64,
+    }
+}
+
+fn f(
+    a: i64, // first
+    b: i64,
+) -> i64 {
+    let report = Ok(Report {
+        // before mask
+        mask: stack(masks, 0)?, // after mask
+        slices: [
+            1, // one
+            2,
+        ],
+        // last
+    })
+    let names = {
+        "a": 1, // map
+        "b": 2,
+    }
+    let single = (
+        1, // tuple
+    )
+    let empty = [
+        // nothing
+    ]
+    call(
+        a, // argument
+        b,
+    )
+    match e {
+        E.A(
+            count, // bound
+            _,
+        ) => 1
+        E.B {
+            x, // field
+        } => 2
+    }
+    return a
+}
+"#;
+    assert_eq!(format_twice(canonical), canonical);
+
+    // The input's own line breaks do not matter.
+    let messy = "fn f() { let p = P { x: 1, // one\n y: 2 // two\n }\n}\n";
+    assert_eq!(
+        format_twice(messy),
+        "fn f() {\n    let p = P {\n        x: 1, // one\n        y: 2, // two\n    }\n}\n"
+    );
+}
+
+#[test]
+fn fmt_keeps_inline_block_comments_without_splitting_the_line() {
+    let canonical = "fn f(/* a */ x: i64, y: i64 /* b */) {\n    g(/* axis */ 1, /* keep */ 2 /* two */)\n    let t = (1 /* one */,)\n}\n";
+    assert_eq!(format_twice(canonical), canonical);
+}
+
+#[test]
+fn fmt_splits_only_the_innermost_list_that_holds_a_comment() {
+    let canonical = "fn f() {\n    h([1, 2], |v: i64| {\n        // inside\n        v\n    }, 3)\n    let p = P { x: 1, y: 2 } // after\n}\n";
+    assert_eq!(format_twice(canonical), canonical);
+
+    // A comment inside an operand stays with that item.
+    let formatted = format_twice("fn f() {\n    g(a // left\n        + b, c)\n}\n");
+    assert_eq!(
+        formatted,
+        "fn f() {\n    g(\n        a + b, // left\n        c,\n    )\n}\n"
+    );
+}
+
+#[test]
+fn fmt_ignores_outside_comments_for_empty_parameter_lists() {
+    let canonical = "// before (all)\nfn f() {\n    // inside (body)\n    g()\n}\n\nfn h(\n    // no parameters :)\n) {\n    g()\n}\n";
+    assert_eq!(format_twice(canonical), canonical);
+}
+
+#[test]
+fn fmt_keeps_comments_beside_contract_clauses() {
+    let canonical = "fn f(a: i64) -> i64\n    // why\n    requires a > 0 // positive\n    ensures result > 0\n{\n    return a\n}\n";
+    assert_eq!(format_twice(canonical), canonical);
+}
+
+#[test]
+fn fmt_keeps_the_grouping_of_consecutive_use_and_const_declarations() {
+    let canonical = r#"use std.fs
+use std.io
+
+// Standard input
+use std.json
+
+const MODEL_FILE: str = "out/digits.ckpt" // path
+const EPOCHS: i64 = 5
+// Batch size
+const BATCH: i64 = 32
+
+/// Learning rate.
+pub const RATE: f64 = 0.1
+
+@deprecated(since: "0.2.0", note: "use RATE")
+pub const OLD_RATE: f64 = 0.1
+
+fn f() {}
+"#;
+    assert_eq!(format_twice(canonical), canonical);
+
+    // Extra blank lines collapse, and other declarations are always separated.
+    let messy = "use std.io\nconst A: i64 = 1\n\n\n\nconst B: i64 = 2\n/* a\n\n b */\nconst C: i64 = 3\nfn f() {}\nfn g() {}\n";
+    assert_eq!(
+        format_twice(messy),
+        "use std.io\n\nconst A: i64 = 1\n\nconst B: i64 = 2\n/* a\n\n b */\nconst C: i64 = 3\n\nfn f() {}\n\nfn g() {}\n"
+    );
+}
+
+#[test]
+fn fmt_keeps_one_blank_line_around_comments() {
+    let canonical = r#"// Run: avocet run -- train
+//      avocet run -- predict
+
+use dataset
+// Attached to the next import
+use model
+
+// Section
+
+/// Documented.
+struct P {
+    // position
+    x: i64 // horizontal
+
+    // vertical {
+
+    y: i64
+}
+
+fn f() {
+    // setup
+
+    let x = 1 // one
+
+    let y = 2
+
+    // first note
+
+    // second note
+    let p = P {
+        // group
+
+        x: 1,
+
+        // other
+        y: 2,
+    }
+    match x {
+        1 => a
+
+        // rest
+
+        _ => b
+    }
+
+    // done
+}
+
+// end of file
+"#;
+    assert_eq!(format_twice(canonical), canonical);
+    assert_eq!(
+        format_twice(&canonical.replace("\n\n", "\n\n\n\n")),
+        canonical
+    );
+    let crlf = canonical.replace('\n', "\r\n");
+    assert_eq!(format_twice(&crlf), crlf);
+}
+
+#[test]
+fn fmt_removes_blank_lines_inside_delimiters_and_after_documentation_comments() {
+    let messy = "\n\n// header\n/// Documented.\n\nfn f(\n\n    a: i64, // first\n\n) {\n\n    // body\n    g([\n\n        // item\n        1,\n        // last\n\n    ])\n    // done\n\n}\n";
+    assert_eq!(
+        format_twice(messy),
+        "// header\n/// Documented.\nfn f(\n    a: i64, // first\n) {\n    // body\n    g([\n        // item\n        1,\n        // last\n    ])\n    // done\n}\n"
+    );
+}
+
+#[test]
+fn fmt_splits_delimited_items_on_lines_over_100_columns() {
+    let canonical = r#"fn volume(
+    masks: [Tensor],
+    depth: f64,
+    height: f64,
+    width: f64,
+    threshold: f64,
+    label: str,
+) -> Result<Report, str> {
+    let e = value.first_method_name(100000).second_method_name(
+        argument_one,
+        argument_two,
+        argument_three_long,
+    ).last(1)
+    let nested = outer(
+        inner_one(
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
+            bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,
+            ccccccccccccccccccccccccc,
+        ),
+        2,
+    )
+    let names = [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "cccccccccccccccccccccc",
+    ]
+    return Ok(Report {
+        mask: ml.stack(masks, 0)?,
+        volume_ml: f64(voxels) * depth * height * width / 1000.0,
+        slices_with_lesion: positive_slices,
+    })
+}
+"#;
+    assert_eq!(format_twice(canonical), canonical);
+
+    // The result does not depend on the line breaks of the input.
+    let one_line: String = canonical
+        .replace(",\n    )", ")")
+        .replace(",\n        )", ")")
+        .replace(",\n    ]", "]")
+        .replace(",\n    }", "}");
+    let joined = one_line.lines().fold(String::new(), |text, line| {
+        let open = text.ends_with(['(', '[', ',']) || text.ends_with("Report {");
+        text + if open { " " } else { "\n" } + line.trim_start()
+    });
+    assert!(joined.lines().any(|line| line.len() > 140), "{joined}");
+    assert_eq!(format_twice(&joined), canonical);
+}
+
+#[test]
+fn fmt_measures_code_up_to_exactly_100_columns() {
+    let call = |width: usize| {
+        let name = "x".repeat(width - "    f(a, )".len());
+        format!("fn t() {{\n    f(a, {name})\n}}\n")
+    };
+    assert_eq!(format_twice(&call(100)), call(100));
+    assert!(format_twice(&call(101)).contains("    f(\n        a,\n"));
+
+    // Wide characters count once, and a trailing comment does not count.
+    let korean = format!("fn t() {{\n    f(a, \"{}\")\n}}\n", "가".repeat(88));
+    assert_eq!(format_twice(&korean), korean);
+    let comment = format!("fn t() {{\n    f(a, b) // {}\n}}\n", "x".repeat(120));
+    assert_eq!(format_twice(&comment), comment);
+}
+
+#[test]
+fn fmt_leaves_long_lines_that_splitting_cannot_shorten() {
+    let long = "x".repeat(110);
+    let canonical = format!(
+        "fn t() {{\n    print(\"{long}\")\n    print(\"{long} {{f(a, b)}}\")\n    let y = {long} + 1\n}}\n"
+    );
+    assert_eq!(format_twice(&canonical), canonical);
+    let text = "x".repeat(88);
+    assert_eq!(
+        format_twice(&format!("fn t() {{\n    print_line(\"{text}\")\n}}\n")),
+        format!("fn t() {{\n    print_line(\n        \"{text}\",\n    )\n}}\n")
+    );
+}

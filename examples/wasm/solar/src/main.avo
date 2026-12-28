@@ -95,7 +95,7 @@ fn cos(angle: f64) -> f64 {
 // Position and velocity on a Kepler orbit around the Sun, with angles in radians.
 fn on_orbit(a: f64, e: f64, inclination: f64, node: f64, perihelion: f64, mean_anomaly: f64, mass: f64) -> Body {
     let mut anomaly = mean_anomaly + e * sin(mean_anomaly)
-    for _ in 0.. 5 {
+    for _ in 0..5 {
         anomaly = anomaly - (anomaly - e * sin(anomaly) - mean_anomaly) / (1.0 - e * cos(anomaly))
     }
     let (sin_e, cos_e) = (sin(anomaly), cos(anomaly))
@@ -129,7 +129,7 @@ fn add_body(w: mut World, body: Body) {
     w.vx.push(body.velocity.x)
     w.vy.push(body.velocity.y)
     w.vz.push(body.velocity.z)
-    for _ in 0.. 3 {
+    for _ in 0..3 {
         w.positions.push(f32(0.0))
     }
     w.count += 1
@@ -156,7 +156,7 @@ pub fn create(count: i64) -> World
     center(w)
 
     let mut r = SEED
-    for i in MASSIVE.. count {
+    for i in MASSIVE..count {
         r = next_random(r)
         let place = unit(r)
         // Seven of eight are in the main belt, the others in the Kuiper belt.
@@ -185,13 +185,13 @@ fn center(w: mut World) {
     let mut total = 0.0
     let mut p = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     let mut v = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
-    for i in 0.. MASSIVE {
+    for i in 0..MASSIVE {
         let m = w.mass[i]
         total += m
         p = Vec3 { x: p.x + m * w.x[i], y: p.y + m * w.y[i], z: p.z + m * w.z[i] }
         v = Vec3 { x: v.x + m * w.vx[i], y: v.y + m * w.vy[i], z: v.z + m * w.vz[i] }
     }
-    for i in 0.. MASSIVE {
+    for i in 0..MASSIVE {
         w.x[i] = w.x[i] - p.x / total
         w.y[i] = w.y[i] - p.y / total
         w.z[i] = w.z[i] - p.z / total
@@ -209,7 +209,7 @@ pub fn reset(w: mut World, count: i64) {
 
 // Moves the Sun and the planets along their velocities.
 fn drift_massive(w: mut World, dt: f64) {
-    for i in 0.. MASSIVE {
+    for i in 0..MASSIVE {
         w.x[i] = w.x[i] + w.vx[i] * dt
         w.y[i] = w.y[i] + w.vy[i] * dt
         w.z[i] = w.z[i] + w.vz[i] * dt
@@ -218,11 +218,11 @@ fn drift_massive(w: mut World, dt: f64) {
 
 // Changes the velocities of the Sun and the planets by the pull of each other.
 fn kick_massive(w: mut World, dt: f64) {
-    for i in 0.. MASSIVE {
+    for i in 0..MASSIVE {
         let mut ax = 0.0
         let mut ay = 0.0
         let mut az = 0.0
-        for j in 0.. MASSIVE {
+        for j in 0..MASSIVE {
             if j != i {
                 let dx = w.x[j] - w.x[i]
                 let dy = w.y[j] - w.y[i]
@@ -281,7 +281,7 @@ fn step_asteroids(w: mut World, dt: f64) {
     let y8 = w.y[8]
     let z8 = w.z[8]
     let m8 = G * w.mass[8]
-    for i in MASSIVE.. w.count {
+    for i in MASSIVE..w.count {
         let vx = w.vx[i]
         let vy = w.vy[i]
         let vz = w.vz[i]
@@ -348,7 +348,7 @@ fn step_asteroids(w: mut World, dt: f64) {
 // Advances the world by `steps` leapfrog (drift, kick, drift) steps of `dt` days.
 pub fn step(w: mut World, dt: f64, steps: i64) {
     let half = dt * 0.5
-    for _ in 0.. steps {
+    for _ in 0..steps {
         drift_massive(w, half)
         step_asteroids(w, dt)
         kick_massive(w, dt)
@@ -362,20 +362,20 @@ pub fn step(w: mut World, dt: f64, steps: i64) {
 pub fn measure(w: mut World) {
     let mut energy = 0.0
     let mut momentum = 0.0
-    for i in 0.. MASSIVE {
+    for i in 0..MASSIVE {
         let v2 = w.vx[i] * w.vx[i] + w.vy[i] * w.vy[i] + w.vz[i] * w.vz[i]
         energy += 0.5 * w.mass[i] * v2
         momentum += w.mass[i] * (w.x[i] * w.vy[i] - w.y[i] * w.vx[i])
-        for j in 0.. i {
+        for j in 0..i {
             energy = energy - G * w.mass[i] * w.mass[j] / distance(w, i, j)
         }
     }
     let mut asteroids = 0.0
     let mut farthest = 0.0
-    for i in 0.. w.count {
+    for i in 0..w.count {
         if i >= MASSIVE {
             let mut e = 0.5 * (w.vx[i] * w.vx[i] + w.vy[i] * w.vy[i] + w.vz[i] * w.vz[i])
-            for j in 0.. MASSIVE {
+            for j in 0..MASSIVE {
                 e = e - G * w.mass[j] / distance(w, i, j)
             }
             asteroids += e
@@ -400,7 +400,7 @@ fn distance(w: World, i: i64, j: i64) -> f64 {
 }
 
 pub fn write_positions(w: mut World) {
-    for i in 0.. w.count {
+    for i in 0..w.count {
         w.positions[3 * i] = f32(w.x[i])
         w.positions[3 * i + 1] = f32(w.y[i])
         w.positions[3 * i + 2] = f32(w.z[i])

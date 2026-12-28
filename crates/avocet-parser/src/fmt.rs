@@ -1,5 +1,9 @@
 //! Canonical, idempotent AST formatter ("One Obvious Way") for Avocet (`.avo`).
 
+use std::cmp::Reverse;
+use std::collections::HashSet;
+use std::ops::Range;
+
 use avocet_diag::{ByteSpan, Diagnostic, SourceFile};
 use avocet_lexer::TokenKind;
 
@@ -8,13 +12,15 @@ use crate::ast::{
     ContractClause, ContractKind, DeferStmt, ElseBranch, EnumDecl, EnumVariant, EnumVariantKind,
     Expr, ExprKind, ExternFnDecl, FieldPattern, FnDecl, FnSignature, ForStmt, GenericBound, Ident,
     ImplDecl, Item, LambdaParam, LetStmt, MapEntry, MatchArm, Param, Path, Pattern, PatternKind,
-    Program, ReturnStmt, Stmt, StringPart, StructDecl, StructField, TestDecl, TraitDecl, TypeExpr,
-    TypeKind, UnaryOp, UseDecl, WhileStmt,
+    Program, ReturnStmt, Stmt, StringPart, StructDecl, StructField, StructLitField, TestDecl,
+    TraitDecl, TypeExpr, TypeKind, UnaryOp, UseDecl, WhileStmt,
 };
 
 /// Parses and formats an Avocet source file into canonical form.
 ///
 /// Refuses to format files containing lexical or syntax errors so broken code is never mangled.
+/// A source whose line endings are all CRLF keeps them. Otherwise the formatter writes LF, and
+/// comments and multiline strings keep the endings they contain.
 pub fn format_source(source: &SourceFile) -> Result<String, Vec<Diagnostic>> {
     let parsed = crate::parse(source);
     if parsed.has_errors() {
@@ -36,9 +42,16 @@ pub fn format_source(source: &SourceFile) -> Result<String, Vec<Diagnostic>> {
         })
         .map(|token| token.span)
         .collect();
-    f.fmt_program(&parsed.program);
-    f.flush_comments_before(usize::MAX);
-    Ok(f.finish())
+    let formatted = f.render(&parsed.program);
+    if uses_only_crlf(source.content()) {
+        return Ok(formatted.replace("\r\n", "\n").replace('\n', "\r\n"));
+    }
+    Ok(formatted)
+}
+
+fn uses_only_crlf(text: &str) -> bool {
+    let crlf = text.matches("\r\n").count();
+    crlf > 0 && crlf == text.matches('\n').count()
 }
 
 /// A source comment (including documentation comments) kept verbatim by `avocet fmt`.
@@ -48,6 +61,60 @@ struct FmtComment {
     /// `true` when only whitespace precedes the comment on its line.
     own_line: bool,
 }
+
+impl FmtComment {
+    /// Whether code can follow the comment on its line.
+    fn is_inline(&self) -> bool {
+        self.text.starts_with("/*") && !self.text.contains('\n')
+    }
+
+    fn is_documentation(&self) -> bool {
+        let text = &self.text;
+        (text.starts_with("///") && !text.starts_with("////"))
+            || (text.starts_with("/**") && !text.starts_with("/***") && text != "/**/")
+    }
+}
+
+/// Indices of the comments between two delimited items that stay beside an item.
+struct InlineComments {
+    trailing: Range<usize>,
+    leading: Range<usize>,
+    /// Another comment in the gap needs its own line or the end of a line.
+    needs_lines: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Delimiters {
+    open: char,
+    close: char,
+    /// A space inside each delimiter on one line.
+    padded: bool,
+    /// A single item keeps its trailing comma on one line.
+    single_comma: bool,
+}
+
+impl Delimiters {
+    const fn new(open: char, close: char) -> Self {
+        Self {
+            open,
+            close,
+            padded: false,
+            single_comma: false,
+        }
+    }
+}
+
+const PARENS: Delimiters = Delimiters::new('(', ')');
+const BRACKETS: Delimiters = Delimiters::new('[', ']');
+const MAP_BRACES: Delimiters = Delimiters::new('{', '}');
+const BRACES: Delimiters = Delimiters {
+    padded: true,
+    ..MAP_BRACES
+};
+const TUPLE: Delimiters = Delimiters {
+    single_comma: true,
+    ..PARENS
+};
 
 fn collect_comments(source: &SourceFile, comments: Vec<ByteSpan>) -> Vec<FmtComment> {
     let text = source.content();
@@ -66,9 +133,22 @@ fn collect_comments(source: &SourceFile, comments: Vec<ByteSpan>) -> Vec<FmtComm
 
 /// Formats a parsed Avocet AST `Program` into canonical, idempotent source text.
 pub fn format_program(program: &Program) -> String {
-    let mut f = Formatter::new();
-    f.fmt_program(program);
-    f.finish()
+    Formatter::new().render(program)
+}
+
+/// Lines longer than this are split at their delimited items.
+const MAX_LINE: usize = 100;
+
+/// Delimited items written on one line, as byte offsets in the output.
+#[derive(Clone, Copy)]
+struct FlatItems {
+    /// Source region, which identifies the list between passes.
+    region: (usize, usize),
+    /// Offset of the opening delimiter.
+    start: usize,
+    /// Offset after the closing delimiter.
+    end: usize,
+    count: usize,
 }
 
 struct Formatter<'a> {
@@ -80,6 +160,13 @@ struct Formatter<'a> {
     multiline_strings: Vec<ByteSpan>,
     next_comment: usize,
     last_comment_end: usize,
+    /// Lists on one line, in the order they end. Lists in string interpolations are left out.
+    flat: Vec<FlatItems>,
+    /// Source regions of the lists to write with one item per line because of [`MAX_LINE`].
+    split: HashSet<(usize, usize)>,
+    /// Output offsets where a comment follows code. Comments do not count towards the width.
+    trailing_comments: Vec<usize>,
+    in_string: bool,
 }
 
 impl Formatter<'_> {
@@ -92,7 +179,99 @@ impl Formatter<'_> {
             multiline_strings: Vec::new(),
             next_comment: 0,
             last_comment_end: 0,
+            flat: Vec::new(),
+            split: HashSet::new(),
+            trailing_comments: Vec::new(),
+            in_string: false,
         }
+    }
+
+    /// Formats `program`, splitting lists from the outside in until every line that can fit in
+    /// [`MAX_LINE`] does. The number of passes is limited by how deeply lists nest.
+    fn render(mut self, program: &Program) -> String {
+        loop {
+            self.fmt_program(program);
+            self.flush_comments_before(usize::MAX);
+            let known = self.split.len();
+            let long = self.lists_on_long_lines();
+            self.split.extend(long);
+            if self.split.len() == known {
+                return self.finish();
+            }
+            self.out.clear();
+            self.flat.clear();
+            self.trailing_comments.clear();
+            (self.next_comment, self.last_comment_end) = (0, 0);
+        }
+    }
+
+    /// Picks one list to split for each line longer than [`MAX_LINE`].
+    fn lists_on_long_lines(&self) -> Vec<(usize, usize)> {
+        let mut by_start = self.flat.clone();
+        by_start.sort_by_key(|list| (list.start, Reverse(list.end)));
+        let mut found = Vec::new();
+        let mut start = 0;
+        for line in self.out.split('\n') {
+            let comment = self.trailing_comments.partition_point(|&at| at < start);
+            let end = self
+                .trailing_comments
+                .get(comment)
+                .map_or(start + line.len(), |&at| at.min(start + line.len()));
+            if self.out[start..end].chars().count() > MAX_LINE {
+                // Lists that began on an earlier line and end here, then those that begin here.
+                let ending = self.flat.partition_point(|list| list.end <= start)
+                    ..self.flat.partition_point(|list| list.end <= end);
+                let starting = by_start.partition_point(|list| list.start < start)
+                    ..by_start.partition_point(|list| list.start < end);
+                let mut lists: Vec<_> = self.flat[ending]
+                    .iter()
+                    .filter(|list| list.start < start)
+                    .copied()
+                    .collect();
+                lists.sort_by_key(|list| list.start);
+                lists.extend_from_slice(&by_start[starting]);
+                found.extend(self.pick_list(&lists, start..end));
+            }
+            start += line.len() + 1;
+        }
+        found
+    }
+
+    /// Chooses the outermost list that takes the most of `line`. `lists` is sorted by start,
+    /// with an enclosing list before the lists inside it.
+    fn pick_list(&self, lists: &[FlatItems], line: Range<usize>) -> Option<(usize, usize)> {
+        let mut outermost: Vec<Range<usize>> = Vec::new();
+        for (i, list) in lists.iter().enumerate() {
+            match outermost.last_mut() {
+                Some(last) if list.end <= lists[last.start].end => last.end = i + 1,
+                _ => outermost.push(i..i + 1),
+            }
+        }
+        let width = |list: &FlatItems| list.end.min(line.end) - list.start.max(line.start);
+        outermost.sort_by_key(|group| Reverse(width(&lists[group.start])));
+        outermost.into_iter().find_map(|group| {
+            let (list, inside) = (lists[group.start], &lists[group.start + 1..group.end]);
+            if list.count > 1 {
+                return Some(list.region);
+            }
+            // `Ok(Report { ... })` splits the list that ends the only item, not the call.
+            let last = inside.iter().position(|inner| {
+                self.out[inner.end..list.end - 1]
+                    .chars()
+                    .all(|c| matches!(c, ' ' | '?'))
+            });
+            last.and_then(|i| self.pick_list(&inside[i..], line.clone()))
+                .or_else(|| self.only_item_fits(list).then_some(list.region))
+                .or_else(|| self.pick_list(inside, line.clone()))
+        })
+    }
+
+    /// Whether the only item of `list` fits on a line of its own.
+    fn only_item_fits(&self, list: FlatItems) -> bool {
+        let item = self.out[list.start + 1..list.end - 1].trim();
+        let line = self.out[..list.start].rfind('\n').map_or(0, |i| i + 1);
+        let indent = self.out[line..].len() - self.out[line..].trim_start_matches(' ').len();
+        list.count == 1 && !item.contains('\n') && indent + 4 + item.chars().count() < MAX_LINE
     }
 
     fn finish(mut self) -> String {
@@ -126,8 +305,7 @@ impl Formatter<'_> {
         let Some(gap) = self.source_text.get(previous_end..next_start) else {
             return;
         };
-        // Comments have their own placement rules; do not mistake spacing around a comment for
-        // a separator between the surrounding AST nodes.
+        // `flush_comments_before` keeps the blank lines around comments.
         if self
             .comments
             .iter()
@@ -146,6 +324,35 @@ impl Formatter<'_> {
         }
     }
 
+    /// Whether a blank line precedes the comment or node at `pos` in the source. A blank line
+    /// right after an opening delimiter does not count.
+    fn has_blank_line_before(&self, pos: usize) -> bool {
+        let Some(before) = self.source_text.get(..pos) else {
+            return false;
+        };
+        let code = before.trim_end();
+        if before[code.len()..].matches('\n').count() < 2 {
+            return false;
+        }
+        !code.is_empty() && (self.ends_in_comment(code) || !code.ends_with(['{', '[', '(']))
+    }
+
+    /// Whether `code`, a prefix of the source, ends with a comment.
+    fn ends_in_comment(&self, code: &str) -> bool {
+        let next = self.comments.partition_point(|c| c.start < code.len());
+        next.checked_sub(1).is_some_and(|i| {
+            let comment = &self.comments[i];
+            code.len() <= comment.start + comment.text.len()
+        })
+    }
+
+    /// Ends the current line and leaves one blank line.
+    fn separate(&mut self) {
+        while !self.out.ends_with("\n\n") {
+            self.newline();
+        }
+    }
+
     fn write_indent(&mut self) {
         for _ in 0..self.indent {
             self.out.push_str("    ");
@@ -155,21 +362,25 @@ impl Formatter<'_> {
     /// Writes every pending comment that starts before byte `pos` of the source. A comment
     /// that followed code on its line stays at the end of the line just written; the others
     /// get their own lines at the current indentation. Called at item, statement, field and
-    /// arm boundaries, so a comment inside a multi-line expression moves to the next boundary
-    /// but is never dropped.
+    /// arm boundaries and between delimited items, so a comment elsewhere in a multi-line
+    /// expression moves to the next boundary but is never dropped. One blank line before or
+    /// after a comment is kept, except between a documentation comment and its declaration.
     fn flush_comments_before(&mut self, pos: usize) {
+        let first = self.next_comment;
         while let Some(c) = self.comments.get(self.next_comment) {
             if c.start >= pos {
                 break;
             }
             let text = c.text.clone();
             let own_line = c.own_line;
+            let separated = self.has_blank_line_before(c.start);
             self.next_comment += 1;
             let trailing_newlines = self.out.len() - self.out.trim_end_matches('\n').len();
             // Formatting can collapse several source lines into one. Only attach a comment
             // if code has been written since the last comment, so a line comment cannot hide it.
             if !own_line && self.out.trim_end().len() > self.last_comment_end {
                 self.out.truncate(self.out.len() - trailing_newlines);
+                self.trailing_comments.push(self.out.len());
                 self.out.push(' ');
                 self.out.push_str(&text);
                 self.last_comment_end = self.out.len();
@@ -180,32 +391,213 @@ impl Formatter<'_> {
                 if !self.out.is_empty() && trailing_newlines == 0 {
                     self.out.push('\n');
                 }
+                if separated && !self.out.is_empty() {
+                    self.separate();
+                }
                 self.write_indent();
                 self.out.push_str(&text);
                 self.last_comment_end = self.out.len();
                 self.out.push('\n');
             }
         }
+        if first < self.next_comment
+            && !self.comments[self.next_comment - 1].is_documentation()
+            && self.has_blank_line_before(pos)
+            && self.ends_in_comment(self.source_text[..pos].trim_end())
+        {
+            self.separate();
+        }
+    }
+
+    /// Writes delimited items on one line, or one item per line with a trailing comma when the
+    /// line is too long or a comment in `region` would otherwise leave the delimiters. `/* */` comments that share a
+    /// line with their item stay beside it and do not split the line.
+    fn fmt_items<T>(
+        &mut self,
+        items: &[T],
+        delimiters: Delimiters,
+        region: Range<usize>,
+        span: impl Fn(&T) -> ByteSpan,
+        write: impl Fn(&mut Self, &T),
+    ) {
+        let gaps: Vec<Range<usize>> = (0..=items.len())
+            .map(|i| {
+                let start = i
+                    .checked_sub(1)
+                    .map_or(region.start, |i| span(&items[i]).end);
+                start..items.get(i).map_or(region.end, |item| span(item).start)
+            })
+            .collect();
+        let inline: Vec<InlineComments> = gaps
+            .iter()
+            .enumerate()
+            .map(|(i, gap)| self.inline_comments(gap, i > 0, i < items.len()))
+            .collect();
+
+        let id = (region.start, region.end);
+        if !self.split.contains(&id) && inline.iter().all(|comments| !comments.needs_lines) {
+            let start = self.out.len();
+            let saved = (self.next_comment, self.last_comment_end);
+            let recorded = (self.flat.len(), self.trailing_comments.len());
+            if self.fmt_items_on_one_line(items, delimiters, &gaps, &inline, &write) {
+                if !items.is_empty() && !self.in_string {
+                    self.flat.push(FlatItems {
+                        region: id,
+                        start,
+                        end: self.out.len(),
+                        count: items.len(),
+                    });
+                }
+                return;
+            }
+            self.out.truncate(start);
+            (self.next_comment, self.last_comment_end) = saved;
+            self.flat.truncate(recorded.0);
+            self.trailing_comments.truncate(recorded.1);
+        }
+
+        self.push_char(delimiters.open);
+        self.newline();
+        self.indent += 1;
+        for (i, item) in items.iter().enumerate() {
+            let leading = &inline[i].leading;
+            if i > 0 {
+                self.preserve_blank_line_between(gaps[i].start, gaps[i].end);
+            }
+            let start = self.comments.get(leading.start);
+            let start = start.filter(|_| !leading.is_empty()).map(|c| c.start);
+            self.flush_comments_before(start.unwrap_or(gaps[i].end));
+            self.write_indent();
+            self.push_leading(leading);
+            write(self, item);
+            self.push_trailing(&inline[i + 1].trailing);
+            self.push_char(',');
+            self.newline();
+        }
+        self.flush_comments_before(region.end);
+        self.indent -= 1;
+        self.write_indent();
+        self.push_char(delimiters.close);
+    }
+
+    /// Returns `false` when a comment inside an item could not be written with that item.
+    fn fmt_items_on_one_line<T>(
+        &mut self,
+        items: &[T],
+        delimiters: Delimiters,
+        gaps: &[Range<usize>],
+        inline: &[InlineComments],
+        write: &impl Fn(&mut Self, &T),
+    ) -> bool {
+        self.push_char(delimiters.open);
+        if delimiters.padded && !items.is_empty() {
+            self.push_char(' ');
+        }
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                self.push(", ");
+            }
+            self.push_leading(&inline[i].leading);
+            write(self, item);
+            self.push_trailing(&inline[i + 1].trailing);
+            let end = inline[i + 1].trailing.end;
+            if self.next_comment < end
+                && self.comments[self.next_comment..end]
+                    .iter()
+                    .any(|c| gaps[0].start <= c.start)
+            {
+                return false;
+            }
+        }
+        if delimiters.single_comma && items.len() == 1 {
+            self.push_char(',');
+        }
+        if delimiters.padded && !items.is_empty() {
+            self.push_char(' ');
+        }
+        self.push_char(delimiters.close);
+        true
+    }
+
+    /// Finds the comments in `gap` that can stay on the line of the item before or after it.
+    fn inline_comments(&self, gap: &Range<usize>, after: bool, before: bool) -> InlineComments {
+        let first = self.comments.partition_point(|c| c.start < gap.start);
+        let last = self.comments.partition_point(|c| c.start < gap.end);
+        let comments = &self.comments[first.min(last)..last];
+        let same_item = |start: usize, end: usize| {
+            self.source_text
+                .get(start..end)
+                .is_some_and(|text| !text.contains(['\n', ',']))
+        };
+        let trailing = comments
+            .iter()
+            .take_while(|c| after && c.is_inline() && same_item(gap.start, c.start))
+            .count();
+        let leading = comments[trailing..]
+            .iter()
+            .rev()
+            .take_while(|c| before && c.is_inline() && same_item(c.start + c.text.len(), gap.end))
+            .count();
+        InlineComments {
+            trailing: first..first + trailing,
+            leading: last - leading..last,
+            needs_lines: trailing + leading < comments.len(),
+        }
+    }
+
+    fn push_leading(&mut self, comments: &Range<usize>) {
+        if self.next_comment == comments.start {
+            for i in comments.clone() {
+                let text = self.comments[i].text.clone();
+                self.push(&text);
+                self.push_char(' ');
+            }
+            self.next_comment = comments.end;
+        }
+    }
+
+    fn push_trailing(&mut self, comments: &Range<usize>) {
+        if self.next_comment == comments.start {
+            for i in comments.clone() {
+                let text = self.comments[i].text.clone();
+                self.push_char(' ');
+                self.push(&text);
+            }
+            self.next_comment = comments.end;
+        }
+    }
+
+    /// Offset of the first `delimiter` at or after `start` that is not in a comment.
+    fn delimiter_after(&self, start: usize, delimiter: char) -> usize {
+        let text = self.source_text.get(start..).unwrap_or_default();
+        text.match_indices(delimiter)
+            .map(|(offset, _)| start + offset)
+            .find(|&at| {
+                let next = self.comments.partition_point(|c| c.start <= at);
+                next.checked_sub(1).is_none_or(|i| {
+                    let comment = &self.comments[i];
+                    at >= comment.start + comment.text.len()
+                })
+            })
+            .unwrap_or(start)
     }
 
     fn fmt_program(&mut self, program: &Program) {
-        let mut prev_was_use = false;
         for (i, item) in program.items.iter().enumerate() {
-            let is_use = matches!(item, Item::Use(_));
-            if i > 0 {
+            if let Some(previous) = i.checked_sub(1).map(|i| &program.items[i]) {
                 self.newline();
-                if prev_was_use && is_use {
-                    self.preserve_blank_line_between(
-                        item_end(&program.items[i - 1]),
-                        item_start(item),
-                    );
+                // Runs of `use` or `const` keep the grouping of the source.
+                if matches!(
+                    (previous, item),
+                    (Item::Use(_), Item::Use(_)) | (Item::Const(_), Item::Const(_))
+                ) {
+                    self.preserve_blank_line_between(item_end(previous), item_start(item));
                 } else {
                     self.newline();
                 }
             }
             self.flush_comments_before(item_start(item));
             self.fmt_item(item);
-            prev_was_use = is_use;
         }
     }
 
@@ -379,7 +771,7 @@ impl Formatter<'_> {
         self.push("fn ");
         self.push(&f.signature.name.name);
         self.fmt_generic_params(&f.signature.generic_params, &f.signature.generic_bounds);
-        self.fmt_param_list(&f.signature.params);
+        self.fmt_param_list(f.signature.name.span.end, &f.signature.params);
         if let Some(ret) = &f.signature.return_type {
             self.push(" -> ");
             self.fmt_type(ret);
@@ -536,27 +928,16 @@ impl Formatter<'_> {
         match &v.kind {
             EnumVariantKind::Unit => {}
             EnumVariantKind::Tuple(tys) => {
-                self.push_char('(');
-                for (i, t) in tys.iter().enumerate() {
-                    if i > 0 {
-                        self.push(", ");
-                    }
-                    self.fmt_type(t);
-                }
-                self.push_char(')');
+                let region = v.name.span.end..v.span.end;
+                self.fmt_items(tys, PARENS, region, |t| t.span, Self::fmt_type);
             }
             EnumVariantKind::Struct(fields) => {
                 if fields.is_empty() {
                     self.push(" {}");
                 } else {
-                    self.push(" { ");
-                    for (i, f) in fields.iter().enumerate() {
-                        if i > 0 {
-                            self.push(", ");
-                        }
-                        self.fmt_struct_field(f);
-                    }
-                    self.push(" }");
+                    self.push_char(' ');
+                    let region = v.name.span.end..v.span.end;
+                    self.fmt_items(fields, BRACES, region, |f| f.span, Self::fmt_struct_field);
                 }
             }
         }
@@ -602,7 +983,7 @@ impl Formatter<'_> {
         self.push("fn ");
         self.push(&m.name.name);
         self.fmt_generic_params(&m.generic_params, &m.generic_bounds);
-        self.fmt_param_list(&m.params);
+        self.fmt_param_list(m.name.span.end, &m.params);
         if let Some(ret) = &m.return_type {
             self.push(" -> ");
             self.fmt_type(ret);
@@ -662,7 +1043,7 @@ impl Formatter<'_> {
         self.push("fn ");
         self.push(&f.name.name);
         self.fmt_generic_params(&f.generic_params, &f.generic_bounds);
-        self.fmt_param_list(&f.params);
+        self.fmt_param_list(f.name.span.end, &f.params);
         if let Some(ret) = &f.return_type {
             self.push(" -> ");
             self.fmt_type(ret);
@@ -673,20 +1054,17 @@ impl Formatter<'_> {
         } else {
             self.fmt_contracts(&f.contracts);
             self.newline();
+            self.flush_comments_before(f.body.span.start);
             self.write_indent();
             self.fmt_block(&f.body);
         }
     }
 
-    fn fmt_param_list(&mut self, params: &[Param]) {
-        self.push_char('(');
-        for (i, p) in params.iter().enumerate() {
-            if i > 0 {
-                self.push(", ");
-            }
-            self.fmt_param(p);
-        }
-        self.push_char(')');
+    fn fmt_param_list(&mut self, name_end: usize, params: &[Param]) {
+        let from = self.delimiter_after(name_end, '(');
+        let last = params.last().map_or(from, |p| p.span.end);
+        let end = self.delimiter_after(last, ')') + 1;
+        self.fmt_items(params, PARENS, from..end, |p| p.span, Self::fmt_param);
     }
 
     fn fmt_param(&mut self, p: &Param) {
@@ -714,6 +1092,7 @@ impl Formatter<'_> {
         for c in contracts {
             self.newline();
             self.indent += 1;
+            self.flush_comments_before(c.span.start);
             self.write_indent();
             match c.kind {
                 ContractKind::Requires => self.push("requires "),
@@ -972,41 +1351,20 @@ impl Formatter<'_> {
             ExprKind::NoneLit => self.push("none"),
             ExprKind::Ident(id) => self.push(&id.name),
             ExprKind::ListLit(elems) => {
-                self.push_char('[');
-                for (i, e) in elems.iter().enumerate() {
-                    if i > 0 {
-                        self.push(", ");
-                    }
-                    self.fmt_expr(e);
-                }
-                self.push_char(']');
+                let region = expr.span.start..expr.span.end;
+                self.fmt_items(elems, BRACKETS, region, |e| e.span, Self::fmt_expr);
             }
             ExprKind::MapLit(entries) => {
                 if entries.is_empty() {
                     self.push("{:}");
                 } else {
-                    self.push_char('{');
-                    for (i, e) in entries.iter().enumerate() {
-                        if i > 0 {
-                            self.push(", ");
-                        }
-                        self.fmt_map_entry(e);
-                    }
-                    self.push_char('}');
+                    let region = expr.span.start..expr.span.end;
+                    self.fmt_items(entries, MAP_BRACES, region, |e| e.span, Self::fmt_map_entry);
                 }
             }
             ExprKind::TupleLit(elems) => {
-                self.push_char('(');
-                for (i, e) in elems.iter().enumerate() {
-                    if i > 0 {
-                        self.push(", ");
-                    }
-                    self.fmt_expr(e);
-                }
-                if elems.len() == 1 {
-                    self.push_char(',');
-                }
-                self.push_char(')');
+                let region = expr.span.start..expr.span.end;
+                self.fmt_items(elems, TUPLE, region, |e| e.span, Self::fmt_expr);
             }
             ExprKind::StructLit {
                 path,
@@ -1024,20 +1382,16 @@ impl Formatter<'_> {
                     }
                     self.push_char('>');
                 }
-                if fields.is_empty() {
-                    self.push(" {}");
-                } else {
-                    self.push(" { ");
-                    for (i, f) in fields.iter().enumerate() {
-                        if i > 0 {
-                            self.push(", ");
-                        }
-                        self.push(&f.name.name);
-                        self.push(": ");
-                        self.fmt_expr(&f.value);
-                    }
-                    self.push(" }");
-                }
+                self.push_char(' ');
+                let from = generic_args.last().map_or(path.span.end, |g| g.span.end);
+                let region = from..expr.span.end;
+                self.fmt_items(
+                    fields,
+                    BRACES,
+                    region,
+                    |f| f.span,
+                    Self::fmt_struct_lit_field,
+                );
             }
             ExprKind::Lambda { params, body } => self.fmt_lambda(params, body),
             ExprKind::Match { scrutinee, arms } => {
@@ -1092,7 +1446,7 @@ impl Formatter<'_> {
                 if left_parens {
                     self.push_char(')');
                 }
-                self.push(".. ");
+                self.push("..");
                 self.fmt_expr(end);
                 if let Some(step) = step {
                     self.push(" by ");
@@ -1122,14 +1476,9 @@ impl Formatter<'_> {
                     }
                     self.push_char('>');
                 }
-                self.push_char('(');
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        self.push(", ");
-                    }
-                    self.fmt_expr(a);
-                }
-                self.push_char(')');
+                let from = generic_args.last().map_or(callee.span.end, |g| g.span.end);
+                let region = from..expr.span.end;
+                self.fmt_items(args, PARENS, region, |a| a.span, Self::fmt_expr);
             }
             ExprKind::NamedArg { name, value } => {
                 self.push(&name.name);
@@ -1225,6 +1574,12 @@ impl Formatter<'_> {
         }
     }
 
+    fn fmt_struct_lit_field(&mut self, f: &StructLitField) {
+        self.push(&f.name.name);
+        self.push(": ");
+        self.fmt_expr(&f.value);
+    }
+
     fn fmt_map_entry(&mut self, e: &MapEntry) {
         self.fmt_expr(&e.key);
         self.push(": ");
@@ -1299,26 +1654,14 @@ impl Formatter<'_> {
             PatternKind::NoneLit => self.push("none"),
             PatternKind::Ident(id) => self.push(&id.name),
             PatternKind::Tuple(elems) => {
-                self.push_char('(');
-                for (i, e) in elems.iter().enumerate() {
-                    if i > 0 {
-                        self.push(", ");
-                    }
-                    self.fmt_pattern(e);
-                }
-                self.push_char(')');
+                let region = pat.span.start..pat.span.end;
+                self.fmt_items(elems, PARENS, region, |e| e.span, Self::fmt_pattern);
             }
             PatternKind::Variant { path, args } => {
                 self.fmt_path(path);
                 if !args.is_empty() {
-                    self.push_char('(');
-                    for (i, a) in args.iter().enumerate() {
-                        if i > 0 {
-                            self.push(", ");
-                        }
-                        self.fmt_pattern(a);
-                    }
-                    self.push_char(')');
+                    let region = path.span.end..pat.span.end;
+                    self.fmt_items(args, PARENS, region, |a| a.span, Self::fmt_pattern);
                 }
             }
             PatternKind::Struct { path, fields } => {
@@ -1326,14 +1669,9 @@ impl Formatter<'_> {
                 if fields.is_empty() {
                     self.push(" {}");
                 } else {
-                    self.push(" { ");
-                    for (i, f) in fields.iter().enumerate() {
-                        if i > 0 {
-                            self.push(", ");
-                        }
-                        self.fmt_field_pattern(f);
-                    }
-                    self.push(" }");
+                    self.push_char(' ');
+                    let region = path.span.end..pat.span.end;
+                    self.fmt_items(fields, BRACES, region, |f| f.span, Self::fmt_field_pattern);
                 }
             }
             PatternKind::Error => self.push("<error>"),
@@ -1387,6 +1725,7 @@ impl Formatter<'_> {
     }
 
     fn fmt_string_interp(&mut self, parts: &[StringPart]) {
+        let in_string = std::mem::replace(&mut self.in_string, true);
         self.push_char('"');
         for part in parts {
             match part {
@@ -1405,6 +1744,7 @@ impl Formatter<'_> {
             }
         }
         self.push_char('"');
+        self.in_string = in_string;
     }
 }
 
