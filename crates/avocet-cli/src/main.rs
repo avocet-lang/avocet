@@ -116,7 +116,16 @@ fn ffi_include_dirs() -> Vec<PathBuf> {
 
 /// HIR lowering with the `-I` C include directories applied.
 fn lower_hir(source: &SourceFile, program: &avocet_parser::Program) -> avocet_hir::HirResult {
-    avocet_hir::lower_and_check_with_c_includes(source, program, &ffi_include_dirs())
+    avocet_hir::lower_and_check_with_c_target(
+        source,
+        program,
+        &ffi_include_dirs(),
+        BUILD_TARGET.get().map(String::as_str),
+    )
+}
+
+pub(crate) fn c_target_triple() -> Option<String> {
+    BUILD_TARGET.get().cloned()
 }
 
 /// The link settings: the manifests' `[native]` tables followed by `-l` and `-L`.

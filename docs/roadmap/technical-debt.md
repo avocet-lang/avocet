@@ -6,6 +6,7 @@
 
 | 항목 | 영향 | 해결 방향 |
 | --- | --- | --- |
+| C 헤더의 누락 include와 버전 조건은 완전한 전처리 정보가 없다. | 포함 가드와 기본값의 예외에서 누락된 설정 매크로를 구분하지 못하며, 일부 함수형 매크로와 버전 비교는 투영이 거부된다. | [FFI 설계의 제한](../design/runtime/ffi.md#known-limitations)에 사례와 조건을 기록한다. |
 | WASM의 트랩 진단은 호스트 backtrace에 의존한다. | COR-1 필수 검증은 통과했으나 다른 트랩 및 소스 위치·AI-JSON 전달은 아직 통일되지 않았다. RFC-0022의 `E3024`·`E3025`도 코드만 전달하고 타입·폭·횟수·경계 필드는 전달하지 않는다. | [WASM 설계](../design/codegen/wasm.md)의 진단 전달 계약을 별도로 개선한다. |
 | WASM이 `f32`·`f64`·`u64` 값을 문자열로 만들지 못한다. | `print`·보간, `to_fixed`, 실수 `to_str`가 빌드 오류다. RFC-0022의 특수값 문자열 계약(`NaN`, `inf`, `-inf`)과 `to_fixed` 자릿수 규칙은 WASM에서 검증하지 못했다([0.1.4 릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md)). | WASM 런타임에 네이티브와 같은 형식화 함수를 추가하고 네이티브 출력과 비교한다(`WASM-1`). |
 | 검사된 정수 GPU 실행과 SIMD 정수 합 최적화 | 검사 없는 GPU 산술 실행은 선택하지 않으며, 정수 합은 중간 결과 오버플로를 보존하기 위해 순차 검사 경로를 사용한다. | [ADR-0007](../adr/0007-checked-integer-arithmetic.md)에 따라 정확한 검사 및 동일 진단을 보장하는 최적화를 검증한다. |
@@ -14,7 +15,6 @@
 | 0.1.6 hotfix 뒤에도 Cranelift Debug에서 Linux `pool_get_set` +5.4%·`pool_str_get` +9.0%, Windows `pool_insert` +9.5%·`pool_str_get` +3.1%(`pool_get_set` +1.7%)가 남는다(15회 교대). LLVM Release는 Linux(`+2.3%` 이하)·Windows(전 항목 −3.0%~−49.2% 개선) 모두 기준 안이다. | `pool_get_set`의 잔여는 `Pool.set` 반복문에 있고, 같은 반복문이 함수 위치에 따라 최대 27% 움직이는 범위 안이다(JCC erratum, Cranelift는 반복문을 정렬하지 않음). `pool_str_get`은 `Option<str>` 상자의 지연 해제 함수와 `clone_into` 간접 호출이 0.1.5의 전용 경로보다 길고, Windows Debug `pool_insert`는 descriptor 반환 ID 경로 비용이 남는다([Linux hotfix 보고서](../reports/benchmarks/0.1.6-hotfix-value-storage-linux.md), [Windows w4 보고서](../reports/benchmarks/0.1.6-w4-pool-descriptor-windows.md), [Windows w8 JSON](../reports/benchmarks/0.1.6-w8-value-storage-windows.json)). | 배치를 바꾼 여러 빌드로 Cranelift 성능을 판정하는 측정 방법을 정한다. `pool_str_get`은 해제 경로의 구성 요소별 비용을 나눠 재고, 자식이 문자열뿐인 상자의 전용 해제나 지연 해제 함수의 프레임 축소를 검토한다. |
 | Windows 패키지는 만들 때 쓴 것과 같은 버전의 `rustc`가 있어야 네이티브 빌드를 한다(0.1.1은 1.100.1). | 다른 버전이면 `E0514`로 링크에 실패한다. `check`와 `test`는 동작한다. | 런타임을 정적 라이브러리로 배포하고 링커를 직접 호출한다. |
 | 개발 트리의 링커가 수정 시각으로 런타임을 고른다. | Release 프로그램에 디버그 런타임이 링크되어 측정이 왜곡될 수 있다. | 빌드 프로필을 기준으로 고른다. |
-| 헤더 파서가 조건부 컴파일을 평가하지 않는다. | 다른 플랫폼의 상수와 구조체 배치를 진단 없이 고르거나 뒤의 선언을 잃는다. | [hotfix 계획](../hotfix/2026-12-28-c-header-conditionals.md)에 따라 0.1.9-w1에서 고친다. |
 | 표준 라이브러리의 시그니처, 선언, 심볼 인덱스, 문서 목록이 따로 있다. | 한쪽만 고쳐질 수 있다. 현재 `std.par` 함수 7개와 `ArenaSlot`은 문서에 있지만 쓸 수 없고, 동작하는 내장 API 55개의 이름은 생성 문서에 없다([집계](../reports/stdlib-api-coverage.md)). | 한 원본에서 만들거나 CI에서 비교한다. |
 
 ### 0.1.1 점검에서 찾은 결함
@@ -55,5 +55,4 @@
 | **검사된 정수 GPU 실행과 SIMD 정수 합 최적화 (ADR-0007)** | **0.1.7 이후 또는 0.2.0 전후** | `COR-6`의 정수 오버플로 중단 규칙과 GPU/백엔드 parity가 안정된 뒤 검증합니다. |
 | **Windows 패키지 `rustc` 버전 의존 (`E0514`)** | **0.1.8(`TOOL-5`)** | 0.1.8의 최우선 패키징 과제로 계획되어 있습니다. |
 | **개발 트리 링커의 수정 시각 기반 런타임 선택** | **0.1.8-w12(`TOOL-1`·`TOOL-2` 측정 전)** | 벤치마크·스모크 검사의 왜곡을 막기 위해 빌드/릴리스 파이프라인 정비 시 함께 고칩니다. |
-| **헤더 파서의 조건부 컴파일 미평가** | **0.1.9-w1(`FFI-13`의 선행 작업)** | 잘못된 메모리를 읽을 수 있고, 0.1.9-w3에서 배포할 `dlpack.h`를 읽는 데 필요합니다. |
 | **표준 라이브러리 시그니처·선언·인덱스·문서 분산** | **0.1.4 이후 문서/CI 정비 시** | `LANG-1`~`LANG-6`으로 API가 늘어난 뒤 CI 비교/단일 소스화를 적용해야 중복 수정을 줄입니다. |

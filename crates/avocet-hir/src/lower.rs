@@ -142,6 +142,8 @@ pub(crate) struct Lowerer<'a> {
     foreign_headers: HashMap<String, avocet_ffi::CHeader>,
     /// Extra C include directories for `use c "header.h"` resolution.
     c_include_dirs: Vec<std::path::PathBuf>,
+    /// Explicit C preprocessor / ABI target; unset means host.
+    c_target: Option<String>,
     /// C prototypes referenced by calls, per foreign module (Week 42 codegen imports).
     foreign_used: HashMap<String, std::collections::BTreeMap<String, avocet_ffi::CFnSig>>,
     /// FFI-6: the records of C structs that cross the FFI boundary by value, by their Avocet
@@ -201,6 +203,7 @@ impl<'a> Lowerer<'a> {
             current_self_ty: None,
             foreign_headers: HashMap::new(),
             c_include_dirs: Vec::new(),
+            c_target: None,
             foreign_used: HashMap::new(),
             c_structs: std::collections::BTreeMap::new(),
             c_struct_layouts: HashMap::new(),

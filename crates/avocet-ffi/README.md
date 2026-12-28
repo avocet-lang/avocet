@@ -14,9 +14,9 @@
 - `lib.rs`: 표준 타입 이름(`ffi.Ptr`, `ffi.View`, `ffi.PinGuard`, `ffi.CStr`)과 외부 모듈 경로(`c:<header>`, `py:<module>`) 헬퍼
 - `cheader.rs`: libclang 없이 동작하는 C 헤더 투영기
   - 함수 원형, `typedef` 체인, 정수 `#define`·열거자 상수, `c_layout` 구조체의 필드 오프셋·크기·정렬을 읽습니다.
-  - `CTarget`(LP64·LLP64·ILP32)에 따라 `long`·`size_t` 크기를 정합니다.
+  - `CTarget`(LP64·LLP64·ILP32)에 따라 `long`·`size_t` 크기와 플랫폼·아키텍처·C 표준 프리디파인을 정합니다. 명시적 타깃은 호스트 대신 `check --target`·`build --target`의 트리플릿을 사용합니다.
   - 헤더 탐색 순서: 소스 파일 디렉터리 → `-I` 디렉터리 → `AVOCET_C_INCLUDE_PATH`
-  - `load_c_header`: 따옴표로 묶인 include는 현재 헤더의 디렉터리를 먼저 탐색합니다. 그다음 두 include 형식 모두 지정한 `-I` 경로와 `AVOCET_C_INCLUDE_PATH`를 탐색합니다. 파일별로 한 번만 읽고 최대 32단계를 따라갑니다. 찾지 못한 include는 건너뛰고 매크로 include와 조건부 전처리는 처리하지 않습니다.
+  - `load_c_header`: 따옴표로 묶인 include는 현재 헤더의 디렉터리를 먼저 탐색합니다. 그다음 두 include 형식 모두 지정한 `-I` 경로와 `AVOCET_C_INCLUDE_PATH`를 탐색합니다. 최대 32단계까지 처리하며 찾지 못한 표준 정수 헤더에는 대상 값을 제공합니다. 다른 누락 헤더가 정의했을 수 있는 식별자는 미지로 취급합니다. `#if` 계열, `#undef`, include guard와 `#pragma once`는 포함 파일 전체에서 순서대로 공유하는 매크로 상태를 사용합니다. 미지 조건의 갈래별 선언 토큰·매크로·include 방문 결과가 다르면 파일과 줄을 담은 오류를 반환합니다. `__has_include`, 제한된 `__has_attribute` 조건 연산자를 지원하고, 일반 함수형 매크로 확장은 지원하지 않습니다. 세부 규칙과 한계는 [FFI 설계](../../docs/design/runtime/ffi.md#c-헤더-조건부-투영)에 있습니다.
   - `default_link_library`: 헤더 이름에서 링크할 라이브러리를 정합니다(`sqlite3.h` → `sqlite3`, C 런타임 헤더는 없음).
 - `pystub.rs`: Python `.pyi` 스텁 투영기
   - 최상위 `def`(`@overload`, PEP 695 제네릭, `/`·`*` 표시, `*args`·`**kwargs`, 기본값), 주석이 붙은 상수, 클래스를 읽습니다. `if sys.version_info` 블록 안의 정의도 포함합니다.

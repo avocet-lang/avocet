@@ -297,6 +297,8 @@ pub struct ModuleRegistry {
     /// Directories searched for `use c "header.h"` after the importing file's directory: a
     /// package's `[native] include-dirs` and `-I` (NAT-4).
     pub c_include_dirs: Vec<std::path::PathBuf>,
+    /// C header preprocessor target triple. `None` means the compiler host.
+    pub c_target: Option<String>,
 }
 
 impl ModuleRegistry {

@@ -458,6 +458,23 @@ pub fn version_len() -> i64 {
 }
 
 #[test]
+fn mcp_query_symbol_propagates_indeterminate_header_errors() {
+    let dir = std::env::temp_dir().join(format!("avocet_mcp_c_condition_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("unknown.h"), "#include <missing_config_avocet.h>\n#if FEATURE\nint target(void);\n#else\nint other(void);\n#endif\n").unwrap();
+    let mut server = McpServer::new();
+    server.tool_check(json!({"files": [{"path": dir.join("main.avo").to_string_lossy(), "content": "pub fn main() {}"}]})).unwrap();
+    let error = server
+        .tool_query_symbol(json!({"query": "c:unknown.h:target"}))
+        .unwrap_err();
+    assert!(
+        error.contains("indeterminate C conditional") && error.contains("unknown.h"),
+        "{error}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn mcp_query_symbol_projects_python_stub_symbols() {
     let include_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/ui/include")

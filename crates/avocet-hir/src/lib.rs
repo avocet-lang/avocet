@@ -103,8 +103,19 @@ pub fn lower_and_check_with_c_includes(
     ast: &Program,
     c_include_dirs: &[std::path::PathBuf],
 ) -> HirResult {
+    lower_and_check_with_c_target(source, ast, c_include_dirs, None)
+}
+
+/// Like [`lower_and_check_with_c_includes`], using the explicit C compilation target.
+pub fn lower_and_check_with_c_target(
+    source: &SourceFile,
+    ast: &Program,
+    c_include_dirs: &[std::path::PathBuf],
+    c_target: Option<&str>,
+) -> HirResult {
     let mut lowerer = lower::Lowerer::new(source, None);
     lowerer.set_c_include_dirs(c_include_dirs.to_vec());
+    lowerer.set_c_target(c_target.map(str::to_string));
     let program = lowerer.lower_program(ast);
     HirResult {
         program,
@@ -120,6 +131,7 @@ pub fn lower_with_registry(
 ) -> HirResult {
     let mut lowerer = lower::Lowerer::new(source, Some(registry));
     lowerer.set_c_include_dirs(registry.c_include_dirs.clone());
+    lowerer.set_c_target(registry.c_target.clone());
     let program = lowerer.lower_program(ast);
     HirResult {
         program,

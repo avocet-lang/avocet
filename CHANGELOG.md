@@ -5,7 +5,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [0.1.7] - Unreleased
 
-Release 0.1.7 completes structural equality on every backend, compiles host Release builds entirely with LLVM, and brings heap reclamation, maps, and most of the core language to WebAssembly. Its validation is in the [release gate](docs/reports/release-validation/v0.1.7-release-gate.md). The compact language specification is `v0.4.21`.
+Release 0.1.7 completes structural equality on every backend, compiles host Release builds entirely with LLVM, and brings heap reclamation, maps, and most of the core language to WebAssembly. Its validation is in the [release gate](docs/reports/release-validation/v0.1.7-release-gate.md). The compact language specification is `v0.4.22`.
 
 ### Added
 
@@ -32,6 +32,8 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 ### Fixed
 
 - **C struct pointer field reads in LLVM Release.** Scalar and nullable pointer fields now use the target layout offset and match Cranelift, including reads after a C call changes the field.
+- **Target-aware C header conditionals.** `use c` now follows the requested build target, shares macro and include-guard state across headers, and rejects indeterminate conditions when their possible declaration or state results differ. Target macros match clang C17 defaults (keeping build-varying options indeterminate without treating mode-inverting flags like `-fno-ms-extensions` as indeterminate); compiler-version ranges, dynamic built-in macros, and unresolved includes stay indeterminate when they can change the result. C17 trigraphs, line splicing, comments, empty object-like macros, simple function-like macro invocations, character constants, and signed integer conversions follow C preprocessing. The DLPack 1.3 header projects through its C enum branch without losing later declarations.
+
 - **Self-assignment leaks.** `s = s` and assignments of a nested part, such as `xs = xs[0].children`, no longer leak the replaced heap value on any backend.
 - **Local Git dependencies during other Git activity.** Resolving a dependency on a local repository no longer fails when another Git process, such as the background maintenance after a commit, removes a file in it. The repository is now fetched with Git instead of copied, so it must belong to the current user.
 - **Offline and frozen Git lockfile checksums.** `--offline` and `--frozen` now carry over the existing lock v2 SHA-256 checksum for unchanged Git dependencies instead of clearing it or rejecting a valid `Avocet.lock` with `LOCK_OUT_OF_DATE`. Carried-over checksums stay separate from verified content digests so the workspace build cache still hashes snapshot files on disk, while missing or invalid Git checksums, lock v1 Git entries, and manifest or source changes fail without modifying `Avocet.lock`.

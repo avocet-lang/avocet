@@ -1,6 +1,6 @@
 # Hotfix: `use c`가 헤더의 조건부 컴파일을 무시함
 
-상태: `초안` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-28`
 
 ## 문제
 
@@ -86,20 +86,21 @@ DLPack 1.3의 `dlpack.h`(PyTorch에 포함된 사본)도 같은 형태다. 이 �
 
 ## 수정 계획
 
-1. [ ] 미리 정의할 매크로와 판단할 수 없는 조건의 처리를 정하고 FFI 설계에 적는다.
-2. [ ] `scan_source`가 조건을 순서대로 평가하고 선택한 갈래만 넘긴다. 매크로 상태는 포함한 헤더와 공유한다.
-3. [ ] 플랫폼 매크로를 호스트가 아니라 빌드 대상에서 정한다. 지금 `load_c_header`는 `CTarget::host()`를 쓰므로 `check --target`의 경로도 확인한다.
-4. [ ] 재현 사례와 `dlpack.h`를 회귀 테스트로 추가하고, 기존 SQLite·패키지 헤더의 투영 결과가 달라지는지 비교한다.
-5. [ ] 명세, FFI 설계의 제한 목록, 기술 부채와 이 계획의 결과를 갱신한다.
+1. [x] 미리 정의할 매크로와 판단할 수 없는 조건의 처리를 정하고 FFI 설계에 적는다.
+2. [x] `scan_source`가 조건을 순서대로 평가하고 선택한 갈래만 넘긴다. 매크로 상태는 포함한 헤더와 공유한다.
+3. [x] 플랫폼 매크로를 호스트가 아니라 빌드 대상에서 정한다. `check --target`, `build --target`과 HIR 전달 경로를 확인한다.
+4. [x] 재현 사례와 `dlpack.h`를 회귀 테스트로 추가하고, SQLite·패키지 헤더 투영을 비교한다.
+5. [x] 명세, FFI 설계의 제한 목록, 기술 부채, CHANGELOG와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | 상수, 구조체 배치, 선언 유실의 회귀 테스트 | Windows와 Linux에서 C 컴파일러가 고른 값과 같음 | 미실행 |
-| `dlpack.h` | 헤더 뒤에 함수를 선언하고 `check` | 진단 없음. `DLTensor`의 크기와 오프셋이 C와 같음 | 미실행 |
-| 관련 회귀 | `cargo nextest run -p avocet-ffi -p avocet-hir`, `cargo nextest run -p avocet-cli --test ffi_lists_and_structs_e2e --test ffi_callbacks_e2e --test ffi_native_dependencies_e2e` | 모두 통과 | 미실행 |
-| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 미실행 |
+| 재현 사례 | `AVOCET_TEST_REQUIRE_LLVM=1 cargo test --offline -p avocet-ffi --test clang_conditionals`; `cargo test --offline -p avocet-cli --test ffi_header_conditionals_e2e` | Windows와 Linux에서 C 컴파일러가 고른 값과 같음 | 통과(Windows 호스트). Linux 대상은 clang `-target`으로 비교했다. Linux 호스트 실행은 미실행 |
+| 주석·문자 상수·전체 매크로·마무리 수정 재검증 | `AVOCET_TEST_REQUIRE_LLVM=1 cargo test --offline -p avocet-ffi --test clang_conditionals` | clang과 진단 없는 잘못된 갈래 0건. 고정 시드 난수 검사는 1분 미만 | 통과. 별도로 만든 조건 네 묶음(난수 포함)을 네 대상에서 비교해 진단 없는 잘못된 갈래 0건 |
+| `dlpack.h` | `cargo test --offline -p avocet-ffi --test dlpack_layout_probe`; `cargo test --offline -p avocet-cli --test ffi_header_conditionals_e2e` | 진단 없음. `DLTensor`의 크기와 오프셋이 C와 같음 | 통과(Windows 호스트). Linux 호스트 실행은 미실행 |
+| 관련 회귀 | `cargo test --offline -p avocet-ffi -p avocet-hir`; `cargo test --offline -p avocet-cli --test ffi_header_conditionals_e2e --test ffi_lists_and_structs_e2e --test ffi_callbacks_e2e --test ffi_native_dependencies_e2e`; MCP/LSP 지정 테스트 | 모두 통과 | `avocet-ffi`, `avocet-hir`, `avocet-mcp`, `avocet-lsp`와 CLI의 FFI·`check` 테스트 226건 통과, 2건 제외. LLVM·WASM·패키지 범위의 회귀는 대기 |
+| 포맷·문서 검사 | `cargo fmt --check`, `C:/avocet/avocet/.venv/Scripts/python.exe tools/check-docs.py`, `cargo clippy --offline --all-targets -p avocet-ffi -p avocet-hir -p avocet-cli -p avocet-mcp` | 통과 | 통과. clippy는 `avocet-lsp`도 포함해 `-D warnings`로 실행 |
 
 ## 위험과 복구
 
@@ -109,4 +110,4 @@ DLPack 1.3의 `dlpack.h`(PyTorch에 포함된 사본)도 같은 형태다. 이 �
 
 ## 결과
 
-미구현.
+구현했다. 조건은 대상 트리플릿의 clang C17 기본 옵션과 매크로 어휘로 평가한다. 컴파일러 버전은 하한이 있는 범위로, 빌드마다 달라지는 옵션(`__OPTIMIZE__`, `__PIC__`, `__EXCEPTIONS`, ISA 등)의 차이는 미지로 취급하되 대상의 기본 확장 모드를 뒤집는 옵션(`-fno-ms-extensions`)은 미지의 근거로 쓰지 않는다. 이에 따라 `x86_64-pc-windows-msvc`에서는 `_MSC_EXTENSIONS`를 1로, `__GNUC__`·`__GNUC_MINOR__`·`__STDC__` 등을 미정의로 확정한다. 번역 단계 1 삼중자(`??=`, `??/` 등), 줄 이음·주석 순서, 빈 객체형 매크로(`#define E`) 확장과 확장 후 문법 오류의 미지 처리, 동적 내장 매크로 9종(`__DATE__` 등, `#undef`·재정의 포함), 단순 함수형 매크로 호출의 인자 치환·재검사(`#`·`##`·가변 인자 등은 미지), 문자 상수와 중첩 정수식의 부호 처리를 반영하고 회귀 테스트를 추가했다. 찾지 못한 표준 정수 헤더는 대상 값을 제공하고, 다른 누락 헤더와 알 수 없는 include 조회는 미지 상태로 전파한다. 미지 조건은 갈래별 선언 토큰, 매크로, include 방문 상태를 비교하며 차이가 있으면 파일·줄·조건을 포함한 `E4002` 오류를 낸다. 포함 가드 및 기본값의 구분 불가능성과 남은 제한은 [FFI 설계](../design/runtime/ffi.md#known-limitations)에 기록했다. DLPack 1.3 회귀 fixture의 출처와 라이선스는 fixture README에 있다. clang은 MSVC 대상에서 삼중자를 바꾸지 않으므로 이 대상에서는 삼중자를 그대로 둔다. Linux 호스트 실행은 미실행이다.
