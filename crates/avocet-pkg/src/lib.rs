@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(windows)]
 use std::thread;
 #[cfg(windows)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod native;
 
@@ -617,16 +617,29 @@ fn durable_rename_directory(source: &Path, destination: &Path) -> Result<(), Str
         .chain(Some(0))
         .collect();
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-    // SAFETY: both paths are NUL-terminated UTF-16 and point to live buffers.
-    let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
-    if ok == 0 {
-        return Err(format!(
-            "failed to activate recovery journal '{}': {}",
-            destination.display(),
-            std::io::Error::last_os_error()
-        ));
+    // Windows denies renaming a directory while any file inside it is open, even with full
+    // sharing. Antivirus and indexing software can open the files just written here, and holds
+    // of over 400 ms were seen under load. A failed call changes nothing, so retry it for a
+    // limited time; a lasting denial is still reported.
+    const RETRY_LIMIT: Duration = Duration::from_secs(5);
+    let started = Instant::now();
+    let mut delay = Duration::from_millis(5);
+    loop {
+        // SAFETY: both paths are NUL-terminated UTF-16 and point to live buffers.
+        let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+        if ok != 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if started.elapsed() >= RETRY_LIMIT || !matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+            return Err(format!(
+                "failed to activate recovery journal '{}': {error}",
+                destination.display()
+            ));
+        }
+        thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_millis(100));
     }
-    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -4635,6 +4648,50 @@ mod tests {
         fs::set_permissions(&path, permissions).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new complete lock");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn journal_rename_waits_for_open_files_and_reports_lasting_denial() {
+        let dir =
+            std::env::temp_dir().join(format!("avocet_journal_rename_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let staging = dir.join("staging");
+        let journal = dir.join("manifest-lock");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("manifest.backup"), b"old manifest").unwrap();
+
+        // Windows denies the rename while any file inside the directory is open.
+        let blocker = fs::File::open(staging.join("manifest.backup")).unwrap();
+        let error = durable_rename_directory(&staging, &journal).unwrap_err();
+        assert!(
+            error.contains("failed to activate recovery journal"),
+            "{error}"
+        );
+        assert!(error.contains("os error 5"), "{error}");
+        assert_eq!(
+            fs::read(staging.join("manifest.backup")).unwrap(),
+            b"old manifest"
+        );
+        assert!(!journal.exists());
+
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(blocker);
+        });
+        durable_rename_directory(&staging, &journal).unwrap();
+        release.join().unwrap();
+        assert!(!staging.exists());
+        assert_eq!(
+            fs::read(journal.join("manifest.backup")).unwrap(),
+            b"old manifest"
+        );
+
+        // Only access and sharing errors are retried.
+        let started = std::time::Instant::now();
+        assert!(durable_rename_directory(&staging, &dir.join("other")).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
         let _ = fs::remove_dir_all(dir);
     }
 
