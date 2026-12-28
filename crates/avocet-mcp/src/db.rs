@@ -43,9 +43,9 @@ pub struct VirtualImport {
     pub deps: Option<VirtualDeps>,
 }
 
-pub(crate) struct PreparedPackageDeps {
-    pub(crate) root: VirtualDeps,
-    pub(crate) modules: Vec<(VirtualFile, VirtualDeps)>,
+pub struct PreparedPackageDeps {
+    pub root: VirtualDeps,
+    pub modules: Vec<(VirtualFile, VirtualDeps)>,
 }
 
 pub fn update_virtual_deps(
@@ -89,7 +89,10 @@ pub fn prepare_package_deps(
 }
 
 /// Prepares package dependencies and returns the dependency inputs for the full import closure.
-pub(crate) fn prepare_package_deps_all(
+/// Uses Tarjan's strongly connected components so cyclic imports (including self-imports) are
+/// recorded in `VirtualDeps.errors` instead of `VirtualDeps.imports`, keeping the Salsa input
+/// graph acyclic and independent of which file the walk starts from.
+pub fn prepare_package_deps_all(
     db: &mut salsa::DatabaseImpl,
     cache: &mut HashMap<String, VirtualDeps>,
     workspace: &ResolvedWorkspace,
@@ -97,16 +100,23 @@ pub(crate) fn prepare_package_deps_all(
     file: VirtualFile,
     mut load: impl FnMut(&mut salsa::DatabaseImpl, ResolvedModule) -> Result<VirtualFile, String>,
 ) -> PreparedPackageDeps {
-    struct Project<'a, F> {
+    struct OpenModule {
+        file: VirtualFile,
+        imports: Vec<(String, VirtualFile)>,
+        errors: Vec<(String, String)>,
+    }
+
+    struct Project<'a, 'c, F> {
         workspace: &'a ResolvedWorkspace,
-        cache: &'a mut HashMap<String, VirtualDeps>,
-        active: HashSet<VirtualFile>,
+        cache: &'c mut HashMap<String, VirtualDeps>,
+        visited: HashMap<VirtualFile, usize>,
+        open: Vec<OpenModule>,
         prepared: HashMap<VirtualFile, VirtualDeps>,
         include_dirs: Vec<std::path::PathBuf>,
         load: F,
     }
 
-    impl<F> Project<'_, F>
+    impl<'a, F> Project<'a, '_, F>
     where
         F: FnMut(&mut salsa::DatabaseImpl, ResolvedModule) -> Result<VirtualFile, String>,
     {
@@ -115,35 +125,70 @@ pub(crate) fn prepare_package_deps_all(
             db: &mut salsa::DatabaseImpl,
             owner: &ResolvedPackage,
             file: VirtualFile,
-        ) -> VirtualDeps {
-            if let Some(&deps) = self.prepared.get(&file) {
-                return deps;
-            }
-            self.active.insert(file);
+        ) -> usize {
+            let number = self.visited.len();
+            self.visited.insert(file, number);
+            let position = self.open.len();
+            self.open.push(OpenModule {
+                file,
+                imports: Vec::new(),
+                errors: Vec::new(),
+            });
+
             let mut imports = Vec::new();
             let mut errors = Vec::new();
+            let mut lowest = number;
             for written in parse_virtual_file(db, file).imports {
                 match self.resolve(db, owner, &written) {
-                    Ok(Some((dep, deps))) => imports.push(VirtualImport {
-                        written,
-                        file: dep,
-                        deps: Some(deps),
-                    }),
+                    Ok(Some((dep_package, dep_file))) => {
+                        imports.push((written, dep_file));
+                        if self.prepared.contains_key(&dep_file) {
+                            continue;
+                        }
+                        let reached = match self.visited.get(&dep_file) {
+                            Some(&open) => open,
+                            None => self.prepare(db, dep_package, dep_file),
+                        };
+                        lowest = lowest.min(reached);
+                    }
                     Ok(None) => {}
                     Err(reason) => errors.push((written, reason)),
                 }
             }
-            self.active.remove(&file);
-            let deps = update_virtual_deps(
-                db,
-                self.cache,
-                file,
-                imports,
-                errors,
-                self.include_dirs.clone(),
-            );
-            self.prepared.insert(file, deps);
-            deps
+
+            self.open[position].imports = imports;
+            self.open[position].errors = errors;
+
+            if lowest == number {
+                let mut group = Vec::new();
+                for member in self.open.split_off(position) {
+                    let mut resolved_imports = Vec::new();
+                    let mut member_errors = member.errors;
+                    for (written, dep_file) in member.imports {
+                        if let Some(&dep_deps) = self.prepared.get(&dep_file) {
+                            resolved_imports.push(VirtualImport {
+                                written,
+                                file: dep_file,
+                                deps: Some(dep_deps),
+                            });
+                        } else {
+                            let reason = format!("Cyclic import of module '{written}'.");
+                            member_errors.push((written, reason));
+                        }
+                    }
+                    let deps = update_virtual_deps(
+                        db,
+                        self.cache,
+                        member.file,
+                        resolved_imports,
+                        member_errors,
+                        self.include_dirs.clone(),
+                    );
+                    group.push((member.file, deps));
+                }
+                self.prepared.extend(group);
+            }
+            lowest
         }
 
         fn resolve(
@@ -151,7 +196,7 @@ pub(crate) fn prepare_package_deps_all(
             db: &mut salsa::DatabaseImpl,
             owner: &ResolvedPackage,
             written: &str,
-        ) -> Result<Option<(VirtualFile, VirtualDeps)>, String> {
+        ) -> Result<Option<(&'a ResolvedPackage, VirtualFile)>, String> {
             let Some(module) = self.workspace.resolve_import(owner, written)? else {
                 return Ok(None);
             };
@@ -160,22 +205,21 @@ pub(crate) fn prepare_package_deps_all(
                 .package_by_name(&module.package)
                 .expect("resolved module belongs to the workspace");
             let file = (self.load)(db, module)?;
-            if self.active.contains(&file) {
-                return Err(format!("Cyclic import of module '{written}'."));
-            }
-            Ok(Some((file, self.prepare(db, package, file))))
+            Ok(Some((package, file)))
         }
     }
 
     let mut project = Project {
         workspace,
         cache,
-        active: HashSet::new(),
+        visited: HashMap::new(),
+        open: Vec::new(),
         prepared: HashMap::new(),
         include_dirs: workspace.native_include_dirs(avocet_pkg::TargetOs::host()),
         load: &mut load,
     };
-    let root = project.prepare(db, owner, file);
+    project.prepare(db, owner, file);
+    let root = project.prepared[&file];
     PreparedPackageDeps {
         root,
         modules: project.prepared.into_iter().collect(),

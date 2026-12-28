@@ -222,3 +222,156 @@ fn jit_tests_check_invariants_of_transitively_imported_structs() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn assert_cyclic_e4002(report: &serde_json::Value, expected_files: &[&str]) {
+    assert_eq!(report["status"], "error", "{report:#}");
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert!(
+        diagnostics.iter().all(|d| d["code"] != "E4017"),
+        "cyclic imports must not produce spurious E4017: {report:#}"
+    );
+    for file in expected_files {
+        assert!(
+            diagnostics.iter().any(|d| d["code"] == "E4002"
+                && d["spans"][0]["file"] == *file
+                && d["spans"][0]["line"] == 1
+                && d["spans"][0]["col_start"] == 5),
+            "expected E4002 at {file}:1:5 in {report:#}"
+        );
+    }
+}
+
+#[test]
+fn check_rejects_standalone_cyclic_imports_and_updates_on_edit() {
+    // 1. Two-file cycle (reproducer) + edit to break and re-introduce the cycle.
+    let mut two = McpServer::new();
+    let a_cyclic = "use b\npub fn fa(n: i64) -> i64 { return b.fb(n) }\n";
+    let b_src = "use a\npub fn fb(n: i64) -> i64 { return a.fa(n) }\n";
+    let a_clean = "pub fn fa(n: i64) -> i64 { return n + 1 }\n";
+
+    let report = two
+        .tool_check(json!({ "files": [
+            { "path": "a.avo", "content": a_cyclic },
+            { "path": "b.avo", "content": b_src },
+        ] }))
+        .unwrap();
+    assert_cyclic_e4002(&report, &["a.avo", "b.avo"]);
+
+    // Break the cycle by editing only `a.avo`; check `b.avo` before `a.avo` to ensure graph
+    // invalidation runs before cached dependency lookup.
+    let cleared = two
+        .tool_check(json!({ "files": [
+            { "path": "b.avo", "content": b_src },
+            { "path": "a.avo", "content": a_clean },
+        ] }))
+        .unwrap();
+    assert_eq!(cleared["status"], "ok", "{cleared:#}");
+
+    // Re-introduce the cycle by editing only `a.avo`.
+    let created = two
+        .tool_check(json!({ "files": [
+            { "path": "a.avo", "content": a_cyclic },
+        ] }))
+        .unwrap();
+    assert_cyclic_e4002(&created, &["a.avo"]);
+    let b_after = two
+        .tool_check(json!({ "files": [
+            { "path": "b.avo", "content": b_src },
+        ] }))
+        .unwrap();
+    assert_cyclic_e4002(&b_after, &["b.avo"]);
+
+    // 2. Three-file cycle: a -> b -> c -> a.
+    let mut three = McpServer::new();
+    let report = three
+        .tool_check(json!({ "files": [
+            { "path": "a.avo", "content": "use b\npub fn fa(n: i64) -> i64 { return b.fb(n) }\n" },
+            { "path": "b.avo", "content": "use c\npub fn fb(n: i64) -> i64 { return c.fc(n) }\n" },
+            { "path": "c.avo", "content": "use a\npub fn fc(n: i64) -> i64 { return a.fa(n) }\n" },
+        ] }))
+        .unwrap();
+    assert_cyclic_e4002(&report, &["a.avo", "b.avo", "c.avo"]);
+
+    // 3. Self-importing file: a -> a.
+    let mut self_import = McpServer::new();
+    let report = self_import
+        .tool_check(json!({ "files": [
+            { "path": "a.avo", "content": "use a\npub fn fa(n: i64) -> i64 { return a.fa(n) }\n" },
+        ] }))
+        .unwrap();
+    assert_cyclic_e4002(&report, &["a.avo"]);
+}
+
+#[test]
+fn check_rejects_package_cyclic_imports_and_updates_on_edit() {
+    let dir = std::env::temp_dir().join(format!("avocet_mcp_pkg_cycle_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"cyc\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n",
+    )
+    .unwrap();
+
+    let main_path = dir.join("src/main.avo");
+    let a_path = dir.join("src/a.avo");
+    let b_path = dir.join("src/b.avo");
+    let c_path = dir.join("src/c.avo");
+    let norm = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+
+    let a_two = "use b\npub fn fa(n: i64) -> i64 { return b.fb(n) }\n";
+    let b_two = "use a\npub fn fb(n: i64) -> i64 { return a.fa(n) }\n";
+    let a_clean = "pub fn fa(n: i64) -> i64 { return n + 1 }\n";
+
+    std::fs::write(&main_path, "use main\npub fn main() {}\n").unwrap();
+    std::fs::write(&a_path, a_two).unwrap();
+    std::fs::write(&b_path, b_two).unwrap();
+    std::fs::write(
+        &c_path,
+        "use a\npub fn fc(n: i64) -> i64 { return a.fa(n) }\n",
+    )
+    .unwrap();
+
+    let mut server = McpServer::new();
+
+    // 1. Self-import inside a package (`src/main.avo` uses `main`).
+    let self_report = server
+        .tool_check(json!({ "files": [
+            { "path": norm(&main_path), "content": "use main\npub fn main() {}\n" },
+        ] }))
+        .unwrap();
+    assert_cyclic_e4002(&self_report, &[&norm(&main_path)]);
+
+    // 2. Two-file cycle inside a package (`src/a.avo` <-> `src/b.avo`).
+    let two_report = server
+        .tool_check(json!({ "files": [
+            { "path": norm(&a_path), "content": a_two },
+            { "path": norm(&b_path), "content": b_two },
+        ] }))
+        .unwrap();
+    assert_cyclic_e4002(&two_report, &[&norm(&a_path), &norm(&b_path)]);
+
+    // Break the package cycle in memory and verify both files clear.
+    let cleared = server
+        .tool_check(json!({ "files": [
+            { "path": norm(&b_path), "content": b_two },
+            { "path": norm(&a_path), "content": a_clean },
+        ] }))
+        .unwrap();
+    assert_eq!(cleared["status"], "ok", "{cleared:#}");
+
+    // 3. Three-file cycle inside a package (`src/a.avo` -> `src/b.avo` -> `src/c.avo` -> `src/a.avo`).
+    let three_report = server
+        .tool_check(json!({ "files": [
+            { "path": norm(&a_path), "content": "use b\npub fn fa(n: i64) -> i64 { return b.fb(n) }\n" },
+            { "path": norm(&b_path), "content": "use c\npub fn fb(n: i64) -> i64 { return c.fc(n) }\n" },
+            { "path": norm(&c_path), "content": "use a\npub fn fc(n: i64) -> i64 { return a.fa(n) }\n" },
+        ] }))
+        .unwrap();
+    assert_cyclic_e4002(
+        &three_report,
+        &[&norm(&a_path), &norm(&b_path), &norm(&c_path)],
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

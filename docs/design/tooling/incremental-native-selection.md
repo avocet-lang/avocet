@@ -5,7 +5,7 @@ type: design
 status: review
 implementation: partial
 since: pending
-last-reviewed: 2026-12-27
+last-reviewed: 2026-12-28
 related: [RFC-0015, ADR-0015, ARCH-AI-001]
 ---
 
@@ -49,9 +49,9 @@ MCP와 LSP가 공유하는 가상 파일 Salsa 데이터베이스에서 Cranelif
 4. generic 본문이 없는 검사 루트는 cached dependency exports와 현재 준비 MIR로 한 번 선택한다. generic 본문이 있는 closure는 importer의 concrete implementation이 dependency의 generic specialization을 지원할 수 있도록 전체 export 고정점 경로를 사용한다. 진단을 summary에 넣지 않고 현재 source spans로 생성한다.
 5. summary 입력이 불완전하거나 closure 순서와 결과가 맞지 않으면 전체 계산 경로로 돌아간다.
 
-MCP의 `module_closure`는 각 import를 이미 준비된 child `VirtualDeps`에 연결한다. `deps_for`는 `file_deps`의 기존 Salsa dependency 입력을 보존해 매 검사마다 그래프가 불필요하게 다시 바뀌지 않게 한다.
+MCP와 LSP는 모두 Tarjan의 강한 연결 요소(SCC)로 가져온 파일의 `VirtualDeps`를 먼저 준비하고, 비순환 가져오기에만 의존성 입력을 채워 한 번에 저장한다. 패키지 안(`prepare_package_deps_all`)과 패키지 밖 모두 같은 규칙을 따른다. 서로를 가져오는 강한 연결 요소 안의 가져오기와 자기 자신을 가져오는 선언은 `VirtualDeps.imports`에 넣지 않고 `VirtualDeps.errors`에 순환 가져오기 오류(`E4002`)로 기록한다. 따라서 입력 그래프는 항상 비순환 DAG로 유지되고, 어느 파일에서 시작해도 저장하는 형태가 같으며, 본문만 바뀐 편집 한 번은 편집한 파일의 텍스트 입력 하나만 바꾼다.
 
-LSP의 `deps_for`는 가져온 파일의 `VirtualDeps`를 먼저 준비하고, 그 입력을 채운 형태로 한 번만 저장한다. 그래서 본문 편집 한 번은 편집한 파일의 텍스트 입력 하나만 바꾼다. 패키지 밖에서 서로를 가져오는 파일들은 강한 연결 요소로 묶고, 묶음 안의 가져오기에는 의존성 입력을 넣지 않는다. 입력 그래프가 비순환으로 유지되고, 어느 파일에서 시작해도 저장하는 형태가 같다. 매니페스트는 한 번의 준비에서 디렉터리마다 한 번 찾는다.
+MCP는 파일의 `use` 목록이 실제로 바뀌거나 파일이 추가·제거될 때만 import 그래프 세대를 올려 의존성 캐시를 갱신한다. 본문만 바뀐 편집에서는 캐시를 재사용하고, `module_closure`는 이미 완성된 `VirtualDeps`를 읽기만 하므로 순환이나 불필요한 재기록이 생기지 않는다. LSP는 한 번의 준비에서 디렉터리마다 매니페스트를 한 번 찾고, 패키지 준비 결과의 모든 모듈을 같은 준비 패스에서 재사용한다.
 
 ## Interfaces and Contracts
 
@@ -59,7 +59,7 @@ LSP의 `deps_for`는 가져온 파일의 `VirtualDeps`를 먼저 준비하고, �
 
 ## Error Handling and Edge Cases
 
-순환 import는 기존 오류 경로에서 차단된다. MIR 또는 dependency metadata가 빠지면 native summary를 신뢰하지 않고 전체 선택 경로를 사용한다. 루트 MIR이 유효하지 않으면 native 선택을 건너뛰고 앞 단계 진단만 반환한다.
+순환 import(두 파일, 세 파일 이상, 자기 자신, 패키지 안과 밖 모두)는 의존성 준비 단계에서 `VirtualDeps.imports` 대신 `VirtualDeps.errors`에 기록해 Salsa 질의 순환을 막고 HIR에서 `use` 경로 위치의 `E4002`로 보고한다. MIR 또는 dependency metadata가 빠지면 native summary를 신뢰하지 않고 전체 선택 경로를 사용한다. 루트 MIR이 유효하지 않으면 native 선택을 건너뛰고 앞 단계 진단만 반환한다.
 
 ## Performance Considerations
 
@@ -68,7 +68,7 @@ LSP의 `deps_for`는 가져온 파일의 `VirtualDeps`를 먼저 준비하고, �
 ## Testing and Verification
 
 - [`mcp_self_healing_tests.rs`](../../../crates/avocet-mcp/tests/mcp_self_healing_tests.rs)는 Salsa의 `WillExecute` 이벤트로 짧은 단일 파일 검사가 앞 단계 질의를 한 번씩만 실행하고, 같은 버퍼를 다시 검사하면 캐시만 쓰는지 검사한다.
-- [`avocet-lsp`의 `server.rs`](../../../crates/avocet-lsp/src/server.rs)와 [`avocet-mcp`의 `server.rs`](../../../crates/avocet-mcp/src/server.rs)의 단위 테스트는 Salsa revision으로 편집 한 번에 바뀌는 입력이 하나인지 검사한다. LSP는 순환 가져오기의 저장 형태도 검사한다.
+- [`avocet-lsp`의 `server.rs`](../../../crates/avocet-lsp/src/server.rs)와 [`avocet-mcp`의 `server.rs`](../../../crates/avocet-mcp/src/server.rs)의 단위 테스트는 Salsa revision으로 편집 한 번에 바뀌는 입력이 하나인지와 순환 가져오기(두 파일, 세 파일 이상, 자기 자신, 패키지 안과 밖, 편집으로 순환 생성·해소, 무관한 모듈의 증분 재검사 유지)의 진단과 안정된 저장 형태를 검사한다.
 - [`mcp_sibling_modules_tests.rs`](../../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)는 imported unsupported body, dependency native export 변경 전파, 편집 후 진단 span 갱신을 검사한다.
 - [`mcp_symbol_and_slice_tests.rs`](../../../crates/avocet-mcp/tests/mcp_symbol_and_slice_tests.rs)는 10k fixture에서 incremental `avocet_check` 지연 게이트를 측정한다.
 - [`language_generic_inference_e2e.rs`](../../../crates/avocet-cli/tests/language_generic_inference_e2e.rs)는 라이브러리 generic trait bound가 앱의 구현을 호출하는 경우를 `check`, JIT, Debug 및 Release에서 검사한다.
@@ -81,8 +81,6 @@ LSP의 `deps_for`는 가져온 파일의 `VirtualDeps`를 먼저 준비하고, �
 ## Known Limitations
 
 전체 native diagnostic 결과와 증분 경로를 모든 다이아몬드·export 제거·설정 변경 조합에서 차등 검증하는 테스트가 더 필요하다. Cranelift target/config는 현재 MCP 검사에서 session 내 고정 입력으로 사용되며, DB 입력 변경에 따른 전환은 따로 노출하지 않는다.
-
-MCP는 패키지 밖에서 서로를 가져오는 파일을 거부하지 못하고 패닉을 일으킨다([hotfix 계획](../../hotfix/2026-12-27-mcp-cyclic-import-panic.md)).
 
 ## Related Documents
 

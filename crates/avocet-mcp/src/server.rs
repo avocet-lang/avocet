@@ -130,6 +130,7 @@ enum ImportResolution {
 struct CachedPackageDeps {
     workspace_manifest: PathBuf,
     workspace_generation: u64,
+    graph_generation: u64,
     module: String,
     imports: Vec<String>,
     resolutions: Vec<ImportResolution>,
@@ -138,10 +139,22 @@ struct CachedPackageDeps {
 
 #[derive(Clone)]
 struct CachedLocalDeps {
+    graph_generation: u64,
     module: String,
     imports: Vec<String>,
     resolutions: Vec<ImportResolution>,
     deps: VirtualDeps,
+}
+
+/// One preparation of dependency inputs outside a package ([`McpServer::prepare_local_deps`]).
+#[derive(Default)]
+struct LocalDepsWalk {
+    /// Files whose dependency input is up to date.
+    prepared: HashMap<VirtualFile, VirtualDeps>,
+    /// Visit number of each file in this walk.
+    visited: HashMap<VirtualFile, usize>,
+    /// Visited files whose strongly connected component is not complete yet, with their imports.
+    open: Vec<(VirtualFile, Vec<(String, VirtualFile)>)>,
 }
 
 /// Stateful in-memory Avocet MCP server backed by `salsa` incremental queries.
@@ -149,6 +162,7 @@ pub struct McpServer {
     db: salsa::DatabaseImpl,
     files: HashMap<String, VirtualFile>,
     imports_by_file: HashMap<String, Vec<String>>,
+    dirty_imports: HashSet<String>,
     file_deps: HashMap<String, VirtualDeps>,
     package_deps_cache: HashMap<String, CachedPackageDeps>,
     local_deps_cache: HashMap<String, CachedLocalDeps>,
@@ -157,6 +171,7 @@ pub struct McpServer {
     request_epoch: u64,
     workspace_scan_generation: u64,
     next_workspace_generation: u64,
+    graph_generation: u64,
     module_to_file: HashMap<String, String>,
     workspace_root: Option<PathBuf>,
     workspace_files: HashSet<String>,
@@ -181,6 +196,7 @@ impl McpServer {
             db: salsa::DatabaseImpl::new(),
             files: HashMap::new(),
             imports_by_file: HashMap::new(),
+            dirty_imports: HashSet::new(),
             file_deps: HashMap::new(),
             package_deps_cache: HashMap::new(),
             local_deps_cache: HashMap::new(),
@@ -189,6 +205,7 @@ impl McpServer {
             request_epoch: 0,
             workspace_scan_generation: 0,
             next_workspace_generation: 1,
+            graph_generation: 0,
             module_to_file: HashMap::new(),
             workspace_root: None,
             workspace_files: HashSet::new(),
@@ -266,12 +283,14 @@ impl McpServer {
         if self.files.remove(key).is_some() {
             self.module_to_file.retain(|_, path| path != key);
             self.imports_by_file.remove(key);
+            self.dirty_imports.remove(key);
             self.file_deps.remove(key);
             self.package_deps_cache.remove(key);
             self.local_deps_cache.remove(key);
             self.resolver_loaded_files.remove(key);
             self.last_reports.remove(key);
             self.contract_baselines.remove(key);
+            self.bump_import_graph();
             self.index_dirty = true;
         }
     }
@@ -381,7 +400,7 @@ impl McpServer {
         if let Some(&vfile) = self.files.get(&key) {
             if vfile.text(&self.db) != &content {
                 vfile.set_text(&mut self.db).to(content);
-                self.imports_by_file.remove(&key);
+                self.dirty_imports.insert(key.clone());
                 self.index_dirty = true;
             }
             vfile
@@ -390,18 +409,46 @@ impl McpServer {
             let mod_name = module;
             self.module_to_file.insert(mod_name, key.clone());
             self.files.insert(key, vfile);
+            self.bump_import_graph();
             self.index_dirty = true;
             vfile
         }
     }
 
+    fn bump_import_graph(&mut self) {
+        self.graph_generation = self.graph_generation.wrapping_add(1);
+    }
+
+    fn sync_dirty_imports(&mut self) {
+        if self.dirty_imports.is_empty() {
+            return;
+        }
+        let dirty: Vec<String> = self.dirty_imports.iter().cloned().collect();
+        for key in dirty {
+            if let Some(&vfile) = self.files.get(&key) {
+                let _ = self.imports_for(&key, vfile);
+            } else {
+                self.dirty_imports.remove(&key);
+            }
+        }
+    }
+
     fn imports_for(&mut self, key: &str, file: VirtualFile) -> Vec<String> {
-        if let Some(imports) = self.imports_by_file.get(key) {
+        let was_dirty = self.dirty_imports.remove(key);
+        if !was_dirty && let Some(imports) = self.imports_by_file.get(key) {
             return imports.clone();
         }
         let imports = parse_virtual_file(&self.db, file).imports.clone();
+        let changed = was_dirty
+            && self
+                .imports_by_file
+                .get(key)
+                .is_none_or(|previous| previous != &imports);
         self.imports_by_file
             .insert(key.to_string(), imports.clone());
+        if changed {
+            self.bump_import_graph();
+        }
         imports
     }
 
@@ -468,9 +515,11 @@ impl McpServer {
         &mut self,
         workspace: &ResolvedWorkspace,
         workspace_generation: u64,
+        discovered_manifest: &Path,
         root: Option<&Path>,
         prepared: PreparedPackageDeps,
     ) -> VirtualDeps {
+        let graph_generation = self.graph_generation;
         for (file, deps) in prepared.modules {
             let key = file.path(&self.db).clone();
             let path = PathBuf::from(&key);
@@ -481,10 +530,12 @@ impl McpServer {
             } else {
                 path
             };
+            let resolved_path =
+                map_path_to_workspace_root(&path, discovered_manifest, &workspace.root_dir);
             let Some(owner) = workspace
                 .packages
                 .iter()
-                .find(|package| package.module_name_for_file(&path).is_some())
+                .find(|package| package.module_name_for_file(&resolved_path).is_some())
             else {
                 continue;
             };
@@ -495,6 +546,7 @@ impl McpServer {
                 CachedPackageDeps {
                     workspace_manifest: workspace.manifest_path.clone(),
                     workspace_generation,
+                    graph_generation,
                     module: file.module(&self.db).clone(),
                     imports,
                     resolutions,
@@ -506,6 +558,7 @@ impl McpServer {
     }
 
     fn invalidate_changed_workspaces(&mut self) {
+        self.sync_dirty_imports();
         let mut workspace_changed = false;
         for cached in self.workspaces.values_mut() {
             if cached.scan_generation != self.workspace_scan_generation {
@@ -526,7 +579,9 @@ impl McpServer {
             let Some(workspace) = self.workspaces.get(&cached.workspace_manifest) else {
                 return true;
             };
-            if workspace.generation != cached.workspace_generation {
+            if workspace.generation != cached.workspace_generation
+                || cached.graph_generation != self.graph_generation
+            {
                 return true;
             }
             let Some(&vfile) = self.files.get(key) else {
@@ -555,6 +610,9 @@ impl McpServer {
             .map(|(key, cached)| (key.clone(), cached.clone()))
             .collect::<Vec<_>>();
         let local_deps_changed = local_cache.into_iter().any(|(key, cached)| {
+            if cached.graph_generation != self.graph_generation {
+                return true;
+            }
             let Some(&vfile) = self.files.get(&key) else {
                 return true;
             };
@@ -596,6 +654,9 @@ impl McpServer {
         imports
             .iter()
             .map(|written| {
+                if written == "std" || written.starts_with("std.") || written.contains(':') {
+                    return ImportResolution::NotModule;
+                }
                 let stale_key = self.module_to_file.get(written).and_then(|key| {
                     if !self.resolver_loaded_files.contains(key) {
                         return None;
@@ -637,8 +698,82 @@ impl McpServer {
             .collect()
     }
 
+    fn local_imports(&mut self, file_key: &str, vfile: VirtualFile) -> Vec<(String, VirtualFile)> {
+        let parsed_imports = self.imports_for(file_key, vfile);
+        let _ = self.local_import_resolutions(file_key, &parsed_imports);
+        let mut resolved = Vec::new();
+        for imp in &parsed_imports {
+            if imp == "std" || imp.starts_with("std.") || imp.contains(':') {
+                continue;
+            }
+            if let Some(dep_key) = self.module_to_file.get(imp)
+                && let Some(&dep_vf) = self.files.get(dep_key)
+            {
+                resolved.push((imp.clone(), dep_vf));
+            }
+        }
+        resolved
+    }
+
+    /// Prepares local (non-package) dependencies before the files that `use` them, so each
+    /// [`VirtualDeps`] input is stored once as an acyclic graph. Files that import each other
+    /// (or themselves) form a strongly connected component; imports within that component are
+    /// recorded as cyclic import errors instead of `VirtualImport` edges, keeping Salsa queries
+    /// acyclic and producing the same inputs whichever file the walk starts from.
+    fn prepare_local_deps(&mut self, file: VirtualFile, walk: &mut LocalDepsWalk) -> usize {
+        let number = walk.visited.len();
+        walk.visited.insert(file, number);
+        let position = walk.open.len();
+        walk.open.push((file, Vec::new()));
+        let key = file.path(&self.db).clone();
+        let imports = self.local_imports(&key, file);
+        let mut lowest = number;
+        for &(_, dep) in &imports {
+            if walk.prepared.contains_key(&dep) {
+                continue;
+            }
+            let reached = match walk.visited.get(&dep) {
+                Some(&open) => open,
+                None => self.prepare_local_deps(dep, walk),
+            };
+            lowest = lowest.min(reached);
+        }
+        walk.open[position].1 = imports;
+        if lowest == number {
+            let mut group = Vec::new();
+            for (member, imports) in walk.open.split_off(position) {
+                let mut resolved_imports = Vec::new();
+                let mut errors = Vec::new();
+                for (written, dep_file) in imports {
+                    if let Some(&dep_deps) = walk.prepared.get(&dep_file) {
+                        resolved_imports.push(VirtualImport {
+                            written,
+                            file: dep_file,
+                            deps: Some(dep_deps),
+                        });
+                    } else {
+                        let reason = format!("Cyclic import of module '{written}'.");
+                        errors.push((written, reason));
+                    }
+                }
+                let deps = update_virtual_deps(
+                    &mut self.db,
+                    &mut self.file_deps,
+                    member,
+                    resolved_imports,
+                    errors,
+                    Vec::new(),
+                );
+                group.push((member, deps));
+            }
+            walk.prepared.extend(group);
+        }
+        lowest
+    }
+
     /// Resolves and updates the direct [`VirtualDeps`] input for `file_key` from its `use` items.
     fn deps_for(&mut self, file_key: &str, vfile: VirtualFile) -> VirtualDeps {
+        self.sync_dirty_imports();
         let root = self
             .workspace_root
             .clone()
@@ -666,16 +801,24 @@ impl McpServer {
                     );
                 }
             };
+            let resolved_path = map_path_to_workspace_root(&path, &manifest, &workspace.root_dir);
             if let Some(owner) = workspace
                 .packages
                 .iter()
-                .find(|pkg| pkg.manifest_path == workspace.manifest_path)
+                .find(|pkg| pkg.module_name_for_file(&resolved_path).is_some())
+                .or_else(|| {
+                    workspace
+                        .packages
+                        .iter()
+                        .find(|pkg| pkg.manifest_path == workspace.manifest_path)
+                })
             {
                 let owner = owner.clone();
-                if let Some(name) = owner.module_name_for_file(&path)
+                if let Some(name) = owner.module_name_for_file(&resolved_path)
                     && vfile.module(&self.db) != &name
                 {
                     vfile.set_module(&mut self.db).to(name);
+                    self.bump_import_graph();
                     self.index_dirty = true;
                 }
                 let parsed_imports = self.imports_for(file_key, vfile);
@@ -683,6 +826,7 @@ impl McpServer {
                     Self::package_import_resolutions(&workspace, &owner, &parsed_imports);
                 if let Some(cached) = self.package_deps_cache.get(file_key)
                     && cached.workspace_generation == workspace_generation
+                    && cached.graph_generation == self.graph_generation
                     && cached.module == *vfile.module(&self.db)
                     && cached.imports == parsed_imports
                     && cached.resolutions == resolutions
@@ -699,6 +843,13 @@ impl McpServer {
                     vfile,
                     |db, module| {
                         let absolute = normalize_path(&module.path.to_string_lossy());
+                        let manifest_alias = manifest.parent().and_then(|raw_root| {
+                            module
+                                .path
+                                .strip_prefix(&workspace.root_dir)
+                                .ok()
+                                .map(|rel| normalize_path(&raw_root.join(rel).to_string_lossy()))
+                        });
                         let relative = root
                             .as_ref()
                             .and_then(|root| module.path.strip_prefix(root).ok());
@@ -706,11 +857,19 @@ impl McpServer {
                             || absolute.clone(),
                             |path| normalize_path(&path.to_string_lossy()),
                         );
-                        if let Some(&file) =
-                            self.files.get(&absolute).or_else(|| self.files.get(&key))
+                        if let Some(&file) = self
+                            .files
+                            .get(&absolute)
+                            .or_else(|| {
+                                manifest_alias
+                                    .as_deref()
+                                    .and_then(|alias| self.files.get(alias))
+                            })
+                            .or_else(|| self.files.get(&key))
                         {
                             if file.module(db) != &module.name {
                                 file.set_module(db).to(module.name);
+                                self.graph_generation = self.graph_generation.wrapping_add(1);
                                 self.index_dirty = true;
                             }
                             return Ok(file);
@@ -721,6 +880,7 @@ impl McpServer {
                         let file = VirtualFile::new(db, key.clone(), text, module.name);
                         self.resolver_loaded_files.insert(key.clone());
                         self.files.insert(key, file);
+                        self.graph_generation = self.graph_generation.wrapping_add(1);
                         self.index_dirty = true;
                         Ok(file)
                     },
@@ -728,6 +888,7 @@ impl McpServer {
                 let deps = self.cache_prepared_package_deps(
                     &workspace,
                     workspace_generation,
+                    &manifest,
                     root.as_deref(),
                     prepared,
                 );
@@ -736,6 +897,7 @@ impl McpServer {
                     CachedPackageDeps {
                         workspace_manifest: workspace.manifest_path.clone(),
                         workspace_generation,
+                        graph_generation: self.graph_generation,
                         module: vfile.module(&self.db).clone(),
                         imports: parsed_imports,
                         resolutions,
@@ -748,6 +910,7 @@ impl McpServer {
         let parsed_imports = self.imports_for(file_key, vfile);
         let resolutions = self.local_import_resolutions(file_key, &parsed_imports);
         if let Some(cached) = self.local_deps_cache.get(file_key)
+            && cached.graph_generation == self.graph_generation
             && cached.module == *vfile.module(&self.db)
             && cached.imports == parsed_imports
             && cached.resolutions == resolutions
@@ -755,37 +918,26 @@ impl McpServer {
         {
             return cached.deps;
         }
-        let mut resolved = Vec::new();
-        for imp in &parsed_imports {
-            if let Some(dep_key) = self.module_to_file.get(imp)
-                && dep_key != file_key
-                && let Some(&dep_vf) = self.files.get(dep_key)
-            {
-                resolved.push(VirtualImport {
-                    written: imp.clone(),
-                    file: dep_vf,
-                    deps: self.file_deps.get(dep_key).copied(),
-                });
-            }
-        }
 
-        let deps = update_virtual_deps(
-            &mut self.db,
-            &mut self.file_deps,
-            vfile,
-            resolved,
-            Vec::new(),
-            Vec::new(),
-        );
-        self.local_deps_cache.insert(
-            file_key.to_string(),
-            CachedLocalDeps {
-                module: vfile.module(&self.db).clone(),
-                imports: parsed_imports,
-                resolutions,
-                deps,
-            },
-        );
+        let mut walk = LocalDepsWalk::default();
+        self.prepare_local_deps(vfile, &mut walk);
+        let deps = walk.prepared[&vfile];
+        let graph_generation = self.graph_generation;
+        for (member, member_deps) in walk.prepared {
+            let member_key = member.path(&self.db).clone();
+            let member_imports = self.imports_for(&member_key, member);
+            let member_resolutions = self.local_import_resolutions(&member_key, &member_imports);
+            self.local_deps_cache.insert(
+                member_key,
+                CachedLocalDeps {
+                    graph_generation,
+                    module: member.module(&self.db).clone(),
+                    imports: member_imports,
+                    resolutions: member_resolutions,
+                    deps: member_deps,
+                },
+            );
+        }
         deps
     }
 
@@ -801,8 +953,17 @@ impl McpServer {
         while let Some(d) = dir {
             let candidate = d.join(&relative).with_extension("avo");
             if candidate.is_file() {
+                let key = normalize_path(&candidate.to_string_lossy());
+                if let Some(&existing) = self.files.get(&key) {
+                    if existing.module(&self.db).as_str() != module {
+                        existing.set_module(&mut self.db).to(module.to_string());
+                        self.bump_import_graph();
+                        self.index_dirty = true;
+                    }
+                    self.module_to_file.insert(module.to_string(), key);
+                    return;
+                }
                 if let Ok(text) = fs::read_to_string(&candidate) {
-                    let key = normalize_path(&candidate.to_string_lossy());
                     self.upsert_module_file(&key, text, module.to_string());
                     self.resolver_loaded_files.insert(key);
                 }
@@ -837,42 +998,14 @@ impl McpServer {
             if !seen.insert(file) {
                 return;
             }
-            let deps = match deps {
-                Some(deps) if seen.len() == 1 => deps,
-                _ => {
-                    let key = file.path(&server.db).clone();
-                    server.deps_for(&key, file)
-                }
-            };
+            let deps = deps.unwrap_or_else(|| {
+                let key = file.path(&server.db).clone();
+                server.deps_for(&key, file)
+            });
             let imports = deps.imports(&server.db).clone();
-            for dep in &imports {
+            for dep in imports {
                 visit(server, dep.file, dep.deps, seen, out);
             }
-            // Bind each resolved import to the dependency Salsa input discovered by this walk.
-            // Native selection summaries can then depend on direct module summaries instead of
-            // falling back whenever the initial resolver only had a file handle.
-            let errors = deps.errors(&server.db).clone();
-            let c_include_dirs = deps.c_include_dirs(&server.db).clone();
-            let imports = imports
-                .into_iter()
-                .map(|mut import| {
-                    if import.deps.is_none() {
-                        import.deps = out
-                            .iter()
-                            .find(|(dependency, _)| *dependency == import.file)
-                            .map(|(_, deps)| *deps);
-                    }
-                    import
-                })
-                .collect();
-            let deps = update_virtual_deps(
-                &mut server.db,
-                &mut server.file_deps,
-                file,
-                imports,
-                errors,
-                c_include_dirs,
-            );
             out.push((file, deps));
         }
         let mut out = Vec::new();
@@ -1263,7 +1396,7 @@ impl McpServer {
 
         // Update salsa input in memory (no disk write)
         vfile.set_text(&mut self.db).to(after.clone());
-        self.imports_by_file.remove(&key);
+        self.dirty_imports.insert(key.clone());
         self.index_dirty = true;
 
         // Re-validate immediately (including W9001 contract-weakening guardrail)
@@ -1699,6 +1832,19 @@ fn normalize_path(path: &str) -> String {
     path.replace('\\', "/")
 }
 
+fn map_path_to_workspace_root(
+    path: &Path,
+    discovered_manifest: &Path,
+    workspace_root: &Path,
+) -> PathBuf {
+    if let Some(raw_root) = discovered_manifest.parent()
+        && let Ok(relative) = path.strip_prefix(raw_root)
+    {
+        return workspace_root.join(relative);
+    }
+    path.to_path_buf()
+}
+
 fn workspace_fingerprint(
     workspace: &ResolvedWorkspace,
 ) -> io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
@@ -1923,5 +2069,83 @@ mod tests {
             check(&mut server, &[("main.avo", &edited)]);
             assert_eq!(revision(&server) - before, 1, "only the text of 'main'");
         }
+    }
+
+    #[test]
+    fn cyclic_imports_store_acyclic_stable_deps_and_preserve_unrelated_modules() {
+        let mut server = McpServer::new();
+        let unrelated = "pub fn square(x: i64) -> i64 { return x * x }\n";
+        let leaf = "pub fn one() -> i64 { return 1 }\n";
+        let a_cyclic =
+            "use b\nuse leaf\npub fn fa(n: i64) -> i64 { return b.fb(n) + leaf.one() }\n";
+        let b_cyclic =
+            "use a\nuse leaf\npub fn fb(n: i64) -> i64 { return a.fa(n) + leaf.one() }\n";
+        let a_clean = "use leaf\npub fn fa(n: i64) -> i64 { return n + leaf.one() }\n";
+
+        let report = check(
+            &mut server,
+            &[
+                ("unrelated.avo", unrelated),
+                ("leaf.avo", leaf),
+                ("a.avo", a_cyclic),
+                ("b.avo", b_cyclic),
+            ],
+        );
+        assert_eq!(report["status"], "error", "{report:#}");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 2, "{report:#}");
+        for (file, line, col) in [("a.avo", 1, 5), ("b.avo", 1, 5)] {
+            assert!(
+                diagnostics.iter().any(|d| d["code"] == "E4002"
+                    && d["spans"][0]["file"] == file
+                    && d["spans"][0]["line"] == line
+                    && d["spans"][0]["col_start"] == col),
+                "expected E4002 at {file}:{line}:{col}, got {report:#}"
+            );
+        }
+        assert!(
+            diagnostics.iter().all(|d| d["code"] != "E4017"),
+            "unexpected E4017: {report:#}"
+        );
+
+        // Every stored VirtualImport carries a complete dependency input and cyclic edges live in
+        // `errors` only; repeated checks in any order cause zero Salsa revisions.
+        let before = revision(&server);
+        for (key, deps) in &server.file_deps {
+            assert!(
+                deps.imports(&server.db)
+                    .iter()
+                    .all(|imp| imp.deps.is_some()),
+                "{key} stored an incomplete VirtualImport"
+            );
+        }
+        check(&mut server, &[("b.avo", b_cyclic), ("a.avo", a_cyclic)]);
+        check(&mut server, &[("unrelated.avo", unrelated)]);
+        assert_eq!(revision(&server), before);
+
+        // Breaking the cycle clears E4002 on both files without mutating unrelated `VirtualDeps`.
+        let unrelated_deps = server.file_deps["unrelated.avo"];
+        let unrelated_imports_before = unrelated_deps.imports(&server.db).clone();
+        let fixed = check(&mut server, &[("a.avo", a_clean), ("b.avo", b_cyclic)]);
+        assert_eq!(fixed["status"], "ok", "{fixed:#}");
+        assert_eq!(server.file_deps["unrelated.avo"], unrelated_deps);
+        assert_eq!(
+            unrelated_deps.imports(&server.db),
+            &unrelated_imports_before
+        );
+
+        // Re-introducing the cycle restores E4002 on both files.
+        let broken_again = check(&mut server, &[("a.avo", a_cyclic), ("b.avo", b_cyclic)]);
+        assert_eq!(broken_again["status"], "error", "{broken_again:#}");
+        assert_eq!(
+            broken_again["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d["code"] == "E4002")
+                .count(),
+            2,
+            "{broken_again:#}"
+        );
     }
 }
