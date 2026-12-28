@@ -8,6 +8,7 @@ use avocet_mir::par_kernel::{
     match_map_affine_expr, match_reduce_add_expr, match_scale_add_expr, match_zip_binop_expr,
 };
 
+use super::par_kernel::kernel_expr_kind;
 use super::*;
 
 type Value = (MlirValue, MlirType);
