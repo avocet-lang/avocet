@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`가 빌드에서 실패함](2026-12-28-par-kernel-calls.md) | `check`를 통과한 커널의 Debug·Release 빌드 실패. 0.1.9-w5에 배정 | 완료 |
 | [서로를 가져오는 파일을 검사하면 MCP 서버가 종료됨](2026-12-27-mcp-cyclic-import-panic.md) | 순환 가져오기에서 MCP는 패닉, LSP는 다른 진단. CLI는 `E4002`로 거부 | 완료 |
 | [오프라인 해석이 Git 의존성의 잠금 체크섬을 지움](2026-12-27-offline-git-lock-checksum.md) | `--frozen`이 유효한 lockfile을 거부하고 `--offline`이 체크섬을 빈 값으로 덮어씀. 0.1.8-w10에 배정 | 완료 |
 | [C 호출의 읽기 인자가 `mut` 인자의 갱신을 봄](2026-12-28-ffi-list-argument-aliasing.md) | 같은 리스트를 입력과 출력으로 넘기면 C가 같은 주소를 두 번 받아 결과가 틀림. 0.1.9-w1에 배정 | 완료 |

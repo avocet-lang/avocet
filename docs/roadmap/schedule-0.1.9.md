@@ -69,9 +69,9 @@ w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이�
 
 ### 0.1.9-w5 — `std.par` 커널의 함수 호출
 
-- [ ] `map`, `zip_map`, `reduce` 커널에서 부동소수점 `min`·`max`, `clamp`, 비재귀 사용자 함수 호출이 두 네이티브 백엔드로 빌드되게 한다.
-- [ ] 지원하지 않는 커널 호출은 빌드가 아니라 `check`에서 진단한다.
-- [ ] [hotfix 계획](../hotfix/2026-12-28-par-kernel-calls.md)의 경계 조건과 성능 비교를 포함한 완료 조건을 통과한다.
+- [x] `map`, `zip_map`, `reduce` 커널에서 부동소수점 `min`·`max`, `clamp`, 비재귀 사용자 함수 호출이 두 네이티브 백엔드로 빌드되게 한다.
+- [x] 지원하지 않는 커널 호출은 빌드가 아니라 `check`에서 진단한다.
+- [x] [hotfix 계획](../hotfix/completed/2026-12-28-par-kernel-calls.md)의 경계 조건과 성능 비교를 포함한 완료 조건을 통과한다.
   - 검증: `cargo nextest run -p avocet-cli --test compute_llvm_std_par_e2e --test cli_check_build_parity_e2e`; `scale_add`와 `dot_reduce` 전후 비교
 
 ### 0.1.9-w6 — 검증과 릴리스 (FFI-15)

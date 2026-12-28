@@ -47,7 +47,7 @@ LLVM 픽스처 및 Release 정책의 기존 완료 기록은 [0.1.7-w8~w9](sched
 - [LLVM의 i32 직접 보간](../hotfix/completed/2026-12-26-llvm-i32-interpolation.md)
 - [LLVM의 동명 impl 메서드](../hotfix/completed/2026-12-26-llvm-impl-method-names.md)
 - [LLVM의 재귀 enum](../hotfix/2026-12-28-llvm-recursive-enum.md)
-- [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`](../hotfix/2026-12-28-par-kernel-calls.md)
+- [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`](../hotfix/completed/2026-12-28-par-kernel-calls.md)
 - [LLVM의 Python FFI 동적 브리지](../hotfix/completed/2026-12-26-llvm-python-ffi-bridge.md)
 - [LLVM 교차 타깃과 오브젝트 방출](../hotfix/2026-12-26-llvm-cross-target-objects.md)
 - [WASM 함수 값](../hotfix/completed/2026-12-26-wasm-function-values.md)
