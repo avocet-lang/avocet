@@ -39,6 +39,8 @@ use crate::dialect::{
 };
 use crate::hot_opt::INLINE_HINT_ATTR;
 
+#[cfg(test)]
+mod baseline;
 #[path = "native_par.rs"]
 mod native_par;
 

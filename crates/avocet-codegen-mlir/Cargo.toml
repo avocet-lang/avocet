@@ -33,8 +33,10 @@ wasmparser = "0.227.1"
 wat = "1.264"
 
 [dev-dependencies]
+avocet-codegen-cranelift.workspace = true
 insta.workspace = true
 libloading.workspace = true
+sha2.workspace = true
 # SPIR-V validation of the Week 44 GPU backend (the wgpu project's shader validator).
 naga = { version = "28", default-features = false, features = ["spv-in"] }
 
