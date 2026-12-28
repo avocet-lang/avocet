@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [시프트가 덧셈보다 늦게 묶임](2026-12-28-shift-precedence.md) | `1 + 2 << 3`은 24로 결정. 압축 명세와 EBNF를 RFC-0022에 맞춤 | 완료 |
 | [계약식의 함수·메서드 호출이 빌드에서 실패함](2026-12-26-contract-clause-calls.md) | `check`를 통과한 `requires`·`ensures`의 빌드 실패 | 완료 |
 | [강제 종료 뒤 남은 저널 준비 폴더가 `pkg add`를 계속 막음](2026-12-28-leftover-journal-staging.md) | 저널 준비 중 중단되면 이후의 `pkg add`·`remove`가 `os error 183`으로 실패 | 완료 |
 | [`use c`가 헤더의 조건부 컴파일을 무시함](2026-12-28-c-header-conditionals.md) | 다른 플랫폼의 구조체 배치로 잘못된 주소를 읽고, `dlpack.h` 뒤의 함수를 찾지 못함. 0.1.9-w1에 배정 | 완료 |

@@ -1,6 +1,6 @@
 # Hotfix: 시프트가 덧셈보다 늦게 묶임
 
-상태: `draft` | 담당: `Claude` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-28`
 
 심각도: `S2` | 진단 항목: `PAR-1` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/shift_precedence.avo`](../../testset/defects/shift_precedence.avo). 아래는 결정 전의 기대값이다.
+케이스: [`testset/defects/shift_precedence.avo`](../../../testset/defects/shift_precedence.avo). 아래는 결정 전의 기대값이다.
 
 ```avocet
 fn header_size(base: i64, words: i64) -> i64 {
@@ -86,8 +86,8 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/shift_precedence.avo`](../../testset/defects/shift_precedence.avo). 아래는 결정 전의 기대값이다.
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/shift_precedence.avo`](../../../testset/defects/shift_precedence.avo). 아래는 결정 전의 기대값이다.
 
 ## 수정 계획
 
@@ -106,7 +106,9 @@ test "workaround" {
 
 ## 결과
 
-- 컴파일러는 바꾸지 않았다. [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)의 우선순위 표와 같게 동작한다.
+- 컴파일러는 바꾸지 않았다. [RFC-0022](../../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)의 우선순위 표와 같게 동작한다.
 - 영문·한국어 압축 명세에서 시프트가 덧셈과 뺄셈보다 우선순위가 낮다고 고쳤다.
 - EBNF는 `&`, `^`, `|`를 비교보다 늦게 묶는 것으로 적어 RFC, 압축 명세, 구현과 모두 달랐다. 규칙의 순서를 함께 고쳤다.
-- [`numeric_w5.avo`](../../tests/ui/pass/numeric_w5.avo)에 우선순위 테스트를 추가했다.
+- [`numeric_w5.avo`](../../../tests/ui/pass/numeric_w5.avo)에 우선순위 테스트를 추가했다.
+
+이후 관련 범위의 회귀를 통과했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression-2.md)
