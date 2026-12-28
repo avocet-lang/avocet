@@ -1138,24 +1138,37 @@ pub unsafe extern "C" fn avocet_arena_cow_owned_v1(
     status
 }
 
-/// Releases one reference to `arena`; the last one releases its values and slots. Boxes that die
-/// with it wait on the deferred list, which the outermost drain empties, so a pool that is the
-/// child of another value does not recurse.
+/// Releases one reference to `arena`; the last one releases its values and slots. Pools whose
+/// elements carry a `drop_at` callback go through the common deferred free-list so nested pools
+/// and mixed chains through closures, lists, maps, and boxes stay in O(1) stack depth.
 ///
 /// # Safety
 /// `arena` must be null or an owned pool from this ABI.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_arena_drop(arena: *mut u8) -> bool {
-    let freed = unsafe {
-        avocet_drop_with_dtor(
-            arena,
-            size_of::<NativePool>(),
-            align_of::<NativePool>(),
-            Some(drop_native_pool),
-        )
-    };
-    crate::deferred::avocet_drain_deferred(usize::MAX);
-    freed
+    if arena.is_null() {
+        return false;
+    }
+    let has_value_dtor = unsafe { (*arena.cast::<NativePool>()).descriptor.drop_at.is_some() };
+    if has_value_dtor {
+        unsafe {
+            crate::deferred::drop_deferred_inline(
+                arena,
+                size_of::<NativePool>(),
+                align_of::<NativePool>(),
+                Some(drop_native_pool),
+            )
+        }
+    } else {
+        unsafe {
+            avocet_drop_with_dtor(
+                arena,
+                size_of::<NativePool>(),
+                align_of::<NativePool>(),
+                Some(drop_native_pool),
+            )
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1650,8 +1663,42 @@ mod reentrancy_tests {
                 reset_deferred_drop_stats();
                 assert!(unsafe { avocet_arena_drop(pool) });
                 assert_eq!(NESTED_DRAINS.with(Cell::get), DEPTH);
+                assert_eq!(deferred_drop_stats().reclaimed_total, (2 * DEPTH) as u64);
+                assert_eq!(avocet_deferred_pending(), 0);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn directly_nested_pools_drop_within_256kib_stack() {
+        unsafe extern "C" fn drop_pool_at(slot: *mut u8) {
+            unsafe { avocet_arena_drop(slot.cast::<*mut u8>().read()) };
+        }
+
+        const DEPTH: usize = 100_000;
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let desc = ValueDescriptorV1 {
+                    drop_at: Some(drop_pool_at),
+                    ..ValueDescriptorV1::trivial(8, 8)
+                };
+                let audit = crate::alloc::AuditScope::enter();
+                let mut pool = super::descriptor_tests::new_pool(&desc);
+                for _ in 1..DEPTH {
+                    let outer = super::descriptor_tests::new_pool(&desc);
+                    super::descriptor_tests::insert_ptr(outer, pool);
+                    pool = outer;
+                }
+                reset_deferred_drop_stats();
+                assert!(unsafe { avocet_arena_drop(pool) });
                 assert_eq!(deferred_drop_stats().reclaimed_total, DEPTH as u64);
                 assert_eq!(avocet_deferred_pending(), 0);
+                let report = audit.finish();
+                assert!(report.is_clean(), "{report:?}");
+                assert_eq!(report.allocs, report.frees, "{report:?}");
             })
             .unwrap()
             .join()
@@ -1669,7 +1716,7 @@ mod reentrancy_tests {
         let root = node(kids);
         assert!(unsafe { avocet_drop_deferred(root, NODE_SIZE, 8, Some(scan_node)) });
         let stats = deferred_drop_stats();
-        assert_eq!(stats.reclaimed_total, WIDTH as u64 + 1);
+        assert_eq!(stats.reclaimed_total, WIDTH as u64 + 2);
         assert_eq!(
             stats.max_queue_len, WIDTH,
             "values wait for the outer drain"

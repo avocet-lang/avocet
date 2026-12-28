@@ -18,11 +18,22 @@ use crate::header::DropAction;
 pub type ChildScanFn = unsafe extern "C" fn(payload_ptr: *mut u8);
 
 #[derive(Copy, Clone)]
+enum DeferredAction {
+    /// Regular heap object: run optional `child_scan(payload_ptr)` and free `(size, align)`.
+    Object {
+        size: usize,
+        align: usize,
+        child_scan: Option<ChildScanFn>,
+    },
+    /// Generic `drop_at` list (`avocet_list_drop_with_drop_at`): run `drop_at` on each element
+    /// slot, then free the list buffer and header.
+    DropAtList(crate::collections::ElemDropAtFn),
+}
+
+#[derive(Copy, Clone)]
 struct DeferredEntry {
     payload_ptr: *mut u8,
-    payload_size: usize,
-    payload_align: usize,
-    child_scan: Option<ChildScanFn>,
+    action: DeferredAction,
 }
 
 /// Telemetry for thread-local deferred drop reclamation.
@@ -34,36 +45,50 @@ pub struct DeferredDropStats {
     pub pending_len: usize,
 }
 
+struct DeferredCounters {
+    draining: Cell<bool>,
+    pending: Cell<usize>,
+    enqueued_total: Cell<u64>,
+    reclaimed_total: Cell<u64>,
+    max_queue_len: Cell<usize>,
+}
+
 thread_local! {
+    static DEFERRED_COUNTERS: DeferredCounters = const {
+        DeferredCounters {
+            draining: Cell::new(false),
+            pending: Cell::new(0),
+            enqueued_total: Cell::new(0),
+            reclaimed_total: Cell::new(0),
+            max_queue_len: Cell::new(0),
+        }
+    };
     static DEFERRED_FREE_LIST: RefCell<Vec<DeferredEntry>> = const { RefCell::new(Vec::new()) };
-    static IS_DRAINING: Cell<bool> = const { Cell::new(false) };
-    static ENQUEUED_TOTAL: Cell<u64> = const { Cell::new(0) };
-    static RECLAIMED_TOTAL: Cell<u64> = const { Cell::new(0) };
-    static MAX_QUEUE_LEN: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Returns current thread-local deferred drop statistics.
 pub fn deferred_drop_stats() -> DeferredDropStats {
-    let pending_len = DEFERRED_FREE_LIST.with(|q| q.borrow().len());
-    DeferredDropStats {
-        enqueued_total: ENQUEUED_TOTAL.with(Cell::get),
-        reclaimed_total: RECLAIMED_TOTAL.with(Cell::get),
-        max_queue_len: MAX_QUEUE_LEN.with(Cell::get),
-        pending_len,
-    }
+    DEFERRED_COUNTERS.with(|c| DeferredDropStats {
+        enqueued_total: c.enqueued_total.get(),
+        reclaimed_total: c.reclaimed_total.get(),
+        max_queue_len: c.max_queue_len.get(),
+        pending_len: c.pending.get(),
+    })
 }
 
 /// Resets thread-local deferred drop statistics (does not discard pending entries).
 pub fn reset_deferred_drop_stats() {
-    ENQUEUED_TOTAL.with(|c| c.set(0));
-    RECLAIMED_TOTAL.with(|c| c.set(0));
-    MAX_QUEUE_LEN.with(|c| c.set(0));
+    DEFERRED_COUNTERS.with(|c| {
+        c.enqueued_total.set(0);
+        c.reclaimed_total.set(0);
+        c.max_queue_len.set(0);
+    });
 }
 
 /// Returns the number of objects currently waiting in the thread-local deferred free-list.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_deferred_pending() -> usize {
-    DEFERRED_FREE_LIST.with(|q| q.borrow().len())
+    DEFERRED_COUNTERS.with(|c| c.pending.get())
 }
 
 /// Decrements RC of `child_ptr`; if it was the last owner, pushes it onto the thread-local
@@ -92,32 +117,43 @@ pub unsafe extern "C" fn avocet_enqueue_deferred_child(
         }
         push_deferred(DeferredEntry {
             payload_ptr: child_ptr,
-            payload_size: child_size,
-            payload_align: child_align,
-            child_scan,
+            action: DeferredAction::Object {
+                size: child_size,
+                align: child_align,
+                child_scan,
+            },
         });
     }
 }
 
-#[inline]
+#[inline(never)]
 fn push_deferred(entry: DeferredEntry) {
-    DEFERRED_FREE_LIST.with(|q| {
+    let len = DEFERRED_FREE_LIST.with(|q| {
         let mut list = q.borrow_mut();
         list.push(entry);
-        let len = list.len();
-        MAX_QUEUE_LEN.with(|m| {
-            if len > m.get() {
-                m.set(len);
-            }
-        });
+        list.len()
     });
-    ENQUEUED_TOTAL.with(|c| c.set(c.get() + 1));
+    DEFERRED_COUNTERS.with(|c| {
+        c.pending.set(len);
+        if len > c.max_queue_len.get() {
+            c.max_queue_len.set(len);
+        }
+        c.enqueued_total.set(c.enqueued_total.get() + 1);
+    });
 }
 
 #[inline]
 fn pop_deferred() -> Option<DeferredEntry> {
     DEFERRED_FREE_LIST
-        .try_with(|q| q.borrow_mut().pop())
+        .try_with(|q| {
+            let mut list = q.borrow_mut();
+            let entry = list.pop();
+            if entry.is_some() {
+                let remaining = list.len();
+                let _ = DEFERRED_COUNTERS.try_with(|c| c.pending.set(remaining));
+            }
+            entry
+        })
         .ok()
         .flatten()
 }
@@ -127,29 +163,24 @@ fn pop_deferred() -> Option<DeferredEntry> {
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_drain_deferred(max_nodes: usize) -> usize {
     // Re-entrancy guard: if already inside a drain loop, return immediately so stack stays O(1).
-    if max_nodes == 0 || !begin_drain() {
+    if max_nodes == 0 {
         return 0;
     }
-    let freed = drain_pending(max_nodes);
-    end_drain(freed);
-    freed
-}
-
-/// Marks this thread as draining. Returns `false`, changing nothing, when a drain is already
-/// running further up the stack; that drain reclaims whatever is queued.
-#[inline]
-fn begin_drain() -> bool {
-    IS_DRAINING.with(|flag| !flag.replace(true))
-}
-
-/// Ends the drain [`begin_drain`] started, recording `freed` reclaimed objects.
-#[inline]
-fn end_drain(freed: usize) {
-    RECLAIMED_TOTAL.with(|c| c.set(c.get() + freed as u64));
-    IS_DRAINING.with(|flag| flag.set(false));
+    DEFERRED_COUNTERS.with(|c| {
+        if c.draining.get() || c.pending.get() == 0 {
+            return 0;
+        }
+        c.draining.set(true);
+        let freed = drain_pending(max_nodes);
+        c.reclaimed_total
+            .set(c.reclaimed_total.get() + freed as u64);
+        c.draining.set(false);
+        freed
+    })
 }
 
 /// Reclaims up to `max_nodes` queued objects. The caller holds the drain.
+#[inline(never)]
 fn drain_pending(max_nodes: usize) -> usize {
     let mut freed = 0usize;
     while freed < max_nodes {
@@ -171,11 +202,23 @@ fn drain_pending(max_nodes: usize) -> usize {
 /// `entry.payload_ptr` must be uniquely owned (its RC reached 0) and not yet freed.
 #[inline]
 unsafe fn reclaim(entry: DeferredEntry) {
-    if let Some(scan) = entry.child_scan {
-        unsafe { scan(entry.payload_ptr) };
+    match entry.action {
+        DeferredAction::Object {
+            size,
+            align,
+            child_scan,
+        } => {
+            if let Some(scan) = child_scan {
+                unsafe { scan(entry.payload_ptr) };
+            }
+            // SAFETY: All child references have been scanned/enqueued; now deallocate this node.
+            unsafe { avocet_free(entry.payload_ptr, size, align) };
+        }
+        DeferredAction::DropAtList(drop_at) => {
+            // SAFETY: All elements are released via `drop_at` and the list buffer/header freed.
+            unsafe { crate::collections::reclaim_drop_at_list(entry.payload_ptr, drop_at) };
+        }
     }
-    // SAFETY: All child references have been scanned/enqueued; now deallocate this node.
-    unsafe { avocet_free(entry.payload_ptr, entry.payload_size, entry.payload_align) };
 }
 
 /// Drains ALL pending objects from the thread-local deferred free-list iteratively.
@@ -218,9 +261,11 @@ pub unsafe extern "C" fn avocet_drop_deferred_budget(
     }
     let entry = DeferredEntry {
         payload_ptr,
-        payload_size,
-        payload_align,
-        child_scan,
+        action: DeferredAction::Object {
+            size: payload_size,
+            align: payload_align,
+            child_scan,
+        },
     };
     unsafe { release_dead(entry, max_nodes) };
     true
@@ -232,17 +277,98 @@ pub unsafe extern "C" fn avocet_drop_deferred_budget(
 /// `entry.payload_ptr` must be uniquely owned, unpinned and not yet freed.
 #[inline(always)]
 unsafe fn release_dead(entry: DeferredEntry, max_nodes: usize) {
-    if max_nodes == 0 || !begin_drain() {
-        // Inside a drain the running loop reclaims it, so the stack stays O(1).
+    if max_nodes == 0 {
         push_deferred(entry);
         return;
     }
-    // No drain is running, so the queue would hand this object straight back (it is LIFO):
-    // reclaim it directly, then drain what its scan queued.
-    ENQUEUED_TOTAL.with(|c| c.set(c.get() + 1));
-    unsafe { reclaim(entry) };
-    let freed = 1 + drain_pending(max_nodes - 1);
-    end_drain(freed);
+    DEFERRED_COUNTERS.with(|c| {
+        if c.draining.replace(true) {
+            // Inside a drain the running loop reclaims it, so the stack stays O(1).
+            push_deferred(entry);
+            return;
+        }
+        // No drain is running, so the queue would hand this object straight back (it is LIFO):
+        // reclaim it directly, then drain what its scan queued (if anything).
+        c.enqueued_total.set(c.enqueued_total.get() + 1);
+        unsafe { reclaim(entry) };
+        let freed = if c.pending.get() == 0 {
+            1
+        } else {
+            1 + drain_pending(max_nodes - 1)
+        };
+        c.reclaimed_total
+            .set(c.reclaimed_total.get() + freed as u64);
+        c.draining.set(false);
+    });
+}
+
+/// Inlinable internal entry point for dropping an object through the common deferred worklist
+/// without an extra `extern "C"` call frame.
+///
+/// # Safety
+/// `payload_ptr` must be null or a valid Avocet heap/static payload pointer matching
+/// `(payload_size, payload_align)`.
+#[inline(always)]
+pub(crate) unsafe fn drop_deferred_inline(
+    payload_ptr: *mut u8,
+    payload_size: usize,
+    payload_align: usize,
+    child_scan: Option<ChildScanFn>,
+) -> bool {
+    if payload_ptr.is_null() {
+        return false;
+    }
+    let hdr = unsafe { &*header_ptr_const(payload_ptr) };
+    if hdr.drop_ref() != DropAction::Free {
+        return false;
+    }
+    if hdr.is_pinned()
+        && crate::pin::park_with_dtor(payload_ptr, payload_size, payload_align, child_scan)
+    {
+        return false;
+    }
+    unsafe { release_dead_object(payload_ptr, payload_size, payload_align, child_scan) };
+    true
+}
+
+/// Reclaims a dead, unpinned object through the common deferred worklist (directly when not
+/// already draining, or queued when re-entrant).
+///
+/// # Safety
+/// `payload_ptr` must be uniquely owned (its RC reached 0), unpinned, and not yet freed.
+#[inline(always)]
+pub(crate) unsafe fn release_dead_object(
+    payload_ptr: *mut u8,
+    payload_size: usize,
+    payload_align: usize,
+    child_scan: Option<ChildScanFn>,
+) {
+    let entry = DeferredEntry {
+        payload_ptr,
+        action: DeferredAction::Object {
+            size: payload_size,
+            align: payload_align,
+            child_scan,
+        },
+    };
+    unsafe { release_dead(entry, usize::MAX) };
+}
+
+/// Reclaims a dead, unpinned `avocet_list_drop_with_drop_at` list through the common deferred
+/// worklist so nested `drop_at` lists never recurse on the call stack.
+///
+/// # Safety
+/// `list` must be a uniquely owned, unpinned `AvocetList` whose slots `drop_at` can release.
+#[inline(always)]
+pub(crate) unsafe fn release_dead_drop_at_list(
+    list: *mut u8,
+    drop_at: crate::collections::ElemDropAtFn,
+) {
+    let entry = DeferredEntry {
+        payload_ptr: list,
+        action: DeferredAction::DropAtList(drop_at),
+    };
+    unsafe { release_dead(entry, usize::MAX) };
 }
 
 /// Releases an object parked while pinned, at its final unpin: `child_scan` releases its
@@ -258,13 +384,7 @@ pub(crate) unsafe fn release_unpinned(
     payload_align: usize,
     child_scan: Option<ChildScanFn>,
 ) {
-    let entry = DeferredEntry {
-        payload_ptr,
-        payload_size,
-        payload_align,
-        child_scan,
-    };
-    unsafe { release_dead(entry, usize::MAX) };
+    unsafe { release_dead_object(payload_ptr, payload_size, payload_align, child_scan) };
 }
 
 /// Drops `payload_ptr` and iteratively reclaims all unreachable descendants in **O(1)** stack depth
@@ -280,13 +400,5 @@ pub unsafe extern "C" fn avocet_drop_deferred(
     payload_align: usize,
     child_scan: Option<ChildScanFn>,
 ) -> bool {
-    unsafe {
-        avocet_drop_deferred_budget(
-            payload_ptr,
-            payload_size,
-            payload_align,
-            child_scan,
-            usize::MAX,
-        )
-    }
+    unsafe { drop_deferred_inline(payload_ptr, payload_size, payload_align, child_scan) }
 }

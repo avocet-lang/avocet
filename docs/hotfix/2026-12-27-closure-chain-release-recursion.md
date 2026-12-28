@@ -1,6 +1,6 @@
 # Hotfix: 긴 클로저 사슬을 해제할 때 스택이 넘침
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-27`
+상태: `구현 완료, 회귀 대기` | 담당: `에이전트` | 작성일: `2026-12-27`
 
 ## 문제
 
@@ -68,22 +68,22 @@ JIT(`avocet run`)는 직접 캡처한 200,000단계에서 같은 오류를 확�
 
 ## 수정 계획
 
-1. [ ] 클로저, 리스트, 맵, 풀의 해제 함수가 해제 도중에 서로를 부르는 경로를 모두 적고, 작업 목록을 거치지 않는 경로를 확인한다.
-2. [ ] 클로저 해제를 지연 해제 작업 목록에 연결할 방법을 정해 지연 해제 설계에 먼저 적는다. 고정, 해제 순서, 해제 도중의 재진입, 짧은 클로저의 해제 비용을 함께 검토한다.
-3. [ ] 수정하고 런타임 단위 테스트와 종단 간 테스트를 추가한다.
-4. [ ] JIT, Debug, LLVM Release, WASM의 결과를 비교하고 관련 문서를 갱신한다.
-5. [ ] 클로저만을 위한 별도의 지연 해제 시스템을 만드는 것보다는 기존의 공통 지연 해제 시스템에 클로저를 통합하는 방식을 검토한다.
+1. [x] 클로저, 리스트, 맵, 풀의 해제 함수가 해제 도중에 서로를 부르는 경로를 모두 적고, 작업 목록을 거치지 않는 경로를 확인한다.
+2. [x] 클로저 해제를 지연 해제 작업 목록에 연결할 방법을 정해 지연 해제 설계에 먼저 적는다. 고정, 해제 순서, 해제 도중의 재진입, 짧은 클로저의 해제 비용을 함께 검토한다.
+3. [x] 수정하고 런타임 단위 테스트와 종단 간 테스트를 추가한다.
+4. [x] JIT, Debug, LLVM Release, WASM의 결과를 비교하고 관련 문서를 갱신한다.
+5. [x] 클로저만을 위한 별도의 지연 해제 시스템을 만드는 것보다는 기존의 공통 지연 해제 시스템에 클로저를 통합하는 방식을 검토한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | 위 프로그램을 200,000단계로 JIT·Debug·엄격 Release·WASM에서 실행 | 모두 정상 종료 | 미실행 |
-| 섞인 사슬 | 클로저 사이에 리스트·맵·풀·튜플·레코드·enum·`Option`·`Result`를 둔 200,000단계 | 모두 정상 종료 | 미실행 |
-| 스택 깊이 | 런타임 단위 테스트: 100,000단계를 256 KiB 스택에서 해제 | 정상 종료 | 미실행 |
-| 소유권 | 엄격 할당 감사, 공유된 중간 클로저, 고정된 클로저 | 누수와 이중 해제 없음 | 미실행 |
-| 성능 | 짧은 클로저의 생성·해제 시간을 수정 전후로 비교 | 의미 있는 저하 없음 | 미실행 |
-| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 미실행 |
+| 재현 사례 | `memory_closure_chain_release_e2e` (200,000단계 직접 사슬, 리스트만·맵만 낀 사슬. JIT·Debug·엄격 Release·WASM) | 모두 정상 종료 | 통과. 수정 전 Debug에서는 두 프로그램 모두 스택이 넘침 |
+| 섞인 사슬 | `memory_closure_chain_release_e2e` (리스트·중첩 리스트·맵·풀·튜플·레코드·enum·`Option`·`Result` 200,000단계) | 모두 정상 종료 | 통과. 상자가 재귀를 끊으므로 수정 전에도 통과함 |
+| 스택 깊이 | `avocet-rt` 단위 테스트 `closure_deferred_drop_tests`·`arena::reentrancy_tests` (100,000단계, 256 KiB 스택) | 정상 종료 | 통과 |
+| 소유권 | `AVOCET_STRICT_ALLOC_AUDIT=1` 및 런타임 `AuditScope`·고정·공유 중간 클로저·재진입·스레드 간 해제 테스트 | 누수와 이중 해제 없음 | 통과 |
+| 성능 | `tests/benchmarks/value_storage/measure_release_pair.py` 수정 전후 비교 | 의미 있는 저하 없음 | 짧은 클로저의 생성·해제 +1~4%, 호출 변화 없음(아래 참고) |
+| 문서 검사 | `python tools/check-docs.py` | 문제 0건 | 통과 |
 
 ## 위험과 복구
 
@@ -92,4 +92,35 @@ JIT(`avocet run`)는 직접 캡처한 200,000단계에서 같은 오류를 확�
 
 ## 결과
 
-등록만 했다. 구현과 검증은 수행하지 않았다.
+### 해제 경로 조사 결과
+
+- 기존에 공통 작업 목록을 거치지 않고 자식 소멸자를 스택에서 직접 부르던 경로 5곳을 식별했다: `avocet_closure_drop`, `avocet_map_drop_v1`, `avocet_arena_drop`(풀 자체를 목록에 넣지 않음), `avocet_list_drop_closures`, `avocet_list_drop_with_drop_at`(요소 `drop_at`을 스택에서 직접 호출).
+- `avocet_list_drop_boxed`·`avocet_list_drop_sized`는 요소를 `avocet_enqueue_deferred_child`로 넣고 `avocet_drain_deferred`를 호출하며, 리프 리스트(`avocet_list_drop`, `avocet_list_drop_str`, `avocet_list_drop_lists`, `avocet_list_drop_str_pairs`, `avocet_list_drop_optional_str_lists`)는 깊이가 최대 2로 유계다.
+
+### 변경 사항
+
+- 설계 먼저 갱신: [지연 해제](../design/memory/deferred-drop.md)에 단일 공통 작업 목록 통합, `DeferredCounters` 빠른 경로, 해제 순서, 재진입, 고정, 스레드 간 해제 규칙을 기록했다. [함수 값](../design/codegen/function-values.md)의 제한과 검증 절을 갱신했다.
+- 공통 작업 목록 통합 및 짧은 클로저 빠른 경로:
+  - [`deferred.rs`](../../runtime/avocet-rt/src/deferred.rs): 스레드별 카운터(`draining`, `pending`, `enqueued_total`, `reclaimed_total`, `max_queue_len`)를 `DeferredCounters` 한 구조체로 통합하고, `pending == 0`이면 `DEFERRED_FREE_LIST`(`RefCell`)를 건드리지 않는 빠른 경로와 `DeferredAction::DropAtList` 항목, `drop_deferred_inline`·`release_dead_object`·`release_dead_drop_at_list` 내부 진입점을 추가했다.
+  - [`values.rs`](../../runtime/avocet-rt/src/values.rs): `avocet_closure_drop`은 다른 객체를 소유할 수 있는 캡처가 있을 때만 `release_dead_object(..., Some(drop_captures))`로 작업 목록을 거치고, 나머지는 바로 해제한다. `avocet_map_drop_v1`은 값 `drop_at`이 있는 맵을 `drop_deferred_inline`으로 통합했다.
+  - [`arena.rs`](../../runtime/avocet-rt/src/arena.rs): `avocet_arena_drop`은 요소 `drop_at`이 있는 풀을 `drop_deferred_inline`으로 통합하고 `reentrancy_tests`에 직접 중첩 풀 100,000단계 256 KiB 테스트를 추가했다.
+  - [`collections.rs`](../../runtime/avocet-rt/src/collections.rs): `avocet_list_drop_closures`를 `drop_deferred_inline`으로, `avocet_list_drop_with_drop_at`의 `release_list`를 `release_dead_drop_at_list`로 통합했다.
+- 테스트 추가:
+  - [`values.rs`](../../runtime/avocet-rt/src/values.rs)의 `closure_deferred_drop_tests`: 100,000단계 클로저 사슬(256 KiB 스택), 100,000단계 섞인 사슬(클로저·리스트·중첩 리스트·맵·풀·상자, 256 KiB 스택), 100,000단계 직접 맵·`drop_at` 리스트 사슬(256 KiB 스택), 고정된 클로저·캡처·중간 클로저, 해제 도중 재진입(중첩 `drain`·임시 클로저 생성·해제·보류 해제), 공유 중간 클로저와 다이아몬드 DAG, 스레드 간 승격·고정 해제.
+  - [`memory_closure_chain_release_e2e.rs`](../../crates/avocet-cli/tests/memory_closure_chain_release_e2e.rs): 200,000단계의 직접 사슬, 리스트나 맵만 낀 사슬, 섞인 사슬(공유 중간 클로저 포함)을 JIT(`AVOCET_STRICT_ALLOC_AUDIT=1`)·Debug·엄격 LLVM Release·WASM(`AVOCET_WASM_HEAP_STATS=1`)에서 검증하고, 200,000단계 고정 클로저 사슬을 네이티브 백엔드에서 검증.
+
+### 성능
+
+Windows x86-64에서 수정 전 커밋 `9db4320`과 짝지어 비교했다. 클로저는 15회씩 두 번, 나머지는 5회 측정했다(`pool_msg`는 25회).
+
+| 벤치마크 | Release | Debug |
+| --- | --- | --- |
+| `closure_call` | +0.2% | -0.4% |
+| `closure_make` | +2.2~3.0% | +2.4~2.5% |
+| `closure_make_str` | +1.1~2.0% | +1.0~2.3% |
+| `list_nested` | +2.2% | +2.1% |
+| `list_str` | +1.0% | -0.1% |
+| `pool_msg` | +2.5% | +2.5% |
+| 나머지 풀 4종 | -4.0~+0.5% | -0.6~+1.1% |
+
+처음에는 모든 클로저가 작업 목록을 거쳐 `closure_make`와 `closure_make_str`이 4~7% 느렸다. 사슬을 만들 수 없는 캡처만 있으면 바로 해제하도록 바꿔 줄였다. 남은 차이는 캡처를 검사하는 비용이며 클로저 하나당 1ns 미만이다.
