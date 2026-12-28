@@ -8,7 +8,7 @@ RFC-0031의 2단계(`parallel_for`)와 3단계(CUDA)는 계산용 스레드 풀�
 
 ## Related Documents
 
-- [0.1 마일스톤](milestone-0.1.md) · [RFC-0031](../rfcs/0031-native-tensor-abi.md) · [리스트 FFI 결함](../hotfix/2026-12-28-ffi-list-argument-aliasing.md) · [헤더 조건부 컴파일 결함](../hotfix/2026-12-28-c-header-conditionals.md)
+- [0.1 마일스톤](milestone-0.1.md) · [RFC-0031](../rfcs/0031-native-tensor-abi.md) · [리스트 FFI 결함](../hotfix/completed/2026-12-28-ffi-list-argument-aliasing.md) · [헤더 조건부 컴파일 결함](../hotfix/2026-12-28-c-header-conditionals.md)
 - [FFI 설계](../design/runtime/ffi.md) · [ABI 하강](../design/codegen/abi-lowering.md) · [Copy-on-Write](../design/memory/copy-on-write.md) · [`std.tensor`](../../stdlib/std/tensor.md)
 - [언어 명세](../spec/avocet-spec.ko.md#71-c-ffi-use-c) · [진단 레퍼런스](../reference/diagnostics.md) · [타깃 지원](../reference/target-support.md)
 - [릴리스 기준](../quality/release-criteria.md)과 [릴리스 절차](../guides/contributing/release-process.md)
@@ -34,7 +34,7 @@ w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이�
 
 ### 0.1.9-w1 — FFI 결함 수정과 설계 확정 (FFI-10, FFI-13)
 
-- [ ] C 호출의 읽기 인자가 같은 호출의 `mut` 갱신을 보지 않게 고치고 [hotfix 계획](../hotfix/2026-12-28-ffi-list-argument-aliasing.md)의 완료 조건을 통과한다.
+- [x] C 호출의 읽기 인자가 같은 호출의 `mut` 갱신을 보지 않게 고치고 [hotfix 계획](../hotfix/completed/2026-12-28-ffi-list-argument-aliasing.md)의 완료 조건을 통과한다.
 - [ ] `use c`가 헤더의 조건부 컴파일을 평가하게 고치고 [hotfix 계획](../hotfix/2026-12-28-c-header-conditionals.md)의 완료 조건을 통과한다. 실제 `dlpack.h`를 읽는 회귀 테스트를 포함한다.
 - [ ] RFC-0031을 승인하고 결정 이유를 ADR에 남긴다. 승인하지 않으면 이후 주차를 시작하지 않는다. 위의 두 결함은 승인과 관계없이 고친다.
 - [ ] FFI 설계에 텐서 대여, 단독 소유 판정, `to_dlpack`과의 관계를 반영한다.

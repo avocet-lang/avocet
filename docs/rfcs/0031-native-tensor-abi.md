@@ -168,7 +168,7 @@ C 커널은 상태 코드를 반환하고, 패키지의 Avocet 코드가 이를 
 
 | 단계 | 범위 | 선행 조건 |
 | --- | --- | --- |
-| 1 | CPU 텐서의 읽기·쓰기 대여, `zeros`, `is_exported`, 헤더 배포 | [리스트 FFI의 읽기 인자 결함](../hotfix/2026-12-28-ffi-list-argument-aliasing.md)과 [헤더 조건부 컴파일 결함](../hotfix/2026-12-28-c-header-conditionals.md) 수정. RFC-0029 전에는 미리 빌드한 라이브러리로 사용 |
+| 1 | CPU 텐서의 읽기·쓰기 대여, `zeros`, `is_exported`, 헤더 배포 | [리스트 FFI의 읽기 인자 결함](../hotfix/completed/2026-12-28-ffi-list-argument-aliasing.md)과 [헤더 조건부 컴파일 결함](../hotfix/2026-12-28-c-header-conditionals.md) 수정. RFC-0029 전에는 미리 빌드한 라이브러리로 사용 |
 | 2 | `avt_api_v1`과 `parallel_for` | 계산용 스레드 풀 RFC |
 | 3 | CUDA 텐서, 스트림, 장치 임시 버퍼 | 장치 스트림과 메모리 RFC |
 

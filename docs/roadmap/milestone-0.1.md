@@ -90,7 +90,7 @@
 - [ ] 사용하지 않는 런타임 링크 제외, 링크 시간 단축과 일반 CI 패키지 스모크를 검증한다.
 - [ ] [RFC-0024](../rfcs/0024-package-resolution-and-update.md)의 lock 기반 의존성 해석 및 업데이트 정책을 구현한다. journal 복구, 프로세스 간 snapshot 수명, Git 보안, Windows lock/원자 교체를 먼저 검증하고 CLI 모드·선택 업데이트·LSP/MCP 제한 분석을 완성한다.
 - [ ] resolver, CLI, compiler, test runner, doc, LSP, MCP가 같은 잠금 그래프와 immutable source snapshot 계약을 사용하며 변경·실패 경계 회귀를 통과한다.
-- [ ] Git 의존성이 있는 패키지에서 [오프라인 잠금 체크섬 결함](../hotfix/2026-12-27-offline-git-lock-checksum.md)을 고친다(`PKG-1`).
+- [x] Git 의존성이 있는 패키지에서 [오프라인 잠금 체크섬 결함](../hotfix/completed/2026-12-27-offline-git-lock-checksum.md)을 고친다(`PKG-1`).
 - [ ] LSP/MCP가 lock 누락·오래됨·cache miss의 원인을 구분해 진단한다(`PKG-4`).
 - [ ] 개발 트리의 링커가 빌드 프로필로 런타임을 고른다(`TOOL-1`·`TOOL-2` 측정의 선행 작업).
 - 작업 순서: TOOL-5 → TOOL-1·TOOL-2 → TOOL-3 → 릴리스 검증. 체크섬 수정도 릴리스 검증보다 먼저 끝낸다.

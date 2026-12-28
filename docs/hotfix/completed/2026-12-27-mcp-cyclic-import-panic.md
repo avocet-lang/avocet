@@ -1,6 +1,6 @@
 # Hotfix: 서로를 가져오는 파일을 검사하면 MCP 서버가 종료됨
 
-상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-27`
+상태: `completed` | 담당: `미정` | 작성일: `2026-12-27` | 완료일: `2026-12-28`
 
 ## 문제
 
@@ -44,8 +44,8 @@ pub fn fb(n: i64) -> i64 { return a.fa(n) }
   - 패키지 밖의 순환: `McpServer::deps_for`가 이미 저장된 `file_deps`를 연결하고, `McpServer::module_closure`가 `deps: None`이던 항목을 `update_virtual_deps`로 채워 넣어 `VirtualDeps` 입력 그래프에 순환이 생겼다. 이로 인해 `analyze_virtual_file` → `import_registry` → `export_package_module` → `analyze_virtual_file` (및 `native_selection_summary`)가 자기 자신을 다시 호출해 Salsa가 `Cycle` 패닉(`Box<dyn Any>`)을 일으켰다. `20afce4`의 백트레이스에서 이 순환을 확인했다.
   - 패키지 밖 LSP: `LspServer::prepare_deps`가 Tarjan SCC로 순환 묶음 안의 가져오기에 `deps: None`만 두고 `VirtualDeps.errors`를 기록하지 않아 `standalone_export`로 HIR·MIR을 통과한 뒤 Cranelift `native_codegen_diagnostics`에서 `E4017`을 냈다.
   - 패키지 안 순환: `db::prepare_package_deps_all`이 시작 파일 기준 DFS `active` 집합으로 역간선 한쪽만 거부해, LSP에서 두 파일을 순서대로 열면 `VirtualDeps`가 번갈아 덮어써지며 어느 파일에서도 진단이 보이지 않는 경로가 있었고, MCP의 `package_deps_cache`는 상대 파일의 `use` 변경을 반영하지 못해 순환 해소 뒤에도 낡은 오류를 유지할 수 있었다.
-- 근거: [`avocet-mcp`의 `server.rs`](../../crates/avocet-mcp/src/server.rs)에서 `deps_for`는 이미 저장된 의존성을 연결하고, `module_closure`는 비어 있던 의존성을 나중에 채운다. LSP의 [`prepare_deps`](../../crates/avocet-lsp/src/server.rs)는 순환 안의 가져오기에 의존성을 넣지 않아 중단되지 않지만, 오류도 추가하지 않는다.
-- 명세상 제한인지 구현 결함인지: 구현 결함. [증분 네이티브 선택 설계](../design/tooling/incremental-native-selection.md)는 순환 import가 오류로 차단된다고 전제한다. 결함이 처음 들어온 커밋은 확인하지 않았다.
+- 근거: [`avocet-mcp`의 `server.rs`](../../../crates/avocet-mcp/src/server.rs)에서 `deps_for`는 이미 저장된 의존성을 연결하고, `module_closure`는 비어 있던 의존성을 나중에 채운다. LSP의 [`prepare_deps`](../../../crates/avocet-lsp/src/server.rs)는 순환 안의 가져오기에 의존성을 넣지 않아 중단되지 않지만, 오류도 추가하지 않는다.
+- 명세상 제한인지 구현 결함인지: 구현 결함. [증분 네이티브 선택 설계](../../design/tooling/incremental-native-selection.md)는 순환 import가 오류로 차단된다고 전제한다. 결함이 처음 들어온 커밋은 확인하지 않았다.
 
 ## 범위
 
@@ -62,7 +62,7 @@ pub fn fb(n: i64) -> i64 { return a.fa(n) }
 ## 관련 계약과 설계
 
 - 명세: 변경 없음
-- 설계 또는 ADR: [증분 네이티브 선택](../design/tooling/incremental-native-selection.md)의 Known Limitations, [ADR-0015](../adr/0015-incremental-mcp-native-selection.md)
+- 설계 또는 ADR: [증분 네이티브 선택](../../design/tooling/incremental-native-selection.md)의 Known Limitations, [ADR-0015](../../adr/0015-incremental-mcp-native-selection.md)
 - 기존 회귀 테스트·사례: LSP에는 순환에서 중단되지 않는지 보는 단위 테스트가 있다. MCP에는 순환을 검사하는 테스트가 없다.
 
 ## 수정 계획
@@ -79,7 +79,7 @@ pub fn fb(n: i64) -> i64 { return a.fa(n) }
 | --- | --- | --- | --- |
 | 재현 사례 | 위 두 파일을 `avocet mcp`와 `avocet lsp`로 검사 | 프로세스가 유지되고 `check`와 같은 진단을 냄 | 통과. MCP는 종료 코드 0이고 `b.avo:1:5`의 `E4002`가 `check`와 같음. MCP는 `a.avo:1:5`도 함께 알림. LSP는 단위 테스트로 확인 |
 | 관련 회귀 | `cargo test -p avocet-mcp -p avocet-lsp` | 모두 통과 | 67건 통과(nextest) |
-| 편집 지연 | [LSP hover 지연](completed/2026-12-27-lsp-hover-latency.md)의 측정 | 10ms 기준을 유지 | 통과. 1만 줄 Release에서 hover 1.0 ms, `didChange` 3.0 ms, MCP 증분 검사 3.1 ms |
+| 편집 지연 | [LSP hover 지연](2026-12-27-lsp-hover-latency.md)의 측정 | 10ms 기준을 유지 | 통과. 1만 줄 Release에서 hover 1.0 ms, `didChange` 3.0 ms, MCP 증분 검사 3.1 ms |
 | 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 통과. `cargo clippy -p avocet-mcp -p avocet-lsp --all-targets -- -D warnings`도 경고 0건 |
 
 ## 위험과 복구
@@ -97,4 +97,6 @@ MCP와 LSP의 의존성 준비를 Tarjan 강한 연결 요소(SCC) 기반의 비
 - **LSP (`crates/avocet-lsp/src/server.rs`):** `prepare_deps`에서 SCC 내부 간선과 자기 자신 가져오기를 `deps: None`으로 남기지 않고 `VirtualDeps.errors`에 기록해 `E4017` 대신 CLI와 같은 `E4002`와 `use` 경로 위치(1-based `line:col` / LSP 0-based range)를 내도록 고쳤다. `package_deps_for`도 `prepare_package_deps_all` 결과를 같은 `DepsWalk`에서 재사용한다.
 - **회귀 테스트:** `crates/avocet-mcp/src/server.rs`, `crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs`, `crates/avocet-mcp/tests/mcp_self_healing_tests.rs`, `crates/avocet-lsp/src/server.rs`, `crates/avocet-lsp/tests/lsp_package_dependency_tests.rs`에 두 파일·세 파일 이상·자기 자신·패키지 안 순환, 편집으로 순환 생성·해소, 무관한 모듈의 Salsa 캐시·revision 유지를 검증하는 테스트를 추가했다.
 - **진단 수의 차이:** CLI는 시작 파일에서 순환을 닫는 `use` 하나만 알리고, MCP와 LSP는 순환에 속한 모든 `use`를 알린다. 코드와 위치 형식은 같다.
-- **미검증 항목:** Windows x86-64에서만 확인했다. 전체 회귀는 실행하지 않았다.
+- **미검증 항목:** Windows x86-64에서만 확인했다. 전체 작업 공간 테스트는 실행하지 않았다.
+
+이후 관련 범위의 회귀를 통과했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression-2.md)

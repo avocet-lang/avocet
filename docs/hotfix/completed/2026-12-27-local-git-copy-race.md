@@ -42,7 +42,7 @@ Windows x86-64의 개발 빌드에서 40회 중 1회가 위와 같은 오류(os 
 ### 제외
 
 - `https`와 `ssh` 의존성, snapshot 생성과 체크섬
-- [오프라인 해석의 체크섬 문제](../2026-12-27-offline-git-lock-checksum.md)
+- [오프라인 해석의 체크섬 문제](2026-12-27-offline-git-lock-checksum.md)
 - 테스트에서만 `git maintenance`를 끄는 우회. 사용자의 실패가 남는다.
 
 ## 관련 계약과 설계
