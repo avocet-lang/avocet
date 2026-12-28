@@ -63,8 +63,8 @@ w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이�
 - [ ] 같은 변수를 `mut`과 읽기 인자로 넘기면 읽기 인자가 이전 값을 유지한다.
 - [ ] 이미 넘긴 텐서와 CUDA 텐서는 C를 호출하지 않고 `E3027`로 트랩한다.
 - [ ] LLVM Release가 Cranelift 전환 없이 텐서를 넘기는 함수를 컴파일한다. WASM 대상은 기존 진단을 유지한다.
-- [ ] LLVM Release가 C 구조체 포인터의 필드 읽기를 하강하게 하고 [hotfix 계획](../hotfix/2026-12-28-llvm-c-struct-field-read.md)의 완료 조건을 통과한다. 텐서 대여와 독립적이며, 필드 배치가 정확하도록 w1의 헤더 수정 뒤에 한다.
-- [ ] LLVM Release가 재귀 `enum`을 만들고 해제하게 하고 [hotfix 계획](../hotfix/2026-12-28-llvm-recursive-enum.md)의 완료 조건을 통과한다.
+- [x] LLVM Release가 C 구조체 포인터의 필드 읽기를 하강하게 하고 [hotfix 계획](../hotfix/completed/2026-12-28-llvm-c-struct-field-read.md)의 완료 조건을 통과한다. 텐서 대여와 독립적이며, 필드 배치가 정확하도록 w1의 헤더 수정 뒤에 한다.
+- [x] LLVM Release가 재귀 `enum`을 만들고 해제하게 하고 [hotfix 계획](../hotfix/completed/2026-12-28-llvm-recursive-enum.md)의 완료 조건을 통과한다.
   - 검증: `cargo nextest run -p avocet-codegen-mlir`; `cargo nextest run -p avocet-cli --test ffi_tensors_e2e --test ffi_lists_and_structs_e2e --test llvm_values_and_traps_e2e`
 
 ### 0.1.9-w5 — `std.par` 커널의 함수 호출

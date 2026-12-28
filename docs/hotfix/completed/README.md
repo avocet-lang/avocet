@@ -4,6 +4,8 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [LLVM Release가 자신을 담는 enum을 거부함](2026-12-28-llvm-recursive-enum.md) | 직접 또는 구조체를 거쳐 재귀하는 enum의 생성. Debug는 정상. 0.1.9-w4에 배정 | 완료 |
+| [LLVM Release가 C 구조체 포인터의 필드 읽기를 거부함](2026-12-28-llvm-c-struct-field-read.md) | `ffi.read_field`의 LLVM 하강 누락. Debug는 정상. 0.1.9-w4에 배정 | 완료 |
 | [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`가 빌드에서 실패함](2026-12-28-par-kernel-calls.md) | `check`를 통과한 커널의 Debug·Release 빌드 실패. 0.1.9-w5에 배정 | 완료 |
 | [Windows에서 복구 저널 활성화가 간헐적으로 실패함](2026-12-28-windows-journal-rename.md) | 다른 프로세스가 저널 파일을 잠깐 열면 `pkg add`·`remove`가 `os error 5`로 실패. 제한된 재시도로 해결 | 완료 |
 | [서로를 가져오는 파일을 검사하면 MCP 서버가 종료됨](2026-12-27-mcp-cyclic-import-panic.md) | 순환 가져오기에서 MCP는 패닉, LSP는 다른 진단. CLI는 `E4002`로 거부 | 완료 |

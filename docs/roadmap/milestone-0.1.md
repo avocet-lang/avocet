@@ -107,8 +107,8 @@
 - [ ] FFI-13: `DLTensor` 매개변수를 투영하고 툴체인 헤더를 배포한다.
 - [ ] FFI-14: 공통 MIR과 두 네이티브 백엔드에 대여를 통합한다.
 - [ ] FFI-15: Windows와 Linux에서 별도로 빌드한 C 라이브러리와 `ml` 패키지의 실제 커널로 검증한다.
-- [ ] LLVM Release가 [C 구조체 포인터의 필드 읽기](../hotfix/2026-12-28-llvm-c-struct-field-read.md)를 지원한다.
-- [ ] LLVM Release가 [재귀 `enum`](../hotfix/2026-12-28-llvm-recursive-enum.md)을 지원한다.
+- [x] LLVM Release가 [C 구조체 포인터의 필드 읽기](../hotfix/completed/2026-12-28-llvm-c-struct-field-read.md)를 지원한다.
+- [x] LLVM Release가 [재귀 `enum`](../hotfix/completed/2026-12-28-llvm-recursive-enum.md)을 지원한다.
 - [x] [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`](../hotfix/completed/2026-12-28-par-kernel-calls.md)가 빌드되고, 지원하지 않는 호출은 `check`가 진단한다.
 - 선행 조건:
   - RFC-0031의 승인. FFI-10과 헤더 결함의 수정은 승인을 기다리지 않는다.
