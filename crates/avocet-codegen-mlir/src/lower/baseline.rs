@@ -1338,3 +1338,644 @@ fn lowering_baseline() {
     }
     run_quick_determinism_check();
 }
+
+/// Phase 0b direct verification tests for unreachable/synthetic dialect ops and `None` side-effect
+/// paths documented in `docs/refactoring/mlir-lower-structure.md` §4.2 and §6.7.
+mod direct_verification_tests {
+    use std::collections::HashMap;
+
+    use avocet_diag::{ByteSpan, SourceFile};
+    use avocet_hir::{
+        EnumId, HirEnum, HirEnumVariant, HirEnumVariantKind, LocalId, Ty, ValueLayouts,
+    };
+    use avocet_mir::{
+        BasicBlock, BlockId, MirBlock, MirCfgArg, MirCfgBody, MirCfgLocal, MirCfgParam, MirFn,
+        MirInst, MirOperand, MirPlace, MirProgram, MirRvalue, MirTempInfo, MirTerminator,
+        ParamOwnership, TempId,
+    };
+    use avocet_parser::BinaryOp;
+
+    use crate::dialect::{MlirAttr, MlirOp, MlirType, MlirValue};
+    use crate::lower::{
+        DirectListParams, EnumDefs, FnLowerer, MlirLowerOptions, SlotKey, StructFieldTys,
+        lower_mir_for_native_release, lower_mir_for_wasm, lower_mir_to_mlir,
+    };
+    use crate::verify_mlir_module;
+
+    fn empty_fn_sig(name: &str, ret: Ty) -> avocet_hir::FnSig {
+        avocet_hir::FnSig {
+            id: avocet_hir::FnId(0),
+            is_pub: true,
+            is_async: false,
+            name: name.to_string(),
+            generic_params: Vec::new(),
+            generic_bounds: Vec::new(),
+            params: Vec::new(),
+            return_type: ret,
+            contract_texts: Vec::new(),
+            inline_hint: false,
+            contract_blocker: None,
+            span: ByteSpan::default(),
+        }
+    }
+
+    fn minimal_program(cfg: MirCfgBody) -> MirProgram {
+        let sig = empty_fn_sig(&cfg.name, cfg.return_type.clone());
+        let empty_body = MirBlock {
+            stmts: Vec::new(),
+            tail_expr: None,
+            ty: cfg.return_type.clone(),
+            span: ByteSpan::default(),
+        };
+        MirProgram {
+            imports: Vec::new(),
+            consts: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            traits: Vec::new(),
+            impls: Vec::new(),
+            functions: vec![MirFn {
+                sig,
+                locals: Vec::new(),
+                contracts: Vec::new(),
+                body: empty_body,
+                cfg,
+                async_sm: None,
+            }],
+            tests: Vec::new(),
+            promote_fns: Vec::new(),
+            spawn_promotions: Vec::new(),
+            inlining_stats: Default::default(),
+            imported_structs: Vec::new(),
+            imported_enums: Vec::new(),
+            imported_consts: Vec::new(),
+            owned_imports: Default::default(),
+            value_eq_errors: Vec::new(),
+        }
+    }
+
+    fn bb(id: usize, insts: Vec<MirInst>, terminator: MirTerminator) -> BasicBlock {
+        BasicBlock {
+            id: BlockId(id),
+            label: format!("bb{id}"),
+            insts,
+            terminator,
+        }
+    }
+
+    fn param(id: usize, name: &str, ty: Ty) -> MirCfgParam {
+        MirCfgParam {
+            local: LocalId(id),
+            name: name.to_string(),
+            ty,
+            is_mut: false,
+            ownership: ParamOwnership::Borrowed,
+        }
+    }
+
+    /// `avocet.coalesce` is unreachable for valid programs:
+    /// - `cfg_builder` lowers `??` into `MirTerminator::SwitchTry`, never `MirRvalue::Binary`.
+    /// - Contract lowering excludes `BinaryOp::Coalesce` from its supported operators.
+    /// - `native_par` kernels reject optional values in MIR diagnostics (`E5010`).
+    ///
+    /// This test confirms the lowering arm still emits `avocet.coalesce` on a rejected input
+    /// (ignoring MIR diagnostics) and on a synthetic `MirRvalue::Binary { op: Coalesce }`.
+    #[test]
+    fn coalesce_is_unreachable_in_valid_programs_and_emits_on_rejected_mir() {
+        // 1. Rejected `std.par.map` kernel capturing an optional `k: i64?` with `??` produces
+        //    a MIR error; ignoring diagnostics and lowering via native release (`native_par`)
+        //    reaches `BinaryOp::Coalesce`.
+        let code = r#"
+use std.par
+
+pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
+    return par.map(xs, |x| x + (k ?? 0))
+}
+"#;
+        let src = SourceFile::new("rejected_coalesce.avo", code);
+        let parsed = avocet_parser::parse(&src);
+        assert!(parsed.diagnostics.is_empty());
+        let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+        assert!(hir.diagnostics.is_empty());
+        let mir = avocet_mir::lower_and_check(&src, &hir.program);
+        assert!(
+            mir.has_errors(),
+            "expected MIR to reject optional capture in std.par kernel"
+        );
+        let module = lower_mir_for_native_release(&mir.program, &MlirLowerOptions::default(), &[]);
+        let debug = format!("{module:#?}");
+        assert!(
+            debug.contains("avocet.coalesce"),
+            "expected avocet.coalesce when lowering rejected par kernel:\n{debug}"
+        );
+
+        // 2. Direct synthetic `MirRvalue::Binary { op: BinaryOp::Coalesce }` also emits it.
+        let cfg = MirCfgBody {
+            name: "synth_coalesce".to_string(),
+            params: vec![param(0, "x", Ty::Optional(Box::new(Ty::I64)))],
+            locals: Vec::new(),
+            return_type: Ty::I64,
+            temps: vec![MirTempInfo {
+                id: TempId(0),
+                ty: Ty::I64,
+                stack_promoted: false,
+            }],
+            blocks: vec![bb(
+                0,
+                vec![MirInst::Assign {
+                    place: MirPlace::Temp(TempId(0)),
+                    rvalue: MirRvalue::Binary {
+                        op: BinaryOp::Coalesce,
+                        left: MirOperand::Place(MirPlace::Local {
+                            id: LocalId(0),
+                            name: "x".to_string(),
+                        }),
+                        right: MirOperand::ConstInt("0".to_string()),
+                    },
+                    span: ByteSpan::default(),
+                }],
+                MirTerminator::Return {
+                    value: Some(MirOperand::Place(MirPlace::Temp(TempId(0)))),
+                },
+            )],
+            elided_rc_pairs: 0,
+        };
+        let synth_module = lower_mir_to_mlir(&minimal_program(cfg), &MlirLowerOptions::default());
+        verify_mlir_module(&synth_module).expect("synthetic coalesce module should verify");
+        assert!(
+            format!("{synth_module:#?}").contains("avocet.coalesce"),
+            "expected avocet.coalesce in synthetic module"
+        );
+    }
+
+    #[test]
+    fn match_pattern_emitted_for_constructed_switch_match_mir() {
+        let cfg = MirCfgBody {
+            name: "synth_switch_match".to_string(),
+            params: vec![param(0, "s", Ty::I64)],
+            locals: Vec::new(),
+            return_type: Ty::I64,
+            temps: Vec::new(),
+            blocks: vec![
+                bb(
+                    0,
+                    Vec::new(),
+                    MirTerminator::SwitchMatch {
+                        scrutinee: MirOperand::Place(MirPlace::Local {
+                            id: LocalId(0),
+                            name: "s".to_string(),
+                        }),
+                        arms: vec![
+                            ("PatA".to_string(), BlockId(1)),
+                            ("PatB".to_string(), BlockId(2)),
+                        ],
+                        otherwise: Some(BlockId(3)),
+                    },
+                ),
+                bb(
+                    1,
+                    Vec::new(),
+                    MirTerminator::Return {
+                        value: Some(MirOperand::ConstInt("1".to_string())),
+                    },
+                ),
+                bb(
+                    2,
+                    Vec::new(),
+                    MirTerminator::Return {
+                        value: Some(MirOperand::ConstInt("2".to_string())),
+                    },
+                ),
+                bb(
+                    3,
+                    Vec::new(),
+                    MirTerminator::Return {
+                        value: Some(MirOperand::ConstInt("3".to_string())),
+                    },
+                ),
+            ],
+            elided_rc_pairs: 0,
+        };
+
+        let module = lower_mir_to_mlir(&minimal_program(cfg), &MlirLowerOptions::default());
+        verify_mlir_module(&module).expect("SwitchMatch MLIR should verify");
+        let func = &module.functions[0];
+        let match_ops: Vec<&MlirOp> = func
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .filter(|op| {
+                matches!(
+                    op,
+                    MlirOp::AvocetGeneric { op_name, .. } if op_name == "avocet.match_pattern"
+                )
+            })
+            .collect();
+        assert_eq!(match_ops.len(), 2, "expected 2 avocet.match_pattern ops");
+        assert!(
+            func.blocks.iter().any(|b| b.label == "bb0_match_1"),
+            "expected synthetic extra_block bb0_match_1"
+        );
+    }
+
+    #[test]
+    fn unsupported_mutable_argument_emitted_for_non_place_mut_arg_mir() {
+        // Local callee required so `local_call` is true and `lower_wasm_mut_arg` is invoked.
+        // Passing a `MirPlace::Field` whose base local has no recorded type triggers the
+        // `avocet.unsupported_mutable_argument` fallback in both WASM and native modes.
+        let caller_cfg = MirCfgBody {
+            name: "synth_bad_mut_arg".to_string(),
+            params: Vec::new(),
+            locals: Vec::new(),
+            return_type: Ty::I64,
+            temps: vec![MirTempInfo {
+                id: TempId(0),
+                ty: Ty::I64,
+                stack_promoted: false,
+            }],
+            blocks: vec![bb(
+                0,
+                vec![MirInst::Assign {
+                    place: MirPlace::Temp(TempId(0)),
+                    rvalue: MirRvalue::Call {
+                        callee: "callee".to_string(),
+                        args: vec![MirCfgArg {
+                            operand: MirOperand::Place(MirPlace::Field {
+                                base: Box::new(MirPlace::Local {
+                                    id: LocalId(99),
+                                    name: "untyped".to_string(),
+                                }),
+                                field: "x".to_string(),
+                            }),
+                            pass_by_mut: true,
+                        }],
+                    },
+                    span: ByteSpan::default(),
+                }],
+                MirTerminator::Return {
+                    value: Some(MirOperand::Place(MirPlace::Temp(TempId(0)))),
+                },
+            )],
+            elided_rc_pairs: 0,
+        };
+        let callee_cfg = MirCfgBody {
+            name: "callee".to_string(),
+            params: vec![MirCfgParam {
+                local: LocalId(0),
+                name: "x".to_string(),
+                ty: Ty::I64,
+                is_mut: true,
+                ownership: ParamOwnership::Borrowed,
+            }],
+            locals: Vec::new(),
+            return_type: Ty::I64,
+            temps: Vec::new(),
+            blocks: vec![bb(
+                0,
+                Vec::new(),
+                MirTerminator::Return {
+                    value: Some(MirOperand::ConstInt("0".to_string())),
+                },
+            )],
+            elided_rc_pairs: 0,
+        };
+
+        let mut program = minimal_program(caller_cfg);
+        let callee_sig = empty_fn_sig("callee", Ty::I64);
+        program.functions.push(MirFn {
+            sig: callee_sig,
+            locals: Vec::new(),
+            contracts: Vec::new(),
+            body: MirBlock {
+                stmts: Vec::new(),
+                tail_expr: None,
+                ty: Ty::I64,
+                span: ByteSpan::default(),
+            },
+            cfg: callee_cfg,
+            async_sm: None,
+        });
+
+        let wasm_mod = lower_mir_for_wasm(&program, &MlirLowerOptions::default());
+        assert!(
+            format!("{wasm_mod:#?}").contains("avocet.unsupported_mutable_argument"),
+            "expected avocet.unsupported_mutable_argument in WASM lowering"
+        );
+        let native_mod = lower_mir_for_native_release(&program, &MlirLowerOptions::default(), &[]);
+        assert!(
+            format!("{native_mod:#?}").contains("avocet.unsupported_mutable_argument"),
+            "expected avocet.unsupported_mutable_argument in native lowering"
+        );
+    }
+
+    /// Section 4.2 `None` side-effect path 1:
+    /// `task.__timeout` returns `None` when the target returns `Result<_, MyErr>` where `MyErr`
+    /// has no `Timeout(str)` variant, after lowering the first argument and captures (including
+    /// `avocet.dup` on RC captures) and incrementing `next_ssa`.
+    #[test]
+    fn none_path_task_timeout_without_timeout_variant_records_side_effects() {
+        let cfg = MirCfgBody {
+            name: "caller".to_string(),
+            params: vec![param(0, "tag", Ty::Str)],
+            locals: Vec::new(),
+            return_type: Ty::Unit,
+            temps: Vec::new(),
+            blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
+            elided_rc_pairs: 0,
+        };
+        let err_ty = Ty::Named {
+            name: "OtherErr".to_string(),
+            args: Vec::new(),
+        };
+        let mut fn_ret_tys = HashMap::new();
+        fn_ret_tys.insert("worker".to_string(), Some(MlirType::AvocetObj));
+        let mut fn_ret_avo_tys = HashMap::new();
+        fn_ret_avo_tys.insert(
+            "worker".to_string(),
+            Ty::Result {
+                ok: Box::new(Ty::I64),
+                err: Box::new(err_ty),
+            },
+        );
+        let struct_fields = StructFieldTys::new();
+        let value_layouts = ValueLayouts::new(&[]);
+        let mut enum_defs = EnumDefs::new();
+        enum_defs.insert(
+            "OtherErr".to_string(),
+            HirEnum {
+                id: EnumId(0),
+                is_pub: true,
+                name: "OtherErr".to_string(),
+                generic_params: Vec::new(),
+                variants: vec![HirEnumVariant {
+                    name: "Failed".to_string(),
+                    kind: HirEnumVariantKind::Unit,
+                    span: ByteSpan::default(),
+                }],
+                span: ByteSpan::default(),
+            },
+        );
+        let direct_lists = DirectListParams::new();
+        let const_literals = Vec::new();
+
+        let mut lowerer = FnLowerer::new(
+            &cfg,
+            None,
+            &fn_ret_tys,
+            &fn_ret_avo_tys,
+            &struct_fields,
+            &value_layouts,
+            &enum_defs,
+            false,
+            true,
+            false,
+            &direct_lists,
+            &const_literals,
+        );
+        lowerer.direct_ssa.insert(
+            SlotKey::Local(0),
+            (MlirValue("arg0".to_string()), MlirType::AvocetStr),
+        );
+
+        let args = vec![
+            MirCfgArg {
+                operand: MirOperand::ConstInt("1000".to_string()),
+                pass_by_mut: false,
+            },
+            MirCfgArg {
+                operand: MirOperand::Place(MirPlace::Local {
+                    id: LocalId(0),
+                    name: "tag".to_string(),
+                }),
+                pass_by_mut: false,
+            },
+        ];
+        let ssa_before = lowerer.next_ssa;
+        let mut ops = Vec::new();
+        let res = lowerer.lower_native_sync_call(
+            "task.__timeout$worker",
+            &args,
+            Some(&MlirType::AvocetObj),
+            None,
+            &mut ops,
+        );
+        assert!(res.is_none(), "expected None when Timeout(str) is absent");
+        assert_eq!(
+            lowerer.next_ssa - ssa_before,
+            1,
+            "first ConstInt arg advances next_ssa by 1"
+        );
+        assert_eq!(
+            ops,
+            vec![
+                MlirOp::ConstInt {
+                    result: MlirValue(ssa_before.to_string()),
+                    value: 1000,
+                    ty: MlirType::I64,
+                },
+                MlirOp::AvocetDup {
+                    value: MlirValue("arg0".to_string()),
+                    ty: MlirType::AvocetStr,
+                    avocet_ty: "str".to_string(),
+                },
+            ]
+        );
+    }
+
+    /// Section 4.2 `None` side-effect path 2:
+    /// `Duration` / `Instant` unknown method returns `None` after reading the receiver (and
+    /// coercing it to `i64`), leaving those ops and `next_ssa` bump intact.
+    #[test]
+    fn none_path_duration_unknown_method_records_side_effects() {
+        let dur_ty = Ty::Named {
+            name: "std.time.Duration".to_string(),
+            args: Vec::new(),
+        };
+        let cfg = MirCfgBody {
+            name: "dur_caller".to_string(),
+            params: vec![param(0, "d", dur_ty.clone())],
+            locals: vec![MirCfgLocal {
+                id: LocalId(1),
+                name: "slot_d".to_string(),
+                ty: dur_ty,
+                is_mut: true,
+                is_param: false,
+                stack_promoted: false,
+                borrowed: false,
+                inline_arg: false,
+            }],
+            return_type: Ty::Unit,
+            temps: Vec::new(),
+            blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
+            elided_rc_pairs: 0,
+        };
+        let fn_ret_tys = HashMap::new();
+        let fn_ret_avo_tys = HashMap::new();
+        let struct_fields = StructFieldTys::new();
+        let value_layouts = ValueLayouts::new(&[]);
+        let enum_defs = EnumDefs::new();
+        let direct_lists = DirectListParams::new();
+        let const_literals = Vec::new();
+
+        let mut lowerer = FnLowerer::new(
+            &cfg,
+            None,
+            &fn_ret_tys,
+            &fn_ret_avo_tys,
+            &struct_fields,
+            &value_layouts,
+            &enum_defs,
+            false,
+            true,
+            false,
+            &direct_lists,
+            &const_literals,
+        );
+        lowerer.slotted.insert(
+            SlotKey::Local(1),
+            (MlirValue("slot_local_1".to_string()), MlirType::I64),
+        );
+
+        let args = vec![MirCfgArg {
+            operand: MirOperand::Place(MirPlace::Local {
+                id: LocalId(1),
+                name: "slot_d".to_string(),
+            }),
+            pass_by_mut: false,
+        }];
+        let ssa_before = lowerer.next_ssa;
+        let mut ops = Vec::new();
+        let res =
+            lowerer.lower_native_sync_call(".unknown_dur_method", &args, None, None, &mut ops);
+        assert!(res.is_none(), "expected None for unknown Duration method");
+        assert_eq!(
+            lowerer.next_ssa - ssa_before,
+            1,
+            "slotted receiver load advances next_ssa by 1"
+        );
+        assert_eq!(
+            ops,
+            vec![MlirOp::AvocetGeneric {
+                op_name: "avocet.load".to_string(),
+                result: Some((MlirValue(ssa_before.to_string()), MlirType::I64)),
+                operands: vec![(MlirValue("slot_local_1".to_string()), MlirType::AvocetPtr)],
+                attrs: Vec::new(),
+            }]
+        );
+    }
+
+    /// Section 4.2 `None` side-effect path 3:
+    /// Native `.__slice` lowers the list and both index operands before checking that both
+    /// indices have MLIR type `i64`. With non-`i64` indices, it falls through without emitting
+    /// `avocet.list_slice`, leaving the lowered list + two index ops and `next_ssa` bump intact.
+    #[test]
+    fn none_path_native_slice_non_i64_index_records_side_effects() {
+        let cfg = MirCfgBody {
+            name: "slice_caller".to_string(),
+            params: vec![param(0, "xs", Ty::List(Box::new(Ty::I64)))],
+            locals: Vec::new(),
+            return_type: Ty::List(Box::new(Ty::I64)),
+            temps: Vec::new(),
+            blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
+            elided_rc_pairs: 0,
+        };
+        let fn_ret_tys = HashMap::new();
+        let fn_ret_avo_tys = HashMap::new();
+        let struct_fields = StructFieldTys::new();
+        let value_layouts = ValueLayouts::new(&[]);
+        let enum_defs = EnumDefs::new();
+        let direct_lists = DirectListParams::new();
+        let const_literals = Vec::new();
+
+        let mut lowerer = FnLowerer::new(
+            &cfg,
+            None,
+            &fn_ret_tys,
+            &fn_ret_avo_tys,
+            &struct_fields,
+            &value_layouts,
+            &enum_defs,
+            false,
+            true,
+            false,
+            &direct_lists,
+            &const_literals,
+        );
+        lowerer.direct_ssa.insert(
+            SlotKey::Local(0),
+            (
+                MlirValue("arg0".to_string()),
+                MlirType::TensorDyn(Box::new(MlirType::I64)),
+            ),
+        );
+
+        let rvalue = MirRvalue::Call {
+            callee: ".__slice".to_string(),
+            args: vec![
+                MirCfgArg {
+                    operand: MirOperand::Place(MirPlace::Local {
+                        id: LocalId(0),
+                        name: "xs".to_string(),
+                    }),
+                    pass_by_mut: false,
+                },
+                MirCfgArg {
+                    operand: MirOperand::ConstBool(false),
+                    pass_by_mut: false,
+                },
+                MirCfgArg {
+                    operand: MirOperand::ConstBool(true),
+                    pass_by_mut: false,
+                },
+            ],
+        };
+        let ssa_before = lowerer.next_ssa;
+        let mut ops = Vec::new();
+        let _ = lowerer.lower_rvalue(&rvalue, None, None, ByteSpan::default(), &mut ops);
+
+        assert!(
+            !ops.iter().any(|op| {
+                matches!(op, MlirOp::AvocetGeneric { op_name, .. } if op_name == "avocet.list_slice")
+            }),
+            "non-i64 slice indices must not emit avocet.list_slice"
+        );
+        // The abandoned `__slice` branch emits the two ConstBool operands (SSA 0, 1), and then
+        // the general call fallback lowers the two ConstBool args again (SSA 2, 3) plus the
+        // `avocet.call_builtin` result (SSA 4) -> total delta = 5.
+        assert_eq!(lowerer.next_ssa - ssa_before, 5);
+        assert_eq!(
+            ops,
+            vec![
+                MlirOp::ConstBool {
+                    result: MlirValue(ssa_before.to_string()),
+                    value: false,
+                },
+                MlirOp::ConstBool {
+                    result: MlirValue((ssa_before + 1).to_string()),
+                    value: true,
+                },
+                MlirOp::ConstBool {
+                    result: MlirValue((ssa_before + 2).to_string()),
+                    value: false,
+                },
+                MlirOp::ConstBool {
+                    result: MlirValue((ssa_before + 3).to_string()),
+                    value: true,
+                },
+                MlirOp::AvocetGeneric {
+                    op_name: "avocet.call_builtin".to_string(),
+                    result: Some((MlirValue((ssa_before + 4).to_string()), MlirType::AvocetObj)),
+                    operands: vec![
+                        (
+                            MlirValue("arg0".to_string()),
+                            MlirType::TensorDyn(Box::new(MlirType::I64)),
+                        ),
+                        (MlirValue((ssa_before + 2).to_string()), MlirType::I1),
+                        (MlirValue((ssa_before + 3).to_string()), MlirType::I1),
+                    ],
+                    attrs: vec![("callee".to_string(), MlirAttr::Str(".__slice".to_string()))],
+                },
+            ]
+        );
+    }
+}
