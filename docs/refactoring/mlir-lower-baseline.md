@@ -157,4 +157,6 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 | --- | --- | --- | :---: | :---: | --- |
 | 0a | `c341fb0` | `55b0f0b` | 하네스 추가 (2회 연속 0건, 변조 3종 거부) | 통과 | 제품 코드 무변경 (`#[cfg(test)] mod baseline;`만 선언) |
 | 0b | `55b0f0b` | `42943e5` | 입력 +3건 (`870 -> 873`), 2회 연속 0건 | 통과 | 8개 연산 직접 검증 + `None` 경로 3종 단위 테스트, 60/60 + FFI E2E 통과 |
-| 0c | `42943e5` | (문서·`measure` 수정 커밋) | 하강 코드 무변경 | 통과 | 본 문서 및 성능·메모리 기준값 기록 |
+| 0c | `42943e5` | `540aafa` | 하강 코드 무변경 | 통과 | 본 문서 및 성능·메모리 기준값 기록 |
+| 1a | `540aafa` (`42943e5`) | `1f983d5` | 0건 (`manifest.json`: `a365527d…`) | 통과 (3모듈, `pub(super)` 8) | `lower/consts.rs` 이동, `wasm_cross_module_e2e` 10/10 |
+| 1b | `1f983d5` | `327ebda` | 0건 (`manifest.json`: `47465940…`) | 통과 (4모듈, `pub(super)` 13) | `lower/descriptors.rs`·`map_release_plan_tests` 이동, 관련 E2E 86/86 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
