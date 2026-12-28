@@ -323,9 +323,22 @@ pub fn analyze_virtual_file(
     let parsed = parse_virtual_file(db, file);
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
     let include_dirs = deps.c_include_dirs(db);
-    let hir = if let Some(mut registry) = import_registry(db, file, deps, false) {
+    let lower = |mut registry: ModuleRegistry| {
         registry.c_include_dirs = include_dirs.clone();
         avocet_hir::lower_with_registry(&source, &parsed.program, &registry)
+    };
+    let hir = if let Some(registry) = import_registry(db, file, deps, false) {
+        let hir = lower(registry);
+        // `E4030` also points into the module that declares the called function. Only a file
+        // that has this error depends on the locations in its imports.
+        let locates = |d: &Diagnostic| d.code == avocet_diag::ErrorCode::E4030.as_str();
+        if hir.diagnostics.iter().any(locates)
+            && let Some(registry) = import_registry(db, file, deps, true)
+        {
+            lower(registry)
+        } else {
+            hir
+        }
     } else {
         avocet_hir::lower_and_check_with_c_includes(&source, &parsed.program, include_dirs)
     };

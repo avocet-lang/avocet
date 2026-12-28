@@ -119,12 +119,13 @@ pub fn withdraw(balance: mut i64, amount: i64) -> i64
 
     // `balance: mut i64` carries `avocet.noalias = true` (preparing for Week 29 LLVM `noalias`)
     assert!(generic.contains("avocet.ownership = \"mut\", avocet.noalias = true"));
-    // Simple `requires` contracts lower to concrete `arith.cmpi` feeding `avocet.assume`!
+    // Each clause is a function whose result the check or the assumption reads.
+    assert!(generic.contains("func.call @\"$requires$withdraw$0\"("));
     assert!(generic.contains("arith.cmpi sgt,"));
     assert!(generic.contains("arith.cmpi sge,"));
     assert!(generic.contains("\"avocet.assume\"("));
     assert!(generic.contains("\"avocet.assert\"("));
-    assert!(generic.contains("\"avocet.old\"("));
+    assert!(generic.contains("func.call @\"$read$withdraw$2\"("));
 
     assert!(pretty.contains("avocet.assume "));
     assert!(pretty.contains("avocet.assert "));

@@ -13,7 +13,6 @@ use avocet_mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirInst, MirOperand, MirProgram, MirRvalue,
     MirStmt, MirStringPart, MirTerminator,
 };
-use avocet_parser::ContractKind;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, types};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -31,10 +30,7 @@ use crate::runtime::TrapTable;
 /// Separates entry checks from a unique-owner FBIP leaf. The wrapper checks the original
 /// preconditions before the leaf can overwrite the first argument.
 fn contracted_fbip_body(f: &MirFn, mir: &MirProgram) -> Option<MirFn> {
-    if f.contracts.is_empty()
-        || f.contracts.iter().any(|c| c.kind != ContractKind::Requires)
-        || f.cfg.rc_stats().reuse_sites != 1
-    {
+    if f.contracts.is_empty() || f.cfg.rc_stats().reuse_sites != 1 {
         return None;
     }
     let name = target_type_name(&f.sig.params.first()?.ty);
@@ -42,21 +38,8 @@ fn contracted_fbip_body(f: &MirFn, mir: &MirProgram) -> Option<MirFn> {
     if def.fields.iter().any(|f| avocet_mir::needs_rc(&f.ty)) {
         return None;
     }
-    let mut body = f.clone();
-    body.contracts.clear();
-    for block in &mut body.cfg.blocks {
-        block.insts.retain(|inst| {
-            !matches!(
-                inst,
-                MirInst::ContractCheck {
-                    kind: avocet_mir::cfg::ContractCheckKind::Requires,
-                    target: None,
-                    ..
-                }
-            )
-        });
-    }
-    (use_fbip_cfg_path(&body) && is_leaf_fbip_candidate(&body)).then_some(body)
+    jit_contracts::without_requires(f)
+        .filter(|body| use_fbip_cfg_path(body) && is_leaf_fbip_candidate(body))
 }
 
 /// Options controlling native `.o` / `.obj` emission via `cranelift-object`.
@@ -356,7 +339,7 @@ pub(crate) fn compile_to_object(
                 ptr_ty,
             )?;
             if leaf_id != uniq_id {
-                jit_contracts::compile_contract_wrapper(
+                jit_contracts::compile_requires_wrapper(
                     &mut module,
                     &mut ctx,
                     &mut builder_ctx,
@@ -365,10 +348,8 @@ pub(crate) fn compile_to_object(
                     leaf_id,
                     &meta,
                     &rt_funcs,
-                    &const_values,
                     &mut TrapTable::default(),
-                    StringSource::Aot(&string_data_ids),
-                    &mut map_descriptors,
+                    true,
                     ptr_ty,
                 )?;
             }
@@ -396,7 +377,6 @@ pub(crate) fn compile_to_object(
                 f,
                 &meta,
                 &rt_funcs,
-                &const_values,
                 &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
                 &mut map_descriptors,
@@ -415,7 +395,6 @@ pub(crate) fn compile_to_object(
             m,
             &meta,
             &rt_funcs,
-            &const_values,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             &mut map_descriptors,
@@ -774,7 +753,6 @@ pub(crate) fn compile_module_object(
                 f,
                 &meta,
                 &rt_funcs,
-                &const_values,
                 &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
                 &mut map_descriptors,
@@ -795,7 +773,6 @@ pub(crate) fn compile_module_object(
             m,
             &meta,
             &rt_funcs,
-            &const_values,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             &mut map_descriptors,
@@ -1082,7 +1059,6 @@ pub(crate) fn compile_single_unit_object(
             target_fn,
             &meta,
             &rt_funcs,
-            &const_values,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             &mut map_descriptors,
@@ -1401,18 +1377,12 @@ fn collect_rvalue_strings(rvalue: &MirRvalue, out: &mut BTreeSet<String>) {
                 collect_op_strings(v, out);
             }
         }
-        MirRvalue::Lambda { .. }
-        | MirRvalue::OldSnapshot(_)
-        | MirRvalue::AsyncSpawn(_)
-        | MirRvalue::DropReuse { .. } => {}
+        MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) | MirRvalue::DropReuse { .. } => {}
     }
 }
 
 fn collect_fn_strings(f: &MirFn, out: &mut BTreeSet<String>) {
     collect_block_strings(&f.body, out);
-    for c in &f.contracts {
-        collect_hir_strings(&c.condition, out);
-    }
     for bb in &f.cfg.blocks {
         for inst in &bb.insts {
             match inst {

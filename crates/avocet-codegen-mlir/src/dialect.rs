@@ -8,7 +8,7 @@
 //!   `avocet.alloc_struct`, `avocet.stack_struct`, `avocet.alloc_list`, `avocet.stack_list`,
 //!   `avocet.field_get`, `avocet.field_set`, `avocet.index_get`, `avocet.index_set`,
 //!   `avocet.promote_atomic`
-//! - **Contracts & Invariants**: `avocet.assume`, `avocet.assert`, `avocet.old`
+//! - **Contracts & Invariants**: `avocet.assume`, `avocet.assert`
 //! - **Data Parallelism**: `avocet.par_map`, `avocet.par_reduce`
 //! - **Structured Concurrency**: `avocet.task.scope`, `avocet.task.spawn`, `avocet.defer_cleanup`
 //!

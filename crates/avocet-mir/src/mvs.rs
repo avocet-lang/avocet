@@ -6,8 +6,8 @@ use avocet_diag::{
 };
 use avocet_hir::const_eval::{eval_consts, inline_invariant_consts};
 use avocet_hir::{
-    BindingOrigin, FnSig, HirBlock, HirCallee, HirEnumVariantKind, HirExpr, HirExprKind,
-    HirIterationSource, HirProgram, HirStmt, HirStringPart, HirStruct, LocalInfo,
+    BindingOrigin, FnSig, HirBlock, HirCallee, HirEnumVariantKind, HirExpr, HirExprKind, HirFn,
+    HirImpl, HirIterationSource, HirProgram, HirStmt, HirStringPart, HirStruct, LocalInfo,
 };
 
 use crate::aliasing::{
@@ -15,11 +15,20 @@ use crate::aliasing::{
     find_second_class_ref_type,
 };
 use crate::cfg_builder::CfgLoweringContext;
+use crate::contracts::{ClauseBody, ClauseBuilder, MirContract};
 use crate::mir::{
     MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImpl, MirIterationPlan,
     MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt, MirStringPart,
     MirStructLitField, MirTest, RootPlace,
 };
+
+/// The CFG name of a method, unique among the bodies of its module.
+fn method_name(imp: &HirImpl, m: &HirFn) -> String {
+    match &imp.trait_name {
+        Some(tr) => format!("<{} as {}>.{}", imp.target_type, tr, m.sig.name),
+        None => format!("{}.{}", imp.target_type, m.sig.name),
+    }
+}
 
 pub(crate) struct MirBuilder<'a> {
     source: &'a SourceFile,
@@ -49,13 +58,64 @@ impl<'a> MirBuilder<'a> {
         }
     }
 
+    /// Generates the functions of the contract clauses of `f` into `clauses`.
+    fn lower_contracts(
+        &mut self,
+        f: &HirFn,
+        owner: String,
+        impl_generics: &[String],
+        clauses: &mut Vec<ClauseBody>,
+    ) -> Vec<MirContract> {
+        let conditions: Vec<MirExpr> = f
+            .contracts
+            .iter()
+            .map(|clause| self.lower_expr(&clause.condition, &f.locals))
+            .collect();
+        let mut builder = ClauseBuilder {
+            sig: &f.sig,
+            owner: &owner,
+            impl_generics,
+            locals: &f.locals,
+            body_span: f.body.span,
+            first_id: self.fn_sigs.len(),
+            first_out: clauses.len(),
+            out: clauses,
+        };
+        f.contracts
+            .iter()
+            .zip(conditions)
+            .map(|(clause, condition)| {
+                let head = (clause.kind, clause.raw_text.as_str(), clause.span);
+                builder.clause(head, &clause.condition, condition)
+            })
+            .collect()
+    }
+
     pub(crate) fn lower_and_verify(&mut self, hir: &HirProgram) -> MirProgram {
         // Week 16: Enforce MVS second-class reference storage ban on structs and enums.
         self.verify_second_class_ref_declarations(hir);
 
+        let mut clauses = Vec::new();
+        let functions: Vec<Vec<MirContract>> = hir
+            .functions
+            .iter()
+            .map(|f| self.lower_contracts(f, f.sig.name.clone(), &[], &mut clauses))
+            .collect();
+        let methods: Vec<Vec<MirContract>> = hir
+            .impls
+            .iter()
+            .flat_map(|imp| imp.methods.iter().map(move |m| (imp, m)))
+            .map(|(imp, m)| {
+                self.lower_contracts(m, method_name(imp, m), &imp.generic_params, &mut clauses)
+            })
+            .collect();
+        self.fn_sigs.extend(clauses.iter().map(|f| f.sig.clone()));
+        let (mut fn_contracts, mut method_contracts) = (functions.into_iter(), methods.into_iter());
+
+        let fn_sigs = self.fn_sigs.clone();
         let cfg_ctx = CfgLoweringContext::new(
             self.source,
-            &self.fn_sigs,
+            &fn_sigs,
             &hir.structs,
             &hir.enums,
             (&hir.imported_structs, &hir.imported_enums),
@@ -67,14 +127,27 @@ impl<'a> MirBuilder<'a> {
             let body = self.lower_block(&f.body, &f.locals);
             self.check_escaping_tail_expr(&body, &f.locals);
             self.current_fn_ret_has_ref = false;
+            let contracts = fn_contracts.next().unwrap_or_default();
             let cfg =
-                cfg_ctx.build_fn_cfg(f.sig.name.clone(), &f.sig, &f.locals, &f.contracts, &body);
+                cfg_ctx.build_fn_cfg(f.sig.name.clone(), &f.sig, &f.locals, &contracts, &body);
             functions.push(MirFn {
                 sig: f.sig.clone(),
                 locals: f.locals.clone(),
-                contracts: f.contracts.clone(),
+                contracts,
                 body,
                 cfg,
+                async_sm: None,
+            });
+        }
+
+        for clause in clauses {
+            let ClauseBody { sig, locals, body } = clause;
+            functions.push(MirFn {
+                cfg: cfg_ctx.build_fn_cfg(sig.name.clone(), &sig, &locals, &[], &body),
+                sig,
+                locals,
+                contracts: Vec::new(),
+                body,
                 async_sm: None,
             });
         }
@@ -87,16 +160,13 @@ impl<'a> MirBuilder<'a> {
                 let body = self.lower_block(&m.body, &m.locals);
                 self.check_escaping_tail_expr(&body, &m.locals);
                 self.current_fn_ret_has_ref = false;
-                let qualified_name = match &imp.trait_name {
-                    Some(tr) => format!("<{} as {}>.{}", imp.target_type, tr, m.sig.name),
-                    None => format!("{}.{}", imp.target_type, m.sig.name),
-                };
-                let cfg =
-                    cfg_ctx.build_fn_cfg(qualified_name, &m.sig, &m.locals, &m.contracts, &body);
+                let contracts = method_contracts.next().unwrap_or_default();
+                let name = method_name(imp, m);
+                let cfg = cfg_ctx.build_fn_cfg(name, &m.sig, &m.locals, &contracts, &body);
                 methods.push(MirFn {
                     sig: m.sig.clone(),
                     locals: m.locals.clone(),
-                    contracts: m.contracts.clone(),
+                    contracts,
                     body,
                     cfg,
                     async_sm: None,

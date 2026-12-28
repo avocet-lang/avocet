@@ -375,3 +375,35 @@ fn check_rejects_package_cyclic_imports_and_updates_on_edit() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A contract clause may call an imported function only while its body has no side effect
+/// (RFC-0030), and the report shows where the other module breaks the rule.
+#[test]
+fn clause_calls_follow_the_body_of_an_imported_function() {
+    let mut server = McpServer::new();
+    let mut check = |body: &str| {
+        server
+            .tool_check(json!({"files":[
+                {"path":"main.avo","content":
+                    "use helper\nfn f(n: i64)\n    requires helper.fine(n)\n{}\nfn main() { f(1) }"},
+                {"path":"helper.avo","content":
+                    format!("pub fn fine(n: i64) -> bool {{\n    {body}\n    return n > 0\n}}")}
+            ], "include_patches": false}))
+            .unwrap()
+    };
+    let allowed = check("let _ = n");
+    assert_eq!(allowed["status"], "ok", "{allowed}");
+
+    let rejected = check("println(n)");
+    let diagnostics = rejected["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{rejected}");
+    assert_eq!(diagnostics[0]["code"], "E4030", "{rejected}");
+    let spans = &diagnostics[0]["spans"];
+    assert_eq!(spans[0]["file"], "main.avo", "{rejected}");
+    assert_eq!(spans[0]["line"], 3, "{rejected}");
+    assert_eq!(spans[1]["file"], "helper.avo", "{rejected}");
+    assert_eq!(spans[1]["line"], 2, "{rejected}");
+
+    let restored = check("let _ = n");
+    assert_eq!(restored["status"], "ok", "{restored}");
+}

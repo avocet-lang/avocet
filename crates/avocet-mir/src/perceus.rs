@@ -84,9 +84,9 @@ pub(crate) fn run_perceus_with_imports(
 
     // Step 1: Collect callee parameter ownership table (all read-only params default to Borrowed).
     let mut callee_ownership = imported_modes.clone();
-    // An `ensures` clause reads the arguments after the body returns, so a function with one
-    // keeps borrowing them: reusing an argument in place would hand the check the result.
-    let may_promote = |contracts: &[avocet_hir::HirContract]| {
+    // An `ensures` clause reads the arguments when the result exists already, so a function with
+    // one keeps borrowing them.
+    let may_promote = |contracts: &[crate::MirContract]| {
         contracts
             .iter()
             .all(|c| c.kind == avocet_parser::ContractKind::Requires)
@@ -996,7 +996,7 @@ fn collect_rvalue_uses(
                 collect_operand_uses(v, vars, out);
             }
         }
-        MirRvalue::Lambda { .. } | MirRvalue::OldSnapshot(_) | MirRvalue::AsyncSpawn(_) => {}
+        MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) => {}
     }
 }
 

@@ -3154,9 +3154,15 @@ fn wasm_lowering_diagnostics(
                 ),
                 None => (source, mir, line.to_string()),
             };
+            let shown = match wasm_error_function(&line) {
+                Some(name) => {
+                    line.replacen(name, &avocet_mir::contracts::source_function(name), 1)
+                }
+                None => line.clone(),
+            };
             avocet_diag::Diagnostic::builder(
                 avocet_diag::ErrorCode::E4017,
-                format!("Target 'wasm32-wasip2' cannot lower this module: {line}"),
+                format!("Target 'wasm32-wasip2' cannot lower this module: {shown}"),
             )
             .with_span(source.diagnostic_span(
                 wasm_error_span(mir, &line).unwrap_or(avocet_diag::ByteSpan::new(0, 0)),
@@ -4207,9 +4213,10 @@ fn build_with_profile(
                     .iter()
                     .flat_map(|(module, release)| {
                         release.cranelift_fns.iter().map(move |(name, reason)| {
+                            let name = avocet_mir::contracts::source_function(name);
                             let name = match module {
                                 Some(module) => format!("{module}.{name}"),
-                                None => name.clone(),
+                                None => name,
                             };
                             (name, reason.clone())
                         })
@@ -4261,7 +4268,7 @@ fn build_with_profile(
         });
         match selection {
             Ok((releases, tool)) => {
-                let llvm_fns: usize = releases.iter().map(|(_, r)| r.llvm_symbols.len()).sum();
+                let llvm_fns: usize = releases.iter().map(|(_, r)| r.llvm_fns()).sum();
                 let total: usize = releases.iter().map(|(_, r)| r.total_fns()).sum();
                 // LLVM-4 (Week 95): a module is an LLVM module when LLVM compiles all of it.
                 let llvm_mods = releases

@@ -632,7 +632,7 @@ impl FnLowerer<'_> {
                             ops,
                         )
                     }
-                    UnaryOp::Not => (self.contract_not(&value.0, ops), MlirType::I1),
+                    UnaryOp::Not => (self.not_i1(&value.0, ops), MlirType::I1),
                     UnaryOp::BitNot => {
                         let value = (
                             self.coerce_int(

@@ -101,10 +101,10 @@ pub fn dot_product(a: [f64], b: [f64]) -> f64
         "node in increment_head must be owned noalias"
     );
     assert_eq!(
-        na.borrowed_readonly_noalias_params, 2,
-        "a and b in dot_product must be borrowed readonly noalias"
+        na.borrowed_readonly_noalias_params, 4,
+        "a and b in dot_product and its contract function must be borrowed readonly noalias"
     );
-    assert_eq!(na.total_noalias_params, 5);
+    assert_eq!(na.total_noalias_params, 7);
 
     // Verify MLIR `llvm` dialect attributes
     let mlir_llvm = &report.llvm.llvm_dialect_mlir;

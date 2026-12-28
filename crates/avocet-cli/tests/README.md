@@ -52,6 +52,7 @@ cargo nextest run -p avocet-cli -E "binary(/^memory_/)"
 | `check_target_e2e` | [`cli_check_target_e2e`](cli_check_target_e2e.rs) |
 | `compound_assignment_order_e2e` | [`language_compound_assignment_order_e2e`](language_compound_assignment_order_e2e.rs) |
 | `compound_shift_count_e2e` | [`numerics_compound_shift_count_e2e`](numerics_compound_shift_count_e2e.rs) |
+| `contract_clause_calls_e2e` | [`language_contract_clause_calls_e2e`](language_contract_clause_calls_e2e.rs) |
 | `contract_conditions_e2e` | [`language_contract_conditions_e2e`](language_contract_conditions_e2e.rs) |
 | `cor6_integer_e2e` | [`numerics_integer_boundary_matrix_e2e`](numerics_integer_boundary_matrix_e2e.rs) |
 | `cpu_benchmarks_e2e` | [`benchmark_cpu_e2e`](benchmark_cpu_e2e.rs) |

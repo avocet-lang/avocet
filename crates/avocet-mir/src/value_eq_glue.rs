@@ -11,9 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use avocet_diag::{ByteSpan, SourceFile};
 use avocet_hir::{
-    BindingOrigin, FnId, FnSig, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirParam,
-    HirPattern, HirPatternKind, HirStruct, LocalId, LocalInfo, Ty, ValueEqKind, ValueEqPlan,
-    ValueEqPlanId,
+    BindingOrigin, FnId, FnSig, HirEnum, HirEnumVariantKind, HirParam, HirPattern, HirPatternKind,
+    HirStruct, LocalId, LocalInfo, Ty, ValueEqKind, ValueEqPlan, ValueEqPlanId,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 
@@ -51,50 +50,6 @@ pub fn eq_function_name(ty: &Ty) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("__eq${}${hash:016x}", crate::monomorph::mangle_ty(ty))
-}
-
-/// Calls `visit` with the compared type of every `==`/`!=` in the contract expression `expr`
-/// that compares through a generated equality function. Contracts stay HIR expressions that
-/// backends evaluate around the body, so they call the same functions as the body does.
-/// `visit` receives the compared type and the span of the comparison.
-pub fn visit_contract_equalities(expr: &HirExpr, visit: &mut dyn FnMut(&Ty, ByteSpan)) {
-    match &expr.kind {
-        HirExprKind::Binary { op, left, right } => {
-            if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                && !matches!(left.kind, HirExprKind::NoneLit)
-                && !matches!(right.kind, HirExprKind::NoneLit)
-                && !avocet_hir::has_primitive_equality(&left.ty)
-            {
-                visit(&left.ty, expr.span);
-            }
-            visit_contract_equalities(left, visit);
-            visit_contract_equalities(right, visit);
-        }
-        HirExprKind::Unary { operand, .. } | HirExprKind::Try(operand) => {
-            visit_contract_equalities(operand, visit)
-        }
-        HirExprKind::Old { inner, .. } => visit_contract_equalities(inner, visit),
-        HirExprKind::Field { base, .. } => visit_contract_equalities(base, visit),
-        HirExprKind::Call { args, .. } => {
-            for arg in args {
-                visit_contract_equalities(arg, visit);
-            }
-        }
-        HirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            visit_contract_equalities(condition, visit);
-            if let Some(tail) = &then_branch.tail_expr {
-                visit_contract_equalities(tail, visit);
-            }
-            if let Some(other) = else_branch {
-                visit_contract_equalities(other, visit);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// The generated value equality functions the Map comparisons (`Binary` `==`/`!=` on Maps)
@@ -186,24 +141,6 @@ pub(crate) fn run_value_eq_glue_pass(source: &SourceFile, program: &mut MirProgr
             } = &expr.kind
             {
                 request(plan);
-            }
-        });
-    }
-    let contracts = program
-        .functions
-        .iter()
-        .chain(program.impls.iter().flat_map(|i| i.methods.iter()))
-        .flat_map(|f| f.contracts.iter());
-    for contract in contracts {
-        visit_contract_equalities(&contract.condition, &mut |ty, _| {
-            // A generic template's contract compares a type parameter; its instances are
-            // compiled with concrete types, so only a type with a valid plan is requested.
-            if ValueEqPlan::build(ty, &structs, &enums)
-                .is_ok_and(|plan| plan.validate_current_lowering().is_ok())
-            {
-                roots
-                    .entry(eq_function_name(ty))
-                    .or_insert_with(|| ty.clone());
             }
         });
     }
@@ -320,6 +257,7 @@ impl Generator<'_> {
                 return_type: Ty::Bool,
                 contract_texts: Vec::new(),
                 inline_hint: true,
+                contract_blocker: None,
                 span: SPAN,
             },
             locals,

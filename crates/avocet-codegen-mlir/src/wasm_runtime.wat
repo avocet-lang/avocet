@@ -426,6 +426,7 @@
   ;; Named trap frames keep the Avocet diagnostic in a backtrace without a host import.
   ;; A host may reuse an instance after a trap, so the ones without operands clear the code.
   (func $trap_contract (global.set $trap_code (i32.const 0)) (unreachable))
+  (func $trap_ensures (global.set $trap_code (i32.const 0)) (unreachable))
   (func $trap_invariant (global.set $trap_code (i32.const 3014)) (unreachable))
   (func $trap_overflow (global.set $trap_code (i32.const 0)) (unreachable))
   (func $trap_div_zero (global.set $trap_code (i32.const 0)) (unreachable))

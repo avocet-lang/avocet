@@ -1690,8 +1690,8 @@ pub(crate) fn compile_and_run_tests(
     let rt_funcs = declare_runtime_funcs(&mut module, false, false, show_stdout)?;
     let foreign_fns = declare_foreign_fns(&mut module, &mir, ptr_ty)?;
 
-    // Evaluate top-level compile-time constants
-    let const_values = eval_consts(&mir)?;
+    // Check that it is possible to evaluate the top-level compile-time constants
+    eval_consts(&mir)?;
 
     // Build struct & enum lookup tables
     let mut struct_by_name = HashMap::new();
@@ -1833,7 +1833,6 @@ pub(crate) fn compile_and_run_tests(
                 f,
                 &meta,
                 &rt_funcs,
-                &const_values,
                 &mut traps,
                 StringSource::Jit(&mut string_pool),
                 &mut map_descriptors,
@@ -1852,7 +1851,6 @@ pub(crate) fn compile_and_run_tests(
             m,
             &meta,
             &rt_funcs,
-            &const_values,
             &mut traps,
             StringSource::Jit(&mut string_pool),
             &mut map_descriptors,
@@ -2083,7 +2081,6 @@ pub(crate) fn compile_and_run_project_tests(
 
     struct DeclaredModule<'a> {
         mod_name: &'a str,
-        const_values: HashMap<String, ConstVal>,
         fn_ids: Vec<Option<FuncId>>,
         methods: HashMap<(String, String), (FuncId, Ty, bool)>,
         method_entries: Vec<(FuncId, &'a MirFn)>,
@@ -2104,7 +2101,7 @@ pub(crate) fn compile_and_run_project_tests(
     // Pass 1: Declare all functions, impl methods, and tests across every module.
     for (m_idx, ((mod_name, _, _), mir)) in modules.iter().zip(mono_mirs.iter()).enumerate() {
         let safe_mod = mod_name.replace(['.', '-'], "_");
-        let const_values = eval_consts(mir)?;
+        eval_consts(mir)?;
 
         let mut fn_ids: Vec<Option<FuncId>> = Vec::with_capacity(mir.functions.len());
         for f in &mir.functions {
@@ -2190,7 +2187,6 @@ pub(crate) fn compile_and_run_project_tests(
 
         declared_modules.push(DeclaredModule {
             mod_name: mod_name.as_str(),
-            const_values,
             fn_ids,
             methods,
             method_entries,
@@ -2307,7 +2303,6 @@ pub(crate) fn compile_and_run_project_tests(
                 f,
                 &meta,
                 &rt_funcs,
-                &decl.const_values,
                 &mut traps,
                 StringSource::Jit(&mut string_pool),
                 &mut map_descriptors,
@@ -2324,7 +2319,6 @@ pub(crate) fn compile_and_run_project_tests(
                 m,
                 &meta,
                 &rt_funcs,
-                &decl.const_values,
                 &mut traps,
                 StringSource::Jit(&mut string_pool),
                 &mut map_descriptors,
@@ -2707,7 +2701,7 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
     let print_f64 = print("avocet_aot_print_f64", f64t)?;
     let print_bool = print("avocet_aot_print_bool", i64t)?;
     Ok(RtFuncs {
-        set_call_site: declare_import(module, set_cs_name, &[i64t], None)?,
+        set_call_site: declare_import(module, set_cs_name, &[i64t], (!is_aot).then_some(i64t))?,
         trap: declare_import(module, trap_name, &[i64t], None)?,
         has_trap: declare_import(module, has_trap_name, &[], Some(i64t))?,
         record_shift_context: declare_import(
@@ -3355,28 +3349,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
 /// `requires` checks, when that takes the FBIP CFG path. A tree wrapper checks the clauses and
 /// calls it with the arguments it received (see `compile_user_fn`).
 pub(crate) fn contracted_fbip_general(f: &MirFn) -> Option<MirFn> {
-    if f.contracts.is_empty()
-        || f.contracts
-            .iter()
-            .any(|c| c.kind != avocet_parser::ContractKind::Requires)
-    {
-        return None;
-    }
-    let mut body = f.clone();
-    body.contracts.clear();
-    for block in &mut body.cfg.blocks {
-        block.insts.retain(|inst| {
-            !matches!(
-                inst,
-                MirInst::ContractCheck {
-                    kind: avocet_mir::ContractCheckKind::Requires,
-                    target: None,
-                    ..
-                }
-            )
-        });
-    }
-    use_fbip_cfg_path(&body).then_some(body)
+    jit_contracts::without_requires(f).filter(use_fbip_cfg_path)
 }
 
 pub(crate) fn use_fbip_cfg_path(f: &MirFn) -> bool {
@@ -3513,6 +3486,7 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
             poll,
             cfg,
             Some(&mir_fn.body),
+            Some(mir_fn),
             meta,
             rt_funcs,
             traps,
@@ -3597,6 +3571,7 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
         func_id,
         &mir_fn.cfg,
         Some(&mir_fn.body),
+        Some(mir_fn),
         meta,
         rt_funcs,
         traps,
@@ -3956,6 +3931,8 @@ fn compile_native_cfg_body<M: Module>(
     func_id: FuncId,
     cfg: &MirCfgBody,
     source_body: Option<&MirBlock>,
+    // The function whose contracts the CFG checks.
+    contracted: Option<&MirFn>,
     meta: &ProgramMeta<'_>,
     rt_funcs: &RtFuncs,
     traps: &mut TrapTable,
@@ -4296,6 +4273,17 @@ fn compile_native_cfg_body<M: Module>(
             } else {
                 i64::from(trap_id)
             };
+            assert_traps.insert(inst as *const MirInst, operand);
+        }
+        if let MirInst::ContractCheck {
+            kind: avocet_mir::ContractCheckKind::Requires | avocet_mir::ContractCheckKind::Ensures,
+            target: None,
+            span,
+            ..
+        } = inst
+        {
+            let owner = contracted.ok_or("contract check outside a function")?;
+            let operand = jit_contracts::register_clause_trap(owner, *span, traps, is_aot_src)?;
             assert_traps.insert(inst as *const MirInst, operand);
         }
         // Any checked integer conversion (`u8(n)`, `u64(x)`, `i64(u)`, also inserted after
@@ -6552,13 +6540,20 @@ fn compile_native_cfg_body<M: Module>(
                     *value = builder.ins().uextend(types::I128, *value);
                 }
             }
-            if !is_aot {
+            let caller_site = (!is_aot).then(|| {
                 let site = traps.register_call_site(span);
                 let site = builder.ins().iconst(types::I64, i64::from(site));
-                builder.ins().call(rt.set_cs, &[site]);
-            }
+                let previous = builder.ins().call(rt.set_cs, &[site]);
+                builder.inst_results(previous)[0]
+            });
             let call = builder.ins().call(callee_ref, &values);
             let result = builder.inst_results(call)[0];
+            // A violated `requires` names the call of the function that declares it.
+            if let Some(site) = caller_site
+                && callee.starts_with("$requires$")
+            {
+                builder.ins().call(rt.set_cs, &[site]);
+            }
             if let Some(scope) = scope {
                 let finished = builder
                     .ins()
@@ -6632,7 +6627,8 @@ fn compile_native_cfg_body<M: Module>(
                     MirInst::ContractCheck {
                         kind:
                             avocet_mir::ContractCheckKind::Assert
-                            | avocet_mir::ContractCheckKind::Requires,
+                            | avocet_mir::ContractCheckKind::Requires
+                            | avocet_mir::ContractCheckKind::Ensures,
                         operand: Some(condition),
                         ..
                     } => {
@@ -7699,11 +7695,6 @@ fn compile_native_cfg_body<M: Module>(
                                     par_lambda_temps.insert(tid.0, lambda);
                                 }
                                 builder.ins().iconst(types::I64, 0)
-                            }
-                            MirRvalue::OldSnapshot(_) => {
-                                let dest_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
-                                    .unwrap_or(Ty::I64);
-                                zero_value(&mut builder, clif_val_ty(&dest_ty))
                             }
                             MirRvalue::Call { callee, args }
                                 if matches!(
@@ -9087,7 +9078,7 @@ fn reload_mut_args(builder: &mut FunctionBuilder<'_>, spills: &[(Variable, Stack
 pub(super) fn emit_native_numeric_cast(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
-    ret_ty: impl Into<NativeTrapExit>,
+    ret_ty: Type,
     val: Value,
     from_ty: &Ty,
     target_ty: &Ty,
@@ -9171,7 +9162,7 @@ pub(super) fn emit_native_numeric_cast(
 fn emit_native_narrow_check(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
-    ret_ty: impl Into<NativeTrapExit>,
+    ret_ty: Type,
     val: Value,
     (operand, min, max): (i64, i64, i64),
 ) {
@@ -9277,22 +9268,10 @@ fn emit_trap_return(builder: &mut FunctionBuilder<'_>, trap: FuncRef, ret_ty: Ty
     builder.ins().return_(&[zero]);
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum NativeTrapExit {
-    Return(Type),
-    Cleanup(Block),
-}
-
-impl From<Type> for NativeTrapExit {
-    fn from(ty: Type) -> Self {
-        Self::Return(ty)
-    }
-}
-
 fn emit_native_check(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
-    exit: impl Into<NativeTrapExit>,
+    ret_ty: Type,
     condition: Value,
     operand: i64,
 ) {
@@ -9303,15 +9282,8 @@ fn emit_native_check(
     builder.switch_to_block(fail);
     let id = builder.ins().iconst(types::I64, operand);
     builder.ins().call(trap, &[id]);
-    match exit.into() {
-        NativeTrapExit::Return(ty) => {
-            let zero = zero_value(builder, ty);
-            builder.ins().return_(&[zero]);
-        }
-        NativeTrapExit::Cleanup(block) => {
-            builder.ins().jump(block, &[]);
-        }
-    }
+    let zero = zero_value(builder, ret_ty);
+    builder.ins().return_(&[zero]);
     builder.switch_to_block(pass);
 }
 
@@ -9322,7 +9294,7 @@ fn emit_checked_integer_binop(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
     riscv64: bool,
-    ret_ty: impl Into<NativeTrapExit>,
+    ret_ty: Type,
     op: BinaryOp,
     lhs: Value,
     rhs: Value,
@@ -9330,7 +9302,6 @@ fn emit_checked_integer_binop(
     overflow: Option<i64>,
     division: Option<i64>,
 ) -> Value {
-    let ret_ty = ret_ty.into();
     if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
         let nonzero = builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
         emit_native_check(
@@ -9750,9 +9721,8 @@ pub(crate) fn compile_user_fn<M: Module>(
     mir_fn: &MirFn,
     meta: &ProgramMeta<'_>,
     rt_funcs: &RtFuncs,
-    const_values: &HashMap<String, ConstVal>,
     traps: &mut TrapTable,
-    mut string_src: StringSource<'_>,
+    string_src: StringSource<'_>,
     map_descriptors: &mut MapDescriptorCache,
     ptr_ty: Type,
 ) -> Result<(), String> {
@@ -9779,7 +9749,6 @@ pub(crate) fn compile_user_fn<M: Module>(
             ptr_ty,
         );
     }
-    let mut native_body = None;
     // `requires` around an FBIP body that consumes the arguments it is passed, like any FBIP
     // function.
     if let Some(body) = contracted_fbip_general(mir_fn) {
@@ -9793,6 +9762,7 @@ pub(crate) fn compile_user_fn<M: Module>(
         let body_id = module
             .declare_anonymous_function(&sig)
             .map_err(|e| e.to_string())?;
+        let is_aot = matches!(string_src, StringSource::Aot(_));
         compile_native_cfg_fn(
             module,
             ctx,
@@ -9802,57 +9772,11 @@ pub(crate) fn compile_user_fn<M: Module>(
             meta,
             rt_funcs,
             traps,
-            string_src.reborrow(),
+            string_src,
             map_descriptors,
             ptr_ty,
         )?;
-        native_body = Some(body_id);
-    } else if meta.owned_cfg_fns.contains(&func_id) {
-        if mir_fn.contracts.is_empty() {
-            return compile_native_cfg_fn(
-                module,
-                ctx,
-                builder_ctx,
-                func_id,
-                mir_fn,
-                meta,
-                rt_funcs,
-                traps,
-                string_src,
-                map_descriptors,
-                ptr_ty,
-            );
-        }
-        // The contract wrapper evaluates HIR clauses around the native body,
-        // which borrows the same arguments and returns the owned result.
-        // A `mut` parameter is forwarded as the address the wrapper received.
-        let mut sig = module.make_signature();
-        for p in &mir_fn.sig.params {
-            let param_ty = if p.is_mut { ptr_ty } else { clif_val_ty(&p.ty) };
-            sig.params.push(AbiParam::new(param_ty));
-        }
-        sig.returns
-            .push(AbiParam::new(clif_val_ty(&mir_fn.sig.return_type)));
-        let body_id = module
-            .declare_anonymous_function(&sig)
-            .map_err(|e| e.to_string())?;
-        compile_native_cfg_fn(
-            module,
-            ctx,
-            builder_ctx,
-            body_id,
-            mir_fn,
-            meta,
-            rt_funcs,
-            traps,
-            string_src.reborrow(),
-            map_descriptors,
-            ptr_ty,
-        )?;
-        native_body = Some(body_id);
-    }
-    if let Some(body_id) = native_body {
-        return jit_contracts::compile_contract_wrapper(
+        return jit_contracts::compile_requires_wrapper(
             module,
             ctx,
             builder_ctx,
@@ -9861,7 +9785,20 @@ pub(crate) fn compile_user_fn<M: Module>(
             body_id,
             meta,
             rt_funcs,
-            const_values,
+            traps,
+            is_aot,
+            ptr_ty,
+        );
+    }
+    if meta.owned_cfg_fns.contains(&func_id) {
+        return compile_native_cfg_fn(
+            module,
+            ctx,
+            builder_ctx,
+            func_id,
+            mir_fn,
+            meta,
+            rt_funcs,
             traps,
             string_src,
             map_descriptors,
@@ -9908,6 +9845,7 @@ fn compile_test_fn(
         func_id,
         &test.cfg,
         Some(&test.body),
+        None,
         meta,
         rt_funcs,
         traps,

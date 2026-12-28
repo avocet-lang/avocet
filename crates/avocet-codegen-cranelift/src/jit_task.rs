@@ -235,6 +235,7 @@ pub(super) fn compile_adapters<M: Module>(
         drop_captures,
         &cleanup,
         None,
+        None,
         meta,
         rt,
         traps,

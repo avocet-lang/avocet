@@ -43,7 +43,13 @@ pub struct NativeRelease {
 impl NativeRelease {
     /// The number of concrete user functions and methods.
     pub fn total_fns(&self) -> usize {
-        self.llvm_symbols.len() + self.cranelift_fns.len()
+        self.llvm_fns() + self.cranelift_fns.len()
+    }
+
+    /// The number of these that LLVM compiles. A contract clause counts as part of its function.
+    pub fn llvm_fns(&self) -> usize {
+        let clause = |symbol: &&String| !avocet_mir::contracts::is_clause_symbol(symbol);
+        self.llvm_symbols.iter().filter(clause).count()
     }
 }
 

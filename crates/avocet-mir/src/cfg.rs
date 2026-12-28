@@ -11,47 +11,9 @@
 use std::fmt::{self, Write};
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{EnumId, FloatUnaryOp, FnId, HirExpr, HirExprKind, LocalId, StructId, Ty};
+use avocet_hir::{EnumId, FloatUnaryOp, FnId, LocalId, StructId, Ty};
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
-
-/// Visits entry snapshots in contract evaluation order. An `old` expression is one
-/// snapshot, so its operand is evaluated by the contract emitter at entry.
-pub fn visit_old_snapshots<'a>(expr: &'a HirExpr, visit: &mut impl FnMut(&'a HirExpr)) {
-    match &expr.kind {
-        HirExprKind::Old { .. } => visit(expr),
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::Try(operand)
-        | HirExprKind::Field { base: operand, .. } => visit_old_snapshots(operand, visit),
-        HirExprKind::Binary { left, right, .. }
-        | HirExprKind::Index {
-            base: left,
-            index: right,
-        } => {
-            visit_old_snapshots(left, visit);
-            visit_old_snapshots(right, visit);
-        }
-        HirExprKind::Call { args, .. } => {
-            for arg in args {
-                visit_old_snapshots(arg, visit);
-            }
-        }
-        HirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            visit_old_snapshots(condition, visit);
-            if let Some(tail) = &then_branch.tail_expr {
-                visit_old_snapshots(tail, visit);
-            }
-            if let Some(other) = else_branch {
-                visit_old_snapshots(other, visit);
-            }
-        }
-        _ => {}
-    }
-}
 
 /// Identifier of a basic block within a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -274,7 +236,6 @@ pub enum MirRvalue {
     Lambda {
         params: Vec<String>,
     },
-    OldSnapshot(String),
     UnwrapTry(MirOperand),
     PropagateTry(MirOperand),
     /// Discriminant of a non-null tagged box (`Result`: `Ok` 0 / `Err` 1; enum: variant index).
@@ -425,13 +386,6 @@ impl fmt::Display for MirRvalue {
                 write!(f, ")")
             }
             MirRvalue::Lambda { params } => write!(f, "lambda(|{}| ...)", params.join(", ")),
-            MirRvalue::OldSnapshot(expr) => {
-                if expr.starts_with("old(") && expr.ends_with(')') {
-                    write!(f, "{expr}")
-                } else {
-                    write!(f, "old({expr})")
-                }
-            }
             MirRvalue::UnwrapTry(op) => write!(f, "unwrap_try({op})"),
             MirRvalue::VariantTag(op) => write!(f, "variant_tag({op})"),
             MirRvalue::VariantField {
@@ -546,9 +500,9 @@ pub enum MirInst {
         kind: ContractCheckKind,
         condition: String,
         target: Option<String>,
-        /// For `assert`: the lowered condition and the literal message, if any. A `requires`
-        /// of a built-in function is checked at the call: it has a lowered condition, and
-        /// `target` names the function. Other contract kinds keep only the source text in
+        /// The lowered condition of `assert`, `requires` and `ensures`, and the literal message
+        /// of an `assert`, if any. A `requires` of a built-in function is checked at the call,
+        /// and `target` names the function. An `invariant` keeps only the source text in
         /// `condition`.
         #[serde(default)]
         operand: Option<MirOperand>,
@@ -1145,10 +1099,7 @@ pub fn for_each_operand_mut(cfg: &mut MirCfgBody, f: &mut dyn FnMut(&mut MirOper
                 f(k);
                 f(v);
             }),
-            MirRvalue::Lambda { .. }
-            | MirRvalue::OldSnapshot(_)
-            | MirRvalue::AsyncSpawn(_)
-            | MirRvalue::DropReuse { .. } => {}
+            MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) | MirRvalue::DropReuse { .. } => {}
         }
     }
     let f: &mut dyn FnMut(&mut MirOperand) = &mut |op| operand(op, f);

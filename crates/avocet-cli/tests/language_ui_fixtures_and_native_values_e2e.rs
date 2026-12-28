@@ -414,6 +414,56 @@ native_trap_tests! {
         "E3014", "let x = Gauge { level: 1 }\n    let y = update(x)\n    print(y.level)";
 }
 
+/// An invariant over `name.len` reads the field, not the local of the function that builds the
+/// record: LLVM Release once checked the first parameter and trapped on a valid record.
+#[test]
+fn native_executables_read_the_field_in_an_invariant_length() {
+    let dir = std::env::temp_dir().join(format!("avocet_invariant_len_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("main.avo");
+    let executable = dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        &path,
+        r#"struct User {
+    age: i64
+    name: str
+    invariant name.len > 0
+}
+
+fn make(name: str, other: str) -> User { return User { age: other.len, name: name } }
+
+pub fn main() {
+    println(make("bob", "").name)
+    println(make("", "x").age)
+}
+"#,
+    )
+    .unwrap();
+    for flags in [&[][..], &["--release"][..]] {
+        let build = avocet()
+            .arg("build")
+            .args(flags)
+            .arg("-o")
+            .arg(&executable)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{flags:?}: {build:?}");
+        let run = Command::new(&executable).output().unwrap();
+        assert_eq!(run.status.code(), Some(101), "{flags:?}: {run:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim_end(),
+            "bob",
+            "{flags:?}: {run:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("E3014"),
+            "{flags:?}: {run:?}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Debug and Release executables of a `main` with `body` stop with `code`.
 fn assert_native_trap(name: &str, code: &str, body: &str) {
     let dir = std::env::temp_dir().join(format!("avocet_r1_aot_{name}_{}", std::process::id()));

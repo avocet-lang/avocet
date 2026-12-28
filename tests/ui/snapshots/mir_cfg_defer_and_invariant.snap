@@ -19,14 +19,23 @@ fn audit_finish() -> () {
 
 fn make_temp(c: f64) -> Temperature {
   bb0 (entry):
+    _t0 = $requires$make_temp$0(c)
     check_requires(c >= -273.15)
-    _t0 = Temperature { celsius: c }
-    check_invariant[Temperature@construct](_t0: celsius >= -273.15)
+    _t1 = Temperature { celsius: c }
+    check_invariant[Temperature@construct](_t1: celsius >= -273.15)
     StorageLive(t)
-    t = _t0
+    t = _t1
     _ret = t
     StorageDead(t)
     check_invariant[Temperature@exit](_ret: celsius >= -273.15)
+    return _ret
+}
+
+fn $requires$make_temp$0(c: f64) -> bool {
+  bb0 (entry):
+    _t0 = Neg(273.15)
+    _t1 = c >= _t0
+    _ret = _t1
     return _ret
 }
 

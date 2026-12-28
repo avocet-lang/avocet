@@ -891,8 +891,7 @@ fn cfg_body_supported(
     let special_temps: HashSet<usize> = reuse_tokens.union(&par_lambda_temps).copied().collect();
     // Heap parameters are borrowed, or `owned` when Perceus promoted an FBIP update: the body
     // then consumes the argument, and callers pass a reference of their own
-    // (`ProgramMeta::owned_params`). `requires`/`ensures` run in a native contract wrapper
-    // (`jit_contracts::compile_contract_wrapper`); Perceus keeps the arguments of an `ensures`
+    // (`ProgramMeta::owned_params`). Perceus keeps the arguments of a function with `ensures`
     // borrowed.
     if !supported_ty(&cfg.return_type)
         || cfg.params.iter().any(|p| !supported_ty(&p.ty))
@@ -1361,14 +1360,12 @@ fn cfg_body_supported(
                     && op_supported(src_index)
             }
             MirInst::StorageLive { .. }
-            | MirInst::StorageDead { .. }
-            | MirInst::ContractCheck {
-                kind: ContractCheckKind::Requires | ContractCheckKind::Ensures,
-                operand: None,
-                ..
-            } => true,
+            | MirInst::StorageDead { .. } => true,
             MirInst::ContractCheck {
-                kind: ContractCheckKind::Assert | ContractCheckKind::Requires,
+                kind:
+                    ContractCheckKind::Assert
+                    | ContractCheckKind::Requires
+                    | ContractCheckKind::Ensures,
                 operand: Some(condition),
                 ..
             } => op_supported(condition) && operand_ty(condition) == Some(Ty::Bool),
@@ -1659,8 +1656,6 @@ fn cfg_body_supported(
                     MirRvalue::Lambda { .. } => {
                         matches!(place, MirPlace::Temp(id) if par_lambda_temps.contains(&id.0))
                     }
-                    // `jit_contracts::compile_contract_wrapper` evaluates `old(...)` snapshots.
-                    MirRvalue::OldSnapshot(_) => true,
                     MirRvalue::DropReuse {
                         place: old,
                         type_name,
@@ -2090,6 +2085,9 @@ fn describe_inst(
     let what = match rvalue {
         MirRvalue::Call { callee, .. } if callee == "value.__invoke" => {
             "this call through a function value".to_string()
+        }
+        MirRvalue::Call { callee, .. } if avocet_mir::contracts::is_clause_fn(callee) => {
+            "this contract clause".to_string()
         }
         MirRvalue::Call { callee, .. } => match super::jit_values::closure_target(callee) {
             Some(target) if target.starts_with('$') => "this lambda".to_string(),

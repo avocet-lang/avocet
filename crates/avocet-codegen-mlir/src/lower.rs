@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{FnSig, HirContract, HirExpr, HirExprKind, HirLambdaParam, Ty, ValueLayouts};
+use avocet_hir::{FnSig, HirExpr, HirExprKind, HirLambdaParam, Ty, ValueLayouts};
 
 /// The 64-bit word of an integer literal (`u64` values above `i64::MAX` as their bit pattern).
 fn literal_word(raw: &str) -> i64 {
@@ -600,7 +600,6 @@ fn lower_mir_with_externs(
             f.sig.is_async,
             &direct_lists,
             &foreign,
-            &f.contracts,
             &const_literals,
             &const_values,
         ));
@@ -629,7 +628,6 @@ fn lower_mir_with_externs(
                 m.sig.is_async,
                 &direct_lists,
                 &foreign,
-                &m.contracts,
                 &const_literals,
                 &const_values,
             ));
@@ -653,7 +651,6 @@ fn lower_mir_with_externs(
                 false,
                 &direct_lists,
                 &foreign,
-                &[],
                 &const_literals,
                 &const_values,
             ));
@@ -675,7 +672,6 @@ fn lower_mir_with_externs(
             false,
             &direct_lists,
             &foreign,
-            &[],
             &const_literals,
             &const_values,
         ));
@@ -1067,7 +1063,7 @@ struct FnLowerer<'a> {
     slotted: HashMap<SlotKey, (MlirValue, MlirType)>,
     /// Direct SSA bindings for immutable params & single-block temps.
     direct_ssa: HashMap<SlotKey, (MlirValue, MlirType)>,
-    /// Lookup from local variable name -> LocalId index for contract condition lowering.
+    /// Lookup from local variable name -> LocalId index for the target of an invariant check.
     name_to_local: HashMap<String, usize>,
     /// Queued `std.par.*` lambda bodies extracted in source order from the structured `MirBlock`.
     par_lambdas: HashMap<ByteSpan, (Vec<HirLambdaParam>, MirExpr)>,
@@ -1076,18 +1072,12 @@ struct FnLowerer<'a> {
     extra_blocks: Vec<MlirBlock>,
     /// Kernel constructs of the current `std.par` lambda that have no scalar MLIR lowering yet.
     par_unsupported: Vec<String>,
-    /// `requires`/`ensures` conditions of the function by source span, for conditions the
-    /// textual contract lowering cannot express (Week 93).
-    contracts: Vec<(ByteSpan, HirExpr)>,
-    old_slots: HashMap<ByteSpan, MirPlace>,
-    capturing_old: bool,
-    contract_strings: Vec<MlirValue>,
     /// The record whose struct `invariant` is being lowered: there, local `i` of the condition
     /// names field `i` (Week 97).
     invariant_record: Option<(MlirValue, Ty)>,
-    /// Within the right operand of a contract's `and`/`or`: the `i1` that holds when that
-    /// operand is evaluated. See [`FnLowerer::guard_contract_int_operands`].
-    contract_guard: Option<MlirValue>,
+    /// Within the right operand of an invariant's `and`/`or`: the `i1` that holds when that
+    /// operand is evaluated. See [`FnLowerer::guard_invariant_operands`].
+    invariant_guard: Option<MlirValue>,
     /// The Avocet return type, for `result.field` in an `ensures` condition.
     return_avo_ty: Ty,
     /// See [`lower_mir_for_native_release`].
@@ -1418,12 +1408,8 @@ impl<'a> FnLowerer<'a> {
             native_par,
             extra_blocks: Vec::new(),
             par_unsupported: Vec::new(),
-            contracts: Vec::new(),
             invariant_record: None,
-            contract_guard: None,
-            old_slots: HashMap::new(),
-            capturing_old: false,
-            contract_strings: Vec::new(),
+            invariant_guard: None,
             return_avo_ty: cfg.return_type.clone(),
             native_release,
             map_cursors,
@@ -5233,17 +5219,6 @@ impl<'a> FnLowerer<'a> {
                 });
                 (res, MlirType::AvocetObj)
             }
-            MirRvalue::OldSnapshot(expr_str) => {
-                let res_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
-                let res = self.fresh_val();
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.old".to_string(),
-                    result: Some((res.clone(), res_ty.clone())),
-                    operands: Vec::new(),
-                    attrs: vec![("expr".to_string(), MlirAttr::Str(expr_str.clone()))],
-                });
-                (res, res_ty)
-            }
             MirRvalue::VariantTag(op) => {
                 let (v, ty) = self.lower_operand(op, ops);
                 let res = self.fresh_val();
@@ -6885,94 +6860,36 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
-    /// Lowers a contract condition string (`amount > 0`, `a.len == b.len`, `balance >= amount`, etc.)
-    /// into an `i1` SSA value using concrete `arith.cmpi` when possible, or `avocet.contract_cond`
-    /// as a general fallback for compound expressions.
-    fn lower_contract_condition(
-        &mut self,
-        expr: &str,
-        condition: Option<&HirExpr>,
-        ops: &mut Vec<MlirOp>,
-    ) -> MlirValue {
-        let trimmed = expr.trim();
-        // The predicates below are signed; the typed lowering orders unsigned operands.
-        let unsigned_order = matches!(
-            condition.map(|condition| &condition.kind),
-            Some(HirExprKind::Binary {
-                op: BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge,
-                left,
-                ..
-            }) if int_signed(&left.ty) == Some(false)
-        );
-        let cmp_ops = [
-            ("==", CmpIPred::Eq),
-            ("!=", CmpIPred::Ne),
-            (">=", CmpIPred::Sge),
-            ("<=", CmpIPred::Sle),
-            (">", CmpIPred::Sgt),
-            ("<", CmpIPred::Slt),
-        ];
-        for (sym, pred) in cmp_ops {
-            if let Some((lhs_s, rhs_s)) = trimmed.split_once(sym) {
-                let lhs_s = lhs_s.trim();
-                let rhs_s = rhs_s.trim();
-                // Avoid splitting inside compound expressions containing `and`/`or`/`+`/`-`
-                if !unsigned_order
-                    && !lhs_s.contains(' ')
-                    && !rhs_s.contains(' ')
-                    && let Some((lv, lty)) = self.try_lower_simple_contract_atom(lhs_s, ops)
-                    && let Some((rv, rty)) = self.try_lower_simple_contract_atom(rhs_s, ops)
-                    && matches!(
-                        lty,
-                        MlirType::I1 | MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I64
-                    )
-                {
-                    let rv_coerced = self.coerce_type(rv, &rty, &lty, ops);
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::CmpI {
-                        result: res.clone(),
-                        pred,
-                        lhs: lv,
-                        rhs: rv_coerced,
-                        ty: lty,
-                    });
-                    return res;
-                }
-            }
-        }
-
-        if let Some(condition) = condition
-            && let Some(value) = self.lower_hir_condition(condition, ops)
-        {
-            return value;
-        }
+    /// A condition that this pipeline only shows, by its source text.
+    fn opaque_condition(&mut self, expr: &str, ops: &mut Vec<MlirOp>) -> MlirValue {
         let res = self.fresh_val();
         ops.push(MlirOp::AvocetGeneric {
             op_name: "avocet.contract_cond".to_string(),
             result: Some((res.clone(), MlirType::I1)),
             operands: Vec::new(),
-            attrs: vec![("expr".to_string(), MlirAttr::Str(trimmed.to_string()))],
+            attrs: vec![("expr".to_string(), MlirAttr::Str(expr.trim().to_string()))],
         });
         res
     }
 
-    /// Lowers the typed condition of a `requires`/`ensures` clause to an `i1`, or `None` (and
-    /// no operations) when it uses a form without a lowering here: literals, parameters,
-    /// `result`, record fields, `str.len`, arithmetic, comparisons, `and`/`or`/`not` and
-    /// negation are lowered. Native Release also reads named entry snapshots. Integer
+    /// Lowers the typed condition of an `invariant` to an `i1`, or `None` (and no operations)
+    /// when it uses a form without a lowering here: literals, the fields of the record,
+    /// `str.len`, arithmetic, comparisons, `and`/`or`/`not` and negation are lowered. Integer
     /// `/` and `%` keep their zero-divisor checks.
-    fn lower_hir_condition(&mut self, expr: &HirExpr, ops: &mut Vec<MlirOp>) -> Option<MlirValue> {
+    fn lower_invariant_condition(
+        &mut self,
+        expr: &HirExpr,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<MlirValue> {
         let mut scratch = Vec::new();
         let saved = self.next_ssa;
-        match self.lower_hir_contract_expr(expr, &mut scratch) {
+        match self.lower_invariant_expr(expr, &mut scratch) {
             Some((value, MlirType::I1)) => {
-                self.drop_contract_strings(&mut scratch);
                 ops.extend(scratch);
                 Some(value)
             }
             _ => {
                 self.next_ssa = saved;
-                self.contract_strings.clear();
                 None
             }
         }
@@ -7007,36 +6924,7 @@ impl<'a> FnLowerer<'a> {
         (result, result_ty)
     }
 
-    fn drop_contract_strings(&mut self, ops: &mut Vec<MlirOp>) {
-        for text in std::mem::take(&mut self.contract_strings) {
-            self.emit_value_drop(text, MlirType::AvocetStr, &Ty::Str, ops);
-        }
-    }
-
-    fn capture_old(&mut self, inner: &HirExpr, place: &MirPlace, ops: &mut Vec<MlirOp>) -> bool {
-        let mut scratch = Vec::new();
-        self.capturing_old = true;
-        let value = self.lower_hir_contract_expr(inner, &mut scratch);
-        self.capturing_old = false;
-        let Some((value, ty)) = value else {
-            self.contract_strings.clear();
-            return false;
-        };
-        // Hold a separate reference so the body's ordinary COW preserves the entry value.
-        if avocet_mir::needs_rc(&inner.ty) {
-            scratch.push(MlirOp::AvocetDup {
-                value: value.clone(),
-                ty: ty.clone(),
-                avocet_ty: inner.ty.to_string(),
-            });
-        }
-        self.write_place(place, value, ty, &mut scratch);
-        self.drop_contract_strings(&mut scratch);
-        ops.extend(scratch);
-        true
-    }
-
-    fn lower_hir_contract_expr(
+    fn lower_invariant_expr(
         &mut self,
         expr: &HirExpr,
         ops: &mut Vec<MlirOp>,
@@ -7084,22 +6972,12 @@ impl<'a> FnLowerer<'a> {
                 let (_, _, literal) = self.const_literals.iter().find(|(n, ..)| n == name)?;
                 Some(self.lower_operand(&literal.clone(), ops))
             }
-            HirExprKind::Local(id) if self.invariant_record.is_some() => {
-                self.invariant_field(id.0, ops)
-            }
-            // In an invariant, locals name fields of the checked record, not function locals.
-            // A nested field needs a dedicated projection; never resolve it against this function.
-            HirExprKind::Field { .. } if self.wasm && self.invariant_record.is_some() => None,
-            HirExprKind::Old { .. } if self.capturing_old => None,
-            HirExprKind::ResultRef if self.capturing_old => None,
+            // Locals name fields of the checked record, not function locals.
+            HirExprKind::Local(id) => self.invariant_field(id.0, ops),
             HirExprKind::Field { base, field, .. }
-                if self.native_release
-                    && self.invariant_record.is_none()
-                    && field == "len"
-                    && base.ty == Ty::Str
-                    && self.hir_contract_place(base).is_none() =>
+                if self.native_release && field == "len" && base.ty == Ty::Str =>
             {
-                let base = self.lower_hir_contract_expr(base, ops)?;
+                let base = self.lower_invariant_expr(base, ops)?;
                 let result = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.len".into(),
@@ -7109,27 +6987,8 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some((result, MlirType::I64))
             }
-            HirExprKind::Local(_)
-            | HirExprKind::ResultRef
-            | HirExprKind::Old { .. }
-            | HirExprKind::Field { .. } => {
-                let place = self.hir_contract_place(expr)?;
-                if let MirPlace::Field { base, field } = &place {
-                    let base_ty = self.place_avo_ty(base)?;
-                    let known = self.field_offset(&base_ty, field).is_some()
-                        || field == "len"
-                            && (base_ty == Ty::Str
-                                || self.native_release
-                                    && matches!(base_ty, Ty::List(_) | Ty::Map { .. }));
-                    if !known {
-                        return None;
-                    }
-                }
-                let (value, ty) = self.lower_place_read(&place, ops);
-                Some((value, ty))
-            }
             HirExprKind::Unary { op, operand } => {
-                let (value, ty) = self.lower_hir_contract_expr(operand, ops)?;
+                let (value, ty) = self.lower_invariant_expr(operand, ops)?;
                 if self.native_release && *op == UnaryOp::BitNot && ty == MlirType::I64 {
                     let mask = match operand.ty {
                         Ty::U8 => i64::from(u8::MAX),
@@ -7200,7 +7059,7 @@ impl<'a> FnLowerer<'a> {
                 if *op == UnaryOp::Neg && (self.native_release || self.wasm) {
                     let signed = int_signed(&operand.ty);
                     let (konst, value) =
-                        self.guard_contract_int_operands(BinaryOp::Sub, konst, value, ops);
+                        self.guard_invariant_operands(BinaryOp::Sub, konst, value, ops);
                     let (res, ty) = self.lower_binop(
                         BinaryOp::Sub,
                         (konst, ty.clone()),
@@ -7229,38 +7088,10 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some((res, ty))
             }
-            HirExprKind::Call {
-                callee: avocet_hir::HirCallee::BuiltinCast(target),
-                args,
-            } if self.native_release => {
-                let [arg] = args.as_slice() else {
-                    return None;
-                };
-                let (mut value, ty) = self.lower_hir_contract_expr(arg, ops)?;
-                if let Some(guard) = self.contract_guard.clone() {
-                    let zero = self.emit_default_value(&ty, ops);
-                    let safe = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "arith.select".into(),
-                        result: Some((safe.clone(), ty.clone())),
-                        operands: vec![
-                            (guard, MlirType::I1),
-                            (value, ty.clone()),
-                            (zero, ty.clone()),
-                        ],
-                        attrs: Vec::new(),
-                    });
-                    value = safe;
-                }
-                Some(self.lower_native_numeric_convert((value, ty), target, arg.ty == Ty::U64, ops))
-            }
             HirExprKind::Binary { op, left, right } => {
                 // This lowering evaluates both operands. Preserve short-circuit semantics by
                 // rejecting logical invariants until they have control-flow lowering.
-                if self.wasm
-                    && self.invariant_record.is_some()
-                    && matches!(op, BinaryOp::And | BinaryOp::Or)
-                {
+                if self.wasm && matches!(op, BinaryOp::And | BinaryOp::Or) {
                     return None;
                 }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
@@ -7277,7 +7108,7 @@ impl<'a> FnLowerer<'a> {
                     if left_none || right_none {
                         let other = if left_none { right } else { left };
                         if matches!(&other.ty, Ty::Optional(_)) {
-                            let (val, ty) = self.lower_hir_contract_expr(other, ops)?;
+                            let (val, ty) = self.lower_invariant_expr(other, ops)?;
                             let res = self.fresh_val();
                             ops.push(MlirOp::AvocetGeneric {
                                 op_name: "avocet.none_eq".into(),
@@ -7292,27 +7123,18 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                 }
-                let (mut lv, mut lty) = self.lower_hir_contract_expr(left, ops)?;
-                let outer_guard = self.contract_guard.clone();
+                let (mut lv, mut lty) = self.lower_invariant_expr(left, ops)?;
+                let outer_guard = self.invariant_guard.clone();
                 if matches!(op, BinaryOp::And | BinaryOp::Or)
                     && lty == MlirType::I1
-                    && contract_int_op_may_trap(right)
+                    && int_op_may_trap(right)
                 {
-                    self.contract_guard =
-                        Some(self.contract_right_guard(*op, &lv, outer_guard.clone(), ops));
+                    self.invariant_guard =
+                        Some(self.invariant_right_guard(*op, &lv, outer_guard.clone(), ops));
                 }
-                let lowered_right = self.lower_hir_contract_expr(right, ops);
-                self.contract_guard = outer_guard;
+                let lowered_right = self.lower_invariant_expr(right, ops);
+                self.invariant_guard = outer_guard;
                 let (mut rv, mut rty) = lowered_right?;
-                if self.native_release
-                    && *op == BinaryOp::Add
-                    && lty == MlirType::AvocetStr
-                    && rty == MlirType::AvocetStr
-                {
-                    let result = self.lower_binop(*op, (lv, lty), (rv, rty), [None; 2], ops);
-                    self.contract_strings.push(result.0.clone());
-                    return Some(result);
-                }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && !avocet_hir::has_primitive_equality(&left.ty)
                 {
@@ -7406,7 +7228,7 @@ impl<'a> FnLowerer<'a> {
                             | BinaryOp::Mod
                     )
                 {
-                    (lv, rv) = self.guard_contract_int_operands(*op, lv, rv, ops);
+                    (lv, rv) = self.guard_invariant_operands(*op, lv, rv, ops);
                 }
                 let result = self.lower_binop(
                     *op,
@@ -7431,9 +7253,9 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
-    /// The `i1` under which the right operand of a contract's `and`/`or` is evaluated: the
+    /// The `i1` under which the right operand of an invariant's `and`/`or` is evaluated: the
     /// left operand allows it, and so does the guard of the enclosing operand.
-    fn contract_right_guard(
+    fn invariant_right_guard(
         &mut self,
         op: BinaryOp,
         left: &MlirValue,
@@ -7442,7 +7264,7 @@ impl<'a> FnLowerer<'a> {
     ) -> MlirValue {
         let mut guard = left.clone();
         if op == BinaryOp::Or {
-            guard = self.contract_not(&guard, ops);
+            guard = self.not_i1(&guard, ops);
         }
         let Some(outer) = outer else {
             return guard;
@@ -7458,7 +7280,7 @@ impl<'a> FnLowerer<'a> {
         res
     }
 
-    fn contract_not(&mut self, value: &MlirValue, ops: &mut Vec<MlirOp>) -> MlirValue {
+    fn not_i1(&mut self, value: &MlirValue, ops: &mut Vec<MlirOp>) -> MlirValue {
         let truth = self.fresh_val();
         ops.push(MlirOp::ConstBool {
             result: truth.clone(),
@@ -7475,18 +7297,18 @@ impl<'a> FnLowerer<'a> {
         res
     }
 
-    /// The `i64` operands of an integer operation in a contract, for a check that must not
+    /// The `i64` operands of an integer operation in an invariant, for a check that must not
     /// trap where `and`/`or` skips it. Both operands of `and`/`or` are lowered in line, which
     /// is unobservable but for these traps, so a skipped operation computes `0 op 0`, or
     /// `0 / 1` for `/` and `%`. Outside a right operand the values are unchanged.
-    fn guard_contract_int_operands(
+    fn guard_invariant_operands(
         &mut self,
         op: BinaryOp,
         lhs: MlirValue,
         rhs: MlirValue,
         ops: &mut Vec<MlirOp>,
     ) -> (MlirValue, MlirValue) {
-        let Some(guard) = self.contract_guard.clone() else {
+        let Some(guard) = self.invariant_guard.clone() else {
             return (lhs, rhs);
         };
         let word = |this: &mut Self, bit: MlirValue, ops: &mut Vec<MlirOp>| {
@@ -7515,7 +7337,7 @@ impl<'a> FnLowerer<'a> {
         let lhs = binary(self, ArithIntBinOp::AndI, lhs, mask.clone(), ops);
         let mut rhs = binary(self, ArithIntBinOp::AndI, rhs, mask, ops);
         if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
-            let skipped = self.contract_not(&guard, ops);
+            let skipped = self.not_i1(&guard, ops);
             let skipped = word(self, skipped, ops);
             rhs = binary(self, ArithIntBinOp::OrI, rhs, skipped, ops);
         }
@@ -7600,85 +7422,11 @@ impl<'a> FnLowerer<'a> {
             .condition
             .clone();
         self.invariant_record = Some((record, record_ty));
-        let value = self.lower_hir_condition(&condition, ops);
+        let value = self.lower_invariant_condition(&condition, ops);
         self.invariant_record = None;
         value
     }
 
-    /// The place a contract operand names: a parameter, `result`, or a field path from one.
-    fn hir_contract_place(&self, expr: &HirExpr) -> Option<MirPlace> {
-        match &expr.kind {
-            HirExprKind::Local(id) => {
-                let key = SlotKey::Local(id.0);
-                (self.slotted.contains_key(&key) || self.direct_ssa.contains_key(&key)).then(|| {
-                    MirPlace::Local {
-                        id: *id,
-                        name: String::new(),
-                    }
-                })
-            }
-            HirExprKind::ResultRef if !self.capturing_old => {
-                self.return_ty.is_some().then_some(MirPlace::ReturnSlot)
-            }
-            HirExprKind::Old { .. } if !self.capturing_old => {
-                self.old_slots.get(&expr.span).cloned()
-            }
-            HirExprKind::Field { base, field, .. } => Some(MirPlace::Field {
-                base: Box::new(self.hir_contract_place(base)?),
-                field: field.clone(),
-            }),
-            _ => None,
-        }
-    }
-
-    fn try_lower_simple_contract_atom(
-        &mut self,
-        atom: &str,
-        ops: &mut Vec<MlirOp>,
-    ) -> Option<(MlirValue, MlirType)> {
-        // Integer literal
-        if let Ok(v) = atom.replace('_', "").parse::<i64>() {
-            let res = self.fresh_val();
-            ops.push(MlirOp::ConstInt {
-                result: res.clone(),
-                value: v,
-                ty: MlirType::I64,
-            });
-            return Some((res, MlirType::I64));
-        }
-        // `var.len`
-        if let Some(base_name) = atom.strip_suffix(".len")
-            && let Some(&lid) = self.name_to_local.get(base_name)
-        {
-            let (base_v, base_ty) = self.read_slot_key(SlotKey::Local(lid), ops);
-            let res = self.fresh_val();
-            if matches!(self.avo_tys.get(&SlotKey::Local(lid)), Some(Ty::Map { .. })) {
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.map_len".to_string(),
-                    result: Some((res.clone(), MlirType::I64)),
-                    operands: vec![(base_v, base_ty)],
-                    attrs: vec![],
-                });
-            } else {
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.len".to_string(),
-                    result: Some((res.clone(), MlirType::I64)),
-                    operands: vec![(base_v, base_ty)],
-                    attrs: vec![("base".to_string(), MlirAttr::Str(base_name.to_string()))],
-                });
-            }
-            return Some((res, MlirType::I64));
-        }
-        // `result`
-        if atom == "result" && self.return_ty.is_some() {
-            return Some(self.read_slot_key(SlotKey::ReturnSlot, ops));
-        }
-        // Local variable / parameter
-        if let Some(&lid) = self.name_to_local.get(atom) {
-            return Some(self.read_slot_key(SlotKey::Local(lid), ops));
-        }
-        None
-    }
     /// Lowers a `std.par.*` lambda (`|x, y| alpha * x + y`) into a self-contained
     /// [`ParKernelRegion`] whose captured outer variables are loaded in `outer_ops`.
     fn lower_par_kernel_lambda(
@@ -8249,7 +7997,6 @@ fn lower_cfg_body(
     is_async: bool,
     direct_lists: &DirectListParams,
     foreign: &ForeignSigs,
-    contracts: &[HirContract],
     const_literals: &[(String, ByteSpan, MirOperand)],
     const_values: &HashMap<String, avocet_hir::const_eval::ConstVal>,
 ) -> MlirFunc {
@@ -8285,26 +8032,7 @@ fn lower_cfg_body(
         direct_lists,
         active_consts,
     );
-    lowerer.contracts = contracts
-        .iter()
-        .map(|contract| (contract.span, contract.condition.clone()))
-        .collect();
     lowerer.foreign = foreign.clone();
-    let mut old_exprs = HashMap::new();
-    if native_release {
-        for contract in contracts {
-            if contract.kind == avocet_parser::ContractKind::Ensures {
-                avocet_mir::visit_old_snapshots(&contract.condition, &mut |expr| {
-                    if let HirExprKind::Old { inner, .. } = &expr.kind {
-                        old_exprs.insert(expr.span, inner.as_ref());
-                    }
-                });
-            }
-        }
-    }
-    let mut captured_old = Vec::new();
-    let mut captured_places = HashSet::new();
-
     // A `mut` parameter passed by slot address already is the slot.
     let by_slot_param = |idx: usize, p: &avocet_mir::MirCfgParam| {
         p.ownership == ParamOwnership::MutRef
@@ -8543,18 +8271,6 @@ fn lower_cfg_body(
                     if lowerer.lower_native_par_producer(place, rvalue, *span, &mut ops) {
                         continue;
                     }
-                    if matches!(rvalue, MirRvalue::OldSnapshot(_))
-                        && let MirPlace::Temp(temp) = place
-                        && let Some(inner) = old_exprs.get(span)
-                        && lowerer.capture_old(inner, place, &mut ops)
-                    {
-                        lowerer.old_slots.insert(*span, place.clone());
-                        if avocet_mir::needs_rc(&inner.ty) {
-                            captured_old.push((place.clone(), &inner.ty));
-                            captured_places.insert(*temp);
-                        }
-                        continue;
-                    }
                     let expected_avo = lowerer.place_avo_ty(place);
                     let expected = match place {
                         MirPlace::Local { .. } | MirPlace::Temp(_) | MirPlace::ReturnSlot => {
@@ -8717,7 +8433,6 @@ fn lower_cfg_body(
                     condition,
                     operand,
                     target,
-                    span,
                     ..
                 } => {
                     // A struct invariant checks the record `operand` holds after a field
@@ -8752,7 +8467,7 @@ fn lower_cfg_body(
                         _ => None,
                     };
                     // A `requires` of a built-in function is checked at the call.
-                    let at_call = *kind == ContractCheckKind::Requires && operand.is_some();
+                    let at_call = *kind == ContractCheckKind::Requires && target.is_some();
                     let cond_v = if let Some(value) = invariant {
                         value
                     } else if wasm && matches!(kind, ContractCheckKind::Invariant { .. }) {
@@ -8764,27 +8479,13 @@ fn lower_cfg_body(
                             attrs: vec![("expr".into(), MlirAttr::Str(condition.clone()))],
                         });
                         value
-                    } else if (wasm
-                        || at_call
-                        || native_release && !matches!(kind, ContractCheckKind::Invariant { .. }))
+                    } else if !matches!(kind, ContractCheckKind::Invariant { .. })
                         && let Some(operand) = operand
                     {
                         let (value, ty) = lowerer.lower_operand(operand, &mut ops);
                         lowerer.coerce_type(value, &ty, &MlirType::I1, &mut ops)
                     } else {
-                        let typed = matches!(
-                            kind,
-                            ContractCheckKind::Requires | ContractCheckKind::Ensures
-                        )
-                        .then(|| {
-                            lowerer
-                                .contracts
-                                .iter()
-                                .find(|(at, _)| at == span)
-                                .map(|(_, condition)| condition.clone())
-                        })
-                        .flatten();
-                        lowerer.lower_contract_condition(condition, typed.as_ref(), &mut ops)
+                        lowerer.opaque_condition(condition, &mut ops)
                     };
                     match kind {
                         ContractCheckKind::Requires => {
@@ -8883,11 +8584,6 @@ fn lower_cfg_body(
                     if lowerer.map_cursor(place).is_some() || lowerer.native_par.omit_drop(place) {
                         continue;
                     }
-                    // The MIR placeholder has no visible use. Its captured value stays
-                    // alive through the postconditions (and across async suspension).
-                    if matches!(place, MirPlace::Temp(temp) if captured_places.contains(temp)) {
-                        continue;
-                    }
                     let (v, mty) = lowerer.lower_place_read(place, &mut ops);
                     lowerer.emit_value_drop(v, mty, ty, &mut ops);
                 }
@@ -8947,12 +8643,6 @@ fn lower_cfg_body(
             }
         }
 
-        if matches!(bb.terminator, MirTerminator::Return { .. }) {
-            for (place, ty) in &captured_old {
-                let (value, mty) = lowerer.lower_place_read(place, &mut ops);
-                lowerer.emit_value_drop(value, mty, ty, &mut ops);
-            }
-        }
         let terminator = match &bb.terminator {
             MirTerminator::Goto { target } => MlirTerminator::Br {
                 target: format!("bb{}", target.0),
@@ -9337,26 +9027,21 @@ fn lower_promote_fn_spec(layouts: &ValueLayouts<'_>, spec: &PromoteFnSpec) -> Ml
     }
 }
 
-/// Whether a contract condition contains integer arithmetic, whose checks can trap.
-fn contract_int_op_may_trap(expr: &HirExpr) -> bool {
+/// Whether an invariant contains integer arithmetic, whose checks can trap.
+fn int_op_may_trap(expr: &HirExpr) -> bool {
     match &expr.kind {
         HirExprKind::Unary { op, operand } => {
-            *op == UnaryOp::Neg && int_signed(&operand.ty).is_some()
-                || contract_int_op_may_trap(operand)
+            *op == UnaryOp::Neg && int_signed(&operand.ty).is_some() || int_op_may_trap(operand)
         }
         HirExprKind::Binary { op, left, right } => {
             matches!(
                 op,
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
             ) && int_signed(&left.ty).is_some()
-                || contract_int_op_may_trap(left)
-                || contract_int_op_may_trap(right)
+                || int_op_may_trap(left)
+                || int_op_may_trap(right)
         }
-        HirExprKind::Field { base, .. } => contract_int_op_may_trap(base),
-        HirExprKind::Call {
-            callee: avocet_hir::HirCallee::BuiltinCast(target),
-            args,
-        } => target.is_int() || args.iter().any(contract_int_op_may_trap),
+        HirExprKind::Field { base, .. } => int_op_may_trap(base),
         _ => false,
     }
 }
@@ -9489,7 +9174,7 @@ fn collect_rvalue_slot_uses(
                 collect_operand_slot_uses(op, bb_idx, used_blocks);
             }
         }
-        MirRvalue::Lambda { .. } | MirRvalue::OldSnapshot(_) | MirRvalue::AsyncSpawn(_) => {}
+        MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) => {}
     }
 }
 

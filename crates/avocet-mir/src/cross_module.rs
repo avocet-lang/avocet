@@ -567,7 +567,7 @@ pub fn walk_block(block: &mut MirBlock, visit: &mut dyn FnMut(&mut MirExpr)) {
     }
 }
 
-fn walk_expr(expr: &mut MirExpr, visit: &mut dyn FnMut(&mut MirExpr)) {
+pub(crate) fn walk_expr(expr: &mut MirExpr, visit: &mut dyn FnMut(&mut MirExpr)) {
     match &mut expr.kind {
         MirExprKind::Call { callee, args } => {
             for a in args.iter_mut() {

@@ -695,7 +695,6 @@ fn rvalue_is_safe_for_rc_elision(
         | MirRvalue::FloatMinMax { .. }
         | MirRvalue::Shift { .. }
         | MirRvalue::StringInterp { .. }
-        | MirRvalue::OldSnapshot(_)
         | MirRvalue::Lambda { .. }
         | MirRvalue::AsyncSpawn(_)
         | MirRvalue::IterNext(_)
@@ -836,7 +835,7 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
         | MirRvalue::TupleInit(ops)
         | MirRvalue::StringInterp { parts: ops, .. } => ops.iter().any(op_reads),
         MirRvalue::MapInit(entries) => entries.iter().any(|(k, v)| op_reads(k) || op_reads(v)),
-        MirRvalue::Lambda { .. } | MirRvalue::OldSnapshot(_) | MirRvalue::AsyncSpawn(_) => false,
+        MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) => false,
     };
 
     match inst {

@@ -88,6 +88,7 @@
 | `E4027` | WASM 컴포넌트에서 변환된 WIT 이름 충돌. 두 선언 중 하나의 이름을 바꾼다. [검사 범위](../design/codegen/wasm.md#interfaces-and-contracts) |
 | `E4028` | 공개 함수나 메서드의 시그니처에 쓴 비공개 타입. 타입을 `pub`으로 공개하거나 함수에서 `pub`을 뺀다. [규칙](../spec/avocet-spec.ko.md#패키지-모듈과-공개-범위) |
 | `E4029` | `await` 없이 호출했거나 값으로 쓴 비동기 함수. `await`를 붙이고, 호출하는 함수가 동기이면 `async`로 바꾼다. [규칙](../spec/avocet-spec.ko.md#61-구조적-동시성--defer) |
+| `E4030` | 계약식에서 허용하지 않는 호출, `await` 또는 변경. 호출이나 `await` 위치를 가리키며 원인 위치를 알면 함께 표시한다. [규칙](../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트) |
 
 ## E50xx 이후
 

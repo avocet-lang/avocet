@@ -1,6 +1,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, SourceFile, SpanRole, build_type_mismatch};
+use avocet_diag::{
+    ByteSpan, Diagnostic, DiagnosticSpan, ErrorCode, SourceFile, SpanRole, build_type_mismatch,
+};
 use avocet_parser as ast;
 
 use crate::exhaustiveness::{EnumShape, VariantPatternShape, check_match_exhaustiveness};
@@ -20,6 +22,7 @@ use crate::ty::Ty;
 use avocet_parser::attributes::AttrTarget;
 
 mod async_calls;
+pub(crate) mod contract_calls;
 mod core_methods;
 mod ffi;
 mod public_api;
@@ -919,7 +922,7 @@ impl<'a> Lowerer<'a> {
                 continue;
             };
             let expected_ty = self.resolve_type(&c.ty);
-            let mut ctx = BodyChecker::new(self, Ty::Unit, false);
+            let mut ctx = BodyChecker::new(self, Ty::Unit);
             let mut value = ctx.check_expr(&c.value, Some(&expected_ty));
             ctx.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
             coerce_optional(&mut value, &expected_ty);
@@ -1003,6 +1006,7 @@ impl<'a> Lowerer<'a> {
             imported_structs.push(std_sys::process_output_struct());
         }
         functions.extend(self.default_thunks(program, &impls, &structs, &enums));
+        self.check_contract_calls(&mut functions, &mut impls);
         // A default is checked at its declaration and again wherever it fills an omitted
         // argument or field; report each problem in it once.
         let mut reported = HashSet::new();
@@ -1168,6 +1172,7 @@ impl<'a> Lowerer<'a> {
         let generic_bounds = self.collect_generic_bounds(&f.generic_bounds);
         FnSig {
             inline_hint: self.inline_decls.contains(&f.span),
+            contract_blocker: None,
             id,
             is_pub: f.is_pub,
             is_async: f.is_async,
@@ -1322,6 +1327,7 @@ impl<'a> Lowerer<'a> {
         let generic_bounds = self.collect_generic_bounds(&m.generic_bounds);
         FnSig {
             inline_hint: false,
+            contract_blocker: None,
             id,
             is_pub: true,
             is_async: m.is_async,
@@ -1574,7 +1580,7 @@ impl<'a> Lowerer<'a> {
         for f in &s.fields {
             let field_ty = self.resolve_type(&f.ty);
             let default = f.default.as_ref().map(|expr| {
-                let mut ctx = BodyChecker::new(self, Ty::Unit, false);
+                let mut ctx = BodyChecker::new(self, Ty::Unit);
                 let mut checked = ctx.check_expr(expr, Some(&field_ty));
                 ctx.expect_assignable(&field_ty, &checked.ty, checked.span, "field default value");
                 coerce_optional(&mut checked, &field_ty);
@@ -1591,7 +1597,7 @@ impl<'a> Lowerer<'a> {
 
         let mut invariants = Vec::with_capacity(s.invariants.len());
         for inv in &s.invariants {
-            let mut ctx = BodyChecker::new(self, Ty::Unit, false);
+            let mut ctx = BodyChecker::new(self, Ty::Unit);
             ctx.push_scope();
             for field in &hir_fields {
                 ctx.add_local(
@@ -1638,7 +1644,7 @@ impl<'a> Lowerer<'a> {
                     for f in fields {
                         let field_ty = self.resolve_type(&f.ty);
                         let default = f.default.as_ref().map(|expr| {
-                            let mut ctx = BodyChecker::new(self, Ty::Unit, false);
+                            let mut ctx = BodyChecker::new(self, Ty::Unit);
                             let mut checked = ctx.check_expr(expr, Some(&field_ty));
                             ctx.expect_assignable(
                                 &field_ty,
@@ -1684,7 +1690,7 @@ impl<'a> Lowerer<'a> {
                 let _ = self.resolve_trait_path(tpath);
             }
         }
-        let mut ctx = BodyChecker::new(self, sig.return_type.clone(), false);
+        let mut ctx = BodyChecker::new(self, sig.return_type.clone());
         ctx.active_generic_bounds = sig.generic_bounds.clone();
         ctx.async_depth = usize::from(sig.is_async);
         ctx.push_scope();
@@ -1723,8 +1729,11 @@ impl<'a> Lowerer<'a> {
 
         // Check contracts (`requires` / `ensures`)
         let mut contracts = Vec::with_capacity(f.contracts.len());
+        // A clause has no function to return from: `return` and `?` are `E4030`.
+        let return_type = std::mem::replace(&mut ctx.return_type, Ty::Error);
         for clause in &f.contracts {
-            ctx.in_ensures = matches!(clause.kind, ast::ContractKind::Ensures);
+            ctx.ensures_result =
+                (clause.kind == ast::ContractKind::Ensures).then(|| return_type.clone());
             let cond = ctx.check_expr(&clause.condition, Some(&Ty::Bool));
             ctx.expect_assignable(&Ty::Bool, &cond.ty, cond.span, "contract condition");
             contracts.push(HirContract {
@@ -1734,7 +1743,8 @@ impl<'a> Lowerer<'a> {
                 span: clause.span,
             });
         }
-        ctx.in_ensures = false;
+        ctx.ensures_result = None;
+        ctx.return_type = return_type;
 
         let expected_body_ty = if sig.return_type == Ty::Unit {
             None
@@ -1896,6 +1906,7 @@ impl<'a> Lowerer<'a> {
             .collect();
         let sig = FnSig {
             inline_hint: false,
+            contract_blocker: None,
             id: FnId(self.fn_sigs.len()),
             is_pub: false,
             is_async: false,
@@ -1908,7 +1919,7 @@ impl<'a> Lowerer<'a> {
             span: request.expr.span,
         };
         self.fn_sigs.push(sig.clone());
-        let mut ctx = BodyChecker::new(self, request.ty.clone(), false);
+        let mut ctx = BodyChecker::new(self, request.ty.clone());
         ctx.active_generic_bounds = sig.generic_bounds.clone();
         ctx.push_scope();
         let value = ctx.check_default(&request.expr, &request.ty, request.what);
@@ -1927,7 +1938,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_test(&mut self, t: &ast::TestDecl) -> HirTest {
-        let mut ctx = BodyChecker::new(self, Ty::Unit, false);
+        let mut ctx = BodyChecker::new(self, Ty::Unit);
         // A test runs outside every task, so its `await` waits for the call.
         ctx.async_depth = 1;
         ctx.push_scope();
@@ -2401,7 +2412,8 @@ struct ListShape {
 struct BodyChecker<'a, 'b> {
     lowerer: &'b mut Lowerer<'a>,
     return_type: Ty,
-    in_ensures: bool,
+    /// The type of `result`, in an `ensures` clause.
+    ensures_result: Option<Ty>,
     active_generic_bounds: Vec<(String, String)>,
     locals: Vec<LocalInfo>,
     scopes: Vec<HashMap<String, LocalId>>,
@@ -2427,11 +2439,11 @@ struct BodyChecker<'a, 'b> {
 }
 
 impl<'a, 'b> BodyChecker<'a, 'b> {
-    fn new(lowerer: &'b mut Lowerer<'a>, return_type: Ty, in_ensures: bool) -> Self {
+    fn new(lowerer: &'b mut Lowerer<'a>, return_type: Ty) -> Self {
         Self {
             lowerer,
             return_type,
-            in_ensures,
+            ensures_result: None,
             active_generic_bounds: Vec::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -3964,10 +3976,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 span: id.span,
             };
         }
-        if self.in_ensures && id.name == "result" {
+        if id.name == "result"
+            && let Some(ty) = &self.ensures_result
+        {
             return HirExpr {
                 kind: HirExprKind::ResultRef,
-                ty: self.return_type.clone(),
+                ty: ty.clone(),
                 span: id.span,
             };
         }
@@ -7355,7 +7369,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         let scopes = std::mem::take(&mut self.scopes);
         let local_consts = std::mem::take(&mut self.local_consts);
         let async_depth = std::mem::take(&mut self.async_depth);
-        let in_ensures = std::mem::take(&mut self.in_ensures);
+        let ensures_result = std::mem::take(&mut self.ensures_result);
         self.active_defaults.push(expr.span);
         self.push_scope();
         let mut checked = self.check_expr(expr, Some(expected));
@@ -7365,7 +7379,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         self.scopes = scopes;
         self.local_consts = local_consts;
         self.async_depth = async_depth;
-        self.in_ensures = in_ensures;
+        self.ensures_result = ensures_result;
         checked
     }
 

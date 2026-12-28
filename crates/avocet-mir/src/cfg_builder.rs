@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, SourceFile};
 use avocet_hir::{
-    FnSig, HirContract, HirEnum, HirExpr, HirExprKind, HirInvariant, HirPattern, HirPatternKind,
-    HirStruct, LocalId, LocalInfo, StructId, Ty,
+    FnSig, HirEnum, HirExprKind, HirInvariant, HirPattern, HirPatternKind, HirStruct, LocalId,
+    LocalInfo, StructId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, ContractKind};
 
@@ -17,6 +17,7 @@ use crate::cfg::{
     MirCfgParam, MirInst, MirOperand, MirPlace, MirRvalue, MirTempInfo, MirTerminator,
     ParamOwnership, TempId,
 };
+use crate::contracts::{ClauseFn, MirContract};
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirIterationPlan, MirIterationSource, MirRange,
     MirStmt, MirStringPart,
@@ -120,7 +121,7 @@ impl<'a> CfgLoweringContext<'a> {
         display_name: String,
         sig: &FnSig,
         locals: &[LocalInfo],
-        contracts: &[HirContract],
+        contracts: &[MirContract],
         body: &MirBlock,
     ) -> MirCfgBody {
         let mut params = Vec::new();
@@ -206,7 +207,7 @@ struct CfgFnBuilder<'a> {
     locals: &'a [LocalInfo],
     /// The CFG name of each local (see [`unique_local_names`]).
     local_names: Vec<String>,
-    contracts: &'a [HirContract],
+    contracts: &'a [MirContract],
     temps: Vec<MirTempInfo>,
     blocks: Vec<BasicBlock>,
     current_bb: BlockId,
@@ -225,6 +226,8 @@ struct CfgFnBuilder<'a> {
     /// Lists that have the length of another list: results of `std.par.map` and `zip_map`, and
     /// immutable variables bound to a list.
     length_roots: Vec<(MirPlace, MirPlace)>,
+    /// The entry values of the `old(...)` operands of each contract.
+    old_values: Vec<Vec<MirOperand>>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -234,7 +237,7 @@ impl<'a> CfgFnBuilder<'a> {
         params: Vec<MirCfgParam>,
         return_type: Ty,
         locals: &'a [LocalInfo],
-        contracts: &'a [HirContract],
+        contracts: &'a [MirContract],
     ) -> Self {
         let entry = BasicBlock {
             id: BlockId(0),
@@ -264,6 +267,7 @@ impl<'a> CfgFnBuilder<'a> {
             borrowed_locals: HashSet::new(),
             map_item_fields: HashMap::new(),
             length_roots: Vec::new(),
+            old_values: Vec::new(),
         }
     }
 
@@ -433,38 +437,25 @@ impl<'a> CfgFnBuilder<'a> {
 
     fn emit_entry_contracts(&mut self) {
         // 1. Preconditions (`requires`)
-        for contract in self.contracts {
+        let contracts = self.contracts;
+        if !contracts.is_empty() {
+            // A cancelled task does not start the body, so it checks nothing either.
+            self.emit_cancellation_checkpoint(contracts[0].span);
+        }
+        for contract in contracts {
             if contract.kind == ContractKind::Requires {
-                self.push_inst(MirInst::ContractCheck {
-                    kind: ContractCheckKind::Requires,
-                    condition: strip_contract_keyword(&contract.raw_text, "requires"),
-                    target: None,
-                    operand: None,
-                    message: None,
-                    site: None,
-                    span: contract.span,
-                });
+                self.emit_clause_check(contract, ContractCheckKind::Requires, "requires", &[]);
             }
         }
 
-        // 2. Capture `old(...)` snapshots referenced in `ensures` clauses
-        let mut old_exprs = Vec::new();
-        for contract in self.contracts {
-            if contract.kind == ContractKind::Ensures {
-                crate::visit_old_snapshots(&contract.condition, &mut |expr| {
-                    if let HirExprKind::Old { raw_text, .. } = &expr.kind {
-                        old_exprs.push((raw_text.clone(), expr.ty.clone(), expr.span));
-                    }
-                });
-            }
-        }
-        for (raw_text, ty, span) in old_exprs {
-            let tmp = self.new_temp(ty);
-            self.push_inst(MirInst::Assign {
-                place: MirPlace::Temp(tmp),
-                rvalue: MirRvalue::OldSnapshot(raw_text),
-                span,
-            });
+        // 2. Capture the `old(...)` operands of `ensures` clauses
+        for contract in contracts {
+            let values = contract
+                .olds
+                .iter()
+                .map(|old| self.call_clause(old, &[], contract.span))
+                .collect();
+            self.old_values.push(values);
         }
 
         // 3. Struct `invariant` entry checks on struct-typed parameters (including `self`/`mut self`)
@@ -585,32 +576,13 @@ impl<'a> CfgFnBuilder<'a> {
     /// Does a `requires` clause of this function state `a.len == b.len` for two parameters?
     /// `a` and `b` come from `length_root`, so the function cannot change them.
     fn requires_equal_lengths(&self, a: &MirPlace, b: &MirPlace) -> bool {
-        fn states(expr: &HirExpr, a: LocalId, b: LocalId) -> bool {
-            let list = |side: &HirExpr| match &side.kind {
-                HirExprKind::Field { base, field, .. } if field == "len" => match base.kind {
-                    HirExprKind::Local(id) => Some(id),
-                    _ => None,
-                },
-                _ => None,
-            };
-            match &expr.kind {
-                HirExprKind::Binary { op, left, right } => match op {
-                    BinaryOp::Eq => {
-                        let sides = (list(left), list(right));
-                        sides == (Some(a), Some(b)) || sides == (Some(b), Some(a))
-                    }
-                    BinaryOp::And => states(left, a, b) || states(right, a, b),
-                    _ => false,
-                },
-                _ => false,
-            }
-        }
         let (MirPlace::Local { id: a, .. }, MirPlace::Local { id: b, .. }) = (a, b) else {
             return false;
         };
-        self.contracts.iter().any(|contract| {
-            contract.kind == ContractKind::Requires && states(&contract.condition, *a, *b)
-        })
+        self.contracts
+            .iter()
+            .flat_map(|contract| &contract.equal_lengths)
+            .any(|(left, right)| (left, right) == (a, b) || (left, right) == (b, a))
     }
 
     fn emit_exit_invariants(&mut self, check_return_value: bool) {
@@ -677,19 +649,53 @@ impl<'a> CfgFnBuilder<'a> {
     }
 
     fn emit_ensures_contracts(&mut self) {
-        for contract in self.contracts {
+        for (index, contract) in self.contracts.iter().enumerate() {
             if contract.kind == ContractKind::Ensures {
-                self.push_inst(MirInst::ContractCheck {
-                    kind: ContractCheckKind::Ensures,
-                    condition: strip_contract_keyword(&contract.raw_text, "ensures"),
-                    target: None,
-                    operand: None,
-                    message: None,
-                    site: None,
-                    span: contract.span,
-                });
+                let mut extra = self.old_values[index].clone();
+                if contract.reads_result {
+                    extra.push(MirOperand::Place(MirPlace::ReturnSlot));
+                }
+                self.emit_clause_check(contract, ContractCheckKind::Ensures, "ensures", &extra);
             }
         }
+    }
+
+    fn emit_clause_check(
+        &mut self,
+        contract: &MirContract,
+        kind: ContractCheckKind,
+        keyword: &str,
+        extra: &[MirOperand],
+    ) {
+        let holds = self.call_clause(&contract.check, extra, contract.span);
+        self.push_inst(MirInst::ContractCheck {
+            kind,
+            condition: strip_contract_keyword(&contract.raw_text, keyword),
+            target: None,
+            operand: Some(holds),
+            message: None,
+            site: None,
+            span: contract.span,
+        });
+    }
+
+    /// Calls the function generated for a part of a clause.
+    fn call_clause(&mut self, f: &ClauseFn, extra: &[MirOperand], span: ByteSpan) -> MirOperand {
+        let params = f.params.iter().map(|id| {
+            MirOperand::Place(MirPlace::Local {
+                id: *id,
+                name: self.local_name(*id),
+            })
+        });
+        let args = params
+            .chain(extra.iter().cloned())
+            .map(|operand| MirCfgArg {
+                operand,
+                pass_by_mut: false,
+            })
+            .collect();
+        let callee = self.ctx.fn_names[f.id.0].clone();
+        self.assign_temp(f.ty.clone(), MirRvalue::Call { callee, args }, span)
     }
 
     fn lower_function_body(&mut self, body: &MirBlock) {
@@ -2847,11 +2853,8 @@ impl<'a> CfgFnBuilder<'a> {
                 self.switch_to(ok_bb);
                 self.assign_temp(expr.ty.clone(), MirRvalue::UnwrapTry(scrutinee), expr.span)
             }
-            MirExprKind::Old { raw_text, .. } => self.assign_temp(
-                expr.ty.clone(),
-                MirRvalue::OldSnapshot(raw_text.clone()),
-                expr.span,
-            ),
+            // A clause takes the entry value as an argument (see `contracts`).
+            MirExprKind::Old { inner, .. } => self.lower_expr(inner),
             MirExprKind::If {
                 condition,
                 then_branch,

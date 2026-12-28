@@ -121,10 +121,10 @@ Cranelift JIT/AOT · LLVM Release · WASM
 
 [`lower_with_imports`](../../../crates/avocet-mir/src/lib.rs)에서 tree 인라인과 단형화 뒤, imported generic 호출 재작성과 CFG 재생성 앞에서 `run_value_eq_glue_pass`를 실행한다. 이때 모든 plan은 concrete다. 증분 경로 `lower_module_mir`도 같은 함수를 거친다.
 
-1. 패스는 함수·impl method·test 본문의 `Binary { value_eq_plan }`과 contract 식의 비교를 모아, root가 `Function` lowering인 타입을 요청한다. contract의 generic template 비교는 유효한 plan이 있는 concrete 타입만 요청한다.
+1. 패스는 함수·impl method·test 본문의 `Binary { value_eq_plan }`을 모아, root가 `Function` lowering인 타입을 요청한다. 계약식도 [함수](../mir/contract-clauses.md)이므로 함께 모은다.
 2. 대기열이 빌 때까지 비교 함수 본문을 만든다. child가 새 타입을 요청하면 대기열에 추가된다. 같은 이름의 함수가 이미 있으면 만들지 않는다.
 3. CFG builder는 `Binary`의 root가 `Function` lowering이면 `eq_function_name(T)`의 함수를 찾아 `Call`을 내고, `Ne`이면 `Not`을 덧붙인다. 피연산자는 그 전에 좌→우로 lower한다.
-4. contract는 HIR 식으로 남는다. Cranelift `jit_contracts`와 MLIR contract lowering은 같은 `visit_contract_equalities` 판정으로 같은 비교 함수를 호출한다. 그래서 `requires`/`ensures`도 본문과 같은 비교 의미를 쓴다.
+4. 계약식의 비교도 3과 같은 경로로 하강하므로 `requires`/`ensures`는 본문과 같은 비교 의미를 쓴다.
 
 ### plan node별 본문 규칙
 

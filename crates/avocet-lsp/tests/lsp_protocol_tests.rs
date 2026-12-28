@@ -726,3 +726,25 @@ fn private_type_in_a_public_signature_is_reported_and_cleared_by_its_quick_fix()
     }));
     assert_eq!(changed[0]["params"]["diagnostics"], json!([]));
 }
+
+#[test]
+fn contract_clause_calls_with_side_effects_are_diagnosed() {
+    let mut server = LspServer::new();
+    let source = "fn noisy(n: i64) -> bool {\n    println(n)\n    return n > 0\n}\n\
+                  fn f(n: i64)\n    requires noisy(n)\n{}\n";
+    let opened = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": { "textDocument": {
+            "uri": "file:///workspace/src/clause.avo",
+            "languageId": "avocet", "version": 1, "text": source
+        } }
+    }));
+    let diagnostics = opened[0]["params"]["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "E4030", "{diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["range"]["start"]["line"], 5,
+        "{diagnostics:?}"
+    );
+}

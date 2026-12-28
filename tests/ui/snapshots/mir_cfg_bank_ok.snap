@@ -4,13 +4,52 @@ expression: bank_dump
 ---
 fn withdraw(balance: mut i64, amount: i64) -> i64 {
   bb0 (entry):
+    _t0 = $requires$withdraw$0(amount)
     check_requires(amount > 0)
+    _t1 = $requires$withdraw$1(balance, amount)
     check_requires(balance >= amount)
-    _t0 = old(balance)
+    _t2 = $read$withdraw$2(balance)
     balance -= amount
     _ret = balance
+    _t3 = $ensures$withdraw$3(balance, amount, _t2)
     check_ensures(balance == old(balance) - amount)
+    _t4 = $ensures$withdraw$4(balance, _ret)
     check_ensures(result == balance)
+    return _ret
+}
+
+fn $requires$withdraw$0(amount: i64) -> bool {
+  bb0 (entry):
+    _t0 = amount > 0
+    _ret = _t0
+    return _ret
+}
+
+fn $requires$withdraw$1(balance: i64, amount: i64) -> bool {
+  bb0 (entry):
+    _t0 = balance >= amount
+    _ret = _t0
+    return _ret
+}
+
+fn $read$withdraw$2(balance: i64) -> i64 {
+  bb0 (entry):
+    _ret = balance
+    return _ret
+}
+
+fn $ensures$withdraw$3(balance: i64, amount: i64, $old0: i64) -> bool {
+  bb0 (entry):
+    _t0 = $old0 - amount
+    _t1 = balance == _t0
+    _ret = _t1
+    return _ret
+}
+
+fn $ensures$withdraw$4(balance: i64, $result: i64) -> bool {
+  bb0 (entry):
+    _t0 = $result == balance
+    _ret = _t0
     return _ret
 }
 

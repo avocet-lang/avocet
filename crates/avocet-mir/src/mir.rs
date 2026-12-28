@@ -2,12 +2,13 @@ use std::collections::BTreeSet;
 
 use crate::async_lower::AsyncStateMachine;
 use crate::cfg::MirCfgBody;
+use crate::contracts::MirContract;
 use crate::inline::InliningStats;
 use crate::promote::{PromoteFnSpec, SpawnBoundaryPromotion};
 use avocet_diag::ByteSpan;
 use avocet_hir::{
-    EnumId, FloatUnaryOp, FnId, FnSig, HirConst, HirContract, HirEnum, HirLambdaParam, HirPattern,
-    HirStruct, HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
+    EnumId, FloatUnaryOp, FnId, FnSig, HirConst, HirEnum, HirLambdaParam, HirPattern, HirStruct,
+    HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
     IterationEffectSummary, IterationOrder, LocalId, LocalInfo, StructId, TraitId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
@@ -65,7 +66,7 @@ pub struct MirImpl {
 pub struct MirFn {
     pub sig: FnSig,
     pub locals: Vec<LocalInfo>,
-    pub contracts: Vec<HirContract>,
+    pub contracts: Vec<MirContract>,
     pub body: MirBlock,
     pub cfg: MirCfgBody,
     #[serde(default, skip_serializing_if = "Option::is_none")]

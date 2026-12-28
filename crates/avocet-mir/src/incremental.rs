@@ -183,9 +183,13 @@ pub fn hash_mir_fn(f: &MirFn) -> u64 {
         fnv1a_bytes(&mut h, &[u8::from(l.is_mut)]);
         fnv1a_str(&mut h, &l.ty.to_string());
     }
+    // The clauses themselves are functions of the program.
     for c in &f.contracts {
         fnv1a_bytes(&mut h, &[c.kind as u8]);
-        hash_hir_expr(&c.condition, &mut h);
+        fnv1a_str(&mut h, &c.raw_text);
+        for part in c.olds.iter().chain([&c.check]) {
+            fnv1a_bytes(&mut h, &(part.id.0 as u64).to_le_bytes());
+        }
     }
     hash_mir_block(&f.body, &mut h);
     // Include CFG Perceus/FBIP/Escape optimization summary in the structural hash.

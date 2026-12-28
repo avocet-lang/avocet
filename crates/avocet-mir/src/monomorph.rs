@@ -11,13 +11,14 @@
 
 use std::collections::HashMap;
 
+use crate::contracts::MirContract;
 use crate::cross_module::{InstanceRoot, RootTemplate};
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
     MirStringPart,
 };
 use avocet_hir::{
-    FnId, HirContract, HirEnum, HirExpr, HirExprKind, HirPattern, HirPatternKind, HirStruct, Ty,
+    FnId, HirEnum, HirExpr, HirExprKind, HirPattern, HirPatternKind, HirStruct, Ty,
     ValueEqInstantiationError, ValueEqPlan,
 };
 
@@ -75,12 +76,15 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
             .collect();
         let new_id = FnId(st.functions.len());
         let mut spec = instantiate_fn(tmpl, new_id, concrete_args, &subst);
+        let mut contracts = std::mem::take(&mut spec.contracts);
         spec.sig.name = name.clone();
         spec.sig.is_pub = true;
         spec.cfg.name = name.clone();
         st.functions.push(spec);
         st.cache.insert(key, new_id);
         st.worklist.push(Work::Function(new_id.0));
+        st.instantiate_clauses(&mut contracts, concrete_args);
+        st.functions[new_id.0].contracts = contracts;
     }
 
     // Rewrite calls in all non-generic functions, impl methods, and inline tests.
@@ -155,6 +159,43 @@ impl Mono<'_> {
         self.impls[imp].methods[meth].body = body;
     }
 
+    /// Specializes function template `fn_id` for `concrete_args`, which `subst` maps its type
+    /// parameters to.
+    fn function_instance(
+        &mut self,
+        fn_id: FnId,
+        concrete_args: &[Ty],
+        subst: &HashMap<String, Ty>,
+    ) -> FnId {
+        let key = (fn_id, concrete_args.to_vec());
+        if let Some(&existing) = self.cache.get(&key) {
+            return existing;
+        }
+        let new_id = FnId(self.functions.len());
+        let mut spec = instantiate_fn(&self.templates[fn_id.0], new_id, concrete_args, subst);
+        let mut contracts = std::mem::take(&mut spec.contracts);
+        self.functions.push(spec);
+        self.cache.insert(key, new_id);
+        self.worklist.push(Work::Function(new_id.0));
+        self.instantiate_clauses(&mut contracts, concrete_args);
+        self.functions[new_id.0].contracts = contracts;
+        new_id
+    }
+
+    /// Points the contracts of a specialization at the clause functions for the same type
+    /// arguments: these have the type parameters of the function that declares the clause.
+    fn instantiate_clauses(&mut self, contracts: &mut [MirContract], concrete_args: &[Ty]) {
+        for part in contracts.iter_mut().flat_map(MirContract::functions_mut) {
+            let generics = &self.templates[part.id.0].sig.generic_params;
+            let subst = generics
+                .iter()
+                .cloned()
+                .zip(concrete_args.iter().cloned())
+                .collect();
+            part.id = self.function_instance(part.id, concrete_args, &subst);
+        }
+    }
+
     /// The method template `method` of the impl for `receiver`'s type that needs specializing:
     /// a method with its own type parameters, or any method of a generic impl.
     fn method_template(&self, receiver: &Ty, method: &str) -> Option<(usize, usize)> {
@@ -215,6 +256,9 @@ impl Mono<'_> {
         // body lives in a module-wide symbol namespace shared by all implementations.
         spec.cfg.name = format!("{}.{}", subst_ty(&block.target_type, &subst), spec.sig.name);
         let spec_name = spec.sig.name.clone();
+        let mut contracts = std::mem::take(&mut spec.contracts);
+        self.instantiate_clauses(&mut contracts, concrete_args);
+        spec.contracts = contracts;
         let target = if block.generic_params.is_empty() {
             imp
         } else {
@@ -343,18 +387,7 @@ fn rewrite_expr(expr: &mut MirExpr, st: &mut Mono<'_>) {
                                 })
                             })
                             .collect();
-                        let key = (*fn_id, concrete_args.clone());
-                        let spec_id = if let Some(&existing) = st.cache.get(&key) {
-                            existing
-                        } else {
-                            let new_id = FnId(st.functions.len());
-                            let spec_fn = instantiate_fn(tmpl, new_id, &concrete_args, &subst);
-                            st.functions.push(spec_fn);
-                            st.cache.insert(key, new_id);
-                            st.worklist.push(Work::Function(new_id.0));
-                            new_id
-                        };
-                        *fn_id = spec_id;
+                        *fn_id = st.function_instance(*fn_id, &concrete_args, &subst);
                     }
                 }
                 _ => {}
@@ -614,7 +647,9 @@ fn instantiate_fn(
         l.ty = subst_ty(&l.ty, subst);
     }
     for c in &mut spec.contracts {
-        subst_contract(c, subst);
+        for part in c.functions_mut() {
+            part.ty = subst_ty(&part.ty, subst);
+        }
     }
     subst_block(&mut spec.body, subst);
     spec.cfg.name = spec.sig.name.clone();
@@ -663,11 +698,7 @@ fn subst_ty(ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
     }
 }
 
-fn subst_contract(c: &mut HirContract, subst: &HashMap<String, Ty>) {
-    subst_hir_expr(&mut c.condition, subst);
-}
-
-/// Substitutes type parameters in contract and invariant expressions.
+/// Substitutes type parameters in invariant expressions.
 pub fn subst_hir_expr(expr: &mut HirExpr, subst: &HashMap<String, Ty>) {
     expr.ty = subst_ty(&expr.ty, subst);
     match &mut expr.kind {

@@ -1,4 +1,4 @@
-use avocet_diag::{ByteSpan, ContextSymbol};
+use avocet_diag::{ByteSpan, ContextSymbol, DiagnosticSpan};
 use avocet_parser::{AssignOp, BinaryOp, ContractKind, UnaryOp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -81,7 +81,21 @@ pub struct FnSig {
     /// A valid `@inline` hint (RFC-0020). The compiler may ignore it.
     #[serde(default)]
     pub inline_hint: bool,
+    /// Why contract clauses cannot call this function (RFC-0030). Known once its module is
+    /// lowered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_blocker: Option<ContractBlocker>,
     pub span: ByteSpan,
+}
+
+/// The first thing in a function that contract clauses may not do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractBlocker {
+    pub label: String,
+    /// Its location with line and column computed, so another module can report it. Exports
+    /// compared for early cutoff leave it out: it moves with every edit above it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<DiagnosticSpan>,
 }
 
 impl FnSig {

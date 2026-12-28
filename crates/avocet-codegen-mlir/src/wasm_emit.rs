@@ -571,7 +571,8 @@ pub(crate) fn emit_wasm_module(
     let mut exported_functions = Vec::new();
 
     for (i, f) in module.functions.iter().enumerate() {
-        if f.is_private {
+        // A generated function (`$requires$...`) is not part of the module's interface.
+        if f.is_private || f.name.starts_with('$') {
             continue;
         }
         let fn_idx = user_function_start + i as u32;
@@ -649,6 +650,7 @@ pub(crate) fn emit_wasm_module(
     // The frame of a trap function names the diagnostic in a backtrace.
     let trap_names = [
         (FN_TRAP_CONTRACT, "E3012: contract_unmet"),
+        (FN_TRAP_ENSURES, "E3013: postcondition_failed"),
         (FN_TRAP_INVARIANT, "E3014: invariant_failed"),
         (FN_TRAP_OVERFLOW, "E3021: integer_overflow"),
         (FN_TRAP_DIV_ZERO, "E3020: division_by_zero"),
@@ -2064,6 +2066,7 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(0x40);
                 match contract_kind.as_str() {
                     "requires" => self.call_runtime(FN_TRAP_CONTRACT),
+                    "ensures" => self.call_runtime(FN_TRAP_ENSURES),
                     kind if kind.starts_with("invariant:") => self.call_runtime(FN_TRAP_INVARIANT),
                     "integer_overflow" => self.call_runtime(FN_TRAP_OVERFLOW),
                     "division_by_zero" => self.call_runtime(FN_TRAP_DIV_ZERO),

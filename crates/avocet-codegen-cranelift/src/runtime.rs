@@ -42,9 +42,10 @@ pub(crate) fn take_trap() -> Option<(u32, Option<u32>)> {
     })
 }
 
-/// Called from JIT-compiled code just before invoking a user function.
-pub(crate) extern "C" fn avocet_rt_set_call_site(call_site_id: i64) {
-    CURRENT_CALL_SITE.with(|cell| cell.set(call_site_id as i32));
+/// Called from JIT-compiled code just before invoking a user function. Returns the previous
+/// call site.
+pub(crate) extern "C" fn avocet_rt_set_call_site(call_site_id: i64) -> i64 {
+    i64::from(CURRENT_CALL_SITE.replace(call_site_id as i32))
 }
 
 /// Called from JIT-compiled code when a `requires`, `ensures`, or `assert` fails.

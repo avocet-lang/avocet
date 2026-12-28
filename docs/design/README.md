@@ -11,6 +11,7 @@ Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 �
 | MIR | [sort-merge-element-moves.md](mir/sort-merge-element-moves.md) | `sort_by` 병합의 참조 카운트 없는 원소 이동 (미구현) |
 | MIR | [iteration-plan.md](mir/iteration-plan.md) | 공통 반복 source, adapter, borrow 및 cleanup contract |
 | MIR | [value-equality-plan.md](mir/value-equality-plan.md) | 구조적 `==`/`!=` plan, ownership 및 backend lowering contract |
+| MIR | [contract-clauses.md](mir/contract-clauses.md) | `requires`, `ensures`, `old(...)`를 함수로 만드는 하강과 검사 순서 |
 | 메모리 | [object-layout.md](memory/object-layout.md) | 힙 객체 헤더와 종류별 본문 |
 | 메모리 | [perceus.md](memory/perceus.md) | 참조 카운트 삽입, 빌림, 상쇄, 원자적 승격 |
 | 메모리 | [fbip.md](memory/fbip.md) | 죽는 객체의 메모리 재사용 |

@@ -80,9 +80,9 @@ C 구조체 포인터 필드 읽기는 HIR이 대상 데이터 모델에서 계�
 
 ### 계약의 진입 스냅샷
 
-[`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)는 `requires` 검사 뒤에 `old(expr)`의 타입이 있는 피연산자를 평가하고, 각 발생 위치에 대응하는 임시 값에 보관한다. 비동기 함수는 이 값을 poll 프레임에 보관한다. `ensures`는 정상 반환과 `?` 전파에서 진입 스냅샷을 읽는다. 참조 카운트 값은 스냅샷에 참조 하나를 더 두고 반환 또는 취소 경로에서 공통 해제를 사용한다. [MIR의 유일성 분석](../../../crates/avocet-mir/src/uniqueness.rs)은 관리형 스냅샷이 값을 공유할 수 있음을 반영해 뒤따르는 리스트 쓰기에 필요한 COW 검사를 유지한다.
+`requires` 검사 뒤에 [`old(expr)`의 함수](../mir/contract-clauses.md)를 호출하고, 각 발생 위치에 대응하는 임시 값에 보관한다. 비동기 함수는 이 값을 poll 프레임에 보관한다. `ensures`는 정상 반환과 `?` 전파에서 진입 스냅샷을 읽는다. 참조 카운트 값의 해제와 뒤따르는 쓰기의 COW 검사는 다른 소유 임시 값과 같다.
 
-스냅샷의 정수 연산과 변환은 계약식의 단축 평가와 부호성을 따른다. 네이티브 사후 조건 위반은 `E3013`으로 종료한다. 계약식 범위와 WASM 제한은 [hotfix 기록](../../hotfix/completed/2026-12-26-llvm-old-contracts.md)에 있다. [계약 명세](../../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트) · [백엔드 회귀](../../../crates/avocet-cli/tests/language_contract_old_values_e2e.rs)
+사후 조건 위반은 `E3013`으로 종료한다. [계약 명세](../../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트) · [백엔드 회귀](../../../crates/avocet-cli/tests/language_contract_old_values_e2e.rs)
 
 ### `std.par` CPU 커널
 

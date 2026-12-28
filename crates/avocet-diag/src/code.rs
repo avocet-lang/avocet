@@ -105,6 +105,8 @@ pub enum ErrorCode {
     E4028,
     /// An async function called without `await`, or used as a value.
     E4029,
+    /// A call or operation that a contract clause may not contain.
+    E4030,
 
     // E5xxx: GPU / Parallel
     E5010,
@@ -187,6 +189,7 @@ impl ErrorCode {
             Self::E4027 => "E4027",
             Self::E4028 => "E4028",
             Self::E4029 => "E4029",
+            Self::E4030 => "E4030",
             Self::W4025 => "W4025",
             Self::W4026 => "W4026",
             Self::E5010 => "E5010",
@@ -269,6 +272,7 @@ impl ErrorCode {
             Self::E4027 => "wit_name_collision",
             Self::E4028 => "private_type_in_public_signature",
             Self::E4029 => "missing_await",
+            Self::E4030 => "invalid_contract_call",
             Self::W4025 => "deprecated_use",
             Self::W4026 => "experimental_use",
             Self::E5010 => "dynamic_rc_in_kernel",

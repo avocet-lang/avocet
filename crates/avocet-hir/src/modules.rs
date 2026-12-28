@@ -229,6 +229,9 @@ impl ModuleExport {
 fn normalize_fn_sig_spans(sig: &mut FnSig, keep_definition: bool) {
     if !keep_definition {
         sig.span = ByteSpan::default();
+        if let Some(blocker) = &mut sig.contract_blocker {
+            blocker.origin = None;
+        }
     }
     for p in &mut sig.params {
         p.span = ByteSpan::default();

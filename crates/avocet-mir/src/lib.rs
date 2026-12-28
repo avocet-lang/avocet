@@ -6,6 +6,7 @@ pub mod async_lower;
 pub mod cfg;
 mod cfg_builder;
 pub mod codegen_support;
+pub mod contracts;
 pub mod cross_module;
 pub mod escape;
 pub mod fbip;
@@ -36,6 +37,7 @@ pub use async_lower::{
     run_async_and_task_scope_pass, ty_contains_task_capability,
 };
 pub use cfg::*;
+pub use contracts::{ClauseFn, MirContract};
 pub use cross_module::{CrossModuleGenerics, GenericInstance};
 pub use escape::{
     MAX_STACK_LIST_ELEMS, RELEASE_MAX_STACK_LIST_ELEMS, run_escape_analysis_pass,

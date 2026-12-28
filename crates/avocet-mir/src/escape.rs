@@ -1120,8 +1120,7 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
                         candidates.remove(&k);
                     }
                 }
-                MirRvalue::Lambda { .. } | MirRvalue::OldSnapshot(_) | MirRvalue::AsyncSpawn(_) => {
-                }
+                MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) => {}
             }
             for op in ops {
                 whole_use(op, &mut candidates);
@@ -1761,6 +1760,6 @@ fn mark_rvalue_vars(rvalue: &MirRvalue, set: &mut HashSet<VarKey>) {
                 set.insert(k);
             }
         }
-        MirRvalue::Lambda { .. } | MirRvalue::OldSnapshot(_) | MirRvalue::AsyncSpawn(_) => {}
+        MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) => {}
     }
 }
