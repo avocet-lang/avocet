@@ -1,6 +1,6 @@
 # Hotfix: LLVM Release가 C 구조체 포인터의 필드 읽기를 거부함
 
-상태: `초안` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `구현 완료, 회귀 대기` | 담당: `미정` | 작성일: `2026-12-28`
 
 ## 문제
 
@@ -60,26 +60,27 @@ pub fn main() {
 
 ## 수정 계획
 
-1. [ ] Cranelift의 필드 타입별 읽기와 null 포인터 변환을 확인한다.
-2. [ ] LLVM에 같은 하강을 구현한다. C 메모리 접근에 리스트용 TBAA를 붙이지 않는다.
-3. [ ] JIT, Debug, Release를 비교하는 회귀 테스트를 추가한다.
-4. [ ] 관련 설계와 이 계획의 결과를 갱신한다.
+1. [x] Cranelift의 필드 타입별 읽기와 null 포인터 변환을 확인한다.
+2. [x] LLVM에 같은 하강을 구현한다. C 메모리 접근에 리스트용 TBAA를 붙이지 않는다.
+3. [x] JIT, Debug, Release를 비교하는 회귀 테스트를 추가한다.
+4. [x] 관련 설계와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `run`, `run --release` | 두 결과가 같고 Cranelift 전환이 없음 | 미실행 |
-| 필드 타입 | 정수 폭과 부호, 실수, `bool`, null과 null이 아닌 포인터 | JIT, Debug, Release의 결과가 같음 | 미실행 |
-| 관련 회귀 | `cargo nextest run -p avocet-codegen-mlir`, `cargo nextest run -p avocet-cli --test ffi_lists_and_structs_e2e` | 모두 통과 | 미실행 |
-| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 미실행 |
+| 재현 사례 | `run`, `run --release`, 엄격한 `build --release` | 두 결과가 같고 Cranelift 전환이 없음 | Windows x86-64 통과 |
+| 필드 타입 | 정수 폭과 부호, 실수, `bool`, null과 null이 아닌 포인터 | JIT, Debug, Release의 결과가 같음 | Windows x86-64 통과 |
+| 관련 회귀 | `cargo nextest run --offline -p avocet-codegen-mlir`, `cargo nextest run --offline -p avocet-cli --test ffi_lists_and_structs_e2e` | 모두 통과 | Windows: MLIR 49개, CLI 6개 통과 |
+| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | Windows 통과 |
+| Clippy | `cargo clippy --offline -p avocet-codegen-mlir -p avocet-cli --all-targets` | 통과 | Windows 통과(경고 0건) |
 
 ## 위험과 복구
 
 - 회귀 가능성이 있는 영역: 필드의 정렬, 부호 확장, 포인터 필드의 `none` 변환
 - 실패 시 복구 또는 변경 되돌리기: 새 하강을 되돌리면 지금의 빌드 오류로 돌아간다.
-- 배포 순서나 호환성 제약(해당 시): [0.1.9-w4](../roadmap/schedule-0.1.9.md)에 배정했다. [헤더 조건부 컴파일 수정](2026-12-28-c-header-conditionals.md) 뒤에 진행하며, 다른 작업의 선행 조건은 아니다.
+- 배포 순서나 호환성 제약(해당 시): [0.1.9-w4](../roadmap/schedule-0.1.9.md)에 배정했다. 하강은 [헤더 조건부 컴파일 수정](2026-12-28-c-header-conditionals.md)과 독립적이다. 조건부 선언의 배치 검증은 그 수정이 필요하다.
 
 ## 결과
 
-미구현.
+HIR이 전달한 오프셋과 저장 폭으로 LLVM이 C 메모리를 읽는다. 포인터는 null을 `none`으로 표현하고, C 호출 뒤 재읽기와 필드 load의 메타데이터 부재를 검사한다. 조건부 선언이 없는 테스트 헤더를 사용했다. Windows x86-64에서 새 테스트 및 `ffi_lists_and_structs_e2e` 6개가 통과했다. clippy도 통과했다. Linux와 전체 작업 공간 테스트는 실행하지 않았다.

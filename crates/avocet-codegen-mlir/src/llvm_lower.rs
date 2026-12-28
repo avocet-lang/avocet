@@ -4763,6 +4763,46 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.ffi_read_field" if self.executable => {
+                        if let (Some((res, ty)), [(base, _)]) = (result, operands.as_slice()) {
+                            let base = self.resolve_val(base, remap);
+                            let addr = self.fresh("c_field_addr");
+                            let kind = string_attr(attrs, "kind").unwrap_or("");
+                            let stored = match kind {
+                                "i8" | "u8" | "bool" => "i8",
+                                "i16" | "u16" => "i16",
+                                "i32" | "u32" => "i32",
+                                "i64" | "u64" => "i64",
+                                "f32" => "float",
+                                "f64" => "double",
+                                "ptr" => "ptr",
+                                _ => unreachable!("validated C field kind"),
+                            };
+                            let output = mlir_ty_to_llvm_ir(ty);
+                            let dest = format_llvm_val(res);
+                            let value = if stored == output {
+                                dest.clone()
+                            } else {
+                                self.fresh("c_field")
+                            };
+                            let _ = writeln!(
+                                out,
+                                "  {addr} = getelementptr i8, ptr {base}, i64 {}\n  {value} = load {stored}, ptr {addr}, align 1",
+                                generic_int_attr(attrs, "offset")
+                            );
+                            if stored != output {
+                                let op = if kind == "bool" && output == "i1" {
+                                    "trunc"
+                                } else if kind.starts_with('i') {
+                                    "sext"
+                                } else {
+                                    "zext"
+                                };
+                                let _ =
+                                    writeln!(out, "  {dest} = {op} {stored} {value} to {output}");
+                            }
+                        }
+                    }
                     // An `Id<T>` slot holds its 16-byte `i128`, `none` (0) until assigned
                     // (Week 97).
                     "avocet.alloca" if string_attr(attrs, "ty") == Some("i128") => {

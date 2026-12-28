@@ -36,6 +36,8 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 ## Interfaces and Contracts
 
+C 구조체 포인터 필드 읽기는 HIR이 대상 데이터 모델에서 계산한 바이트 오프셋을 그대로 사용한다. 필드의 C 저장 폭으로 읽고 좁은 정수는 부호에 따라 확장하며, 포인터의 null은 옵션의 `none`이다. C 메모리는 외부 호출에서 바뀔 수 있으므로 접근에 리스트 TBAA, `noalias`, `invariant.load`를 붙이지 않는다. 정렬을 증명하지 못하므로 보수적으로 1바이트 정렬을 사용한다. [명세](../../spec/avocet-spec.ko.md#71-c-ffi-use-c) · [Cranelift 읽기](../../../crates/avocet-codegen-cranelift/src/jit_ffi.rs) · [LLVM 하강](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs) · [실행 및 IR 검증](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs)
+
 `f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 단항 MIR로 하강하며 LLVM은 해당 정밀도의 `llvm.sqrt`를 사용한다. Cranelift와 WASM을 포함한 실행 일치는 [`stdlib_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_math_sqrt_e2e.rs)에서 검증한다. `std.par` CPU 커널도 같은 연산을 사용한다. GPU 커널은 아직 이 연산을 `E5010`으로 거부한다.
 
 | 항목 | 내용 |

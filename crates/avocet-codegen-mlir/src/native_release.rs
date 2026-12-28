@@ -785,6 +785,29 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     (operands.as_slice(), result),
                     ([(_, MlirType::AvocetPtr)], Some((_, MlirType::AvocetObj)))
                 ),
+                "avocet.ffi_read_field" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                        && matches!(
+                            (string_attr(attrs, "kind"), result),
+                            (Some("i8" | "u8"), Some((_, MlirType::I8 | MlirType::I64)))
+                                | (
+                                    Some("i16" | "u16"),
+                                    Some((_, MlirType::I16 | MlirType::I64))
+                                )
+                                | (
+                                    Some("i32" | "u32"),
+                                    Some((_, MlirType::I32 | MlirType::I64))
+                                )
+                                | (Some("i64" | "u64"), Some((_, MlirType::I64)))
+                                | (Some("bool"), Some((_, MlirType::I1 | MlirType::I64)))
+                                | (Some("f32"), Some((_, MlirType::F32)))
+                                | (Some("f64"), Some((_, MlirType::F64)))
+                                | (Some("ptr"), Some((_, MlirType::AvocetObj)))
+                        )
+                        && attrs
+                            .iter()
+                            .any(|(k, v)| k == "offset" && matches!(v, MlirAttr::Int(_)))
+                }
                 "avocet.task_sleep_ms" => matches!(operands.as_slice(), [(_, MlirType::I64)]),
                 "avocet.task_await" => matches!(
                     operands.as_slice(),

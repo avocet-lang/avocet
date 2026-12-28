@@ -1484,6 +1484,37 @@ impl<'a> FnLowerer<'a> {
                 }
             };
         match callee {
+            c if c == "ffi.read_field" || c.starts_with("ffi.read_field$") => {
+                let [base, offset] = args else { return None };
+                let MirOperand::ConstInt(raw) = &offset.operand else {
+                    return None;
+                };
+                let offset = raw.parse::<i32>().ok()?;
+                let ty = expected_ty?.clone();
+                let kind = c.strip_prefix("ffi.read_field$").unwrap_or(match ty {
+                    MlirType::I1 => "bool",
+                    MlirType::I8 => "u8",
+                    MlirType::I16 => "u16",
+                    MlirType::I32 => "u32",
+                    MlirType::I64 => "i64",
+                    MlirType::F32 => "f32",
+                    MlirType::F64 => "f64",
+                    MlirType::AvocetObj => "ptr",
+                    _ => return None,
+                });
+                let base = self.lower_operand(&base.operand, ops);
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.ffi_read_field".into(),
+                    result: Some((res.clone(), ty.clone())),
+                    operands: vec![base],
+                    attrs: vec![
+                        ("offset".into(), MlirAttr::Int(i64::from(offset))),
+                        ("kind".into(), MlirAttr::Str(kind.into())),
+                    ],
+                });
+                return Some((res, ty));
+            }
             c if c == "ffi.addr_of" || c.starts_with("ffi.addr_of$") => {
                 let [arg] = args else { return None };
                 let MirOperand::Place(MirPlace::Local { id, .. }) = &arg.operand else {

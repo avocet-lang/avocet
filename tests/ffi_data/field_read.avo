@@ -1,0 +1,45 @@
+use c "field_read.h" as c
+
+fn current(p: ffi.Ptr<c.FieldValues>) -> i64 {
+    return i64(p.e)
+}
+
+fn read() -> str {
+    let p = ffi { c.field_values() } ?? return "null"
+    let first = p.e
+    ffi { c.field_change() }
+    let second = p.e
+    let mut i = 0
+    let mut sum = 0
+    while i < 2 {
+        sum += current(p)
+        i += 1
+    }
+    let child = match p.child {
+        Some(q) => q.value
+        None => 0
+    }
+    let missing = match p.missing {
+        Some(q) => q.value
+        None => -1
+    }
+    return "{p.a} {p.b} {p.c} {p.d} {first} {p.f} {p.g} {p.h} {p.x} {p.y} {p.flag} {child} {missing} {second} {sum}"
+}
+
+fn read_max() -> str {
+    let p = ffi { c.field_values_max() } ?? return "null"
+    let child = match p.missing {
+        Some(q) => q.value
+        None => 0
+    }
+    return "{p.a} {p.b} {p.c} {p.d} {p.e} {p.f} {p.g} {p.h} {p.x} {p.y} {p.flag} {child}"
+}
+
+fn main() {
+    println(read())
+    println(read_max())
+}
+test "C pointer fields" {
+    assert read() == "-128 255 -32768 65535 -2147483648 4294967295 -9223372036854775808 18446744073709551615 1.5 2.25 true 42 -1 123 246"
+    assert read_max() == "127 0 32767 0 2147483647 0 9223372036854775807 0 -1.5 -2.25 false 42"
+}

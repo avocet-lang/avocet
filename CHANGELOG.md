@@ -31,6 +31,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 
 ### Fixed
 
+- **C struct pointer field reads in LLVM Release.** Scalar and nullable pointer fields now use the target layout offset and match Cranelift, including reads after a C call changes the field.
 - **Self-assignment leaks.** `s = s` and assignments of a nested part, such as `xs = xs[0].children`, no longer leak the replaced heap value on any backend.
 - **Local Git dependencies during other Git activity.** Resolving a dependency on a local repository no longer fails when another Git process, such as the background maintenance after a commit, removes a file in it. The repository is now fetched with Git instead of copied, so it must belong to the current user.
 - **Offline and frozen Git lockfile checksums.** `--offline` and `--frozen` now carry over the existing lock v2 SHA-256 checksum for unchanged Git dependencies instead of clearing it or rejecting a valid `Avocet.lock` with `LOCK_OUT_OF_DATE`. Carried-over checksums stay separate from verified content digests so the workspace build cache still hashes snapshot files on disk, while missing or invalid Git checksums, lock v1 Git entries, and manifest or source changes fail without modifying `Avocet.lock`.
