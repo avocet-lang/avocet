@@ -179,6 +179,23 @@ fn reported_conditions_match_clang_for_each_target() {
 }
 
 #[test]
+fn missing_includes_never_define_cplusplus_and_are_named() {
+    let c_only = "#include <missing_a.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nint f(void);\n#if defined(__cplusplus) || __cplusplus >= 201103L\n}\n#endif\n";
+    let h = avocet_ffi::parse_c_header_for_triple(c_only, "x86_64-unknown-linux-gnu");
+    assert!(h.scan_error.is_none(), "{:?}", h.scan_error);
+    assert!(h.function("f").is_some());
+
+    let unknown = "#include <missing_a.h>\n#include \"missing_b.h\"\n#if FEATURE\nint yes(void);\n#else\nint no(void);\n#endif\n#include <later.h>\n";
+    let h = avocet_ffi::parse_c_header_for_triple(unknown, "x86_64-unknown-linux-gnu");
+    let error = h.scan_error.expect("FEATURE is unknown");
+    assert!(
+        error.contains("headers not found: <missing_a.h>, \"missing_b.h\"")
+            && !error.contains("later.h"),
+        "{error}"
+    );
+}
+
+#[test]
 fn uncertain_versions_and_missing_includes_do_not_pick_a_branch() {
     let target = "x86_64-pc-windows-msvc";
     for (condition, expected) in [

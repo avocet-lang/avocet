@@ -664,7 +664,8 @@ struct ScanState {
     active_files: BTreeSet<PathBuf>,
     include_visits: BTreeSet<PathBuf>,
     include_attempts: BTreeSet<String>,
-    missing_include: bool,
+    /// Headers that were not found, in order. They may define any ordinary macro.
+    missing_includes: Vec<String>,
     explicitly_undefined: BTreeSet<String>,
     uncertain_definitions: BTreeSet<String>,
     /// Clang replaces trigraphs in C17 mode except for MSVC targets.
@@ -674,6 +675,20 @@ struct ScanState {
 }
 
 impl ScanState {
+    fn add_missing_include(&mut self, directive: &str) {
+        let name = directive.trim().to_string();
+        if !self.missing_includes.contains(&name) {
+            self.missing_includes.push(name);
+        }
+    }
+
+    fn missing_includes_note(&self) -> String {
+        if self.missing_includes.is_empty() {
+            return String::new();
+        }
+        format!("; headers not found: {}", self.missing_includes.join(", "))
+    }
+
     fn for_triple(triple: Option<&str>) -> Self {
         let mut macros: BTreeMap<String, MacroDef> = BTreeMap::new();
         let insert_obj = |map: &mut BTreeMap<String, MacroDef>, name: &str, value: &str| {
@@ -1195,7 +1210,7 @@ impl ScanState {
             active_files: BTreeSet::new(),
             include_visits: BTreeSet::new(),
             include_attempts: BTreeSet::new(),
-            missing_include: false,
+            missing_includes: Vec::new(),
             explicitly_undefined: BTreeSet::new(),
             uncertain_definitions,
             trigraphs: !msvc,
@@ -1232,7 +1247,7 @@ fn scan_file(
             Some(b'"') => (&directive[1..], '"', path.parent()),
             Some(b'<') => (&directive[1..], '>', None),
             _ => {
-                state.missing_include = true;
+                state.add_missing_include(directive);
                 return Ok(());
             }
         };
@@ -1245,7 +1260,7 @@ fn scan_file(
                 unresolved_include(directive, state);
             }
         } else {
-            state.missing_include = true;
+            state.add_missing_include(directive);
         }
         Ok(())
     })
@@ -1318,7 +1333,7 @@ fn unresolved_include(arg: &str, state: &mut ScanState) {
         return;
     }
     if !matches!(name, "stdint.h" | "limits.h" | "stddef.h") {
-        state.missing_include = true;
+        state.add_missing_include(arg);
         return;
     }
     let long64 = matches!(
@@ -1903,8 +1918,9 @@ fn scan_range(
                     {
                         let condition = unknown_condition.as_deref().unwrap_or("#else");
                         return Err(io::Error::other(format!(
-                            "indeterminate C conditional at line {} ({condition}) has different branch results",
-                            lines[group].line
+                            "indeterminate C conditional at line {} ({condition}) has different branch results{}",
+                            lines[group].line,
+                            initial.missing_includes_note()
                         )));
                     }
                     *state = chosen.clone();
@@ -2039,8 +2055,10 @@ fn uncertain_predefined(name: &str, state: &ScanState) -> bool {
 }
 
 fn may_be_defined(name: &str, state: &ScanState) -> bool {
-    !state.explicitly_undefined.contains(name)
-        && (state.missing_include || uncertain_predefined(name, state))
+    // C17 6.10.8.3: a C compiler does not define `__cplusplus` and no header may define it.
+    name != "__cplusplus"
+        && !state.explicitly_undefined.contains(name)
+        && (!state.missing_includes.is_empty() || uncertain_predefined(name, state))
 }
 
 fn eval_pp_condition(expr: &str, state: &ScanState) -> Option<bool> {

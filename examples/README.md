@@ -79,7 +79,7 @@ avocet test examples/ffi/sqlite_query.avo -I <sqlite3.h 디렉터리> -l sqlite3
 avocet run examples/ffi/sqlite_query.avo -I <sqlite3.h 디렉터리> -l sqlite3
 ```
 
-Windows에서는 Windows SDK의 `um/winsqlite/winsqlite3.h`를 `sqlite3.h`라는 이름으로 복사해 그 디렉터리를 `-I`에 지정하고 `-l winsqlite3`를 사용합니다. `run`은 `sqlite <버전>`, `total score = 100`, `best player = grace`를 출력합니다.
+Windows에서는 Windows SDK의 `um/winsqlite/winsqlite3.h`를 `sqlite3.h`라는 이름으로 복사해 그 디렉터리와 SDK의 `shared` 디렉터리를 각각 `-I`로 지정하고 `-l winsqlite3`를 사용합니다. 이 헤더는 `shared`의 `sdkddkver.h`와 `winapifamily.h`가 정의하는 매크로로 선언을 고릅니다. `run`은 `sqlite <버전>`, `total score = 100`, `best player = grace`를 출력합니다.
 
 ## Python 직접 호출 (NumPy)
 
