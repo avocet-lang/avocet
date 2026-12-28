@@ -42,6 +42,33 @@ record_field = 6 100 200
 after_release = 6 100 200 3
 text_elements = c! b! d!
 ";
+/// Same list variable passed as read-only and `mut` arguments to C (hotfix 11p).
+const ALIASED_LISTS: &str = "\
+avocet_same_var = 1 100 2
+i8_read_first = 1 100 2
+i16_read_first = 1 100 2
+i32_read_first = 1 100 2
+i64_read_first = 1 100 2
+u8_read_first = 1 100 2
+u16_read_first = 1 100 2
+u32_read_first = 1 100 2
+u64_read_first = 1 100 2
+f32_read_first = 1.5 100 2.5
+f64_read_first = 1.5 100 2.5
+bool_read_first = 1 false true
+mut_first = 1 100 2
+two_reads_then_mut = 11 100 2
+mut_then_two_reads = 11 100 2
+const_void_read = 1 100 2
+const_void_and_void_mut = 1 100 2
+other_var_read = 1 100 1
+struct_field_read = 1 100 1
+via_mut_param = 1 100 2
+while_pinned = 1 3 100
+with_cstr = 3001 3100 100 hi!
+dead_after_call = 1
+no_copy_when_disjoint = true true true 1 57
+";
 const STRUCTS: &str = "11 18\n3 -4 8\n1.75 42 1\n1.5 2.25 3.125 7009\n255 1\n-2 -1 7 8 0\n255 3 -32768\n503 -4\n118.75 543225 31233 8231\n";
 
 fn avocet() -> Command {
@@ -144,6 +171,11 @@ fn lists_and_structs_agree_on_every_path_for_structs() {
 #[test]
 fn updating_a_pinned_list_keeps_the_buffer_c_reads() {
     agree_on_every_path("pinned_lists", PINNED_LISTS);
+}
+
+#[test]
+fn aliased_read_and_mut_c_list_arguments_preserve_read_values() {
+    agree_on_every_path("aliased_lists", ALIASED_LISTS);
 }
 
 fn agree_on_every_path(name: &str, expected: &str) {

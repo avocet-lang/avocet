@@ -31,6 +31,66 @@ KEEP(f64, double)
 KEEP(bool, _Bool)
 double fd_kept_total(void) { return kept_total(); }
 
+#define RAW_INT(name, type) \
+    int64_t fd_raw_##name(const type *in, type *out, size_t n) { \
+        if (n > 0) out[0] = (type)100; \
+        return n > 0 ? (int64_t)in[0] : -1; \
+    }
+RAW_INT(i8, int8_t)
+RAW_INT(i16, int16_t)
+RAW_INT(i32, int32_t)
+RAW_INT(i64, int64_t)
+RAW_INT(u8, uint8_t)
+RAW_INT(u16, uint16_t)
+RAW_INT(u32, uint32_t)
+RAW_INT(u64, uint64_t)
+double fd_raw_f32(const float *in, float *out, size_t n) {
+    if (n > 0) out[0] = 100.0f;
+    return n > 0 ? (double)in[0] : -1.0;
+}
+double fd_raw_f64(const double *in, double *out, size_t n) {
+    if (n > 0) out[0] = 100.0;
+    return n > 0 ? in[0] : -1.0;
+}
+int64_t fd_raw_bool(const bool *in, bool *out, size_t n) {
+    if (n > 0) out[0] = false;
+    return n > 0 ? (in[0] ? 1 : 0) : -1;
+}
+int64_t fd_raw_mut_first_i32(int32_t *out, const int32_t *in, size_t n) {
+    if (n > 0) out[0] = 100;
+    return n > 0 ? (int64_t)in[0] : -1;
+}
+int64_t fd_raw_two_reads_i32(const int32_t *a, const int32_t *b, int32_t *out, size_t n) {
+    if (n > 0) out[0] = 100;
+    return n > 0 ? (int64_t)a[0] * 10 + (int64_t)b[0] : -1;
+}
+int64_t fd_raw_mut_first_two_reads_i32(int32_t *out, const int32_t *a, const int32_t *b, size_t n) {
+    if (n > 0) out[0] = 100;
+    return n > 0 ? (int64_t)a[0] * 10 + (int64_t)b[0] : -1;
+}
+int64_t fd_raw_void_read_i32(const void *in, int32_t *out, size_t n) {
+    if (n > 0) out[0] = 100;
+    return n > 0 ? (int64_t)((const int32_t *)in)[0] : -1;
+}
+int64_t fd_raw_void_both_i32(const void *in, void *out, size_t n) {
+    if (n > 0) ((int32_t *)out)[0] = 100;
+    return n > 0 ? (int64_t)((const int32_t *)in)[0] : -1;
+}
+int64_t fd_raw_with_cstr(const char *tag, const int32_t *in, int32_t *out, size_t n) {
+    if (n > 0) out[0] = 100;
+    return (int64_t)strlen(tag) * 1000 + (n > 0 ? (int64_t)in[0] : -1);
+}
+int64_t fd_buf_addr_const(const void *xs) { return (int64_t)(uintptr_t)xs; }
+int64_t fd_buf_addr_mut_i32(int32_t *xs, size_t n) {
+    if (n > 0) xs[0] = 42;
+    return (int64_t)(uintptr_t)xs;
+}
+int64_t fd_buf_addr_disjoint_i32(const int32_t *in, int32_t *out, size_t n) {
+    if (n > 0) out[0] = in[0] + 50;
+    return (int64_t)(uintptr_t)out;
+}
+int64_t fd_buf_same_const_addr(const void *a, const void *b) { return a == b ? 1 : 0; }
+
 Vec2i fd_v2_add(Vec2i a, Vec2i b) { Vec2i r = { a.x + b.x, a.y + b.y }; return r; }
 Vec3f fd_v3_scale(Vec3f v, float k) { Vec3f r = { v.x * k, v.y * k, v.z * k }; return r; }
 Mixed fd_mixed_bump(Mixed m) { m.d += 0.5; m.n += 1; m.flag = !m.flag; return m; }

@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-27
+last-reviewed: 2026-12-28
 related: [RFC-0004, DESIGN-CG-002, DESIGN-CG-006, DESIGN-MEM-001, DESIGN-TOOL-001]
 ---
 
@@ -54,6 +54,8 @@ C 헤더와 Python 스텁을 읽어 Avocet 시그니처로 투영하고 래퍼 �
 
 `const T *`는 `[T]`, `T *`는 `mut [T]`로 투영한다. `mut`는 호출 전에 리스트를 단독 소유로 만든다. 원소 타입이 C 타입과 정확히 같아야 하며, [Value Layout](../memory/value-layout.md)의 자연 크기 배치 덕분에 복사하지 않는다.
 
+같은 변수를 한 C 호출의 읽기 인자(`const T *`, `const void *`, `const char *`)와 `mut` 인자(`T *`, `void *`, `char *`)에 함께 넘기면, [`cfg_builder.rs`](../../../crates/avocet-mir/src/cfg_builder.rs)의 호출 하강은 일반 Avocet 호출과 같이 읽기 인자마다 임시 값을 만들어 별도의 참조를 확보한다. 이어서 `mut` 인자의 `make_unique`가 공유된 버퍼를 한 번 복사하므로, C는 읽기 인자에는 이전 버퍼의 주소를, `mut` 인자에는 복사된 새 버퍼의 주소를 받는다. 임시 값과 `mut` 변수는 모두 호출하는 동안 고정되고, 임시 값의 참조는 고정 해제 뒤에 한 번 해제된다. `mut` 인자와 겹치지 않는 호출에는 임시 값과 복사가 생기지 않는다.
+
 ### 구조체 값
 
 [ABI 하강](../codegen/abi-lowering.md#c-호출)의 계획에 따라 C 배치로 옮겨 전달한다.
@@ -93,6 +95,7 @@ CPython은 실행할 때 열고 모든 호출에서 GIL을 잡는다. Python 예
 | 콜백과 스레드 | [`ffi_callbacks_e2e.rs`](../../../crates/avocet-cli/tests/ffi_callbacks_e2e.rs) |
 | 정적 검사 | [`ffi_safety_tests.rs`](../../../crates/avocet-mir/tests/ffi_safety_tests.rs) |
 | 고정된 리스트의 원소 타입별·형태별 변경 | [`pinned_lists.avo`](../../../tests/ffi_data/pinned_lists.avo)를 JIT, Debug, Release에서 비교하는 [`ffi_lists_and_structs_e2e.rs`](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs) |
+| 같은 리스트의 읽기·`mut` 동시 전달 | [`aliased_lists.avo`](../../../tests/ffi_data/aliased_lists.avo)를 JIT, Debug, Release에서 비교하는 [`ffi_lists_and_structs_e2e.rs`](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs)와 [`ffi_safety_tests.rs`](../../../crates/avocet-mir/tests/ffi_safety_tests.rs) |
 | 고정 중 해제·재사용·변경 | 런타임 [`rt_pin_release_tests.rs`](../../../runtime/avocet-rt/tests/rt_pin_release_tests.rs), 두 백엔드 [`memory_pinned_release_e2e.rs`](../../../crates/avocet-cli/tests/memory_pinned_release_e2e.rs)([`pinned_release.avo`](../../../tests/llvm_values/pinned_release.avo)), ASAN·LSan [`verify-map-asan.py`](../../../tools/verify-map-asan.py) |
 | Python | [`ffi_py_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ffi_py_tests.rs) |
 

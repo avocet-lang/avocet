@@ -466,7 +466,7 @@ Import C headers directly—no manual `extern "C"` wrappers required.
 - **Lists (Week 91, D4):** a parameter that points to a C scalar (`bool`, a `char`-sized or wider integer, `float`, `double`) takes an Avocet list of exactly the matching element type. `const int32_t *` projects to `[i32]`, and `int32_t *` projects to `mut [i32]`, written like an Avocet `mut` parameter. A `mut [T]` argument follows the `mut` parameter rules:
   - Only a `let mut` local can be passed (`E2042`).
   - The same variable cannot fill two `mut` arguments (`E2041`).
-  - The list is made unique (CoW) before the call, so other references keep their old values.
+  - The list is made unique (CoW) before the call, so other references keep their old values. Passing the same variable to both a read-only argument and a `mut` argument in one call also copies the list once so the read-only argument keeps its old value.
 
   The list is pinned for the call, and C receives a pointer to its elements without a copy. C may read elements within the length and, for `mut [T]`, write them, but it cannot resize the list. The caller passes the length through the API's own length parameter. Other rules:
   - A wrong element type (`[i64]` for `const int32_t *`) is `E4001`.

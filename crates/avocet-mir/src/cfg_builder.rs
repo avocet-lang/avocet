@@ -2515,11 +2515,11 @@ impl<'a> CfgFnBuilder<'a> {
                         _ => {
                             let op = self.lower_operand(&arg.expr, &arg_exprs[i + 1..]);
                             match &op {
-                                // `f(xs, xs)`: the callee borrows the value `xs` had, so it needs
-                                // a reference of its own while the call updates `xs`.
+                                // `f(xs, xs)` (including foreign C calls with `mut [T]`): the
+                                // callee borrows the value `xs` had, so it needs a reference of
+                                // its own while the call updates `xs`.
                                 MirOperand::Place(place)
-                                    if !foreign
-                                        && !self.terminated
+                                    if !self.terminated
                                         && crate::needs_rc(&arg.expr.ty)
                                         && updated.iter().any(|target| {
                                             evaluation_order::reads_root(place, target)

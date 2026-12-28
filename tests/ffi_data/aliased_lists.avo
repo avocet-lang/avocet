@@ -1,0 +1,290 @@
+// Hotfix 11p: passing the same list variable to a read-only argument and a `mut` argument of a
+// C call preserves the read-only argument's value at evaluation time, while non-overlapping
+// sole-owner calls still pass buffers without copying.
+use c "ffi_data.h" as fd
+
+struct Box32 {
+    items: [i32]
+}
+
+fn avocet_read_after_write(in_xs: [i32], out_xs: mut [i32]) -> i64 {
+    out_xs[0] = 100
+    return i64(in_xs[0])
+}
+
+fn avocet_same_var() -> str {
+    let mut b: [i32] = [1, 2]
+    let seen = avocet_read_after_write(b, b)
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn i8_read_first() -> str {
+    let mut b: [i8] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_i8(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn i16_read_first() -> str {
+    let mut b: [i16] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_i16(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn i32_read_first() -> str {
+    let mut b: [i32] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_i32(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn i64_read_first() -> str {
+    let mut b: [i64] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_i64(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn u8_read_first() -> str {
+    let mut b: [u8] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_u8(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn u16_read_first() -> str {
+    let mut b: [u16] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_u16(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn u32_read_first() -> str {
+    let mut b: [u32] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_u32(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn u64_read_first() -> str {
+    let mut b: [u64] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_u64(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn f32_read_first() -> str {
+    let mut b: [f32] = [1.5, 2.5]
+    let seen = ffi {
+        fd.fd_raw_f32(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn f64_read_first() -> str {
+    let mut b: [f64] = [1.5, 2.5]
+    let seen = ffi {
+        fd.fd_raw_f64(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn bool_read_first() -> str {
+    let mut b: [bool] = [true, true]
+    let seen = ffi {
+        fd.fd_raw_bool(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn mut_first() -> str {
+    let mut b: [i32] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_mut_first_i32(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn two_reads_then_mut() -> str {
+    let mut b: [i32] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_two_reads_i32(b, b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn mut_then_two_reads() -> str {
+    let mut b: [i32] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_mut_first_two_reads_i32(b, b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn const_void_read() -> str {
+    let mut b: [i32] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_void_read_i32(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn const_void_and_void_mut() -> str {
+    let mut b: [i32] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_void_both_i32(b, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn other_var_read() -> str {
+    let mut b: [i32] = [1, 2]
+    let g = b
+    let seen = ffi {
+        fd.fd_raw_i32(g, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {g[0]}"
+}
+
+fn struct_field_read() -> str {
+    let mut b: [i32] = [1, 2]
+    let holder = Box32 { items: b }
+    let seen = ffi {
+        fd.fd_raw_i32(holder.items, b, u64(b.len))
+    }
+    return "{seen} {b[0]} {holder.items[0]}"
+}
+
+fn call_through_mut(xs: mut [i32]) -> i64 {
+    return ffi {
+        fd.fd_raw_i32(xs, xs, u64(xs.len))
+    }
+}
+
+fn via_mut_param() -> str {
+    let mut b: [i32] = [1, 2]
+    let seen = call_through_mut(b)
+    return "{seen} {b[0]} {b[1]}"
+}
+
+fn while_pinned() -> str {
+    let mut b: [i32] = [1, 2]
+    let guard = ffi.pin(b)
+    defer guard.release()
+    ffi {
+        fd.fd_keep(b, u64(b.len))
+    }
+    let seen = ffi {
+        fd.fd_raw_i32(b, b, u64(b.len))
+    }
+    let kept = ffi {
+        fd.fd_kept_sum()
+    }
+    return "{seen} {kept} {b[0]}"
+}
+
+fn with_cstr(tail: str) -> str {
+    let tag = "hi{tail}"
+    let mut b: [i32] = [1, 2]
+    let seen = ffi {
+        fd.fd_raw_with_cstr(tag.as_c_str(), b, b, u64(b.len))
+    }
+    let seen2 = ffi {
+        fd.fd_raw_with_cstr("ab{tail}".as_c_str(), b, b, u64(b.len))
+    }
+    return "{seen} {seen2} {b[0]} {tag}"
+}
+
+fn dead_after_call() -> i64 {
+    let mut b: [i32] = [1, 2]
+    return ffi {
+        fd.fd_raw_i32(b, b, u64(b.len))
+    }
+}
+
+fn no_copy_when_disjoint() -> str {
+    let mut xs: [i32] = [1, 2]
+    let a0 = ffi {
+        fd.fd_buf_addr_const(xs)
+    }
+    let a1 = ffi {
+        fd.fd_buf_addr_mut_i32(xs, u64(xs.len))
+    }
+    let other: [i32] = [7, 8]
+    let a2 = ffi {
+        fd.fd_buf_addr_disjoint_i32(other, xs, u64(xs.len))
+    }
+    let same_const = ffi {
+        fd.fd_buf_same_const_addr(xs, xs)
+    }
+    let a3 = ffi {
+        fd.fd_buf_addr_const(xs)
+    }
+    let same1 = a1 == a0
+    let same2 = a2 == a0
+    let same3 = a3 == a0
+    return "{same1} {same2} {same3} {same_const} {xs[0]}"
+}
+
+fn main() {
+    println("avocet_same_var = {avocet_same_var()}")
+    println("i8_read_first = {i8_read_first()}")
+    println("i16_read_first = {i16_read_first()}")
+    println("i32_read_first = {i32_read_first()}")
+    println("i64_read_first = {i64_read_first()}")
+    println("u8_read_first = {u8_read_first()}")
+    println("u16_read_first = {u16_read_first()}")
+    println("u32_read_first = {u32_read_first()}")
+    println("u64_read_first = {u64_read_first()}")
+    println("f32_read_first = {f32_read_first()}")
+    println("f64_read_first = {f64_read_first()}")
+    println("bool_read_first = {bool_read_first()}")
+    println("mut_first = {mut_first()}")
+    println("two_reads_then_mut = {two_reads_then_mut()}")
+    println("mut_then_two_reads = {mut_then_two_reads()}")
+    println("const_void_read = {const_void_read()}")
+    println("const_void_and_void_mut = {const_void_and_void_mut()}")
+    println("other_var_read = {other_var_read()}")
+    println("struct_field_read = {struct_field_read()}")
+    println("via_mut_param = {via_mut_param()}")
+    println("while_pinned = {while_pinned()}")
+    println("with_cstr = {with_cstr("!")}")
+    println("dead_after_call = {dead_after_call()}")
+    println("no_copy_when_disjoint = {no_copy_when_disjoint()}")
+}
+
+test "aliased read and mut C list arguments keep old read values without leaking" {
+    assert avocet_same_var() == "1 100 2"
+    assert i8_read_first() == "1 100 2"
+    assert i16_read_first() == "1 100 2"
+    assert i32_read_first() == "1 100 2"
+    assert i64_read_first() == "1 100 2"
+    assert u8_read_first() == "1 100 2"
+    assert u16_read_first() == "1 100 2"
+    assert u32_read_first() == "1 100 2"
+    assert u64_read_first() == "1 100 2"
+    assert f32_read_first() == "1.5 100 2.5"
+    assert f64_read_first() == "1.5 100 2.5"
+    assert bool_read_first() == "1 false true"
+    assert mut_first() == "1 100 2"
+    assert two_reads_then_mut() == "11 100 2"
+    assert mut_then_two_reads() == "11 100 2"
+    assert const_void_read() == "1 100 2"
+    assert const_void_and_void_mut() == "1 100 2"
+    assert other_var_read() == "1 100 1"
+    assert struct_field_read() == "1 100 1"
+    assert via_mut_param() == "1 100 2"
+    assert while_pinned() == "1 3 100"
+    assert with_cstr("!") == "3001 3100 100 hi!"
+    assert dead_after_call() == 1
+    assert no_copy_when_disjoint() == "true true true 1 57"
+}
