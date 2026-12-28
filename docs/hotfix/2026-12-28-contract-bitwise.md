@@ -69,7 +69,7 @@ test "workaround" {
 ## 영향과 원인
 
 - 영향받는 타깃: 위 표에서 확인한 네이티브 경로. WASM은 확인하지 않았다.
-- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/jit_contracts.rs`의 정수 이항 연산 하강에 비트 연산과 시프트 분기가 없다.
+- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/support/contracts.rs`의 정수 이항 연산 하강에 비트 연산과 시프트 분기가 없다.
 - 근거: 위 재현 결과와 컴파일러 소스. 소스 경로는 Avocet 컴파일러 저장소 기준이다.
 - 명세 근거: §5: 계약식의 종류를 제한하지 않는다. §4의 비트 연산은 일반 식이다. 컴파일러 저장소의 RFC-0030(초안)은 호출이 아닌 식을 제한하지 않는다고 적는다. 미해결 계획 `2026-12-26-contract-clause-calls.md`는 함수·메서드 호출만 다룬다.
 

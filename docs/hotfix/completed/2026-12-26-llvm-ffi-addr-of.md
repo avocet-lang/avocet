@@ -32,7 +32,7 @@ error: AOT build failed: LLVM Release cannot lower 4 of 9 functions:
 ## 영향과 원인
 
 - 영향: 출력 매개변수를 쓰는 C FFI의 LLVM Release 빌드. JIT과 Debug는 정상이다.
-- 원인: [`avocet-codegen-mlir`](../../../crates/avocet-codegen-mlir/src/lower.rs)에 `ffi.addr_of` 처리가 없다. Cranelift는 [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)에서 대상 지역 변수를 스택 슬롯에 두고 그 주소를 넘긴다.
+- 원인: [`avocet-codegen-mlir`](../../../crates/avocet-codegen-mlir/src/lower.rs)에 `ffi.addr_of` 처리가 없다. Cranelift는 [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/cfg/places.rs)에서 대상 지역 변수를 스택 슬롯에 두고 그 주소를 넘긴다.
 - 두 번째 원인: LLVM의 C 호출 인자 타입 판정이 문자열 리터럴 `MirOperand::ConstStr`를 빠뜨려 `"42".as_c_str()`가 있는 `atoi` 호출도 거부했다. 정적 문자열 객체는 런타임의 `pin_enter`·`pin_exit`에서 즉시 반환한다.
 - 구분: [LLVM 설계](../../design/codegen/llvm.md#known-limitations)에 기록된 구현 제한이다.
 - Cranelift는 주소를 넘기는 지역 변수에 8바이트 슬롯을 두며 좁은 정수 지역 변수를 워드로 확장한다. 수정 전 C `frexp`가 `i32`에 -4를 쓰면 상위 바이트가 0으로 남아 4294967292로 읽혔다. 두 백엔드는 이제 선언된 폭으로 읽어 부호 또는 0 확장한다. 한편 `i64` 변수에 C가 4바이트만 쓰면 상위 바이트를 보존한다.

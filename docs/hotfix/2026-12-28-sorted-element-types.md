@@ -75,7 +75,7 @@ test "workaround" {
 ## 영향과 원인
 
 - 영향받는 타깃: 위 표에서 확인한 네이티브 경로. LLVM Release는 확인하지 않았다. WASM은 확인하지 않았다.
-- 원인 판단(확인): `crates/avocet-hir/src/lower/core_methods.rs`의 `sorted_kind`는 `u64`를 뺀 정수와 `bool`을 `__sorted_i64`로, `f32`를 `__sorted_f32`로 보낸다. `crates/avocet-codegen-cranelift/src/jit_ownership.rs`는 `__sorted_i64`를 원소가 `i64`일 때만 받고 `__sorted_f32`는 받지 않는다.
+- 원인 판단(확인): `crates/avocet-hir/src/lower/core_methods.rs`의 `sorted_kind`는 `u64`를 뺀 정수와 `bool`을 `__sorted_i64`로, `f32`를 `__sorted_f32`로 보낸다. `crates/avocet-codegen-cranelift/src/support/ownership.rs`는 `__sorted_i64`를 원소가 `i64`일 때만 받고 `__sorted_f32`는 받지 않는다.
 - 근거: 위 재현 결과와 컴파일러 소스. 소스 경로는 Avocet 컴파일러 저장소 기준이다.
 - 명세 근거: §2 Core Library: `sorted` (numbers, `bool`, `str`).
 

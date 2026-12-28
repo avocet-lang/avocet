@@ -57,7 +57,7 @@ related: [RFC-0030, ADR-0028]
 
 ## Backend-specific Considerations
 
-- **Cranelift.** `requires`만 있는 함수가 인자를 제자리에서 갱신하면 호출 없는 본문 경로를 쓴다. 이때만 [`jit_contracts.rs`](../../../crates/avocet-codegen-cranelift/src/jit_contracts.rs)의 래퍼가 본문 앞에서 `requires`를 검사한다.
+- **Cranelift.** `requires`만 있는 함수가 인자를 제자리에서 갱신하면 호출 없는 본문 경로를 쓴다. 이때만 [`jit_contracts.rs`](../../../crates/avocet-codegen-cranelift/src/support/contracts.rs)의 래퍼가 본문 앞에서 `requires`를 검사한다.
 - **LLVM과 WASM.** 검사 뒤에 `requires`의 원문을 가정으로 남겨 경계 검사 제거에 쓴다.
 - **WASM.** 사후 조건 위반은 `E3013: postcondition_failed` 함수에서 종료한다.
 

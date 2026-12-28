@@ -1,7 +1,7 @@
 # Cranelift `jit.rs` 구조 개선 계획
 
-> 상태: **개정 초안 v2 (재검토 및 승인 대기 — 승인 전 구현 금지)**
-> 대상: [`crates/avocet-codegen-cranelift/src/jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs) (참고 규모: 9,961줄) 및 인접 모듈([`aot.rs`](../../crates/avocet-codegen-cranelift/src/aot.rs), [`lib.rs`](../../crates/avocet-codegen-cranelift/src/lib.rs), [`linker.rs`](../../crates/avocet-codegen-cranelift/src/linker.rs), `jit_*.rs`)
+> 상태: **구현 및 검증 완료 (1~9단계 완료)**
+> 대상: `crates/avocet-codegen-cranelift/src/jit.rs` (리팩터링 전 참고 규모: 9,961줄 → [`jit/mod.rs`](../../crates/avocet-codegen-cranelift/src/jit/mod.rs) · [`cfg/mod.rs`](../../crates/avocet-codegen-cranelift/src/cfg/mod.rs) 등으로 분리) 및 인접 모듈([`aot.rs`](../../crates/avocet-codegen-cranelift/src/aot.rs), [`lib.rs`](../../crates/avocet-codegen-cranelift/src/lib.rs), [`linker.rs`](../../crates/avocet-codegen-cranelift/src/linker.rs), `jit_*.rs`)
 
 ## 1. 목적 및 범위
 
@@ -23,7 +23,7 @@
 - 다음 항목은 이번 작업 범위에서 제외하고 별도 후속 계획으로 분리한다([8절](#8-후속-계획으로-분리된-항목)):
   - JIT 단일/다중 모듈 테스트 실행기 중복 제거(`build_jit_isa`, `run_compiled_test`)
   - JIT/AOT 간 함수 시그니처 구성 공통화(`make_mir_fn_signature`)
-  - [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs) (이관 후 `support/ownership.rs`, 참고 규모 3,529줄) 내부 구조 분해
+  - [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/support/ownership.rs) (이관 후 `support/ownership.rs`, 참고 규모 3,529줄) 내부 구조 분해
 
 ---
 
@@ -31,7 +31,7 @@
 
 ### 2.1 `jit.rs` 내부 책임 혼재 현황
 
-[`crates/avocet-codegen-cranelift/src/jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs)에는 서로 다른 네 계층의 코드가 혼재되어 있다(줄 수는 규모 파악용 참고 지표).
+리팩터링 전 `crates/avocet-codegen-cranelift/src/jit.rs`에는 서로 다른 네 계층의 코드가 혼재되어 있었다(줄 수는 규모 파악용 참고 지표).
 
 | 구분 | 줄 범위 | 참고 규모 | 주요 심볼 | 실제 소비자 |
 | --- | --- | ---: | --- | --- |
@@ -208,7 +208,7 @@ flowchart TD
 #### `cfg` ↔ `support::task` 재귀 종료 조건
 
 - **호출 방향 1 (`cfg::prepare` → `support::task::compile_adapters`)**: 원본 함수 CFG에 `task.__spawn$*` 또는 `task.__timeout$*` 호출이 있을 때만 발생한다.
-- **호출 방향 2 (`support::task::compile_adapters` → `cfg::compile_native_cfg_body`)**: 워커 스레드 종료 후 캡처 값을 해제하기 위한 합성 `MirCfgBody` (`"task capture cleanup"`, [`jit_task.rs:L186-L229`](../../crates/avocet-codegen-cranelift/src/jit_task.rs))를 컴파일할 때 발생한다.
+- **호출 방향 2 (`support::task::compile_adapters` → `cfg::compile_native_cfg_body`)**: 워커 스레드 종료 후 캡처 값을 해제하기 위한 합성 `MirCfgBody` (`"task capture cleanup"`, [`jit_task.rs:L186-L229`](../../crates/avocet-codegen-cranelift/src/support/task.rs))를 컴파일할 때 발생한다.
 - **구조적 종료 조건**: 합성된 `"task capture cleanup"` CFG는 단일 기본 블록에 `MirInst::Drop` 명령들과 `MirTerminator::Return { value: None }`만 포함하며, 어떠한 `MirRvalue::Call` (`spawn`, `timeout`, `value.__closure$*`)도 포함하지 않는다. 따라서 재귀 호출된 `compile_native_cfg_body`의 `compile_body_adapters`는 빈 `BTreeMap`을 반환하고 `task::compile_adapters`를 다시 호출하지 않으므로, **재귀 깊이는 구조적으로 항상 최대 1에서 종료**한다.
 - **구현 시 방어 불변식**: `support::task::compile_adapters`에서 합성 `cleanup` 본문 생성 직후 `debug_assert!`로 `MirRvalue::Call` 부재를 유지하거나 주석 계약으로 고정한다.
 

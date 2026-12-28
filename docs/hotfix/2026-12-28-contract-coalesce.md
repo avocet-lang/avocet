@@ -54,7 +54,7 @@ error: Cranelift JIT failed: unsupported integer binary op Coalesce in contract
 ## 영향과 원인
 
 - 영향받는 타깃: 위 표에서 확인한 네이티브 경로. WASM은 확인하지 않았다.
-- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/jit_contracts.rs`는 분기가 필요한 식과 힙 값을 만드는 식을 하강하지 않는다.
+- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/support/contracts.rs`는 분기가 필요한 식과 힙 값을 만드는 식을 하강하지 않는다.
 - 근거: 위 재현 결과와 컴파일러 소스. 소스 경로는 Avocet 컴파일러 저장소 기준이다.
 - 명세 근거: §5: 계약식의 종류를 제한하지 않는다. 컴파일러 저장소의 RFC-0030(초안)은 호출이 아닌 식을 제한하지 않는다고 적는다. 미해결 계획 `2026-12-26-contract-clause-calls.md`는 함수·메서드 호출만 다룬다.
 

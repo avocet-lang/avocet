@@ -63,7 +63,7 @@ test "durations in range add up" ... ok
 ## 영향과 원인
 
 - 영향받는 타깃: 위 표에서 확인한 네이티브 경로. WASM은 확인하지 않았다.
-- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/jit_sys.rs`가 `Mul`, `abs`, `Plus`, `Since`를 검사 없는 `imul`, `ineg`, `iadd`, `isub`로 하강한다. 이항 `+`와 `-`도 결과가 순환한다.
+- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/support/sys.rs`가 `Mul`, `abs`, `Plus`, `Since`를 검사 없는 `imul`, `ineg`, `iadd`, `isub`로 하강한다. 이항 `+`와 `-`도 결과가 순환한다.
 - 근거: 위 재현 결과와 컴파일러 소스. 소스 경로는 Avocet 컴파일러 저장소 기준이다.
 - 명세 근거: §4: `Duration`은 부호 있는 64비트 나노초이고 `div`는 넘치면 `E3021`이다. 백엔드는 정수 연산을 조용히 순환시키지 않아야 한다. 다만 명세는 `+`, `-`, `mul`, `abs`의 오버플로를 직접 적지 않는다.
 

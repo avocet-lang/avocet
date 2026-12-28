@@ -43,8 +43,8 @@ pub fn main() {
 ## 영향과 원인
 
 - 영향받는 기능: 숫자 변환, 좁은 정수 산술의 범위 검사, 복합 대입. 현재 알려진 사용자 실패는 없고, 같은 종류의 결함이 다시 생길 수 있는 구조다.
-- 원인: [`check_narrow_results`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)가 `ty.to_string()`을 `callee`로 넣는다.
-- 근거: `Ty::from_primitive_name`으로 이름을 다시 해석하는 곳이 [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs), [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs), [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)에 있다. `jit.rs`의 두 곳은 해석에 실패하면 `I64`로 처리한다.
+- 원인: [`check_narrow_results`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs)가 `ty.to_string()`을 `callee`로 넣는다.
+- 근거: `Ty::from_primitive_name`으로 이름을 다시 해석하는 곳이 [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/checked_ops.rs), [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs), [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)에 있다. `jit.rs`의 두 곳은 해석에 실패하면 `I64`로 처리한다.
 - 공통 로직 여부: `dacdb3a`의 수정은 튜플 전용이 아니라 모든 숫자 타입의 변환 호출에 적용된다. 다만 LLVM에서 Record 필드의 복합 대입은 `lower.rs`의 `CompoundAssign` 하강이 따로 만드는 검사도 거치므로, 검사를 만드는 경로가 둘이다.
 - 구분: 구현 결함이다. 명세 변경은 필요 없다.
 - 2026-12-26 현재 소스 재현: `fn convert(x: i64) -> u8 { u8(x) }`의 CFG 덤프는 `_t0 = u8(x)`다. 명시적 `numeric_convert<u8>` 덤프를 요구하는 임시 MIR 테스트를 `cargo nextest run -p avocet-mir --test typed_numeric_conversion_tests`로 실행해 실패를 확인했다. 테스트는 구현 전 임시 재현이므로 저장소에는 남기지 않았다.

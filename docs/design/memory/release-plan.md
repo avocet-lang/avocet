@@ -192,7 +192,7 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 `0.1.6-w3` 완료 (`RFC-0025` 1~2단계):
 - MIR 공통 계획 및 캐시: [`crates/avocet-mir/src/release_plan.rs`](../../../crates/avocet-mir/src/release_plan.rs), Map 뷰 [`crates/avocet-mir/src/map_value.rs`](../../../crates/avocet-mir/src/map_value.rs)
 - 런타임 범용 리스트 해제(Q1): `avocet_list_drop_with_drop_at` ([`runtime/avocet-rt/src/collections.rs`](../../../runtime/avocet-rt/src/collections.rs), [`core.rs`](../../../runtime/avocet-rt/src/core.rs))
-- Cranelift 단일화: [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs), [`jit_values.rs`](../../../crates/avocet-codegen-cranelift/src/jit_values.rs), [`jit_task.rs`](../../../crates/avocet-codegen-cranelift/src/jit_task.rs), [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)
+- Cranelift 단일화: [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs), [`jit_values.rs`](../../../crates/avocet-codegen-cranelift/src/support/values.rs), [`jit_task.rs`](../../../crates/avocet-codegen-cranelift/src/support/task.rs), [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/cfg/places.rs)
 - MLIR/LLVM 단일화: [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)
 - 검증 테스트: [`release_plan_tests.rs`](../../../crates/avocet-mir/tests/release_plan_tests.rs), [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs), [`memory_release_plan_e2e.rs`](../../../crates/avocet-cli/tests/memory_release_plan_e2e.rs) (`AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1` 통과)
 

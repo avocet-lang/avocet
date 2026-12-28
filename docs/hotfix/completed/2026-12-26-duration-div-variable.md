@@ -31,7 +31,7 @@ pub fn main() {
 ## 영향과 원인
 
 - 영향: 평균 시간 계산처럼 횟수로 나누는 올바른 네이티브 프로그램을 쓸 수 없었다.
-- 원인: [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)의 `divisor_ok`가 리터럴만 허용했다. 네이티브 경로가 0으로 나눌 때의 트랩을 하강하지 않았기 때문이다. WASM은 정수 나눗셈의 검사를 거치지 않고 나눗셈 명령을 직접 방출했다.
+- 원인: [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs)의 `divisor_ok`가 리터럴만 허용했다. 네이티브 경로가 0으로 나눌 때의 트랩을 하강하지 않았기 때문이다. WASM은 정수 나눗셈의 검사를 거치지 않고 나눗셈 명령을 직접 방출했다.
 - 명세에는 0으로 나누기와 최솟값을 -1로 나누기의 결과가 적혀 있지 않았다.
 
 ## 범위
@@ -78,7 +78,7 @@ pub fn main() {
 
 ## 결과
 
-- Cranelift는 `Duration.div`를 `i64` 나눗셈과 같은 `emit_checked_integer_binop`으로 하강한다([`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)). 리터럴만 허용하던 제한과 전용 하강은 제거했다.
+- Cranelift는 `Duration.div`를 `i64` 나눗셈과 같은 `emit_checked_integer_binop`으로 하강한다([`jit.rs`](../../../crates/avocet-codegen-cranelift/src/cfg/calls.rs)). 리터럴만 허용하던 제한과 전용 하강은 제거했다.
 - WASM은 LLVM Release가 이미 쓰던 정수 나눗셈 하강을 함께 쓴다([`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)). [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)의 직접 방출은 제거했다.
 - 회귀 테스트: [`stdlib_duration_div_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_duration_div_e2e.rs), [`duration_div.avo`](../../../tests/ui/pass/duration_div.avo).
 - 테스트를 쓰다가 [계약식에서 함수나 메서드를 호출하면 빌드가 실패하는 결함](2026-12-26-contract-clause-calls.md)을 찾아 따로 등록했다.

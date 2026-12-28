@@ -35,7 +35,7 @@ pub fn main() {
 ## 영향과 원인
 
 - 영향: 네이티브 백엔드 전체. LLVM Release도 Cranelift와 같은 지원 판정을 거친다.
-- 원인: 스택에 둔 값은 할당 지점마다 슬롯 하나를 쓰고 반복마다 덮어쓴다. [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)의 `stack_values_stay_in_block`은 반복문 안의 스택 값이 한 기본 블록 안에서만 쓰이는지 검사하고, 아니면 함수를 거부했다.
+- 원인: 스택에 둔 값은 할당 지점마다 슬롯 하나를 쓰고 반복마다 덮어쓴다. [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs)의 `stack_values_stay_in_block`은 반복문 안의 스택 값이 한 기본 블록 안에서만 쓰이는지 검사하고, 아니면 함수를 거부했다.
 - [`escape.rs`](../../../crates/avocet-mir/src/escape.rs)는 할당 직전의 생존 변수를 보고 이전 반복의 참조가 남는 값을 이미 힙에 둔다. 백엔드 검사는 같은 위험을 더 거칠게 다시 본 것이며, 분기에서 읽기만 하는 안전한 값까지 막았다.
 - 생존 분석은 `list.contains(i)`처럼 callee 문자열에 적힌 수신자를 사용으로 세지 않았다. 확인한 사례에서는 뒤따르는 `drop`이 사용으로 잡혀 잘못된 결과가 없었다.
 

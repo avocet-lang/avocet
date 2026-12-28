@@ -1,6 +1,6 @@
 # Rust 모듈 목록
 
-저장소의 Cargo 패키지 17개에서 크레이트 루트와 별도 파일로 선언된 Rust 모듈 186개(소스 파일 184개)를 집계했다. 루트는 `crate`로 표기하고, 하위 모듈은 선언 경로를 사용한다. 여러 패키지에서 공유하는 파일은 각 패키지의 모듈로 표시한다.
+저장소의 Cargo 패키지 17개에서 크레이트 루트와 별도 파일로 선언된 Rust 모듈 204개(소스 파일 202개)를 집계했다. 루트는 `crate`로 표기하고, 하위 모듈은 선언 경로를 사용한다. 여러 패키지에서 공유하는 파일은 각 패키지의 모듈로 표시한다.
 
 줄 수는 연결된 파일의 전체 물리적 줄 수이며 빈 줄과 주석을 포함한다. 인라인 모듈은 해당 파일의 줄 수에 포함된다. 집계 범위는 패키지의 `src/`에서 시작하는 모듈이며, 별도 테스트 타깃과 빌드 스크립트, 생성 코드는 제외한다.
 
@@ -13,27 +13,45 @@
 | `avocet-cli` | [`siblings`](../../crates/avocet-cli/src/siblings.rs) | 154 |
 | `avocet-cli` | [`test_isolation`](../../crates/avocet-cli/src/test_isolation.rs) | 108 |
 | `avocet-cli` | [`workspace_modules`](../../crates/avocet-cli/src/workspace_modules.rs) | 143 |
-| `avocet-codegen-cranelift` | [`aot`](../../crates/avocet-codegen-cranelift/src/aot.rs) | 1736 |
-| `avocet-codegen-cranelift` | [`crate`](../../crates/avocet-codegen-cranelift/src/lib.rs) | 315 |
+| `avocet-codegen-cranelift` | [`aot`](../../crates/avocet-codegen-cranelift/src/aot.rs) | 1743 |
+| `avocet-codegen-cranelift` | [`cfg`](../../crates/avocet-codegen-cranelift/src/cfg/mod.rs) | 378 |
+| `avocet-codegen-cranelift` | [`cfg::calls`](../../crates/avocet-codegen-cranelift/src/cfg/calls.rs) | 1456 |
+| `avocet-codegen-cranelift` | [`cfg::fbip`](../../crates/avocet-codegen-cranelift/src/cfg/fbip.rs) | 569 |
+| `avocet-codegen-cranelift` | [`cfg::insts`](../../crates/avocet-codegen-cranelift/src/cfg/insts.rs) | 902 |
+| `avocet-codegen-cranelift` | [`cfg::places`](../../crates/avocet-codegen-cranelift/src/cfg/places.rs) | 754 |
+| `avocet-codegen-cranelift` | [`cfg::prepare`](../../crates/avocet-codegen-cranelift/src/cfg/prepare.rs) | 891 |
+| `avocet-codegen-cranelift` | [`cfg::rvalues`](../../crates/avocet-codegen-cranelift/src/cfg/rvalues.rs) | 1336 |
+| `avocet-codegen-cranelift` | [`cfg::state`](../../crates/avocet-codegen-cranelift/src/cfg/state.rs) | 382 |
+| `avocet-codegen-cranelift` | [`checked_ops`](../../crates/avocet-codegen-cranelift/src/checked_ops.rs) | 763 |
+| `avocet-codegen-cranelift` | [`crate`](../../crates/avocet-codegen-cranelift/src/lib.rs) | 325 |
 | `avocet-codegen-cranelift` | [`incremental`](../../crates/avocet-codegen-cranelift/src/incremental.rs) | 260 |
-| `avocet-codegen-cranelift` | [`jit`](../../crates/avocet-codegen-cranelift/src/jit.rs) | 9961 |
-| `avocet-codegen-cranelift` | [`jit::jit_c_abi`](../../crates/avocet-codegen-cranelift/src/jit_c_abi.rs) | 314 |
-| `avocet-codegen-cranelift` | [`jit::jit_contracts`](../../crates/avocet-codegen-cranelift/src/jit_contracts.rs) | 177 |
-| `avocet-codegen-cranelift` | [`jit::jit_core`](../../crates/avocet-codegen-cranelift/src/jit_core.rs) | 10 |
-| `avocet-codegen-cranelift` | [`jit::jit_cow`](../../crates/avocet-codegen-cranelift/src/jit_cow.rs) | 205 |
-| `avocet-codegen-cranelift` | [`jit::jit_ffi`](../../crates/avocet-codegen-cranelift/src/jit_ffi.rs) | 947 |
-| `avocet-codegen-cranelift` | [`jit::jit_json`](../../crates/avocet-codegen-cranelift/src/jit_json.rs) | 72 |
-| `avocet-codegen-cranelift` | [`jit::jit_ownership`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs) | 3529 |
-| `avocet-codegen-cranelift` | [`jit::jit_par`](../../crates/avocet-codegen-cranelift/src/jit_par.rs) | 1030 |
-| `avocet-codegen-cranelift` | [`jit::jit_project`](../../crates/avocet-codegen-cranelift/src/jit_project.rs) | 652 |
-| `avocet-codegen-cranelift` | [`jit::jit_py`](../../crates/avocet-codegen-cranelift/src/jit_py.rs) | 195 |
-| `avocet-codegen-cranelift` | [`jit::jit_sys`](../../crates/avocet-codegen-cranelift/src/jit_sys.rs) | 66 |
-| `avocet-codegen-cranelift` | [`jit::jit_task`](../../crates/avocet-codegen-cranelift/src/jit_task.rs) | 333 |
-| `avocet-codegen-cranelift` | [`jit::jit_unused_loads`](../../crates/avocet-codegen-cranelift/src/jit_unused_loads.rs) | 196 |
-| `avocet-codegen-cranelift` | [`jit::jit_values`](../../crates/avocet-codegen-cranelift/src/jit_values.rs) | 147 |
-| `avocet-codegen-cranelift` | [`linker`](../../crates/avocet-codegen-cranelift/src/linker.rs) | 1806 |
+| `avocet-codegen-cranelift` | [`jit`](../../crates/avocet-codegen-cranelift/src/jit/mod.rs) | 861 |
+| `avocet-codegen-cranelift` | [`jit::far_module`](../../crates/avocet-codegen-cranelift/src/jit/far_module.rs) | 179 |
+| `avocet-codegen-cranelift` | [`jit::symbols`](../../crates/avocet-codegen-cranelift/src/jit/symbols.rs) | 398 |
+| `avocet-codegen-cranelift` | [`linker`](../../crates/avocet-codegen-cranelift/src/linker.rs) | 1807 |
+| `avocet-codegen-cranelift` | [`map_ops`](../../crates/avocet-codegen-cranelift/src/map_ops.rs) | 316 |
+| `avocet-codegen-cranelift` | [`meta`](../../crates/avocet-codegen-cranelift/src/meta.rs) | 317 |
 | `avocet-codegen-cranelift` | [`object_cache`](../../crates/avocet-codegen-cranelift/src/object_cache.rs) | 490 |
+| `avocet-codegen-cranelift` | [`prepare`](../../crates/avocet-codegen-cranelift/src/prepare.rs) | 282 |
 | `avocet-codegen-cranelift` | [`runtime`](../../crates/avocet-codegen-cranelift/src/runtime.rs) | 540 |
+| `avocet-codegen-cranelift` | [`runtime_abi`](../../crates/avocet-codegen-cranelift/src/runtime_abi.rs) | 610 |
+| `avocet-codegen-cranelift` | [`strings`](../../crates/avocet-codegen-cranelift/src/strings.rs) | 136 |
+| `avocet-codegen-cranelift` | [`support`](../../crates/avocet-codegen-cranelift/src/support/mod.rs) | 16 |
+| `avocet-codegen-cranelift` | [`support::c_abi`](../../crates/avocet-codegen-cranelift/src/support/c_abi.rs) | 314 |
+| `avocet-codegen-cranelift` | [`support::contracts`](../../crates/avocet-codegen-cranelift/src/support/contracts.rs) | 181 |
+| `avocet-codegen-cranelift` | [`support::core`](../../crates/avocet-codegen-cranelift/src/support/core.rs) | 10 |
+| `avocet-codegen-cranelift` | [`support::cow`](../../crates/avocet-codegen-cranelift/src/support/cow.rs) | 211 |
+| `avocet-codegen-cranelift` | [`support::ffi`](../../crates/avocet-codegen-cranelift/src/support/ffi.rs) | 864 |
+| `avocet-codegen-cranelift` | [`support::json`](../../crates/avocet-codegen-cranelift/src/support/json.rs) | 72 |
+| `avocet-codegen-cranelift` | [`support::ownership`](../../crates/avocet-codegen-cranelift/src/support/ownership.rs) | 3543 |
+| `avocet-codegen-cranelift` | [`support::par`](../../crates/avocet-codegen-cranelift/src/support/par.rs) | 1039 |
+| `avocet-codegen-cranelift` | [`support::project`](../../crates/avocet-codegen-cranelift/src/support/project.rs) | 654 |
+| `avocet-codegen-cranelift` | [`support::py`](../../crates/avocet-codegen-cranelift/src/support/py.rs) | 195 |
+| `avocet-codegen-cranelift` | [`support::sys`](../../crates/avocet-codegen-cranelift/src/support/sys.rs) | 66 |
+| `avocet-codegen-cranelift` | [`support::task`](../../crates/avocet-codegen-cranelift/src/support/task.rs) | 342 |
+| `avocet-codegen-cranelift` | [`support::unused_loads`](../../crates/avocet-codegen-cranelift/src/support/unused_loads.rs) | 196 |
+| `avocet-codegen-cranelift` | [`support::values`](../../crates/avocet-codegen-cranelift/src/support/values.rs) | 149 |
+| `avocet-codegen-cranelift` | [`value_ops`](../../crates/avocet-codegen-cranelift/src/value_ops.rs) | 451 |
 | `avocet-codegen-mlir` | [`bounds_flow`](../../crates/avocet-codegen-mlir/src/bounds_flow.rs) | 242 |
 | `avocet-codegen-mlir` | [`contract_opt`](../../crates/avocet-codegen-mlir/src/contract_opt.rs) | 776 |
 | `avocet-codegen-mlir` | [`crate`](../../crates/avocet-codegen-mlir/src/lib.rs) | 594 |

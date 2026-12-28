@@ -47,7 +47,7 @@ error[E4017]: Native code for 'x86_64-pc-windows-msvc' does not support this sta
 ## 영향과 원인
 
 - 영향: Cranelift JIT·Debug와 LLVM Release. WASM은 위 연산을 모두 처리한다.
-- 수정 전 원인: [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)의 `CompoundAssign` 지원 판정이 두 가지를 제한한다.
+- 수정 전 원인: [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs)의 `CompoundAssign` 지원 판정이 두 가지를 제한한다.
   - `Index` 대상은 원소가 `I64`·`U64`·`F64`·`F32`일 때만 허용한다.
   - `Index`와 `Field` 대상은 `+=`, `-=`, `*=`, `/=`만 허용한다.
 - `v[0].n`: 탈출 분석이 `rs`를 스택 리스트로 승격한 상태에서 `CompoundAssign` 필드 분기의 `mut_root_ok`가 `stack_lists`에 포함된 루트를 거부한다. 계측 재현에서 `place_supported=true`, `has_map_step=false`, `mut_root_ok=false`, 필드 베이스 타입은 `R`이었다. 중첩 쓰기에서 COW가 자식을 교체할 수 있으므로 컨테이너가 교체된 자식을 소유하도록 탈출 분석에서 힙에 유지한다.
@@ -100,7 +100,7 @@ error[E4017]: Native code for 'x86_64-pc-windows-msvc' does not support this sta
 
 수정 전 새 회귀 테스트는 JIT의 미지원 오류로 실패했고 수정 후 통과했다. `AVOCET_TEST_REQUIRE_LLVM=1`과 `AVOCET_STRICT_ALLOC_AUDIT=1`로 새 테스트 2개를 실행해 실제 LLVM 사용, JIT·Debug·Release·WASM의 값·트랩, 공유 원본 및 이웃 원소 보존을 확인했다. 왼쪽 값 읽기 시점은 바꾸지 않았다.
 
-- [Cranelift 지원 판정과 범위 검사](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs), [나머지 트랩 등록](../../../crates/avocet-codegen-cranelift/src/jit.rs), [LLVM 하강](../../../crates/avocet-codegen-mlir/src/lower.rs)을 수정했다.
+- [Cranelift 지원 판정과 범위 검사](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs), [나머지 트랩 등록](../../../crates/avocet-codegen-cranelift/src/cfg/insts.rs), [LLVM 하강](../../../crates/avocet-codegen-mlir/src/lower.rs)을 수정했다.
 - [탈출 분석](../../../crates/avocet-mir/src/escape.rs)과 [스택 승격 설계](../../design/memory/stack-promotion.md)를 갱신했다.
 - [회귀 테스트](../../../crates/avocet-cli/tests/language_element_compound_assignment_e2e.rs)는 정수 8종과 실수, 필드·원소·중첩, COW, 단일 평가, 범위 오류를 검사한다.
 - Windows x86_64에서 검증했다. Linux·macOS 및 다른 CPU에서 실행하지 않았고, 지시에 따라 전체 워크스페이스 회귀도 실행하지 않았다.
