@@ -2239,8 +2239,8 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// The tag and payload types of `Enum.Variant` when native Release may build its box:
-    /// a non-generic enum of this program whose payloads are scalars, strings, lists or
-    /// non-generic records and enums, and whose release layout is not recursive.
+    /// any concrete enum of this program whose common `ReleasePlan` has a valid native release
+    /// layout, including generic and direct, indirect, or mutually recursive enums.
     fn native_enum_variant(
         &self,
         name: &str,
@@ -2248,13 +2248,8 @@ impl<'a> FnLowerer<'a> {
         expected: Option<&Ty>,
     ) -> Option<(i64, Vec<Ty>)> {
         let (tag, tys, enum_ty) = self.enum_variant_payloads(name, arity, expected)?;
-        let layout = release_layout(self.value_layouts, self.enum_defs, &enum_ty)?;
-        // Cranelift builds an enum that holds a list of itself (`Column([Node<M>])`) like any
-        // other box; one that holds itself directly or through a record it does not.
-        let self_list_only = layout
-            .match_indices('^')
-            .all(|(at, _)| layout[..at].ends_with("B("));
-        self_list_only.then_some((tag as i64, tys))
+        release_layout(self.value_layouts, self.enum_defs, &enum_ty)?;
+        Some((tag as i64, tys))
     }
 
     /// The tag, payload types and enum type of `Enum.Variant` with `arity` payloads, where
@@ -9611,5 +9606,241 @@ mod map_release_plan_tests {
             let plan = planner.plan(&ty).unwrap();
             assert_eq!(encode_release_plan(&layouts, &plan).as_deref(), Some(code));
         }
+    }
+
+    #[test]
+    fn recursive_enum_release_layouts_encode_cycles_and_preserve_list_recursion() {
+        use avocet_hir::{
+            EnumId, HirEnum, HirEnumVariant, HirEnumVariantKind, HirStruct, HirStructField,
+            StructId,
+        };
+
+        let named = |name: &str, args: Vec<Ty>| Ty::Named {
+            name: name.into(),
+            args,
+        };
+        let field = |name: &str, ty: Ty| HirStructField {
+            is_pub: true,
+            name: name.into(),
+            ty,
+            default: None,
+            span: ByteSpan::default(),
+        };
+        let unit_v = |name: &str| HirEnumVariant {
+            name: name.into(),
+            kind: HirEnumVariantKind::Unit,
+            span: ByteSpan::default(),
+        };
+        let tuple_v = |name: &str, tys: Vec<Ty>| HirEnumVariant {
+            name: name.into(),
+            kind: HirEnumVariantKind::Tuple(tys),
+            span: ByteSpan::default(),
+        };
+
+        let op_direct = named("OpDirect", vec![]);
+        let op_struct = named("OpStruct", vec![]);
+        let node_struct = named("NodeStruct", vec![]);
+        let op_list = named("OpList", vec![]);
+        let node_list = named("NodeList", vec![]);
+        let expr_ty = named("Expr", vec![]);
+        let term_ty = named("Term", vec![]);
+        let opt_rec = named("OptRec", vec![]);
+        let tup_rec = named("TupRec", vec![]);
+        let map_rec = named("MapRec", vec![]);
+        let ui_node_t = named("UiNode", vec![named("M", vec![])]);
+        let chain_t = named("Chain", vec![named("T", vec![])]);
+        let poly_t = named("Poly", vec![Ty::List(Box::new(named("T", vec![])))]);
+
+        let structs = vec![
+            HirStruct {
+                id: StructId(0),
+                is_pub: true,
+                name: "NodeStruct".into(),
+                generic_params: vec![],
+                fields: vec![field("op", op_struct.clone()), field("id", Ty::I64)],
+                invariants: vec![],
+                span: ByteSpan::default(),
+            },
+            HirStruct {
+                id: StructId(1),
+                is_pub: true,
+                name: "NodeList".into(),
+                generic_params: vec![],
+                fields: vec![field("op", op_list.clone()), field("id", Ty::I64)],
+                invariants: vec![],
+                span: ByteSpan::default(),
+            },
+        ];
+        let enum_list = vec![
+            HirEnum {
+                id: EnumId(0),
+                is_pub: true,
+                name: "OpDirect".into(),
+                generic_params: vec![],
+                variants: vec![unit_v("Leaf"), tuple_v("Neg", vec![op_direct.clone()])],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(1),
+                is_pub: true,
+                name: "OpStruct".into(),
+                generic_params: vec![],
+                variants: vec![unit_v("Leaf"), tuple_v("Neg", vec![node_struct])],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(2),
+                is_pub: true,
+                name: "OpList".into(),
+                generic_params: vec![],
+                variants: vec![
+                    unit_v("Leaf"),
+                    tuple_v("Add", vec![Ty::List(Box::new(node_list))]),
+                ],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(3),
+                is_pub: true,
+                name: "Expr".into(),
+                generic_params: vec![],
+                variants: vec![tuple_v("Lit", vec![Ty::I64]), tuple_v("Neg", vec![term_ty])],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(4),
+                is_pub: true,
+                name: "Term".into(),
+                generic_params: vec![],
+                variants: vec![unit_v("One"), tuple_v("Wrap", vec![expr_ty.clone()])],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(5),
+                is_pub: true,
+                name: "OptRec".into(),
+                generic_params: vec![],
+                variants: vec![
+                    unit_v("Leaf"),
+                    tuple_v("Next", vec![Ty::Optional(Box::new(opt_rec.clone()))]),
+                ],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(6),
+                is_pub: true,
+                name: "TupRec".into(),
+                generic_params: vec![],
+                variants: vec![
+                    unit_v("Leaf"),
+                    tuple_v("Pair", vec![Ty::Tuple(vec![tup_rec.clone(), Ty::I64])]),
+                ],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(7),
+                is_pub: true,
+                name: "MapRec".into(),
+                generic_params: vec![],
+                variants: vec![
+                    unit_v("Leaf"),
+                    tuple_v(
+                        "Branch",
+                        vec![Ty::Map {
+                            key: Box::new(Ty::Str),
+                            value: Box::new(map_rec.clone()),
+                        }],
+                    ),
+                ],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(8),
+                is_pub: true,
+                name: "UiNode".into(),
+                generic_params: vec!["M".into()],
+                variants: vec![
+                    tuple_v("Leaf", vec![named("M", vec![])]),
+                    tuple_v("Column", vec![Ty::List(Box::new(ui_node_t))]),
+                ],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(9),
+                is_pub: true,
+                name: "Chain".into(),
+                generic_params: vec!["T".into()],
+                variants: vec![
+                    unit_v("Nil"),
+                    tuple_v("Cons", vec![named("T", vec![]), chain_t]),
+                ],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(10),
+                is_pub: true,
+                name: "Poly".into(),
+                generic_params: vec!["T".into()],
+                variants: vec![unit_v("Nil"), tuple_v("More", vec![poly_t])],
+                span: ByteSpan::default(),
+            },
+        ];
+        let layouts = ValueLayouts::new(&structs);
+        let mut enums = EnumDefs::new();
+        for def in enum_list {
+            enums.insert(def.name.clone(), def);
+        }
+
+        assert_eq!(
+            release_layout(&layouts, &enums, &op_direct).as_deref(),
+            Some("E#0(8;|16;^0@8)")
+        );
+        assert_eq!(
+            release_layout(&layouts, &enums, &op_struct).as_deref(),
+            Some("E#0(8;|16;R#1(16;^0@0)@8)")
+        );
+        assert_eq!(
+            release_layout(&layouts, &enums, &op_list).as_deref(),
+            Some("E#0(8;|16;B(R#1(16;^0@0))@8)")
+        );
+        assert_eq!(
+            release_layout(&layouts, &enums, &expr_ty).as_deref(),
+            Some("E#0(16;|16;E#1(8;|16;^0@8)@8)")
+        );
+        // Existing list-recursive enum (`Column([UiNode<M>])`) keeps its `B(^0)` encoding.
+        assert_eq!(
+            release_layout(&layouts, &enums, &named("UiNode", vec![Ty::I64])).as_deref(),
+            Some("E#0(16;|16;B(^0)@8)")
+        );
+        assert_eq!(
+            release_layout(&layouts, &enums, &opt_rec).as_deref(),
+            Some("E#0(8;|16;O#1(^0)@8)")
+        );
+        assert_eq!(
+            release_layout(&layouts, &enums, &tup_rec).as_deref(),
+            Some("E#0(8;|16;R#1(16;^0@0)@8)")
+        );
+        assert_eq!(
+            release_layout(&layouts, &enums, &map_rec).as_deref(),
+            Some("E#0(8;|16;H@8)")
+        );
+        assert_eq!(
+            release_layout(&layouts, &enums, &named("Chain", vec![Ty::Str])).as_deref(),
+            Some("E#0(8;|24;s@8,^0@16)")
+        );
+        // The planner recurses up to its depth limit, which needs more than the 2 MiB stack of a
+        // test thread in a debug build.
+        let poly = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    let layouts = ValueLayouts::new(&structs);
+                    release_layout(&layouts, &enums, &named("Poly", vec![Ty::I64]))
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        assert_eq!(poly, None);
     }
 }
