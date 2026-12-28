@@ -721,3 +721,42 @@ fn fmt_leaves_long_lines_that_splitting_cannot_shorten() {
         format!("fn t() {{\n    print_line(\n        \"{text}\",\n    )\n}}\n")
     );
 }
+
+/// Without its parentheses, the brace of a struct literal starts the block or ends the clause.
+#[test]
+fn fmt_keeps_parentheses_around_struct_literals_before_a_block() {
+    let source = "struct P {
+    x: i64
+}
+
+fn f(a: P) -> i64
+    requires a == (P { x: 1 })
+{
+    if a == (P { x: 1 }) and (P { x: 2 }).x == 2 {
+        return 1
+    }
+    while a == (P { x: 1 }) {
+        return 2
+    }
+    for i in 0..(P { x: 3 }).x {
+        return i
+    }
+    let b = if same((P { x: 1 }), [(P { x: 1 })]) {
+        P { x: 4 }
+    } else {
+        P { x: 5 }
+    }
+    if (P { x: 1 }, 2) == (a, 2) {
+        return 3
+    }
+    match (P { x: 1 }) {
+        p => {
+            return P { x: 6 }.x
+        }
+    }
+}
+";
+    let file = SourceFile::new("block.avo", source.to_string());
+    assert!(parse(&file).diagnostics.is_empty());
+    assert_eq!(format_source(&file).unwrap(), source);
+}

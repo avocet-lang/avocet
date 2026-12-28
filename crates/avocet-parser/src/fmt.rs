@@ -167,6 +167,9 @@ struct Formatter<'a> {
     /// Output offsets where a comment follows code. Comments do not count towards the width.
     trailing_comments: Vec<usize>,
     in_string: bool,
+    /// Inside a condition or another expression that a block follows, where the parser reads the
+    /// brace of a struct literal without parentheses as that block.
+    before_block: bool,
 }
 
 impl Formatter<'_> {
@@ -183,6 +186,7 @@ impl Formatter<'_> {
             split: HashSet::new(),
             trailing_comments: Vec::new(),
             in_string: false,
+            before_block: false,
         }
     }
 
@@ -1098,7 +1102,7 @@ impl Formatter<'_> {
                 ContractKind::Requires => self.push("requires "),
                 ContractKind::Ensures => self.push("ensures "),
             }
-            self.fmt_expr(&c.condition);
+            self.fmt_before_block(true, |f| f.fmt_expr(&c.condition));
             self.indent -= 1;
         }
     }
@@ -1282,7 +1286,7 @@ impl Formatter<'_> {
     fn fmt_while_stmt(&mut self, w: &WhileStmt) {
         self.write_indent();
         self.push("while ");
-        self.fmt_expr(&w.condition);
+        self.fmt_before_block(true, |f| f.fmt_expr(&w.condition));
         self.push_char(' ');
         self.fmt_block(&w.body);
     }
@@ -1292,7 +1296,7 @@ impl Formatter<'_> {
         self.push("for ");
         self.fmt_pattern(&f.pattern);
         self.push(" in ");
-        self.fmt_expr(&f.iterable);
+        self.fmt_before_block(true, |fmt| fmt.fmt_expr(&f.iterable));
         self.push_char(' ');
         self.fmt_block(&f.body);
     }
@@ -1322,7 +1326,28 @@ impl Formatter<'_> {
         self.fmt_expr(&a.value);
     }
 
+    /// Runs `write` with [`Self::before_block`] set to `before_block`.
+    fn fmt_before_block(&mut self, before_block: bool, write: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.before_block, before_block);
+        write(self);
+        self.before_block = outer;
+    }
+
     fn fmt_expr(&mut self, expr: &Expr) {
+        // Parentheses, literals, closures and match arms allow struct literals again.
+        if self.before_block {
+            match &expr.kind {
+                ExprKind::StructLit { .. } => {
+                    self.push_char('(');
+                    self.fmt_before_block(false, |f| f.fmt_expr(expr));
+                    return self.push_char(')');
+                }
+                ExprKind::TupleLit(_) | ExprKind::MapLit(_) | ExprKind::Lambda { .. } => {
+                    return self.fmt_before_block(false, |f| f.fmt_expr(expr));
+                }
+                _ => {}
+            }
+        }
         if matches!(
             &expr.kind,
             ExprKind::StringLit(_) | ExprKind::StringInterp(_)
@@ -1543,7 +1568,7 @@ impl Formatter<'_> {
                 else_branch,
             } => {
                 self.push("if ");
-                self.fmt_expr(condition);
+                self.fmt_before_block(true, |f| f.fmt_expr(condition));
                 self.push_char(' ');
                 self.fmt_block(then_branch);
                 if let Some(eb) = else_branch {
@@ -1611,7 +1636,7 @@ impl Formatter<'_> {
 
     fn fmt_match(&mut self, scrutinee: &Expr, arms: &[MatchArm], end: usize) {
         self.push("match ");
-        self.fmt_expr(scrutinee);
+        self.fmt_before_block(true, |f| f.fmt_expr(scrutinee));
         if arms.is_empty() {
             self.push(" {}");
             return;
@@ -1619,6 +1644,7 @@ impl Formatter<'_> {
         self.push(" {\n");
         self.indent += 1;
         let mut previous_end = None;
+        let outer = std::mem::replace(&mut self.before_block, false);
         for arm in arms {
             if let Some(previous_end) = previous_end {
                 self.preserve_blank_line_between(previous_end, arm.span.start);
@@ -1635,6 +1661,7 @@ impl Formatter<'_> {
             self.newline();
             previous_end = Some(arm.span.end);
         }
+        self.before_block = outer;
         self.flush_comments_before(end);
         self.indent -= 1;
         self.write_indent();
