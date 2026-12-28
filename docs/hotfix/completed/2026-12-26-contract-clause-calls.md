@@ -1,6 +1,6 @@
 # Hotfix: 계약식의 함수·메서드 호출이 빌드에서 실패함
 
-상태: `in-progress` | 담당: `Claude` | 작성일: `2026-12-26`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-26` | 완료일: `2026-12-28`
 
 ## 문제
 
@@ -45,7 +45,7 @@ Windows x86-64에서 확인한 결과다.
 ## 영향과 원인
 
 - 영향: 명세의 `requires <expr>`를 따른 프로그램이 검사를 통과한 뒤 빌드에서 실패한다. 오류만으로는 고칠 위치를 알 수 없다.
-- 원인: Cranelift의 [`jit_contracts.rs`](../../crates/avocet-codegen-cranelift/src/jit_contracts.rs)는 계약식을 따로 하강하며 숫자 변환이 아닌 호출을 처리하지 않는다. MLIR 경로는 이런 계약식을 `avocet.contract_cond`로 남기고 LLVM과 WASM이 이를 하강하지 않는다.
+- 원인: Cranelift의 [`jit_contracts.rs`](../../../crates/avocet-codegen-cranelift/src/jit_contracts.rs)는 계약식을 따로 하강하며 숫자 변환이 아닌 호출을 처리하지 않는다. MLIR 경로는 이런 계약식을 `avocet.contract_cond`로 남기고 LLVM과 WASM이 이를 하강하지 않는다.
 - `check`의 네이티브 지원 검사는 `requires`와 `ensures`의 식을 확인하지 않았다.
 
 ## 범위
@@ -56,14 +56,14 @@ Windows x86-64에서 확인한 결과다.
 
 ### 제외
 
-- LLVM의 `old(...)` 하강. [별도 계획](completed/2026-12-26-llvm-old-contracts.md)에서 다룬다.
+- LLVM의 `old(...)` 하강. [별도 계획](2026-12-26-llvm-old-contracts.md)에서 다룬다.
 
 ## 관련 계약과 설계
 
-- 명세: [계약 프로그래밍](../spec/avocet-spec.ko.md)의 `requires`와 `ensures`. 작성 당시에는 식의 종류를 제한하지 않았고, 부작용이 있는 호출의 허용 여부도 정하지 않았다.
-- 결정: [RFC-0030](../rfcs/0030-contract-clause-calls.md), [ADR-0028](../adr/0028-contract-clause-calls.md)
-- 설계: [계약식 하강](../design/mir/contract-clauses.md)
-- 품질 기준: [백엔드 일치](../quality/backend-parity.md)
+- 명세: [계약 프로그래밍](../../spec/avocet-spec.ko.md)의 `requires`와 `ensures`. 작성 당시에는 식의 종류를 제한하지 않았고, 부작용이 있는 호출의 허용 여부도 정하지 않았다.
+- 결정: [RFC-0030](../../rfcs/0030-contract-clause-calls.md), [ADR-0028](../../adr/0028-contract-clause-calls.md)
+- 설계: [계약식 하강](../../design/mir/contract-clauses.md)
+- 품질 기준: [백엔드 일치](../../quality/backend-parity.md)
 
 ## 수정 계획
 
@@ -79,7 +79,7 @@ Windows x86-64에서 확인한 결과다.
 | 재현 사례 | 위 프로그램을 JIT, Debug, Release, WASM으로 실행 | `1`, 또는 `check`의 진단 | 네 백엔드에서 통과 |
 | 계약 위반 | 각 백엔드에서 `f(0)` 실행 | `requires`는 `E3012` | 통과. `ensures`는 `E3013`, 평가 중 트랩은 원래 코드 |
 | 거부 | `contract_call_tests`, MCP·LSP·CLI 테스트 | 같은 위치의 `E4030` | 통과 |
-| 관련 회귀 | 계약 테스트와 네 백엔드의 E2E | 모두 통과 | 계약 관련 139건 통과. 범위 회귀는 대기 |
+| 관련 회귀 | 계약 테스트와 네 백엔드의 E2E | 모두 통과 | 통과. 아래 회귀 검증 참조 |
 
 ## 위험과 복구
 
@@ -104,4 +104,6 @@ Windows x86-64에서 확인한 결과다.
 
 Debug는 계약 함수를 인라인하지 않는다. 마지막 사례는 원소 하나를 쓰는 호출마다 계약 함수를 세 번 부른다. 계약식이 하던 계산은 같고, Release의 성능이 유지되므로 받아들였다.
 
-Linux와 macOS 실행은 미실행이다. [Duration.div hotfix](completed/2026-12-26-duration-div-variable.md)의 테스트를 쓰다가 발견했다.
+Linux와 macOS 실행은 미실행이다. [Duration.div hotfix](2026-12-26-duration-div-variable.md)의 테스트를 쓰다가 발견했다.
+
+이후 관련 범위의 회귀를 통과했다. [회귀 검증](../../reports/release-validation/0.1.8-hotfix-regression-2.md)

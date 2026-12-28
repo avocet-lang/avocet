@@ -3,7 +3,7 @@
 - **상태:** Accepted (2026-12-28)
 - **작성일:** 2026-12-27
 - **관련 구성 요소:** 언어 명세, HIR 타입 검사, 모듈 export, 진단, MIR, 모든 백엔드, LSP, MCP
-- **관련 문서:** [계약](../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트), [계약식 호출 hotfix](../hotfix/2026-12-26-contract-clause-calls.md), [LLVM `old` hotfix](../hotfix/completed/2026-12-26-llvm-old-contracts.md), [RFC-0028](0028-struct-field-visibility.md)
+- **관련 문서:** [계약](../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트), [계약식 호출 hotfix](../hotfix/completed/2026-12-26-contract-clause-calls.md), [LLVM `old` hotfix](../hotfix/completed/2026-12-26-llvm-old-contracts.md), [RFC-0028](0028-struct-field-visibility.md)
 
 ## Summary
 

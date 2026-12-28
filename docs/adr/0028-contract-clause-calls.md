@@ -25,10 +25,10 @@ related: [RFC-0030, DESIGN-MIR-005]
 
 ## Consequences
 
-모듈은 공개 함수의 판정과 거부 이유를 전달해야 하며, 본문 변경이 의존 모듈의 계약 사용을 깨뜨릴 수 있다. 공통 MIR 하강과 소유권 처리를 통해 백엔드 간 실행 의미를 통일한다. 구현과 검증은 [hotfix 계획](../hotfix/2026-12-26-contract-clause-calls.md)에서 추적한다.
+모듈은 공개 함수의 판정과 거부 이유를 전달해야 하며, 본문 변경이 의존 모듈의 계약 사용을 깨뜨릴 수 있다. 공통 MIR 하강과 소유권 처리를 통해 백엔드 간 실행 의미를 통일한다. 구현과 검증은 [hotfix 계획](../hotfix/completed/2026-12-26-contract-clause-calls.md)에서 추적한다.
 
 ## Related Documents
 
 - [RFC-0030](../rfcs/0030-contract-clause-calls.md)
 - [계약식 하강 설계](../design/mir/contract-clauses.md)
-- [계약식 호출 hotfix](../hotfix/2026-12-26-contract-clause-calls.md)
+- [계약식 호출 hotfix](../hotfix/completed/2026-12-26-contract-clause-calls.md)

@@ -63,7 +63,7 @@ related: [RFC-0030, ADR-0028]
 
 ## Performance Considerations
 
-Release에서는 LLVM이 계약 함수를 인라인한다. Cranelift는 인라인하지 않으므로 Debug와 JIT는 조건과 `old`마다 호출 비용을 낸다. 이전 구현과 비교한 값은 [hotfix 결과](../../hotfix/2026-12-26-contract-clause-calls.md#결과)에 있다.
+Release에서는 LLVM이 계약 함수를 인라인한다. Cranelift는 인라인하지 않으므로 Debug와 JIT는 조건과 `old`마다 호출 비용을 낸다. 이전 구현과 비교한 값은 [hotfix 결과](../../hotfix/completed/2026-12-26-contract-clause-calls.md#결과)에 있다.
 
 ## Testing and Verification
 

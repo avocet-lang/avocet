@@ -16,7 +16,7 @@ hotfix를 진행하면서 찾았으나 언어 규칙이나 설계의 결정이 �
 - [합쳐진 내적이 해제된 리스트를 읽음](../hotfix/completed/2026-12-26-fused-dot-freed-lists.md)
 - [std.par.zip_map의 길이 계약을 검사하지 않음](../hotfix/completed/2026-12-26-par-zip-map-length-contract.md)
 - [Duration.div가 변수로 나누는 호출을 거부함](../hotfix/completed/2026-12-26-duration-div-variable.md)
-- [계약식의 함수·메서드 호출이 빌드에서 실패함](../hotfix/2026-12-26-contract-clause-calls.md)
+- [계약식의 함수·메서드 호출이 빌드에서 실패함](../hotfix/completed/2026-12-26-contract-clause-calls.md)
 - [취소된 태스크가 await 없이 호출한 비동기 함수의 빈 결과](../hotfix/completed/2026-12-26-cancelled-task-async-call.md)
 - [공개 함수 시그니처의 비공개 타입](../hotfix/completed/2026-12-26-public-function-private-types.md)
 - [깊이가 다른 옵션 비교](../hotfix/completed/2026-12-26-optional-depth-equality.md)

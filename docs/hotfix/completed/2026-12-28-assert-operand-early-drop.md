@@ -91,7 +91,7 @@ error[E3023]: index_out_of_bounds (index=0, len=0)
 
 ### 제외
 
-- `requires v[0].g`처럼 색인이 있는 계약식을 빌드가 거부하는 문제. 이 계획의 조사 중 Debug에서 `unsupported expression in contract clause`를 확인했다. 계약식의 지원 범위는 [계약식 호출 계획](../2026-12-26-contract-clause-calls.md)과 함께 검토한다.
+- `requires v[0].g`처럼 색인이 있는 계약식을 빌드가 거부하는 문제. 이 계획의 조사 중 Debug에서 `unsupported expression in contract clause`를 확인했다. 계약식의 지원 범위는 [계약식 호출 계획](2026-12-26-contract-clause-calls.md)과 함께 검토한다.
 
 ## 관련 계약과 설계
 

@@ -55,7 +55,7 @@ Windows x86-64에서 확인한 결과다.
 
 ### 제외
 
-- 계약식의 함수·메서드 호출과 아직 하강하지 않는 식. [별도 계획](../2026-12-26-contract-clause-calls.md)과 [RFC-0030](../../rfcs/0030-contract-clause-calls.md)에서 다룬다.
+- 계약식의 함수·메서드 호출과 아직 하강하지 않는 식. [별도 계획](2026-12-26-contract-clause-calls.md)과 [RFC-0030](../../rfcs/0030-contract-clause-calls.md)에서 다룬다.
 - 구조체 `invariant`. 네이티브와 WASM이 해당 식을 `E4017`로 거부하거나 올바르게 처리한다.
 
 ## 관련 계약과 설계
