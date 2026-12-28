@@ -12,7 +12,7 @@
 
 ### 기대 동작
 
-타입 이름으로 연관 함수를 호출한다. 2026-12-28에 지원하기로 결정했다([ADR-0029](../adr/0029-associated-function-calls.md)).
+타입 이름으로 연관 함수를 호출한다. 인스턴스를 통한 호출은 `check`가 위치와 함께 거부한다. 2026-12-28에 결정했다([ADR-0029](../adr/0029-associated-function-calls.md)).
 
 ### 재현
 
@@ -85,6 +85,7 @@ test "workaround" {
 ### 포함
 
 - 구조체와 enum의 `Type.name(args)`, 다른 모듈의 `mod.Type.name(args)`, 제네릭 타입.
+- 인스턴스를 통한 호출(`p.make(2)`)을 거부하는 진단.
 - 회귀 케이스 통과.
 
 ### 제외
@@ -102,7 +103,7 @@ test "workaround" {
 1. [ ] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
 2. [x] 지원 여부를 정한다.
 3. [ ] ADR-0029에 남은 문법과 이름 해석 규칙을 정한다.
-4. [ ] `Type.name(args)`를 `impl`의 `self` 없는 함수로 해석하고 다른 모듈의 `mod.Type.name(args)`도 다룬다. LSP 자동 완성과 MCP 심볼 조회에도 반영한다.
+4. [ ] `Type.name(args)`를 `impl`의 `self` 없는 함수로 해석하고 다른 모듈의 `mod.Type.name(args)`도 다룬다. 인스턴스를 통한 호출은 거부하고 타입 이름을 쓰도록 안내한다. LSP 자동 완성과 MCP 심볼 조회에도 반영한다.
 5. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
 6. [ ] 압축 명세의 영문·한국어판에 상세 규칙을 추가하고 관련 문서와 이 계획의 결과를 갱신한다.
 
@@ -112,6 +113,7 @@ test "workaround" {
 | --- | --- | --- | --- |
 | 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “an associated function builds a value” 통과 | 미실행 |
 | 확장 사례 | enum, 제네릭 타입, 다른 모듈의 공개·비공개 함수, `async`, 계약식 | 호출이 통과하고 비공개 함수는 `E4011` | 미실행 |
+| 거부 | 구조체, enum, 제네릭 타입, 다른 모듈의 값에서 `p.make(2)` | `check`가 호출 위치에서 거부. `self` 메서드 호출은 그대로 통과 | 미실행 |
 | 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
 
 ## 결과
