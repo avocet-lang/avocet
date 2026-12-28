@@ -19,6 +19,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 
 ### Changed
 
+- **WASM lowering diagnostics.** `build` reports source-located lowering failures like `check`, including AI-JSON and exit code 1 instead of the previous plain error and exit code 2. Internal and tool failures retain their existing handling.
 - **CI runs every test again.** Linux, macOS, and Windows run the whole test suite, split into three jobs each, and CI no longer checks a committed local test report. `tools/run-local-tests.py` finds CI errors before a push and can run single checks, matching tests, or the tests that failed last time.
 - **LLVM Release compiles the whole program ([ADR-0026](docs/adr/0026-strict-llvm-release-policy-and-async-lowering.md)).** `async` functions, `task.scope`, map contracts, `std.json`, and `std.time` now compile with LLVM. A host `--release` build fails with exit code 2 when LLVM is missing or a function cannot be lowered; `--allow-cranelift-fallback` restores the mixed build.
 - **Private types in public signatures (`E4028`).** A public function, method, or trait method that names a private type of its module is now a compile error with suggested edits.

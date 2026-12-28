@@ -342,11 +342,8 @@ fn old_contracts_wasm() {
             .unwrap()
     };
     let rejected = build();
-    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
-    assert!(
-        String::from_utf8_lossy(&rejected.stderr).contains("avocet.old"),
-        "{rejected:?}"
-    );
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(stdout(&rejected).contains("avocet.old"), "{rejected:?}");
     assert!(!wasm.exists());
 
     let available = Command::new("wasmtime")

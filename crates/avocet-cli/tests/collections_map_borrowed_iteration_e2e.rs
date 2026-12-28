@@ -311,7 +311,7 @@ fn map_iteration_wasm() {
             .arg(&wasm)
             .arg(path));
         if name == "suspension" {
-            let err = stderr(&build);
+            let err = String::from_utf8_lossy(&build.stdout);
             assert!(
                 !build.status.success()
                     && err.contains("task.sleep_ms")

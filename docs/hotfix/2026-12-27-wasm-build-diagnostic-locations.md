@@ -74,19 +74,21 @@ error: WebAssembly (wasm32-wasip2) lowering failed: lib.bad: unsupported wasm32-
 
 ## 수정 계획
 
-1. [ ] `emit_wasm_component`가 돌려주는 오류를 소스 때문에 생긴 것과 도구·환경 때문에 생긴 것으로 나눈다.
-2. [ ] 소스 때문에 생긴 오류는 문자열 목록으로 고르지 않고 모두 `check`와 같은 변환을 거치게 한다.
-3. [ ] 위 재현 사례들에서 `check`와 `build`의 진단이 같은지 검사하는 테스트를 추가하고, 커널 사례의 `build` 검사를 되살린다.
-4. [ ] WASM 설계 문서와 이 계획의 결과를 갱신한다.
+1. [x] `emit_wasm_component`가 돌려주는 오류를 소스 때문에 생긴 것과 도구·환경 때문에 생긴 것으로 나눈다.
+2. [x] 소스 때문에 생긴 오류는 문자열 목록으로 고르지 않고 모두 `check`와 같은 변환을 거치게 한다.
+3. [x] 위 재현 사례들에서 `check`와 `build`의 진단이 같은지 검사하는 테스트를 추가하고, 커널 사례의 `build` 검사를 되살린다.
+4. [x] WASM 설계 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | 위 네 가지 입력의 `check`와 `build` | 코드, 위치, 종료 코드가 같음 | 미실행 |
-| JSON 출력 | `build --error-format=ai-json` | 스키마에 맞는 `E4017` 진단 | 미실행 |
-| 관련 회귀 | `wasm_cross_module_e2e`, `wasm_function_values_e2e`, `stdlib_db_e2e`, `wasm_cli_e2e`, `cli_check_target_e2e` | 모두 통과 | 미실행 |
-| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 미실행 |
+| 재현 사례 | `wasm_build_diagnostics_e2e` | 코드, 위치, 종료 코드가 같음 | 통과: 가져온 모듈, 비공개 DB·비동기 함수, 여러 함수 |
+| JSON 출력 | `wasm_build_diagnostics_e2e` | 유효한 JSON과 `E4017` 진단, check와 동일 | 통과 |
+| 관련 회귀 | `avocet-codegen-mlir`와 `wasm32-wasip2`를 쓰는 CLI 테스트 전체 | 모두 통과 | 607건 통과. `build`의 이전 종료 코드나 stderr 출력을 기대하던 5건은 `check`와 같은 기대로 고쳤다. 나머지 범위의 회귀는 대기 |
+| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 통과: Markdown 414개 |
+| 수정 전후 비교 | 저장소의 `.avo` 파일 611개를 수정 전후 `check`·`build`로 실행 | 성공한 산출물이 같고 진단이 후퇴하지 않음 | 통과: 성공한 383개의 산출물이 바이트까지 같다. 종료 코드 2로 끝나던 89개가 `check`와 같은 진단과 종료 코드 1로 바뀌었다 |
+| Clippy | `cargo clippy --offline -p avocet-cli -p avocet-codegen-mlir --all-targets` | 통과 | 통과 |
 
 ## 위험과 복구
 
@@ -96,4 +98,8 @@ error: WebAssembly (wasm32-wasip2) lowering failed: lib.bad: unsupported wasm32-
 
 ## 결과
 
-등록만 했다. 구현과 검증은 수행하지 않았다.
+함수 본문을 낮추는 단계의 실패를 내부·도구 실패와 구분하고, 소스 함수를 찾은 오류는 `build`와 `check`가 같은 변환으로 보고한다. 낮춘 IR의 검증 오류도 함수 이름을 담고 있으므로 그 함수의 위치로 보고한다. 이전 `check`는 이 오류를 파일 첫머리로 보고했다.
+
+위치를 찾지 못한 오류의 처리는 바꾸지 않았다. `check`는 파일 첫머리의 `E4017`로, `build`는 일반 오류와 종료 코드 2로 보고한다. 출력 파일 쓰기 오류도 기존 메시지와 종료 코드 2를 유지한다.
+
+링커·WASM 검증 오류의 주입 시험과 Linux 실행은 미실행이다.

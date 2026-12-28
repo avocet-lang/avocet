@@ -47,6 +47,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - 워크스페이스에서 선택된 진입 모듈만 컴포넌트 WIT를 방출한다. `check`는 선택된 모듈의 인터페이스만 검사하고 다른 멤버는 공개 WIT 없이 WASM 하강을 검사한다. 두 경우 모두 아래의 모듈 링크를 거친다. 기본 진입 모듈을 고를 수 없는 워크스페이스에서는 각 멤버를 독립적으로 검사한다. [`cli_check_target_e2e.rs`](../../../crates/avocet-cli/tests/cli_check_target_e2e.rs), [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
 
 - `avocet check --target wasm32-wasip2`는 `wasm_target_diagnostics`와 [`check_wasm_component`](../../../crates/avocet-codegen-mlir/src/lib.rs)(표준 라이브러리 가용성, WIT 생성·검증, MLIR 하강, 코어·컴포넌트 인코딩)를 실행해 `.wasm`·`.wit` 파일을 쓰지 않고 빌드 전에 미지원 기능을 `E4017`(human·AI-JSON)로 진단한다. WIT 이름 충돌에는 위의 `E4027`을 쓴다.
+- 함수 본문 하강 실패는 연산 이름 목록이 아닌 발생 단계와 소스 함수의 식별로 구별한다. `build`와 `check`는 같은 하강 오류 변환과 원본 모듈 위치를 사용하고 모든 함수 오류를 보고한다. 소스 위치를 찾지 못한 내부 오류와 링커·WASM 검증 등 도구 오류는 기존 오류 형식과 종료 코드를 유지한다. 성공한 산출물은 바꾸지 않는다.
 - 구조체 `invariant`는 검사할 레코드의 필드에서 타입과 배치에 맞게 조건을 계산해 위반 시 `E3014`로 트랩하고 `avocet.trap.code`에 3014를 남긴다. 생성·필드 대입·`mut` 인자와 함수 경계가 MIR에 넣은 검사를 따른다. 함수 호출, 단락 논리 연산과 중첩 필드 접근 등 안전하게 하강하지 못하는 조건은 `check`와 `build`가 `E4017`로 거부한다. [`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs), [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
 - 리스트 변경은 공통 [COW 소유권 규약](../memory/copy-on-write.md#list-mutation-ownership)을 따른다. 삽입은 원소를 좁은 배치에 맞춰 저장하고, 제거는 값을 옵션 결과로 이동한 뒤 겹치는 버퍼를 옮긴다. `clear`는 관리 원소를 타입별로 해제한다. [`list_mutation_matrix.avo`](../../../tests/wasm/list_mutation_matrix.avo)와 [`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)가 네이티브 출력, 경계 트랩과 WASM 힙 회수를 확인한다.
 - `f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 부동소수점 단항 MIR을 거쳐 각각 WASM `f32.sqrt`·`f64.sqrt`로 하강한다. IEEE 특수값과 호출 형태의 일치는 [`std_math_sqrt.avo`](../../../tests/wasm/std_math_sqrt.avo) 및 [`stdlib_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_math_sqrt_e2e.rs)에서 검사한다.
@@ -163,7 +164,6 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - 트랩한 호출이 할당한 메모리는 해제하지 않는다. canonical 래퍼는 프레임 스택을 처음으로 되돌리지만, 코어 모듈의 `main`을 트랩 뒤 다시 부르는 호스트는 새 인스턴스를 써야 한다.
 - 코어 모듈의 export를 직접 부르는 호스트는 결과를 읽은 뒤 `cabi_post_<이름>`을 불러야 메모리가 회수된다.
 - Map 키 부재(`E3099`)와 스택 넘침은 `avocet.trap.code`에 코드를 남기지 않는다. 함수 이름으로만 구별한다.
-- 공개 이름이 WIT의 kebab-case로 바뀐 뒤 겹치면(`struct Part`와 `fn part` 등) 소스 위치가 없는 오류로 빌드가 실패한다. 재현 코드와 진단 정책은 [백로그](../../roadmap/backlog.md#결함)에 있다.
 
 COR-1의 필수 비교 테스트 결과는 [Wasmtime 검증 보고서](../../reports/release-validation/0.1.2-w3-wasmtime-verification.md)에 기록한다. 나머지 네이티브 동작 차이는 [기술 부채](../../roadmap/technical-debt.md)로 관리한다.
 

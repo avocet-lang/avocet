@@ -20,6 +20,7 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 순서 | 등급 | 계획 | 범위 | 상태 |
 | --- | --- | --- | --- | --- |
 | 10a | P0 | [`use c`가 헤더의 조건부 컴파일을 무시함](2026-12-28-c-header-conditionals.md) | 다른 플랫폼의 구조체 배치로 잘못된 주소를 읽고, `dlpack.h` 뒤의 함수를 찾지 못함. 0.1.9-w1에 배정 | 구현 완료, 회귀 대기 |
+| 10b | P0 | [`assert`가 조건으로 읽는 값을 먼저 해제함](2026-12-28-assert-operand-early-drop.md) | `assert v[0].g`가 마지막 사용이면 해제된 메모리를 읽음. 네이티브는 `E3023`으로 실패. 모든 백엔드의 공통 MIR | 초안 |
 | 11e | P1 | [계약식의 함수·메서드 호출이 빌드에서 실패함](2026-12-26-contract-clause-calls.md) | `check`를 통과한 `requires`·`ensures`의 빌드 실패. 선행 조건: 백로그의 결정 | 초안 |
 | 11j | P1 | [긴 클로저 사슬을 해제할 때 스택이 넘침](2026-12-27-closure-chain-release-recursion.md) | 네이티브 런타임의 클로저 해제가 재귀해 올바른 프로그램이 비정상 종료 | 초안 |
 | 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 갓 만든 실행 파일의 실행이나 덮어쓰기가 간헐적으로 실패. Windows CI에서도 발생 | 초안 |
@@ -27,7 +28,7 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |
 | 24a | P3 | [LLVM Release가 자신을 담는 enum을 거부함](2026-12-28-llvm-recursive-enum.md) | 직접 또는 구조체를 거쳐 재귀하는 enum의 생성. Debug는 정상. 0.1.9-w4에 배정 | 구현 완료, 회귀 대기 |
 | 24b | P3 | [LLVM Release가 C 구조체 포인터의 필드 읽기를 거부함](2026-12-28-llvm-c-struct-field-read.md) | `ffi.read_field`의 LLVM 하강 누락. Debug는 정상. 0.1.9-w4에 배정 | 구현 완료, 회귀 대기 |
-| 27a | P3 | [WASM `build`의 하강 오류에 소스 위치가 없음](2026-12-27-wasm-build-diagnostic-locations.md) | 지원하지 않는 본문에서 `check`와 `build`의 진단·종료 코드가 다름 | 초안 |
+| 27a | P3 | [WASM `build`의 하강 오류에 소스 위치가 없음](2026-12-27-wasm-build-diagnostic-locations.md) | 지원하지 않는 본문에서 `check`와 `build`의 진단·종료 코드가 다름 | 구현 완료, 회귀 대기 |
 | 30 | P3 | [태스크 스코프를 넘는 옵션 캡처](2026-12-26-task-scope-optional-captures.md) | 컴파일러와 백엔드 | 초안 |
 | 31 | P3 | [LLVM 교차 타깃과 오브젝트 방출](2026-12-26-llvm-cross-target-objects.md) | 컴파일러와 백엔드 | 초안 |
 | 34b | P4 | [편집 뒤 MCP 증분 검사가 느려짐](2026-12-27-mcp-incremental-check-latency.md) | 1만 줄 프로젝트의 증분 검사가 5.7 → 7.1ms. 상한 10ms 안 | 초안 |

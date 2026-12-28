@@ -745,7 +745,7 @@ fn async_file_io_requires_native_execution() {
             .arg(&source)
             .output()
             .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = String::from_utf8_lossy(&output.stdout);
         assert!(!output.status.success(), "{stderr}");
         assert!(stderr.contains(&format!("std.fs.{name}")), "{stderr}");
         assert!(
@@ -2120,7 +2120,7 @@ fn unsupported_numeric_operation_case(test_name: &str, body: &str, operation: &s
         .arg(&case)
         .output()
         .unwrap();
-    let stderr = String::from_utf8_lossy(&build.stderr);
+    let stderr = String::from_utf8_lossy(&build.stdout);
     assert!(!build.status.success(), "{body}");
     assert!(
         stderr.contains("unsupported wasm32-wasip2 operations") && stderr.contains(operation),

@@ -2952,16 +2952,15 @@ fn emit_report(report: &AiJsonReport, error_format: ErrorFormat) -> ExitCode {
 
 #[cfg(feature = "mlir")]
 /// Locates the source span of a function or method named in a WASM lowering error line
-/// (`"... (in 'foo') ..."` or `"foo: ..."`), falling back to the start of the file for
-/// module-level errors such as WIT verification.
-fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> avocet_diag::ByteSpan {
+/// (`"... (in 'foo') ..."` or `"foo: ..."`).
+fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> Option<avocet_diag::ByteSpan> {
     if let Some(name) = wasm_error_function(line) {
         if let Some(f) = mir
             .functions
             .iter()
             .find(|f| f.sig.name == name || f.cfg.name == name)
         {
-            return f.sig.span;
+            return Some(f.sig.span);
         }
         for imp in &mir.impls {
             if let Some(m) = imp.methods.iter().find(|m| {
@@ -2969,17 +2968,18 @@ fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> avocet_diag::Byt
                     || m.cfg.name == name
                     || format!("{}.{}", imp.target_type, m.sig.name) == name
             }) {
-                return m.sig.span;
+                return Some(m.sig.span);
             }
         }
     }
-    avocet_diag::ByteSpan::new(0, 0)
+    None
 }
 
 /// The function or method a WASM lowering error line names.
 #[cfg(feature = "mlir")]
 fn wasm_error_function(line: &str) -> Option<&str> {
     line.split_once("(in '")
+        .or_else(|| line.split_once("in '@"))
         .and_then(|(_, rest)| rest.split_once('\''))
         .map(|(name, _)| name)
         .or_else(|| {
@@ -3159,7 +3159,7 @@ fn wasm_lowering_diagnostics(
                 format!("Target 'wasm32-wasip2' cannot lower this module: {line}"),
             )
             .with_span(source.diagnostic_span(
-                wasm_error_span(mir, &line),
+                wasm_error_span(mir, &line).unwrap_or(avocet_diag::ByteSpan::new(0, 0)),
                 avocet_diag::SpanRole::Primary,
                 Some("not supported by target 'wasm32-wasip2'".to_string()),
                 true,
@@ -3171,6 +3171,32 @@ fn wasm_lowering_diagnostics(
             .build()
         })
         .collect()
+}
+
+#[cfg(feature = "mlir")]
+fn wasm_lowering_has_locations(
+    err: &str,
+    mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
+) -> bool {
+    err.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .all(|line| {
+            if let Some(body) = imported
+                .iter()
+                .find(|f| Some(f.name.as_str()) == wasm_error_function(line))
+            {
+                wasm_error_span(
+                    &body.module.mir,
+                    &line.replacen(&body.name, &body.original, 1),
+                )
+                .is_some()
+            } else {
+                wasm_error_span(mir, line).is_some()
+            }
+        })
+        && !err.trim().is_empty()
 }
 
 /// Validates a lowered MIR module against the `wasm32-wasip2` target, combining span-level
@@ -3485,45 +3511,22 @@ fn emit_wasm_artifacts(
         module_name: mod_name,
         include_tests: false,
     };
-    let report = match avocet_codegen_mlir::emit_wasm_component(mir, &opts) {
+    let report = match avocet_codegen_mlir::emit_wasm_component_typed(mir, &opts) {
         Ok(r) => r,
-        Err(err)
-            if [
-                "avocet.unsupported_invariant",
-                "avocet.closure_new",
-                "value.__closure$",
-                "value.__invoke",
-                "$closure$",
-            ]
-            .iter()
-            .any(|op| err.contains(op)) =>
+        Err(avocet_codegen_mlir::WasmError::Lowering(err))
+            if wasm_lowering_has_locations(&err, mir, imported) =>
         {
             let source = match load_source(path) {
                 Ok(source) => source,
                 Err(code) => return code,
             };
-            match wasm_check_diagnostics(
-                &source,
-                &HashMap::new(),
-                mir,
-                imported,
-                &opts.module_name,
-                true,
-            ) {
-                Ok(diagnostics) if !diagnostics.is_empty() => {
-                    let warnings = if matches!(error_format, ErrorFormat::Human) {
-                        Vec::new() // Already printed by the build caller.
-                    } else {
-                        warnings
-                    };
-                    return report_failure(warnings, diagnostics, error_format);
-                }
-                Err(code) => return code,
-                _ => {
-                    eprintln!("error: WebAssembly (wasm32-wasip2) lowering failed: {err}");
-                    return ExitCode::from(2);
-                }
-            }
+            let diagnostics = wasm_lowering_diagnostics(&err, &source, mir, imported);
+            let warnings = if matches!(error_format, ErrorFormat::Human) {
+                Vec::new() // Already printed by the build caller.
+            } else {
+                warnings
+            };
+            return report_failure(warnings, diagnostics, error_format);
         }
         Err(err) => {
             eprintln!("error: WebAssembly (wasm32-wasip2) lowering failed: {err}");

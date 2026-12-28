@@ -262,23 +262,14 @@ pub fn main() { println(reduced(zipped(mapped([1, 2])))) }
             invocation.arg("-o").arg(&wasm);
         }
         let output = invocation.output().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(if command == "check" { 1 } else { 2 }),
-            "{command}: {output:?}"
-        );
+        assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
         let report = format!(
             "{}{}",
             stdout(&output),
             String::from_utf8_lossy(&output.stderr)
         );
-        let diagnostic = if command == "check" {
-            "E4017"
-        } else {
-            "WebAssembly (wasm32-wasip2) lowering failed"
-        };
         assert!(
-            report.contains(diagnostic)
+            report.contains("E4017")
                 && report.contains("avocet.closure")
                 && ["mapped", "zipped", "reduced"]
                     .iter()

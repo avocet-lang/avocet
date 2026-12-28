@@ -280,6 +280,7 @@ pub fn emit_wasm_binaries(
     wit: &WitGenerationReport,
 ) -> Result<WasmBinaryOutput, String> {
     emit_wasm_module(module, wit, &HashMap::new(), ReleaseTable::default())
+        .map_err(|err| err.to_string())
 }
 
 pub(crate) fn emit_wasm_module(
@@ -287,7 +288,7 @@ pub(crate) fn emit_wasm_module(
     wit: &WitGenerationReport,
     enum_tags: &HashMap<String, i32>,
     mut release: ReleaseTable,
-) -> Result<WasmBinaryOutput, String> {
+) -> Result<WasmBinaryOutput, crate::WasmError> {
     use WasmValType::{I32, I64};
     let heap_stats = std::env::var_os("AVOCET_WASM_HEAP_STATS").is_some_and(|v| v == "1");
     let runtime = if heap_stats { RUNTIME_STATS } else { RUNTIME };
@@ -408,7 +409,7 @@ pub(crate) fn emit_wasm_module(
         }
     }
     if !errors.is_empty() {
-        return Err(errors.join("\n"));
+        return Err(crate::WasmError::Lowering(errors.join("\n")));
     }
 
     let adapter_start = user_function_start + code_bodies.len() as u32;

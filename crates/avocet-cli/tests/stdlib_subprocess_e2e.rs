@@ -133,9 +133,9 @@ fn wasip2_reports_subprocess_execution_as_unavailable() {
         .unwrap();
     fs::remove_dir_all(dir).unwrap();
     assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stderr.contains("std.process.run") && stderr.contains("not available on wasm32-wasip2"),
-        "{stderr}"
+        report.contains("std.process.run") && report.contains("not available on wasm32-wasip2"),
+        "{report}"
     );
 }
