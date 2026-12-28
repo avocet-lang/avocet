@@ -160,3 +160,5 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 | 0c | `42943e5` | `540aafa` | 하강 코드 무변경 | 통과 | 본 문서 및 성능·메모리 기준값 기록 |
 | 1a | `540aafa` (`42943e5`) | `1f983d5` | 0건 (`manifest.json`: `a365527d…`) | 통과 (3모듈, `pub(super)` 8) | `lower/consts.rs` 이동, `wasm_cross_module_e2e` 10/10 |
 | 1b | `1f983d5` | `327ebda` | 0건 (`manifest.json`: `47465940…`) | 통과 (4모듈, `pub(super)` 13) | `lower/descriptors.rs`·`map_release_plan_tests` 이동, 관련 E2E 86/86 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
+| 2a | `67e9afa` (`327ebda`) | `6b12517` | 0건 (`manifest.json`: `ebba2609…`) | 통과 (5모듈, `pub(super)` 39) | `lower/layout.rs` 이동 (26개 순수 조회 함수, `&mut self`/`ops` 없음), 관련 E2E 27/27 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
+| 2b | `6b12517` | `283b6ac` | 0건 (`manifest.json`: `ae7d3c3b…`) | 통과 (6모듈, `pub(super)` 44) | `lower/coerce.rs` 이동 (5개 타입 맞춤 메서드, `coerce_int`의 `ops.last_mut()` 보존), `numerics_sized_integer_overflow_e2e` 3/3 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
