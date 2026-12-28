@@ -128,7 +128,7 @@ test "workaround" {
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
 | 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a trait precondition guards the implementation” `E3012`, “a trait postcondition guards the implementation” `E3013`, “a call that keeps the contract succeeds” 통과 | 미실행 |
-| 확장 사례 | 매개변수 이름이 다른 구현, 다른 모듈의 트레이트, 제네릭 호출, `old`와 `result`, `ensures`를 추가한 구현 | 네 백엔드에서 같은 결과. 둘 다 위반하면 물려받은 `ensures`를 보고 | 미실행 |
+| 확장 사례 | 매개변수 이름이 다른 구현, 다른 모듈의 트레이트, 제네릭 호출, `old`와 `result`, `ensures`를 추가한 구현 | 네 백엔드에서 같은 결과. 둘 다 위반하면 물려받은 `ensures`를 보고. JIT의 `E3012`는 호출 위치가 주 위치, 트레이트의 `requires`가 보조 위치 | 미실행 |
 | 거부 | 구현체에 `requires`를 추가, 같은 조건을 반복, 트레이트에 `requires`가 없는 경우 | `check`가 새 코드로 거부. 주 위치는 구현체의 `requires`, 보조 위치는 트레이트의 원래 선언(다른 모듈 포함) | 미실행 |
 | 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
 
