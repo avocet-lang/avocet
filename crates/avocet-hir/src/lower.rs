@@ -1329,11 +1329,7 @@ impl<'a> Lowerer<'a> {
                 ast::Item::Enum(e) => (&e.name, &e.generic_params, &e.generic_bounds),
                 _ => continue,
             };
-            for bound in declared {
-                for tpath in &bound.traits {
-                    let _ = self.resolve_trait_path(tpath);
-                }
-            }
+            self.check_bound_traits(declared);
             let bounds: Vec<TypeBound> = self
                 .collect_generic_bounds(declared)
                 .into_iter()
@@ -1586,19 +1582,48 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn resolve_trait_path(
-        &mut self,
-        path: &ast::Path,
-    ) -> Option<(Option<TraitId>, String, Vec<FnSig>)> {
+    /// Validates that every trait in `bounds` exists and is visible. A bound has no place for
+    /// type arguments, so it cannot name a generic trait.
+    fn check_bound_traits(&mut self, bounds: &[ast::GenericBound]) {
+        for tpath in bounds.iter().flat_map(|bound| &bound.traits) {
+            let Some(found) = self.resolve_trait_path(tpath) else {
+                continue;
+            };
+            if !found.generic_params.is_empty() {
+                self.emit_error(
+                    ErrorCode::E4003,
+                    format!(
+                        "Trait '{}' takes {} type argument(s), so it cannot be a bound.",
+                        found.name,
+                        found.generic_params.len()
+                    ),
+                    tpath.span,
+                    "a bound names a trait without type parameters",
+                );
+            }
+        }
+    }
+
+    fn resolve_trait_path(&mut self, path: &ast::Path) -> Option<ResolvedTrait> {
         let name = self.canonicalize_trait_path_name(path);
         if std_json::is_trait(&name) {
-            return Some((None, name, Vec::new()));
+            return Some(ResolvedTrait {
+                id: None,
+                name,
+                generic_params: Vec::new(),
+                methods: Vec::new(),
+            });
         }
         match path.segments.as_slice() {
             [single] => {
                 if let Some(&tid) = self.trait_map.get(&single.name) {
                     let tmeta = &self.traits[tid.0];
-                    let result = (Some(tid), tmeta.name.clone(), tmeta.methods.clone());
+                    let result = ResolvedTrait {
+                        id: Some(tid),
+                        name: tmeta.name.clone(),
+                        generic_params: tmeta.generic_params.clone(),
+                        methods: tmeta.methods.clone(),
+                    };
                     self.record_definition(single.span, None, tmeta.span);
                     self.record_api_use(single.span, None, &ApiKey::Trait(single.name.clone()));
                     Some(result)
@@ -1652,7 +1677,12 @@ impl<'a> Lowerer<'a> {
                                 &ApiKey::Trait(trait_seg.name.clone()),
                             );
                         }
-                        Some((None, format!("{mod_path}.{}", t.name), t.methods.clone()))
+                        Some(ResolvedTrait {
+                            id: None,
+                            name: format!("{mod_path}.{}", t.name),
+                            generic_params: t.generic_params.clone(),
+                            methods: t.methods.clone(),
+                        })
                     }
                     None => {
                         self.emit_error(
@@ -1687,20 +1717,38 @@ impl<'a> Lowerer<'a> {
         let mut trait_id = None;
         let mut trait_name = None;
         let mut trait_methods: Option<Vec<FnSig>> = None;
+        // The trait's own parameters stand for the type arguments of this implementation.
+        let mut trait_subst = HashMap::from([("Self".to_string(), target_type.clone())]);
 
         if let Some(tpath) = &imp.trait_path
-            && let Some((tid, tname, tmethods)) = self.resolve_trait_path(tpath)
+            && let Some(found) = self.resolve_trait_path(tpath)
         {
-            trait_id = tid;
-            trait_name = Some(tname);
-            trait_methods = Some(tmethods);
+            let args: Vec<Ty> = imp
+                .trait_generic_args
+                .iter()
+                .map(|arg| self.resolve_type(arg))
+                .collect();
+            let expected = found.generic_params.len();
+            if args.len() == expected {
+                trait_methods = Some(found.methods);
+                trait_subst.extend(found.generic_params.into_iter().zip(args));
+            } else {
+                self.emit_error(
+                    ErrorCode::E4003,
+                    format!(
+                        "Trait '{}' expects {expected} type argument(s), found {}.",
+                        found.name,
+                        args.len()
+                    ),
+                    tpath.span,
+                    format!("expected {expected} type argument(s)"),
+                );
+            }
+            trait_id = found.id;
+            trait_name = Some(found.name);
         }
 
-        for bound in &imp.generic_bounds {
-            for tpath in &bound.traits {
-                let _ = self.resolve_trait_path(tpath);
-            }
-        }
+        self.check_bound_traits(&imp.generic_bounds);
         let bounds = self.impl_bounds(imp);
         let mut methods = Vec::with_capacity(imp.methods.len());
         let mut seen_methods: HashMap<String, ByteSpan> = HashMap::new();
@@ -1718,9 +1766,6 @@ impl<'a> Lowerer<'a> {
         // Validate trait conformance: missing required methods (E4010), unknown methods (E4008),
         // and signature compatibility (E4003 / E4001).
         if let (Some(tname), Some(req_methods)) = (&trait_name, &trait_methods) {
-            let mut self_subst = HashMap::new();
-            self_subst.insert("Self".to_string(), target_type.clone());
-
             for m in &methods {
                 let Some(req) = req_methods.iter().find(|rm| rm.name == m.sig.name) else {
                     self.emit_error(
@@ -1767,7 +1812,7 @@ impl<'a> Lowerer<'a> {
                                 expected,
                             );
                         }
-                        let expected_p_ty = req_p.ty.substitute(&self_subst);
+                        let expected_p_ty = req_p.ty.substitute(&trait_subst);
                         if !expected_p_ty.is_assignable_from(&impl_p.ty)
                             || !impl_p.ty.is_assignable_from(&expected_p_ty)
                         {
@@ -1784,7 +1829,7 @@ impl<'a> Lowerer<'a> {
                     }
                 }
 
-                let expected_ret = req.return_type.substitute(&self_subst);
+                let expected_ret = req.return_type.substitute(&trait_subst);
                 if !expected_ret.is_assignable_from(&m.sig.return_type)
                     || !m.sig.return_type.is_assignable_from(&expected_ret)
                 {
@@ -1954,12 +1999,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_fn(&mut self, f: &ast::FnDecl, sig: FnSig) -> HirFn {
-        // Validate that every trait referenced in generic bounds exists and is visible.
-        for b in &f.generic_bounds {
-            for tpath in &b.traits {
-                let _ = self.resolve_trait_path(tpath);
-            }
-        }
+        self.check_bound_traits(&f.generic_bounds);
         let mut ctx = BodyChecker::new(self, sig.return_type.clone());
         ctx.active_generic_bounds = sig.generic_bounds.clone();
         ctx.async_depth = usize::from(sig.is_async);
@@ -2764,6 +2804,15 @@ impl<'a> Lowerer<'a> {
                 .build(),
         );
     }
+}
+
+/// The trait that a path names.
+struct ResolvedTrait {
+    /// `None` for a trait of another module and for a compiler-owned trait.
+    id: Option<TraitId>,
+    name: String,
+    generic_params: Vec<String>,
+    methods: Vec<FnSig>,
 }
 
 /// An `impl` block, for finding definitions that another block repeats.

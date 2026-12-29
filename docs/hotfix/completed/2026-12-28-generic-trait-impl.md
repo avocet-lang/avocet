@@ -1,6 +1,6 @@
 # Hotfix: 타입 매개변수가 있는 트레이트를 구현할 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-1` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/generic_trait_impl.avo`](../../testset/defects/generic_trait_impl.avo)
+케이스: [`testset/defects/generic_trait_impl.avo`](../../../testset/defects/generic_trait_impl.avo)
 
 ```avocet
 trait Convert<T> {
@@ -101,23 +101,27 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/generic_trait_impl.avo`](../../testset/defects/generic_trait_impl.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/generic_trait_impl.avo`](../../../testset/defects/generic_trait_impl.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 트레이트의 타입 매개변수를 구현의 타입 인자로 치환한 뒤 시그니처를 비교한다. 같은 타입에 `Convert<str>`과 `Convert<i64>`를 함께 구현할 때의 규칙도 정한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 트레이트의 타입 매개변수를 구현의 타입 인자로 치환한 뒤 시그니처를 비교한다. 같은 타입에 `Convert<str>`과 `Convert<i64>`를 함께 구현할 때의 규칙도 정한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a generic trait is implemented with a type argument” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `generic_trait_impl` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::generic_traits`(JIT, Debug, LLVM Release, WASM) | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+구현 검사가 `Self`만 치환한 것이 원인이었다. 이제 트레이트의 타입 매개변수도 구현에 적은 타입 인자로 치환해 시그니처를 비교한다.
+
+2단계의 규칙은 다음과 같이 정했다. 한 타입은 타입 인자가 달라도 같은 트레이트를 한 번만 구현한다. 메서드 이름이 같아 호출을 구분할 수 없기 때문이며, 두 번째 구현은 기존 중복 검사가 `E4004`로 거부한다. 제약 문법에는 타입 인자를 쓸 자리가 없다. 제약으로 쓴 제네릭 트레이트의 메서드는 반환 타입을 정할 수 없으므로 `E4003`으로 거부한다.
+
+[`generic_traits.avo`](../../../crates/avocet-cli/tests/defect_edges/generic_traits.avo)가 매개변수가 둘인 트레이트와 `impl<T> Combine<T, Box<T>> for Box<T>`를 네 백엔드에서, [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 다섯 진단을 확인한다.

@@ -861,3 +861,80 @@ fn main() {
         rejects(source, code, text);
     }
 }
+
+/// Hotfix 12y: an implementation gives each type parameter of its trait one type.
+#[test]
+fn a_generic_trait_is_implemented_with_its_type_arguments() {
+    for (source, code, text) in [
+        (
+            r#"trait Convert<T> {
+    fn convert(self) -> T
+}
+struct C {
+    n: i64
+}
+impl Convert<str> for C {
+    fn convert(self) -> i64 { return self.n }
+}
+fn main() {}"#,
+            "E4001",
+            "expected 'str'",
+        ),
+        (
+            r#"trait Convert<T> {
+    fn convert(self) -> T
+}
+struct C {
+    n: i64
+}
+impl Convert for C {
+    fn convert(self) -> i64 { return self.n }
+}
+fn main() {}"#,
+            "E4003",
+            "expects 1 type argument(s), found 0",
+        ),
+        (
+            r#"trait Named {
+    fn label(self) -> str
+}
+struct C {
+    n: i64
+}
+impl Named<str> for C {
+    fn label(self) -> str { return "" }
+}
+fn main() {}"#,
+            "E4003",
+            "expects 0 type argument(s), found 1",
+        ),
+        (
+            r#"trait Convert<T> {
+    fn convert(self) -> T
+}
+struct C {
+    n: i64
+}
+impl Convert<str> for C {
+    fn convert(self) -> str { return "" }
+}
+impl Convert<i64> for C {
+    fn convert(self) -> i64 { return self.n }
+}
+fn main() {}"#,
+            "E4004",
+            "impl Convert for C",
+        ),
+        (
+            r#"trait Convert<T> {
+    fn convert(self) -> T
+}
+fn f<U: Convert>(x: U) {}
+fn main() {}"#,
+            "E4003",
+            "cannot be a bound",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

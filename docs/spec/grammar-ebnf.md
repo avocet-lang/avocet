@@ -49,7 +49,7 @@ TraitDecl      = [ "pub" ] "trait" IDENT [ GenericParams ]
                  "{" { Attributes FnSignature } "}" ;
 FnSignature    = [ "async" ] "fn" IDENT "(" [ ParamList ] ")" [ "->" Type ] { ContractClause } ;
 
-ImplDecl       = "impl" [ GenericParams ] [ Path "for" ] Type
+ImplDecl       = "impl" [ GenericParams ] [ Path [ GenericArgs ] "for" ] Type
                  "{" { Attributes FnDecl } "}" ;
 
 (* 4. 타입 시스템 *)

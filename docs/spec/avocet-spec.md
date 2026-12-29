@@ -126,7 +126,7 @@ pub fn first(rows: [Row]) -> i64 {   // E4028: `Row` is private
 
 Native builds support calls across package modules. WebAssembly builds currently report a lowering error for those calls.
 
-A trait implementation keeps the types and the `mut` of `self` and of every parameter of the trait method (`E4001`). A type has one inherent method of each name and one implementation of each trait, also across separate `impl` blocks (`E4004`). A type name takes exactly as many type arguments as its declaration (`E4003`).
+A trait implementation keeps the types and the `mut` of `self` and of every parameter of the trait method (`E4001`). A type has one inherent method of each name and one implementation of each trait, also across separate `impl` blocks (`E4004`). A type name takes exactly as many type arguments as its declaration (`E4003`). The implementation of a generic trait writes the trait's type arguments (`impl Convert<str> for Celsius`), and each type parameter of the trait stands for its argument. Implementations with different type arguments are still implementations of one trait, so a type has only one of them. A bound cannot name a generic trait (`E4003`).
 
 Generic functions, methods with their own type parameters, and methods of generic impls are compiled once for each set of type arguments a program uses. This includes calls from other modules and packages with the caller's own types, such as `ui.text<Msg>("x")` or `mid.wrap(user)`. The defining module compiles each instance and can use its private items. An instance borrows every argument.
 
