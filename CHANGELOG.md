@@ -92,6 +92,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Scope handles in function types.** `fn(i64) -> [TaskHandle<i64>]` is `E2044` (`E6010` for FFI types) on every target; it was `E4017` for the native ABI.
 - **`mut` in trait implementations.** An implementation whose `self` or parameter differs from the trait in `mut` is `E4001`. A call through a bound could crash or change the caller's value.
 - **Closures that change the list they visit.** `any`, `all`, `find`, and `sort_by` visit the list as it was at the call. Clearing it gave a wrong answer, and pushing to it never ended.
+- **Signature of `main`.** `check` reports `E4001` for a `main` with parameters or a return type other than `()` and `i32`. `-> str` was ignored, and parameters failed in the linker step without a location. Change `-> i64` to `-> i32`.
 
 ## [0.1.6] - 2026-12-25
 

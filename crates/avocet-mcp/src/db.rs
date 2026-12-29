@@ -507,6 +507,11 @@ pub fn check_virtual_file(
         diagnostics.extend(analyzed.hir_diagnostics);
 
         let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+        // Like `avocet check FILE`, a check of one file takes it as the program's entry.
+        diagnostics.extend(avocet_hir::entry_point_diagnostic(
+            &source,
+            &analyzed.hir_program,
+        ));
         let imported_kernels = if avocet_mir::hir_uses_std_par(&analyzed.hir_program)
             && !deps.imports(db).is_empty()
         {

@@ -25,7 +25,7 @@ async fn pipeline(line: str) -> Result<process.ProcessOutput, str> {
     return await process.run(python(), [script(), "pipeline", line], none, 10000, 32)
 }
 
-pub async fn main() -> i64 {
+pub async fn main() -> i32 {
     match std.io.read_line() {
         Ok(line) => {
             match await pipeline(line ?? "") {

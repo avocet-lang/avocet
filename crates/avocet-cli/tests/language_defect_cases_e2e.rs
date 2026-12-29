@@ -241,6 +241,7 @@ cases! {
     double_optional_type,
     duration_direct_output,
     function_type_argument,
+    main_signature,
     map_literal_first_key,
     nested_tuple_index,
     old_outside_ensures,

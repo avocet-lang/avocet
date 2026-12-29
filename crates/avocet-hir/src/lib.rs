@@ -140,6 +140,38 @@ pub fn lower_with_registry(
     }
 }
 
+/// Reports a `main` that cannot start the program: it takes no parameters or type parameters
+/// and returns nothing or an `i32` exit status. The caller passes the module a program starts
+/// in; `main` is an ordinary function in any other module.
+pub fn entry_point_diagnostic(source: &SourceFile, program: &HirProgram) -> Option<Diagnostic> {
+    let sig = &program.functions.iter().find(|f| f.sig.name == "main")?.sig;
+    let problem = if !sig.generic_params.is_empty() {
+        "it cannot have type parameters".to_string()
+    } else if !sig.params.is_empty() {
+        "it cannot have parameters; read arguments with 'std.env.args()'".to_string()
+    } else if !matches!(sig.return_type, Ty::Unit | Ty::I32 | Ty::Error) {
+        format!(
+            "it returns nothing or an 'i32' exit status, not '{}'",
+            sig.return_type
+        )
+    } else {
+        return None;
+    };
+    Some(
+        Diagnostic::builder(
+            avocet_diag::ErrorCode::E4001,
+            format!("'main' cannot start the program: {problem}."),
+        )
+        .with_span(source.diagnostic_span(
+            sig.span,
+            avocet_diag::SpanRole::Primary,
+            Some("expected 'pub fn main()' or 'pub fn main() -> i32'".to_string()),
+            true,
+        ))
+        .build(),
+    )
+}
+
 /// Lowers and type-checks a multi-file Avocet project in dependency order.
 ///
 /// Each entry is `(module_path, source_file, parsed_program)` where `module_path` uses dot

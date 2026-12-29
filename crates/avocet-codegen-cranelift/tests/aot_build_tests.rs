@@ -217,11 +217,11 @@ pub fn main() {
 
 #[test]
 fn aot_standalone_binary_exit_code_and_contract_trap() {
-    // 1. Custom non-zero exit code returned from `fn main() -> i64`
+    // 1. Custom non-zero exit code returned from `fn main() -> i32`
     let mir_exit = lower_to_mir(
         "exit_code.avo",
         r#"
-pub fn main() -> i64 {
+pub fn main() -> i32 {
     println("exiting")
     return 7
 }

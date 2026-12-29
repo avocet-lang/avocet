@@ -40,7 +40,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 12t | P1 | [사용자 타입의 연관 함수를 호출할 수 없음](2026-12-28-associated-function-call.md) | 선언은 통과하고 호출은 `E4002`. `Type.name()` 호출을 지원하고, 인스턴스를 통한 호출은 오류(ADR-0029) | 초안 |
 | 12u | P1 | [클로저의 `mut` 매개변수가 호출한 쪽의 변수를 바꾸지 않음](2026-12-28-closure-mut-parameter.md) | `\|x: mut i64\| { x += 1 }`이 컴파일되지만 호출한 쪽의 값이 그대로임 | 초안 |
 | 12w | P1 | [구조체와 enum의 타입 매개변수 제한을 검사하지 않음](2026-12-28-type-parameter-bounds.md) | `struct Ranked<T: Score>`에 `Score`를 구현하지 않은 타입을 받아들임 | 초안 |
-| 12x | P1 | [`main`의 매개변수와 반환 타입을 검사하지 않음](2026-12-28-main-signature.md) | `main() -> str`과 매개변수가 있는 `main`이 `check`를 통과 | 초안 |
 | 12y | P1 | [타입 매개변수가 있는 트레이트를 구현할 수 없음](2026-12-28-generic-trait-impl.md) | `impl Convert<str> for Celsius`를 `E4001`로 거부 | 초안 |
 | 12z | P1 | [내장 타입에 구현한 트레이트의 메서드를 호출할 수 없음](2026-12-28-builtin-type-trait-impl.md) | `impl Doubled for i64`의 선언은 통과하고 호출은 `E4008` | 초안 |
 | 13a | P1 | [두 트레이트의 메서드 이름이 같으면 제한을 통한 호출도 컴파일하지 못함](2026-12-28-trait-method-name-overlap.md) | `T: Named`로 한 트레이트만 지정한 호출도 `E4017` | 초안 |

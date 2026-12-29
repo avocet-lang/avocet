@@ -1,6 +1,6 @@
 # Hotfix: `main`의 매개변수와 반환 타입을 검사하지 않음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S3` | 진단 항목: `IMP-11` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/main_signature.avo`](../../testset/defects/main_signature.avo)
+케이스: [`testset/defects/main_signature.avo`](../../../testset/defects/main_signature.avo)
 
 ```avocet
 pub fn main() -> str {
@@ -77,23 +77,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/main_signature.avo`](../../testset/defects/main_signature.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/main_signature.avo`](../../../testset/defects/main_signature.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 진입 모듈의 `main`을 타입 검사 단계에서 확인한다. 매개변수, 타입 매개변수, `()`와 `i32` 이외의 반환 타입을 거부한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 진입 모듈의 `main`을 타입 검사 단계에서 확인한다. 매개변수, 타입 매개변수, `()`와 `i32` 이외의 반환 타입을 거부한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | `E4001`로 컴파일을 거부 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `main_signature` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `cli_aot_e2e`, `aot_build_tests`, `avocet-mcp` 전체 | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+`avocet_hir::entry_point_diagnostic`이 프로그램이 시작하는 모듈의 `main`을 검사한다. CLI의 단일 파일 경로, 작업 공간의 루트 모듈, MCP의 파일 검사가 이 함수를 함께 쓴다. 다른 모듈의 `main`은 일반 함수다. 이미 예제에 쓰이는 `async fn main`도 허용한다고 명세에 적었다.
+
+명세와 달리 `-> i64`를 쓰던 예제 두 개와 테스트를 `i32`로 고쳤다. `-> i64`를 쓰던 사용자 프로그램은 이제 거부되므로 변경 이력에 고치는 방법을 적었다. [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 허용·거부하는 시그니처를 확인한다.

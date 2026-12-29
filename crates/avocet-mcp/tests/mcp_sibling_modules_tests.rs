@@ -59,7 +59,7 @@ fn native_selection_summary_propagates_dependency_export_changes() {
         server
             .tool_check(json!({"files":[
                 {"path":"main.avo","content":
-                    "use helper\npub fn main() -> i64 { return helper.value() }"},
+                    "use helper\npub fn main() { println(helper.value()) }"},
                 {"path":"helper.avo","content":helper}
             ], "include_patches": false}))
             .unwrap()

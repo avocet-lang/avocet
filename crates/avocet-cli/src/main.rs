@@ -117,14 +117,17 @@ fn ffi_include_dirs() -> Vec<PathBuf> {
     merge_with_cli(manifest, &ffi_config().include_dirs)
 }
 
-/// HIR lowering with the `-I` C include directories applied.
+/// HIR lowering of a program in one file, with the `-I` C include directories applied.
 fn lower_hir(source: &SourceFile, program: &avocet_parser::Program) -> avocet_hir::HirResult {
-    avocet_hir::lower_and_check_with_c_target(
+    let mut hir = avocet_hir::lower_and_check_with_c_target(
         source,
         program,
         &ffi_include_dirs(),
         BUILD_TARGET.get().map(String::as_str),
-    )
+    );
+    let entry = avocet_hir::entry_point_diagnostic(source, &hir.program);
+    hir.diagnostics.extend(entry);
+    hir
 }
 
 pub(crate) fn c_target_triple() -> Option<String> {

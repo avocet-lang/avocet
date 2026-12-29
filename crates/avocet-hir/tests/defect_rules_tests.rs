@@ -188,3 +188,37 @@ impl T for S { fn f(self, x: i64) -> i64 { return 1 } }"#,
         rejects(source, code, text);
     }
 }
+
+/// The module that a program starts in has a `main` that the entry point can call.
+#[test]
+fn main_takes_nothing_and_returns_a_status() {
+    let entry = |source: &str| {
+        let file = SourceFile::new("main.avo", source.to_string());
+        let hir = lower_and_check(&file, &avocet_parser::parse(&file).program);
+        avocet_hir::entry_point_diagnostic(&file, &hir.program)
+    };
+    for source in [
+        "pub fn main() { }",
+        "pub fn main() -> () { }",
+        "pub fn main() -> i32 { return 0 }",
+        "pub async fn main() -> i32 { return 0 }",
+        "pub fn start() -> i64 { return 0 }",
+    ] {
+        assert!(entry(source).is_none(), "{source}");
+    }
+    for (source, text) in [
+        ("pub fn main() -> i64 { return 0 }", "'i64'"),
+        (
+            "pub fn main() -> Result<(), str> { return Ok(()) }",
+            "Result",
+        ),
+        ("pub fn main(args: [str]) { }", "parameters"),
+        ("pub fn main<T>() { }", "type parameters"),
+    ] {
+        let found = entry(source).unwrap();
+        assert!(
+            found.code == "E4001" && found.message.contains(text),
+            "{source}: {found:?}"
+        );
+    }
+}
