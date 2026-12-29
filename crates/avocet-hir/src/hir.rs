@@ -62,8 +62,58 @@ pub struct HirParam {
 pub struct HirContract {
     pub kind: ContractKind,
     pub condition: HirExpr,
+    /// The clause as written; an inherited one names the parameters of the implementation.
     pub raw_text: String,
     pub span: ByteSpan,
+    /// Set for a clause of the trait method that this method implements (ADR-0030).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<InheritedClause>,
+}
+
+/// Where a method's inherited clause is written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InheritedClause {
+    /// The module of the trait; `None` for the module of the implementation.
+    pub module: Option<String>,
+    pub span: ByteSpan,
+    /// Whether the text names nothing but parameters, so that it means the same in the
+    /// implementation.
+    pub names_parameters_only: bool,
+}
+
+/// The contracts of a trait method. The module of the trait generates a function for each
+/// condition and each `old(...)` operand, and implementations call them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitMethodContracts {
+    pub clauses: Vec<TraitClause>,
+    /// The declaration of the method, for diagnostics in other modules. Exports compared for
+    /// early cutoff leave out the sites (see [`ContractBlocker::origin`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<DiagnosticSpan>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitClause {
+    pub kind: ContractKind,
+    pub raw_text: String,
+    pub span: ByteSpan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<DiagnosticSpan>,
+    /// After the parameters it takes the values of `olds` and, if `reads_result`, the result.
+    pub check: TraitClauseFn,
+    pub olds: Vec<TraitClauseFn>,
+    pub reads_result: bool,
+}
+
+/// A function that the module of a trait generates for a part of a clause.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitClauseFn {
+    pub name: String,
+    /// The parameters of the method that it takes, by position.
+    pub params: Vec<usize>,
+    pub ty: Ty,
+    /// The text of an `old(...)`.
+    pub raw_text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,10 +150,10 @@ pub struct ContractBlocker {
 
 impl FnSig {
     /// Whether the compiler synthesized this function: for a declared parameter or field
-    /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`), or for a method
-    /// ([`HirImpl::functions`]). Other modules call it although it is not `pub`.
+    /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`), for a clause of a trait
+    /// method (`Trait$contract$m$0`), or for a method ([`HirImpl::functions`]). Other modules call it although it is not `pub`.
     pub fn is_synthesized(&self) -> bool {
-        ["$default$", "$field$", IMPL_FN]
+        ["$default$", "$field$", TRAIT_CLAUSE_FN, IMPL_FN]
             .iter()
             .any(|part| self.name.contains(part))
     }
@@ -338,6 +388,9 @@ pub struct HirTrait {
     pub name: String,
     pub generic_params: Vec<String>,
     pub methods: Vec<FnSig>,
+    /// The contracts of each method.
+    #[serde(default)]
+    pub contracts: Vec<TraitMethodContracts>,
     pub span: ByteSpan,
 }
 
@@ -362,6 +415,9 @@ pub struct HirImpl {
 
 /// The part before the target type in the name of a function in [`HirImpl::functions`].
 pub const IMPL_FN: &str = "$impl$";
+
+/// The part of the name of a function for a clause of a trait method.
+pub(crate) const TRAIT_CLAUSE_FN: &str = "$contract$";
 
 /// The name in the source of a function or method that MIR calls `name`: `label` for
 /// `lib--Named-label` and for `lib--Named-label$impl$i64`.

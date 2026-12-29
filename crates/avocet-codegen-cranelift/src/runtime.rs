@@ -7,6 +7,7 @@ use avocet_diag::{
     build_invariant_violation, build_pool_identity_exhausted, build_postcondition_violation,
     build_precondition_violation,
 };
+use avocet_mir::MirContract;
 
 thread_local! {
     /// Records `(trap_id, call_site_id)` for the first contract/assertion failure in a test run.
@@ -86,7 +87,7 @@ pub(crate) enum TrapEntry {
     Precondition {
         fn_name: String,
         contract_text: String,
-        contract_span: ByteSpan,
+        contract_span: ClauseSpan,
         callee_symbol: ContextSymbol,
     },
     /// A `requires` of a built-in function, checked at the call; `span` covers the call.
@@ -98,7 +99,7 @@ pub(crate) enum TrapEntry {
     Postcondition {
         fn_name: String,
         contract_text: String,
-        contract_span: ByteSpan,
+        contract_span: ClauseSpan,
         fn_span: ByteSpan,
         fn_symbol: ContextSymbol,
     },
@@ -147,6 +148,19 @@ pub(crate) enum TrapEntry {
         site_span: ByteSpan,
         phase: String,
     },
+}
+
+/// The location of a contract clause. Its module is `None` when its source is not compiled.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClauseSpan {
+    module: Option<usize>,
+    span: ByteSpan,
+}
+
+impl ClauseSpan {
+    fn source_in<'a>(self, sources: &[&'a SourceFile]) -> Option<(&'a SourceFile, ByteSpan)> {
+        Some((*sources.get(self.module?)?, self.span))
+    }
 }
 
 #[derive(Default)]
@@ -217,6 +231,21 @@ impl TrapTable {
         }
     }
 
+    /// Where `clause` is written. An inherited one can be in the module of its trait.
+    fn clause_span(&self, clause: &MirContract) -> ClauseSpan {
+        let (module, span) = match &clause.inherited {
+            Some(inherited) => (inherited.module.as_deref(), inherited.span),
+            None => (None, clause.span),
+        };
+        ClauseSpan {
+            module: match module {
+                Some(module) => self.module_names.iter().position(|name| name == module),
+                None => Some(self.current_module),
+            },
+            span,
+        }
+    }
+
     pub(crate) fn set_current_module(&mut self, module_idx: usize) {
         self.current_module = module_idx;
     }
@@ -232,14 +261,14 @@ impl TrapTable {
         &mut self,
         fn_name: String,
         contract_text: String,
-        contract_span: ByteSpan,
+        clause: &MirContract,
         callee_symbol: ContextSymbol,
     ) -> u32 {
         let id = self.traps.len() as u32;
         self.traps.push(TrapEntry::Precondition {
             fn_name,
             contract_text,
-            contract_span,
+            contract_span: self.clause_span(clause),
             callee_symbol,
         });
         self.trap_modules.push(self.current_module);
@@ -266,7 +295,7 @@ impl TrapTable {
         &mut self,
         fn_name: String,
         contract_text: String,
-        contract_span: ByteSpan,
+        clause: &MirContract,
         fn_span: ByteSpan,
         fn_symbol: ContextSymbol,
     ) -> u32 {
@@ -274,7 +303,7 @@ impl TrapTable {
         self.traps.push(TrapEntry::Postcondition {
             fn_name,
             contract_text,
-            contract_span,
+            contract_span: self.clause_span(clause),
             fn_span,
             fn_symbol,
         });
@@ -425,7 +454,7 @@ impl TrapTable {
                     source,
                     fn_name,
                     contract_text,
-                    *contract_span,
+                    contract_span.source_in(sources),
                     call_span,
                     callee_symbol.clone(),
                 )
@@ -445,7 +474,7 @@ impl TrapTable {
                 source,
                 fn_name,
                 contract_text,
-                *contract_span,
+                contract_span.source_in(sources),
                 *fn_span,
                 fn_symbol.clone(),
             ),

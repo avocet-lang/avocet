@@ -33,9 +33,7 @@ impl<T: Named> Named for T? {
 }
 
 impl Bump for i64 {
-    fn bump(mut self, by: i64)
-        requires by > 0
-    {
+    fn bump(mut self, by: i64) {
         self += by
     }
 }

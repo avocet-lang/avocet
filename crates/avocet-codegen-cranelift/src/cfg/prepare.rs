@@ -383,13 +383,19 @@ pub(super) fn preregister_traps<'a>(
         }
         if let MirInst::ContractCheck {
             kind: avocet_mir::ContractCheckKind::Requires | avocet_mir::ContractCheckKind::Ensures,
+            condition,
             target: None,
             span,
             ..
         } = inst
         {
             let owner = contracted.ok_or("contract check outside a function")?;
-            let operand = jit_contracts::register_clause_trap(owner, *span, traps, is_aot)?;
+            let clause = owner
+                .contracts
+                .iter()
+                .find(|c| c.span == *span && c.condition() == *condition)
+                .ok_or_else(|| format!("unknown contract clause of '{}'", owner.sig.name))?;
+            let operand = jit_contracts::register_clause_trap(owner, clause, traps, is_aot);
             assert_traps.insert(key, operand);
         }
         // Any checked integer conversion (`u8(n)`, `u64(x)`, `i64(u)`, also inserted after

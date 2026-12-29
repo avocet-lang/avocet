@@ -15,7 +15,7 @@ use crate::hir::{
     HirIterationPlan, HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern,
     HirPatternKind, HirProgram, HirRange, HirStmt, HirStringPart, HirStruct, HirStructField,
     HirStructLitField, HirTest, HirTrait, HirUse, IMPL_FN, ImplFn, LocalId, LocalInfo, StructId,
-    TraitId, TypeBound,
+    TraitId, TraitMethodContracts, TypeBound,
 };
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
 use crate::modules::{ExportedTraitImpl, ModuleExport, ModuleRegistry};
@@ -31,6 +31,7 @@ mod py;
 mod std_json;
 mod std_sys;
 mod std_tensor;
+mod trait_contracts;
 
 #[derive(Clone, Debug)]
 struct ConstSymbol {
@@ -107,6 +108,7 @@ struct TraitMeta {
     name: String,
     generic_params: Vec<String>,
     methods: Vec<FnSig>,
+    contracts: Vec<TraitMethodContracts>,
     span: ByteSpan,
 }
 
@@ -960,6 +962,7 @@ impl<'a> Lowerer<'a> {
                         name: t.name.name.clone(),
                         generic_params: t.generic_params.iter().map(|g| g.name.clone()).collect(),
                         methods,
+                        contracts: Vec::new(),
                         span: t.name.span,
                     });
                 }
@@ -1123,6 +1126,9 @@ impl<'a> Lowerer<'a> {
             .map(|&at| consts[at].clone())
             .collect();
 
+        // Implementations inherit these, so they come before every body.
+        let trait_contracts = self.lower_trait_contracts(program);
+
         // Pass 2: type-check structs/invariants, enums, traits, impls, functions, and tests.
         let mut structs = Vec::new();
         let mut enums = Vec::new();
@@ -1156,12 +1162,20 @@ impl<'a> Lowerer<'a> {
                         name: tmeta.name,
                         generic_params: tmeta.generic_params,
                         methods: tmeta.methods,
+                        contracts: tmeta.contracts,
                         span: t.span,
                     });
                 }
                 ast::Item::Impl(imp) => {
                     let mut lowered = self.lower_impl(imp);
                     lowered.functions = std::mem::take(&mut self.impl_functions[impls.len()]);
+                    for (id, m) in lowered.functions.iter().zip(&lowered.methods) {
+                        if let Some(id) = id {
+                            self.fn_sigs[id.0]
+                                .contract_texts
+                                .clone_from(&m.sig.contract_texts);
+                        }
+                    }
                     impls.push(lowered);
                 }
                 ast::Item::Fn(f) => {
@@ -1204,8 +1218,9 @@ impl<'a> Lowerer<'a> {
                 functions.push(f);
             }
         }
+        functions.extend(trait_contracts.functions);
         functions.extend(self.default_thunks(program, &impls, &structs, &enums));
-        self.check_contract_calls(&mut functions, &mut impls);
+        self.check_contract_calls(&mut functions, &mut impls, &trait_contracts.methods);
         self.check_type_bounds(program);
         // A default is checked at its declaration and again wherever it fills an omitted
         // argument or field; report each problem in it once.
@@ -1823,6 +1838,8 @@ impl<'a> Lowerer<'a> {
                 name,
                 generic_params: Vec::new(),
                 methods: Vec::new(),
+                module: None,
+                contracts: Vec::new(),
             });
         }
         match path.segments.as_slice() {
@@ -1834,6 +1851,8 @@ impl<'a> Lowerer<'a> {
                         name: tmeta.name.clone(),
                         generic_params: tmeta.generic_params.clone(),
                         methods: tmeta.methods.clone(),
+                        module: None,
+                        contracts: tmeta.contracts.clone(),
                     };
                     self.record_definition(single.span, None, tmeta.span);
                     self.record_api_use(single.span, None, &ApiKey::Trait(single.name.clone()));
@@ -1893,6 +1912,8 @@ impl<'a> Lowerer<'a> {
                             name: format!("{mod_path}.{}", t.name),
                             generic_params: t.generic_params.clone(),
                             methods: t.methods.clone(),
+                            contracts: t.contracts.clone(),
+                            module: Some(mod_path),
                         })
                     }
                     None => {
@@ -1927,7 +1948,7 @@ impl<'a> Lowerer<'a> {
 
         let mut trait_id = None;
         let mut trait_name = None;
-        let mut trait_methods: Option<Vec<FnSig>> = None;
+        let mut inherited: Option<ResolvedTrait> = None;
         // The trait's own parameters stand for the type arguments of this implementation.
         let mut trait_subst = HashMap::from([("Self".to_string(), target_type.clone())]);
 
@@ -1941,8 +1962,8 @@ impl<'a> Lowerer<'a> {
                 .collect();
             let expected = found.generic_params.len();
             if args.len() == expected {
-                trait_methods = Some(found.methods);
-                trait_subst.extend(found.generic_params.into_iter().zip(args));
+                trait_subst.extend(found.generic_params.iter().cloned().zip(args));
+                inherited = Some(found.clone());
             } else {
                 self.emit_error(
                     ErrorCode::E4003,
@@ -1971,12 +1992,18 @@ impl<'a> Lowerer<'a> {
             }
             let mut sig = self.build_fn_sig(FnId(idx), m);
             sig.generic_bounds.extend(bounds.iter().cloned());
-            methods.push(self.lower_fn(m, sig));
+            let mut method = self.lower_fn(m, sig);
+            if let Some(found) = &inherited {
+                self.inherit_contracts(m, &mut method, found, &trait_subst);
+            }
+            methods.push(method);
         }
 
         // Validate trait conformance: missing required methods (E4010), unknown methods (E4008),
         // and signature compatibility (E4003 / E4001).
-        if let (Some(tname), Some(req_methods)) = (&trait_name, &trait_methods) {
+        if let (Some(tname), Some(req_methods)) =
+            (&trait_name, inherited.as_ref().map(|found| &found.methods))
+        {
             for m in &methods {
                 let Some(req) = req_methods.iter().find(|rm| rm.name == m.sig.name) else {
                     self.emit_error(
@@ -2213,21 +2240,7 @@ impl<'a> Lowerer<'a> {
 
     fn lower_fn(&mut self, f: &ast::FnDecl, sig: FnSig) -> HirFn {
         self.check_bound_traits(&f.generic_bounds);
-        let mut ctx = BodyChecker::new(self, sig.return_type.clone());
-        ctx.active_generic_bounds = sig.generic_bounds.clone();
-        ctx.async_depth = usize::from(sig.is_async);
-        ctx.push_scope();
-        for p in &sig.params {
-            ctx.add_local(
-                p.name.clone(),
-                p.is_mut,
-                p.ty.clone(),
-                p.span,
-                BindingOrigin::Param {
-                    insert_mut_at: p.insert_mut_at,
-                },
-            );
-        }
+        let mut ctx = BodyChecker::for_signature(self, &sig);
 
         for (ast_p, hir_p) in f.params.iter().zip(sig.params.iter()) {
             if let Some(default) = &ast_p.default {
@@ -2251,23 +2264,11 @@ impl<'a> Lowerer<'a> {
         }
 
         // Check contracts (`requires` / `ensures`)
-        let mut contracts = Vec::with_capacity(f.contracts.len());
-        // A clause has no function to return from: `return` and `?` are `E4030`.
-        let return_type = std::mem::replace(&mut ctx.return_type, Ty::Error);
-        for clause in &f.contracts {
-            ctx.ensures_result =
-                (clause.kind == ast::ContractKind::Ensures).then(|| return_type.clone());
-            let cond = ctx.check_expr(&clause.condition, Some(&Ty::Bool));
-            ctx.expect_assignable(&Ty::Bool, &cond.ty, cond.span, "contract condition");
-            contracts.push(HirContract {
-                kind: clause.kind,
-                condition: cond,
-                raw_text: clause.raw_text.clone(),
-                span: clause.span,
-            });
-        }
-        ctx.ensures_result = None;
-        ctx.return_type = return_type;
+        let contracts = f
+            .contracts
+            .iter()
+            .map(|clause| ctx.check_clause(clause))
+            .collect();
 
         let expected_body_ty = if sig.return_type == Ty::Unit {
             None
@@ -3025,12 +3026,16 @@ impl<'a> Lowerer<'a> {
 }
 
 /// The trait that a path names.
+#[derive(Clone)]
 struct ResolvedTrait {
     /// `None` for a trait of another module and for a compiler-owned trait.
     id: Option<TraitId>,
     name: String,
     generic_params: Vec<String>,
     methods: Vec<FnSig>,
+    /// The other module that declares it.
+    module: Option<String>,
+    contracts: Vec<TraitMethodContracts>,
 }
 
 /// An `impl` block, for finding definitions that another block repeats.
@@ -3062,6 +3067,8 @@ struct BodyChecker<'a, 'b> {
     body_returns: bool,
     /// The type of `result`, in an `ensures` clause.
     ensures_result: Option<Ty>,
+    /// Set while checking a clause of a trait method that becomes a function.
+    clause_parts: Option<trait_contracts::ClauseParts>,
     active_generic_bounds: Vec<(String, String)>,
     locals: Vec<LocalInfo>,
     scopes: Vec<HashMap<String, LocalId>>,
@@ -3096,6 +3103,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             compared: None,
             body_returns: false,
             ensures_result: None,
+            clause_parts: None,
             active_generic_bounds: Vec::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -3110,6 +3118,50 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             integer_values: HashMap::new(),
             unreachable_bounds: false,
             open_copies: Vec::new(),
+        }
+    }
+
+    /// A checker for the contracts and the body of a function, with its parameters in scope.
+    fn for_signature(lowerer: &'b mut Lowerer<'a>, sig: &FnSig) -> Self {
+        let mut ctx = Self::new(lowerer, sig.return_type.clone());
+        ctx.active_generic_bounds = sig.generic_bounds.clone();
+        ctx.async_depth = usize::from(sig.is_async);
+        ctx.push_scope();
+        for p in &sig.params {
+            ctx.add_local(
+                p.name.clone(),
+                p.is_mut,
+                p.ty.clone(),
+                p.span,
+                BindingOrigin::Param {
+                    insert_mut_at: p.insert_mut_at,
+                },
+            );
+        }
+        ctx
+    }
+
+    /// Checks a `requires` or `ensures` clause of the function whose parameters are in scope.
+    fn check_clause(&mut self, clause: &ast::ContractClause) -> HirContract {
+        // A clause has no function to return from: `return` and `?` are `E4030`.
+        let return_type = std::mem::replace(&mut self.return_type, Ty::Error);
+        self.ensures_result =
+            (clause.kind == ast::ContractKind::Ensures).then(|| return_type.clone());
+        let condition = self.check_expr(&clause.condition, Some(&Ty::Bool));
+        self.expect_assignable(
+            &Ty::Bool,
+            &condition.ty,
+            condition.span,
+            "contract condition",
+        );
+        self.ensures_result = None;
+        self.return_type = return_type;
+        HirContract {
+            kind: clause.kind,
+            condition,
+            raw_text: clause.raw_text.clone(),
+            span: clause.span,
+            inherited: None,
         }
     }
 
@@ -5070,6 +5122,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         "bind the value to a local before it changes",
                     );
                 }
+                if self.clause_parts.is_some() {
+                    return self.old_as_parameter(inner, raw_text, expect_ty, expr.span);
+                }
                 let checked = self.check_expr(inner, expect_ty);
                 let ty = checked.ty.clone();
                 HirExpr {
@@ -5236,6 +5291,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         if let Some(local) = self.lookup_local(&id.name).cloned() {
             self.lowerer
                 .record_definition(id.span, None, local.decl_span);
+            if let Some(parts) = &mut self.clause_parts {
+                parts.read(local.id);
+            }
             return HirExpr {
                 kind: HirExprKind::Local(local.id),
                 ty: local.ty,
@@ -5249,6 +5307,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         if id.name == "result"
             && let Some(ty) = &self.ensures_result
         {
+            if self.clause_parts.is_some() {
+                return self.result_as_parameter(ty.clone(), id.span);
+            }
             return HirExpr {
                 kind: HirExprKind::ResultRef,
                 ty: ty.clone(),

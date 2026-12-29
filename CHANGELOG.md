@@ -135,6 +135,8 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Failing tests stay alone.** A test with an error next to a closure or a generic call (`[1].flat_map(|x| [x])`) ended `avocet test` with "Cranelift JIT failed" and no location. Only that test fails now, with its own diagnostic.
 - **Endless generic recursion.** A generic function that called itself with an ever larger type (`nest([value])` in `nest<T>(value: T)`) made `check` and `build` run until the memory was exhausted. It is `E4031` at that call. A generic call may now pass through any number of modules; more than 16 was an error without a location.
 - **Deeply nested code.** Thousands of nested blocks or a chain of 2,000 calls ended the compiler with a stack overflow. Code of up to 8,192 levels compiles, and deeper code is `E1031` with its location. `avocet fmt` no longer hangs on about a hundred nested calls with closures.
+- **Contracts of trait methods.** `requires` and `ensures` in a trait were ignored. Every implementation now inherits them, in direct calls and calls through the trait, so a program that broke one now stops with `E3012` or `E3013`. A `requires` in a trait implementation is `E4032`: move it to the trait. Errors inside the contracts of a trait are reported.
+- **Contracts on methods of generic types in Release.** `impl<T> Box<T>` with a `requires` or `ensures` failed in `--release` with an error from clang.
 
 ## [0.1.6] - 2026-12-25
 

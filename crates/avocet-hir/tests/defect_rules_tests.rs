@@ -1592,3 +1592,57 @@ fn f() { let g: fn(i64) -> i64 = plus }"#,
         rejects(source, code, text);
     }
 }
+
+/// Hotfix 11w: the contracts of a trait method are checked where they are written, and an
+/// implementation cannot add a precondition (ADR-0030).
+#[test]
+fn trait_contracts_are_checked_and_implementations_add_no_precondition() {
+    let with = |clauses: &str, own: &str| {
+        format!(
+            "trait T {{\n    fn a(self, n: i64) -> i64\n        {clauses}\n    fn b(self) -> i64\n}}\nstruct S {{ n: i64 }}\nimpl T for S {{\n    fn a(self, k: i64) -> i64\n        {own}\n    {{\n        return k\n    }}\n    fn b(self) -> i64 {{\n        return self.n\n    }}\n}}\n"
+        )
+    };
+    for (clauses, own, code, text) in [
+        (
+            "requires n > 0",
+            "requires k > 0",
+            "E4032",
+            "Method 'a' implements trait 'T'",
+        ),
+        (
+            "",
+            "requires k > 0",
+            "E4032",
+            "cannot have a 'requires' clause",
+        ),
+        (
+            "ensures result > 0",
+            "requires k > 1\n        ensures result > 1",
+            "E4032",
+            "'requires'",
+        ),
+        ("requires n > missing", "", "E4002", "missing"),
+        ("requires k > 0", "", "E4002", "'k'"),
+        ("ensures result", "", "E4001", "contract condition"),
+        ("requires old(n) > 0", "", "E1027", "old"),
+        ("requires self.b() > 0", "", "E4030", "Self.b"),
+        ("requires println(\"x\") == ()", "", "E4030", "println"),
+        ("ensures old(result) > 0", "", "E4030", "result"),
+    ] {
+        rejects(&with(clauses, own), code, text);
+    }
+    accepts(&with(
+        "requires n > 0\n        ensures result > 0",
+        "ensures result == k",
+    ));
+    // A clause that calls a function makes the method unfit for other clauses, as in any method.
+    let called = "fn ok(n: i64) -> bool { return n > 0 }\n".to_string()
+        + &with("requires CLAUSE", "")
+        + "fn f(s: S)\n    requires s.a(1) > 0\n{\n}\n";
+    accepts(&called.replace("CLAUSE", "n > 0"));
+    rejects(&called.replace("CLAUSE", "ok(n)"), "E4030", "S.a");
+    // Without a trait, a method can have any contract.
+    accepts(
+        "struct S { n: i64 }\nimpl S {\n    fn a(self, k: i64) -> i64\n        requires k > 0\n    {\n        return k\n    }\n}\n",
+    );
+}

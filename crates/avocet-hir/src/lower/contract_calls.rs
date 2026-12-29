@@ -6,7 +6,7 @@
 //! below names it.
 
 use super::*;
-use crate::hir::{ContractBlocker, HirStringPart, source_method_name};
+use crate::hir::{ContractBlocker, HirStringPart, TRAIT_CLAUSE_FN, source_method_name};
 
 /// Built-in operations whose result depends only on their arguments, by public name.
 pub const PURE_BUILTINS: &[&str] = &[
@@ -175,7 +175,21 @@ struct Judged {
 impl Lowerer<'_> {
     /// Decides for every function whether a contract clause may call it, then reports the calls
     /// in this module's clauses that are not allowed.
-    pub(super) fn check_contract_calls(&mut self, functions: &mut [HirFn], impls: &mut [HirImpl]) {
+    ///
+    /// `trait_methods` are the methods of traits, without bodies, and the type parameters of
+    /// each trait. The clauses that an implementation inherits are reported there only.
+    pub(super) fn check_contract_calls(
+        &mut self,
+        functions: &mut [HirFn],
+        impls: &mut [HirImpl],
+        trait_methods: &[(HirFn, Vec<String>)],
+    ) {
+        // The functions of inherited clauses, on which the methods that inherit them depend.
+        for f in functions.iter() {
+            if f.sig.name.contains(TRAIT_CLAUSE_FN) {
+                self.fn_sigs[f.sig.id.0].contract_blocker = self.contract_blocker(f, &[]);
+            }
+        }
         let mut judged = Judged::default();
         for f in functions.iter_mut() {
             f.sig.contract_blocker = self.contract_blocker(f, &[]);
@@ -201,8 +215,12 @@ impl Lowerer<'_> {
                 .iter()
                 .map(|m| (m, imp.generic_params.as_slice()))
         });
-        for (f, generics) in functions.iter().map(|f| (f, [].as_slice())).chain(methods) {
-            for clause in &f.contracts {
+        let functions = functions.iter().map(|f| (f, [].as_slice()));
+        let trait_methods = trait_methods
+            .iter()
+            .map(|(m, generics)| (m, generics.as_slice()));
+        for (f, generics) in functions.chain(methods).chain(trait_methods) {
+            for clause in f.contracts.iter().filter(|c| c.inherited.is_none()) {
                 let mut walk = Walk::new(self, f, generics);
                 walk.clause = Some(&judged);
                 walk.site = clause.condition.span;
@@ -250,11 +268,38 @@ impl Lowerer<'_> {
         }
         let mut walk = Walk::new(self, f, impl_generics);
         for clause in &f.contracts {
+            if clause.inherited.is_some() {
+                if let Some(blocker) = self.inherited_blocker(&clause.condition) {
+                    return Some(blocker);
+                }
+                continue;
+            }
             walk.expr(&clause.condition);
         }
         walk.block(&f.body);
         let first = walk.found.into_iter().next()?;
         block(first.span, first.cause)
+    }
+
+    /// The blocker of the functions that an inherited clause calls.
+    fn inherited_blocker(&self, expr: &HirExpr) -> Option<ContractBlocker> {
+        match &expr.kind {
+            HirExprKind::Call { callee, args } => {
+                let sig = match callee {
+                    HirCallee::Function(id) => &self.fn_sigs[id.0],
+                    HirCallee::ImportedFunction { module, name, .. } => {
+                        let export = self.registry?.get(module)?;
+                        &export.functions.get(name)?.1
+                    }
+                    _ => return None,
+                };
+                sig.contract_blocker
+                    .clone()
+                    .or_else(|| args.iter().find_map(|arg| self.inherited_blocker(arg)))
+            }
+            HirExprKind::Old { inner, .. } => self.inherited_blocker(inner),
+            _ => None,
+        }
     }
 }
 

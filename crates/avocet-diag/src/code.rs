@@ -111,6 +111,7 @@ pub enum ErrorCode {
     E4030,
     /// A generic function that needs instances for ever larger types.
     E4031,
+    E4032,
 
     // E5xxx: GPU / Parallel
     E5010,
@@ -200,6 +201,7 @@ impl ErrorCode {
             Self::E4029 => "E4029",
             Self::E4030 => "E4030",
             Self::E4031 => "E4031",
+            Self::E4032 => "E4032",
             Self::W4025 => "W4025",
             Self::W4026 => "W4026",
             Self::E5010 => "E5010",
@@ -290,6 +292,7 @@ impl ErrorCode {
             Self::E4029 => "missing_await",
             Self::E4030 => "invalid_contract_call",
             Self::E4031 => "endless_generic_instances",
+            Self::E4032 => "trait_implementation_precondition",
             Self::W4025 => "deprecated_use",
             Self::W4026 => "experimental_use",
             Self::E5010 => "dynamic_rc_in_kernel",

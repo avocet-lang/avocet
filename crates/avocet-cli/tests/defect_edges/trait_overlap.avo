@@ -35,9 +35,7 @@ impl Own {
 }
 
 impl Counter for Own {
-    fn step(mut self, by: i64)
-        requires by > 0
-    {
+    fn step(mut self, by: i64) {
         self.id += by
     }
 }

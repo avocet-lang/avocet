@@ -445,7 +445,7 @@ impl<'a> CfgFnBuilder<'a> {
         }
         for contract in contracts {
             if contract.kind == ContractKind::Requires {
-                self.emit_clause_check(contract, ContractCheckKind::Requires, "requires", &[]);
+                self.emit_clause_check(contract, ContractCheckKind::Requires, &[]);
             }
         }
 
@@ -650,7 +650,7 @@ impl<'a> CfgFnBuilder<'a> {
                 if contract.reads_result {
                     extra.push(MirOperand::Place(MirPlace::ReturnSlot));
                 }
-                self.emit_clause_check(contract, ContractCheckKind::Ensures, "ensures", &extra);
+                self.emit_clause_check(contract, ContractCheckKind::Ensures, &extra);
             }
         }
     }
@@ -659,13 +659,12 @@ impl<'a> CfgFnBuilder<'a> {
         &mut self,
         contract: &MirContract,
         kind: ContractCheckKind,
-        keyword: &str,
         extra: &[MirOperand],
     ) {
         let holds = self.call_clause(&contract.check, extra, contract.span);
         self.push_inst(MirInst::ContractCheck {
             kind,
-            condition: strip_contract_keyword(&contract.raw_text, keyword),
+            condition: contract.condition(),
             target: None,
             operand: Some(holds),
             message: None,
@@ -3754,7 +3753,7 @@ impl<'a> CfgFnBuilder<'a> {
     }
 }
 
-fn strip_contract_keyword(raw: &str, keyword: &str) -> String {
+pub(crate) fn strip_contract_keyword(raw: &str, keyword: &str) -> String {
     raw.trim()
         .strip_prefix(keyword)
         .map_or_else(|| raw.trim().to_string(), |rest| rest.trim().to_string())

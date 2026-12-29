@@ -154,6 +154,11 @@ impl ModuleExport {
             for m in &mut qt.methods {
                 *m = qualify_fn_sig(m, &local_types, &module_path);
             }
+            for clause in qt.contracts.iter_mut().flat_map(|m| &mut m.clauses) {
+                for old in &mut clause.olds {
+                    old.ty = qualify_ty(&old.ty, &local_types, &module_path);
+                }
+            }
             export.traits.insert(t.name.clone(), (t.is_pub, qt));
         }
         for imp in &hir.impls {
@@ -206,7 +211,8 @@ impl ModuleExport {
 
     /// Zeroes the source byte spans in this export surface so `salsa` early-cutoff compares
     /// pure semantic API signatures (immune to line-number shifts from function body edits).
-    /// Struct `invariant` clauses keep theirs, so an edit above one reaches the importers.
+    /// Struct `invariant` clauses and contracts of trait methods keep theirs, so an edit above
+    /// one reaches the importers.
     pub fn strip_spans(&mut self) {
         self.normalize_spans(false);
     }
@@ -260,6 +266,14 @@ impl ModuleExport {
             }
             for m in &mut t.methods {
                 normalize_fn_sig_spans(m, keep_definitions);
+            }
+            // The clauses keep their spans like invariants: a violation in an implementation
+            // names them.
+            if !keep_definitions {
+                for m in &mut t.contracts {
+                    m.site = None;
+                    m.clauses.iter_mut().for_each(|clause| clause.site = None);
+                }
             }
         }
         for methods in self.methods_by_type.values_mut() {

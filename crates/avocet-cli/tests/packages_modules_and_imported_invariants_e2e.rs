@@ -628,6 +628,88 @@ fn generic_calls_pass_through_many_modules() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Hotfix 11w: diagnostics of a contract that a trait of another module declares name its file.
+#[test]
+fn inherited_contracts_are_reported_in_the_module_of_the_trait() {
+    let dir = scratch("trait_contracts");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"inherit\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let library = |bound: &str| {
+        format!(
+            "const LEAST: i64 = 0\n\npub trait Take {{\n    fn take(self, amount: i64) -> i64\n        requires amount > {bound}\n        ensures result >= LEAST\n    fn left(self) -> i64\n}}\n"
+        )
+    };
+    let main = |own: &str| {
+        format!(
+            "use util\n\nstruct Purse {{ n: i64 }}\n\nimpl util.Take for Purse {{\n    fn take(self, by: i64) -> i64 {{\n        return self.n - by\n    }}\n    fn left(self) -> i64\n        {own}\n    {{\n        return self.n\n    }}\n}}\n\ntest \"before\" {{\n    println(Purse {{ n: 5 }}.take(0))\n}}\n\ntest \"after\" {{\n    println(Purse {{ n: 5 }}.take(6))\n}}\n\npub fn main() {{\n    println(Purse {{ n: 5 }}.take(2))\n}}\n"
+        )
+    };
+    fs::write(dir.join("src/util.avo"), library("LEAST")).unwrap();
+    fs::write(dir.join("src/main.avo"), main("ensures result > 0")).unwrap();
+    let run = |args: &[&str]| avocet().args(args).current_dir(&dir).output().unwrap();
+    let locations = |args: &[&str]| {
+        let output = run(args);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut found: Vec<(String, Vec<(String, u64)>)> = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                let spans = d["spans"].as_array().unwrap().iter().map(|span| {
+                    let file = span["file"].as_str().unwrap().replace('\\', "/");
+                    let name = file.rsplit('/').next().unwrap().to_string();
+                    (name, span["line"].as_u64().unwrap())
+                });
+                (d["code"].as_str().unwrap().to_string(), spans.collect())
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let at = |file: &str, line: u64| (file.to_string(), line);
+    assert_eq!(
+        locations(&["test", "--error-format", "ai-json"]),
+        [
+            (
+                "E3012".to_string(),
+                vec![at("main.avo", 17), at("util.avo", 5)]
+            ),
+            (
+                "E3013".to_string(),
+                vec![at("util.avo", 6), at("main.avo", 6)]
+            ),
+        ]
+    );
+
+    // A cached build of the implementation follows the trait.
+    for flags in [&["run"][..], &["run", "--release"]] {
+        fs::write(dir.join("src/util.avo"), library("LEAST")).unwrap();
+        let output = run(flags);
+        assert!(output.status.success(), "{flags:?}: {}", text(&output));
+        fs::write(dir.join("src/util.avo"), library("2")).unwrap();
+        let output = run(flags);
+        assert!(
+            text(&output).contains("E3012"),
+            "{flags:?}: {}",
+            text(&output)
+        );
+    }
+
+    fs::write(dir.join("src/main.avo"), main("requires self.n > 0")).unwrap();
+    assert_eq!(
+        locations(&["check", "--error-format", "ai-json"]),
+        [(
+            "E4032".to_string(),
+            vec![at("main.avo", 10), at("util.avo", 7)]
+        )]
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
 const INVARIANT_LIB: &str = r#"// The definition sits after some text, so its offsets differ from the importer's.
 pub struct Plain {
     pub n: i64

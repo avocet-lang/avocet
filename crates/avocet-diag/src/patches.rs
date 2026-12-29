@@ -673,7 +673,7 @@ pub fn build_precondition_violation(
     source: &SourceFile,
     fn_name: &str,
     contract_text: &str,
-    contract_span: ByteSpan,
+    clause: Option<(&SourceFile, ByteSpan)>,
     call_site_span: Option<ByteSpan>,
     callee_symbol: ContextSymbol,
 ) -> Diagnostic {
@@ -688,19 +688,20 @@ pub fn build_precondition_violation(
     );
 
     if let Some(call_span) = call_site_span {
-        builder = builder
-            .with_span(source.diagnostic_span(
-                call_span,
-                SpanRole::Primary,
-                Some(format!("call to '{fn_name}' violated '{contract_text}'")),
-                true,
-            ))
-            .with_span(source.diagnostic_span(
-                contract_span,
+        builder = builder.with_span(source.diagnostic_span(
+            call_span,
+            SpanRole::Primary,
+            Some(format!("call to '{fn_name}' violated '{contract_text}'")),
+            true,
+        ));
+        if let Some((definition, span)) = clause {
+            builder = builder.with_span(definition.diagnostic_span(
+                span,
                 SpanRole::Secondary,
                 Some("precondition defined here".to_string()),
                 false,
             ));
+        }
 
         let call_pos = source.line_col(call_span.start);
         let line_text = source.line_text(call_pos.line);
@@ -726,9 +727,9 @@ pub fn build_precondition_violation(
                 replacement: format!("{indent}assert {cond_expr}\n"),
             }],
         });
-    } else {
-        builder = builder.with_span(source.diagnostic_span(
-            contract_span,
+    } else if let Some((definition, span)) = clause {
+        builder = builder.with_span(definition.diagnostic_span(
+            span,
             SpanRole::Primary,
             Some(format!("precondition '{cond_expr}' evaluated to false")),
             true,
@@ -764,7 +765,7 @@ pub fn build_postcondition_violation(
     source: &SourceFile,
     fn_name: &str,
     contract_text: &str,
-    contract_span: ByteSpan,
+    clause: Option<(&SourceFile, ByteSpan)>,
     fn_span: ByteSpan,
     fn_symbol: ContextSymbol,
 ) -> Diagnostic {
@@ -773,16 +774,19 @@ pub fn build_postcondition_violation(
         .map(str::trim)
         .unwrap_or(contract_text);
 
-    Diagnostic::builder(
+    let mut builder = Diagnostic::builder(
         ErrorCode::E3013,
         format!("Postcondition '{cond_expr}' failed upon returning from '{fn_name}'."),
-    )
-    .with_span(source.diagnostic_span(
-        contract_span,
-        SpanRole::Primary,
-        Some(format!("postcondition '{cond_expr}' evaluated to false")),
-        true,
-    ))
+    );
+    if let Some((definition, span)) = clause {
+        builder = builder.with_span(definition.diagnostic_span(
+            span,
+            SpanRole::Primary,
+            Some(format!("postcondition '{cond_expr}' evaluated to false")),
+            true,
+        ));
+    }
+    builder
     .with_span(source.diagnostic_span(
         fn_span,
         SpanRole::Secondary,

@@ -22,6 +22,7 @@ trait Absolute {
 
 trait Scaled {
     fn scaled(self, by: i64) -> i64
+        requires by != 0
 }
 
 impl Doubled for i64 {
@@ -52,7 +53,6 @@ impl Absolute for i64 {
 
 impl Scaled for i64 {
     fn scaled(self, by: i64) -> i64
-        requires by != 0
         ensures result == self * by
     {
         return self * by

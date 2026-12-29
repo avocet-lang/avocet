@@ -106,10 +106,7 @@ impl<'a> MirBuilder<'a> {
         f.contracts
             .iter()
             .zip(conditions)
-            .map(|(clause, condition)| {
-                let head = (clause.kind, clause.raw_text.as_str(), clause.span);
-                builder.clause(head, &clause.condition, condition)
-            })
+            .map(|(clause, condition)| builder.clause(clause, condition))
             .collect()
     }
 
