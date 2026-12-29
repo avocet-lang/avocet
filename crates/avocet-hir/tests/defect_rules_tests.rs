@@ -269,3 +269,50 @@ impl B<str> { fn get(self) -> i64 { return 2 } }"#,
         accepts(source);
     }
 }
+
+/// Declared, built-in and primitive types report the expected number.
+#[test]
+fn a_type_name_takes_the_declared_number_of_arguments() {
+    for (source, code, text) in [
+        (
+            r#"struct H<A> { v: A }
+fn f(x: H) -> i64 { return 1 }"#,
+            "E4003",
+            "expects 1",
+        ),
+        (
+            r#"enum E<A> { X(A) }
+fn f(x: E<i64, i64>) -> i64 { return 1 }"#,
+            "E4003",
+            "expects 1",
+        ),
+        (
+            r#"struct P { v: i64 }
+fn f(x: [P<i64>]) -> i64 { return 1 }"#,
+            "E4003",
+            "expects 0",
+        ),
+        (
+            r#"fn f(x: i64<str>) -> i64 { return 1 }"#,
+            "E4003",
+            "expects 0",
+        ),
+        (
+            r#"fn f(x: Result<i64>) -> i64 { return 1 }"#,
+            "E4003",
+            "expects 2",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
+
+/// `H` is the parameter here.
+#[test]
+fn a_type_parameter_hides_a_type_of_the_same_name() {
+    for source in [r#"struct H<A> { v: A }
+fn f<H>(x: H) -> i64 { return 1 }"#]
+    {
+        accepts(source);
+    }
+}

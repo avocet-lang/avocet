@@ -169,6 +169,8 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) definitions: Option<Vec<crate::Definition>>,
     type_definitions: HashMap<String, ByteSpan>,
     generic_scopes: Vec<(ByteSpan, Vec<ast::Ident>)>,
+    /// How many type parameters each struct and enum of this module declares.
+    type_arities: HashMap<String, usize>,
     /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
     api_status: ApiStatusTable,
     /// Spans of function and method declarations with a valid `@inline`.
@@ -219,6 +221,7 @@ impl<'a> Lowerer<'a> {
             definitions: None,
             type_definitions: HashMap::new(),
             generic_scopes: Vec::new(),
+            type_arities: HashMap::new(),
             api_status: ApiStatusTable::new(),
             inline_decls: HashSet::new(),
             api_uses: Vec::new(),
@@ -571,6 +574,14 @@ impl<'a> Lowerer<'a> {
     pub(crate) fn lower_program(&mut self, program: &ast::Program) -> HirProgram {
         self.collect_generic_scopes(program);
         self.collect_attributes(program);
+        for item in &program.items {
+            let (name, generics) = match item {
+                ast::Item::Struct(s) => (&s.name.name, &s.generic_params),
+                ast::Item::Enum(e) => (&e.name.name, &e.generic_params),
+                _ => continue,
+            };
+            self.type_arities.insert(name.clone(), generics.len());
+        }
         // Pass 0: process `use` imports first so qualified types resolve in Pass 1.
         for item in &program.items {
             if let ast::Item::Use(u) = item {
@@ -1991,6 +2002,20 @@ impl<'a> Lowerer<'a> {
             ast::TypeKind::Named { path, generic_args } => {
                 let args: Vec<Ty> = generic_args.iter().map(|a| self.resolve_type(a)).collect();
                 let canonical_name = self.canonicalize_trait_path_name(path);
+                if let Some(expected) = self.type_arity(&canonical_name, ty.span)
+                    && expected != args.len()
+                {
+                    self.emit_error(
+                        ErrorCode::E4003,
+                        format!(
+                            "Type '{canonical_name}' expects {expected} type argument(s), found {}.",
+                            args.len()
+                        ),
+                        ty.span,
+                        format!("expected {expected} type argument(s)"),
+                    );
+                    return Ty::Error;
+                }
                 if canonical_name == crate::ty::TENSOR {
                     return self.resolve_tensor_type(args, ty.span);
                 }
@@ -2197,6 +2222,39 @@ impl<'a> Lowerer<'a> {
                 ),
             },
             ast::TypeKind::Error => Ty::Error,
+        }
+    }
+
+    /// How many type arguments the type `name` takes, or `None` when `name` is not a type this
+    /// module can name or the type has its own check.
+    fn type_arity(&self, name: &str, span: ByteSpan) -> Option<usize> {
+        // A type parameter hides a type of the same name and takes no arguments.
+        let is_parameter = self.generic_scopes.iter().any(|(scope, params)| {
+            scope.start <= span.start
+                && span.end <= scope.end
+                && params.iter().any(|param| param.name == name)
+        });
+        if is_parameter {
+            return Some(0);
+        }
+        if let Some(arity) = self.type_arities.get(name) {
+            return Some(*arity);
+        }
+        if let Some((module, local)) = name.rsplit_once('.')
+            && let Some(export) = self.registry.and_then(|r| r.get(module))
+        {
+            return export
+                .structs
+                .get(local)
+                .map(|(_, s)| s.generic_params.len())
+                .or_else(|| export.enums.get(local).map(|(_, e)| e.generic_params.len()));
+        }
+        match name {
+            "Option" | "Pool" | "std.arena.Pool" | "Id" | "std.arena.Id" | "TaskHandle" => Some(1),
+            "Result" => Some(2),
+            "Duration" | std_sys::DURATION | "Instant" | std_sys::INSTANT | "TaskScope" => Some(0),
+            _ if Ty::from_primitive_name(name).is_some() => Some(0),
+            _ => None,
         }
     }
 
