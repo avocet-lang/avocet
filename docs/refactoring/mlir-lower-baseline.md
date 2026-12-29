@@ -176,6 +176,10 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 | 4f | `fb5cf7b` | `3d563cf` | 0건 (`manifest.json`: `57cd4926…`) | 통과 (15모듈, `pub(super)` 80) | `lower/promote.rs` 이동 (2개 함수 전부 `pub(super)`), `mlir_dialect_tests` + `async_task_scope_cancellation_e2e` 3/3 |
 | 5a | `59ab0da` (`3d563cf`) | `37475d4` | 0건 (`manifest.json`: `482d9235…`) | 통과 (16모듈, `pub(super)` 81) | `lower/rvalues.rs` 이동 (`lower_rvalue` 원형 유지 + 비공개 도우미 2개), `llvm_values_and_traps_e2e` 20/20 + `wasm_cli_e2e` 95/95 |
 | 5b | `37475d4` | `5dc774f` | 0건 (`manifest.json`: `76ac0ce5…`) | 통과 (17모듈, `pub(super)` 82) | `lower/terminators.rs` 이동 (`lower_switch_match`), `llvm_values_and_traps_e2e` 20/20 + 0b 직접 검증 통과 |
+| 6a | `03df2b1` (`5dc774f`) | `4eeb47a` | 0건 (`manifest.json`: `c7501066…`) | 통과 (17모듈, `pub(super)` 82) | `lower/rvalues.rs` 내 `lower_convert`, `lower_unary`, `lower_binary` 추출 (`ops.last_mut()` 보존), 수치 E2E 96/96 |
+| 6b | `4eeb47a` | `32069d7` | 0건 (`manifest.json`: `d0c47fb1…`) | 통과 (17모듈, `pub(super)` 82) | `lower/rvalues.rs` 내 `lower_variant_field`, `lower_unwrap_try`, `lower_propagate_try` 추출, enum/values E2E 23/23 |
+| 6c | `32069d7` | `6626512` | 0건 (`manifest.json`: `5c41e51d…`) | 통과 (18모듈, `pub(super)` 85) | `lower/aggregates.rs` 생성 (`lower_alloc_at`, `lower_struct_init`, `lower_stack_struct_init`), 스토리지 매트릭스/워크스페이스/WASM E2E 36/36 (`AVOCET_STRICT_ALLOC_AUDIT=1`) |
+| 6d | `6626512` | `06cb215` | 0건 (`manifest.json`: `ae4f963a…`) | 통과 (18모듈, `pub(super)` 90) | `lower/aggregates.rs`에 `lower_list_init`, `lower_stack_list_init`, `lower_tuple_init`, `lower_map_init`, `lower_string_interp` 추출, Map/매트릭스/WASM E2E 54/54 (`AVOCET_STRICT_ALLOC_AUDIT=1`) |
 
 ### 중간 검증 시점 (단계 5b `5dc774f`)
 
