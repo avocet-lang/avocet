@@ -34,6 +34,7 @@ use crate::hot_opt::INLINE_HINT_ATTR;
 mod aggregates;
 #[cfg(test)]
 mod baseline;
+mod calls;
 mod checked_ops;
 mod coerce;
 mod consts;
