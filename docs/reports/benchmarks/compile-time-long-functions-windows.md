@@ -12,7 +12,7 @@
 
 | 원인 | 수정 |
 | --- | --- |
-| MLIR 검증기와 계약 최적화가 블록마다 지배자 집합을 만들었다. | [지배자 트리](../../../crates/avocet-codegen-mlir/src/dominators.rs) |
+| MLIR 검증기와 계약 최적화가 블록마다 지배자 집합을 만들었다. | [지배자 트리](../../../crates/avocet-mir/src/dominators.rs) |
 | 스택 승격이 블록마다 그래프를 처음부터 탐색해 순환을 찾았다. | 강연결 요소를 한 번 구하는 `MirCfgBody::blocks_on_cycles` |
 | 명령마다 지역 변수 목록을 ID나 이름으로 훑었다. | [`MirCfgLocals`](../../../crates/avocet-mir/src/cfg_locals.rs)의 색인 |
 
@@ -62,4 +62,5 @@ cargo test -p avocet-codegen-mlir --test contract_opt_and_scf_tests -- --nocaptu
 ## 미확인 항목
 
 - 전체 회귀 테스트와 Linux·macOS 측정을 실행하지 않았다.
+- 이후의 Cranelift 변수 축소는 [후속 보고서](large-function-policy-windows.md)에 있다.
 - 남은 비선형 비용은 [기술 부채](../../roadmap/technical-debt.md)에 있다.

@@ -26,7 +26,7 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 ## Algorithms
 
-1. MIR을 `avocet` MLIR 방언으로 바꾸고 최적화한다. MLIR은 Rust 자료 구조이며 내장 검증기가 검사한다. 검증기와 계약 범위 최적화는 [지배자 트리](../../../crates/avocet-codegen-mlir/src/dominators.rs)를 함께 쓴다. 검증을 여러 번 하므로, 블록마다 지배자 집합을 만들어 시간과 메모리가 블록 수의 제곱으로 늘지 않게 한다.
+1. MIR을 `avocet` MLIR 방언으로 바꾸고 최적화한다. MLIR은 Rust 자료 구조이며 내장 검증기가 검사한다. 검증기와 계약 범위 최적화는 [지배자 트리](../../../crates/avocet-mir/src/dominators.rs)를 함께 쓴다. 검증을 여러 번 하므로, 블록마다 지배자 집합을 만들어 시간과 메모리가 블록 수의 제곱으로 늘지 않게 한다.
 2. 함수마다 타입과 연산을 검사해 LLVM과 Cranelift로 나눈다.
 3. LLVM 함수의 텍스트 IR을 만들고 구조를 검증한다.
 4. `clang -O3` 또는 `llc -O3`로 오브젝트를 만든다.

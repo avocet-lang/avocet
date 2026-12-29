@@ -9,6 +9,7 @@ mod cfg_locals;
 pub mod codegen_support;
 pub mod contracts;
 pub mod cross_module;
+mod dominators;
 pub mod escape;
 pub mod fbip;
 pub mod ffi_safety;
@@ -40,6 +41,7 @@ pub use async_lower::{
 pub use cfg::*;
 pub use contracts::{ClauseFn, MirContract};
 pub use cross_module::{CrossModuleGenerics, GenericInstance};
+pub use dominators::Dominators;
 pub use escape::{
     MAX_STACK_LIST_ELEMS, RELEASE_MAX_STACK_LIST_ELEMS, run_escape_analysis_pass,
     run_escape_analysis_pass_with_limit,

@@ -200,7 +200,7 @@ fn emit_non_assign_inst<'a>(
                     .strip_prefix("_t")
                     .and_then(|n| n.parse().ok())
                     .ok_or_else(|| format!("invariant target '{target}' is not a temp"))?;
-                builder.use_var(bindings.temp_vars[&temp].0)
+                bindings.temps[temp].read(builder)
             };
             let record_ty = Ty::Named {
                 name: def.name.clone(),
@@ -451,11 +451,11 @@ fn emit_non_assign_inst<'a>(
             let (lhs, dst_ty) = match place {
                 MirPlace::Local { id, .. } => (
                     places::read_local(builder, bindings, id.0),
-                    &bindings.local_vars[&id.0].2,
+                    &bindings.locals[&id.0].ty,
                 ),
                 MirPlace::Temp(tid) => {
-                    let (var, _, ref ty) = bindings.temp_vars[&tid.0];
-                    (builder.use_var(var), ty)
+                    let temp = &bindings.temps[tid.0];
+                    (temp.read(builder), &temp.ty)
                 }
                 _ => {
                     return Err("unsupported CFG compound assignment target".to_string());
@@ -511,7 +511,7 @@ fn emit_non_assign_inst<'a>(
                     places::write_local(builder, bindings, id.0, result);
                 }
                 MirPlace::Temp(tid) => {
-                    builder.def_var(bindings.temp_vars[&tid.0].0, result);
+                    bindings.temps[tid.0].write(builder, result);
                 }
                 _ => unreachable!(),
             }
@@ -649,7 +649,7 @@ pub(super) fn store_assign_place(
             let displaced = bindings.mut_heap_param_ids.contains(&id.0).then(|| {
                 (
                     places::read_local(builder, bindings, id.0),
-                    bindings.local_vars[&id.0].2.clone(),
+                    bindings.locals[&id.0].ty.clone(),
                 )
             });
             places::write_local(builder, bindings, id.0, val);
@@ -658,7 +658,7 @@ pub(super) fn store_assign_place(
             }
         }
         MirPlace::Temp(tid) => {
-            builder.def_var(bindings.temp_vars[&tid.0].0, val);
+            bindings.temps[tid.0].write(builder, val);
         }
         MirPlace::ReturnSlot => {
             builder.def_var(bindings.ret_var, val);
@@ -792,7 +792,7 @@ fn emit_fused_reuse(
         MirPlace::Local { id, .. } => {
             places::write_local(builder, bindings, id.0, old_ptr);
         }
-        MirPlace::Temp(tid) => builder.def_var(bindings.temp_vars[&tid.0].0, old_ptr),
+        MirPlace::Temp(tid) => bindings.temps[tid.0].write(builder, old_ptr),
         MirPlace::ReturnSlot => builder.def_var(bindings.ret_var, old_ptr),
         other => {
             return Err(format!("unsupported FBIP assign target: {other}"));
@@ -806,7 +806,7 @@ fn emit_fused_reuse(
         MirPlace::Local { id, .. } => {
             places::write_local(builder, bindings, id.0, slow_tok);
         }
-        MirPlace::Temp(tid) => builder.def_var(bindings.temp_vars[&tid.0].0, slow_tok),
+        MirPlace::Temp(tid) => bindings.temps[tid.0].write(builder, slow_tok),
         MirPlace::ReturnSlot => builder.def_var(bindings.ret_var, slow_tok),
         other => {
             return Err(format!("unsupported FBIP assign target: {other}"));

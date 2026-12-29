@@ -52,6 +52,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [large-function-policy-windows.md](benchmarks/large-function-policy-windows.md) | Cranelift 변수 축소 전후의 Debug 시간·메모리 (Windows) |
 | [compile-time-long-functions-windows.md](benchmarks/compile-time-long-functions-windows.md) | 긴 함수의 컴파일 시간이 제곱으로 늘던 원인과 수정 전후 시간·메모리·결과물 비교 (Windows) |
 | [0.1.7-w11-wasm-memory-and-map.md](benchmarks/0.1.7-w11-wasm-memory-and-map.md) | WASM 할당·해제와 Map의 실행 시간, 메모리 재사용, 코드 크기 (Linux, Wasmtime) |
 | [0.1.6-hotfix-value-storage-linux.md](benchmarks/0.1.6-hotfix-value-storage-linux.md) | 0.1.6 풀·`[str]` 성능 회귀 hotfix 뒤 `0.1.5` 대비 15회 교대 비교, 커밋별 원인 실험과 Cranelift 배치 민감도 (Linux) |

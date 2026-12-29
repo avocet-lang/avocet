@@ -6,6 +6,7 @@ mod insts;
 mod places;
 mod prepare;
 mod rvalues;
+mod slots;
 mod state;
 
 pub(crate) use fbip::{

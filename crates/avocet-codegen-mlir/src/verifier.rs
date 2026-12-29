@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use crate::dialect::{
     MlirFunc, MlirModule, MlirOp, MlirPrintMode, MlirTerminator, MlirType, MlirValue,
 };
-use crate::dominators::Dominators;
+use avocet_mir::Dominators;
 
 /// Outcome of running external `mlir-opt --allow-unregistered-dialect` verification.
 #[derive(Clone, Debug, PartialEq, Eq)]

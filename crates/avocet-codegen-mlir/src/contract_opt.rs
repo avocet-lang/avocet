@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::dialect::{
     ArithIntBinOp, CmpIPred, MlirAttr, MlirFunc, MlirModule, MlirOp, MlirTerminator,
 };
-use crate::dominators::Dominators;
+use avocet_mir::Dominators;
 
 /// Symbolic integer term tracked by `avocet.assume` range propagation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

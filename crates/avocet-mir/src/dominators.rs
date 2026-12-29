@@ -1,10 +1,11 @@
-//! Dominator tree of a function's CFG, shared by the verifier and the contract pass.
+//! Dominator tree of a function's CFG, shared by the MLIR verifier, the contract pass and the
+//! Cranelift value slots.
 
 /// The dominator tree of a CFG whose entry is block 0.
 ///
 /// Takes linear memory and answers [`dominates`](Self::dominates) in constant time. One set of
 /// dominators per block would take quadratic time and memory in a function with many blocks.
-pub(crate) struct Dominators {
+pub struct Dominators {
     /// The immediate dominator of each reachable block; the entry is its own.
     idom: Vec<Option<usize>>,
     /// Each reachable block's preorder number in the tree and the last number in its subtree.
@@ -14,7 +15,7 @@ pub(crate) struct Dominators {
 }
 
 impl Dominators {
-    pub(crate) fn new(preds: &[Vec<usize>]) -> Self {
+    pub fn new(preds: &[Vec<usize>]) -> Self {
         let n = preds.len();
         let mut postorder = postorder(preds);
         let mut number = vec![0; n];
@@ -84,22 +85,22 @@ impl Dominators {
     }
 
     /// The reachable blocks, each before the blocks it dominates.
-    pub(crate) fn parents_first(&self) -> &[usize] {
+    pub fn parents_first(&self) -> &[usize] {
         &self.parents_first
     }
 
-    pub(crate) fn is_reachable(&self, block: usize) -> bool {
+    pub fn is_reachable(&self, block: usize) -> bool {
         self.idom[block].is_some()
     }
 
     /// The closest strict dominator of `block`; `None` for the entry and unreachable blocks.
-    pub(crate) fn immediate(&self, block: usize) -> Option<usize> {
+    pub fn immediate(&self, block: usize) -> Option<usize> {
         self.idom[block].filter(|&parent| parent != block)
     }
 
     /// Whether every path from the entry to `block` passes through `by`. No path reaches an
     /// unreachable block, so every block dominates it.
-    pub(crate) fn dominates(&self, by: usize, block: usize) -> bool {
+    pub fn dominates(&self, by: usize, block: usize) -> bool {
         if !self.is_reachable(block) {
             return true;
         }

@@ -186,8 +186,8 @@ pub(super) fn emit_tagged_rvalue(
             let (value, _) =
                 places::eval_op(builder, config, refs, bindings, strings, &args[0].operand)?;
             let dest_ty = match place {
-                MirPlace::Local { id, .. } => Some(&bindings.local_vars[&id.0].2),
-                MirPlace::Temp(id) => Some(&bindings.temp_vars[&id.0].2),
+                MirPlace::Local { id, .. } => Some(&bindings.locals[&id.0].ty),
+                MirPlace::Temp(id) => Some(&bindings.temps[id.0].ty),
                 _ => None,
             };
             if dest_ty.is_some_and(jit_ffi::is_niche_optional) {
@@ -262,8 +262,8 @@ pub(super) fn emit_tagged_rvalue(
             let (boxed, boxed_ty) =
                 places::eval_op(builder, config, refs, bindings, strings, operand)?;
             let dest_ty = match place {
-                MirPlace::Local { id, .. } => bindings.local_vars[&id.0].1,
-                MirPlace::Temp(id) => bindings.temp_vars[&id.0].1,
+                MirPlace::Local { id, .. } => bindings.locals[&id.0].clif_ty,
+                MirPlace::Temp(id) => bindings.temps[id.0].clif_ty,
                 _ => clif_val_ty(&cfg.return_type),
             };
             if jit_ffi::is_niche_optional(&boxed_ty) {
@@ -685,7 +685,7 @@ pub(super) fn emit_par_rvalue<'a>(
             } else {
                 let result_ty = jit_ownership::cfg_place_ty(cfg, meta, place).unwrap_or(Ty::Unit);
                 let mut read_outer = |b: &mut FunctionBuilder<'_>, id: usize| {
-                    if bindings.local_vars.contains_key(&id) {
+                    if bindings.locals.contains_key(&id) {
                         Ok(places::read_local(b, bindings, id))
                     } else {
                         Err(format!("unknown outer local #{id} in std.par kernel"))
@@ -797,8 +797,8 @@ fn emit_pool_ctor_rvalue<M: Module>(
     let (rt, core_refs) = (&refs.rt, &refs.core_refs);
 
     let dest_ty = match place {
-        MirPlace::Local { id, .. } => bindings.local_vars[&id.0].2.clone(),
-        MirPlace::Temp(id) => bindings.temp_vars[&id.0].2.clone(),
+        MirPlace::Local { id, .. } => bindings.locals[&id.0].ty.clone(),
+        MirPlace::Temp(id) => bindings.temps[id.0].ty.clone(),
         _ => cfg.return_type.clone(),
     };
     let elem =

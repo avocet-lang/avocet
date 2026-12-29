@@ -10,9 +10,9 @@ use avocet_mir::{MirCfgArg, MirInst, MirOperand, MirPlace};
 use avocet_parser::{AssignOp, BinaryOp};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    InstBuilder, MemFlags, StackSlot, StackSlotData, StackSlotKind, Type, Value, types,
+    InstBuilder, MemFlags, StackSlot, StackSlotData, StackSlotKind, Value, types,
 };
-use cranelift_frontend::{FunctionBuilder, Variable};
+use cranelift_frontend::FunctionBuilder;
 
 use crate::checked_ops::{emit_cfg_binop, emit_cfg_bitop, emit_checked_integer_binop};
 use crate::map_ops::{MapReadMode, emit_map_read};
@@ -24,6 +24,7 @@ use crate::value_ops::{
     word_to_value, zero_value,
 };
 
+use super::slots::ValueSlot;
 use super::state::{AsyncResumeState, BodyBindings, BodyConfig, BodyRefs, TrapPlan};
 
 /// Reads the current value of local `id`, loading from its `ffi.addr_of` stack slot and
@@ -33,9 +34,9 @@ pub(super) fn read_local(
     bindings: &BodyBindings<'_>,
     id: usize,
 ) -> Value {
-    let (v, ct, _) = bindings.local_vars[&id];
+    let local = &bindings.locals[&id];
     if let Some(&slot) = bindings.addr_of_slots.get(&id) {
-        let value = builder.ins().stack_load(ct, slot, 0);
+        let value = builder.ins().stack_load(local.clif_ty, slot, 0);
         if let Some(ty) = bindings.addr_of_narrow.get(&id) {
             let narrow = match ty {
                 Ty::I8 | Ty::U8 => types::I8,
@@ -53,7 +54,7 @@ pub(super) fn read_local(
             value
         }
     } else {
-        builder.use_var(v)
+        local.read(builder)
     }
 }
 
@@ -67,7 +68,7 @@ pub(super) fn write_local(
     if let Some(&slot) = bindings.addr_of_slots.get(&id) {
         builder.ins().stack_store(val, slot, 0);
     } else {
-        builder.def_var(bindings.local_vars[&id].0, val);
+        bindings.locals[&id].write(builder, val);
     }
 }
 
@@ -191,14 +192,14 @@ pub(super) fn emit_compound<'a>(
 /// replaces its value, and [`reload_mut_args`] copies the callee's writes back; MVS gives the
 /// callee exclusive access, so nothing observes the copy in between. A field or element that
 /// holds a heap value already has an address, in `addresses`.
-pub(super) fn spill_mut_args(
+pub(super) fn spill_mut_args<'b>(
     builder: &mut FunctionBuilder<'_>,
     config: &BodyConfig<'_>,
-    bindings: &BodyBindings<'_>,
+    bindings: &'b BodyBindings<'_>,
     args: &[MirCfgArg],
     values: &mut [(Value, Ty)],
     addresses: &HashMap<usize, Value>,
-) -> Result<Vec<(Variable, StackSlot, Type)>, String> {
+) -> Result<Vec<(&'b ValueSlot, StackSlot)>, String> {
     let mut spills = Vec::new();
     for (i, (arg, value)) in args.iter().zip(values.iter_mut()).enumerate() {
         if !arg.pass_by_mut {
@@ -208,22 +209,22 @@ pub(super) fn spill_mut_args(
             value.0 = address;
             continue;
         }
-        let (var, ct, _) = match &arg.operand {
+        let binding = match &arg.operand {
             MirOperand::Place(MirPlace::Local { id, .. }) => {
                 if let Some(&slot) = bindings.addr_of_slots.get(&id.0) {
                     value.0 = builder.ins().stack_addr(config.ptr_ty, slot, 0);
                     continue;
                 }
-                &bindings.local_vars[&id.0]
+                &bindings.locals[&id.0]
             }
-            MirOperand::Place(MirPlace::Temp(id)) => &bindings.temp_vars[&id.0],
+            MirOperand::Place(MirPlace::Temp(id)) => &bindings.temps[id.0],
             other => return Err(format!("unsupported native 'mut' argument {other}")),
         };
         let slot =
             builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         builder.ins().stack_store(value.0, slot, 0);
         value.0 = builder.ins().stack_addr(config.ptr_ty, slot, 0);
-        spills.push((*var, slot, *ct));
+        spills.push((binding, slot));
     }
     Ok(spills)
 }
@@ -231,11 +232,11 @@ pub(super) fn spill_mut_args(
 /// Reads back the `mut` arguments [`spill_mut_args`] passed by address.
 pub(super) fn reload_mut_args(
     builder: &mut FunctionBuilder<'_>,
-    spills: &[(Variable, StackSlot, Type)],
+    spills: &[(&ValueSlot, StackSlot)],
 ) {
-    for &(var, slot, ct) in spills {
-        let value = builder.ins().stack_load(ct, slot, 0);
-        builder.def_var(var, value);
+    for &(binding, slot) in spills {
+        let value = builder.ins().stack_load(binding.clif_ty, slot, 0);
+        binding.write(builder, value);
     }
 }
 
@@ -258,7 +259,7 @@ fn index_list(
             MirOperand::ConstStr(s) => strings.emit_static_string(builder, config.ptr_ty, s)?,
             MirOperand::ConstBool(value) => builder.ins().iconst(types::I64, i64::from(*value)),
             MirOperand::Place(MirPlace::Local { id, .. }) => read_local(builder, bindings, id.0),
-            MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(bindings.temp_vars[&id.0].0),
+            MirOperand::Place(MirPlace::Temp(id)) => bindings.temps[id.0].read(builder),
             other => return Err(format!("unsupported CFG map index {other}")),
         };
         let result = emit_map_read(
@@ -283,7 +284,7 @@ fn index_list(
     let index = match index {
         MirOperand::ConstInt(raw) => builder.ins().iconst(types::I64, parse_int_literal(raw)?),
         MirOperand::Place(MirPlace::Local { id, .. }) => read_local(builder, bindings, id.0),
-        MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(bindings.temp_vars[&id.0].0),
+        MirOperand::Place(MirPlace::Temp(id)) => bindings.temps[id.0].read(builder),
         other => return Err(format!("unsupported CFG list index {other}")),
     };
     // The header and buffer are read inline, as `avocet_list_len` and
@@ -374,11 +375,11 @@ fn eval_index(
     let (mut list, mut list_ty) = match root {
         MirPlace::Local { id, .. } => (
             read_local(builder, bindings, id.0),
-            bindings.local_vars[&id.0].2.clone(),
+            bindings.locals[&id.0].ty.clone(),
         ),
         MirPlace::Temp(id) => (
-            builder.use_var(bindings.temp_vars[&id.0].0),
-            bindings.temp_vars[&id.0].2.clone(),
+            bindings.temps[id.0].read(builder),
+            bindings.temps[id.0].ty.clone(),
         ),
         _ => return Err("unsupported CFG list base".to_string()),
     };
@@ -439,11 +440,11 @@ fn eval_field(
     let (mut base_ptr, mut base_ty) = match root {
         MirPlace::Local { id, .. } => (
             read_local(builder, bindings, id.0),
-            bindings.local_vars[&id.0].2.clone(),
+            bindings.locals[&id.0].ty.clone(),
         ),
         MirPlace::Temp(tid) => {
-            let (v, _, ref ty) = bindings.temp_vars[&tid.0];
-            (builder.use_var(v), ty.clone())
+            let temp = &bindings.temps[tid.0];
+            (temp.read(builder), temp.ty.clone())
         }
         // `xs[i].name`: a field of a record element.
         MirPlace::Index { base, index, site } => eval_index(
@@ -553,11 +554,11 @@ pub(super) fn eval_place(
     match place {
         MirPlace::Local { id, .. } => Ok((
             read_local(builder, bindings, id.0),
-            bindings.local_vars[&id.0].2.clone(),
+            bindings.locals[&id.0].ty.clone(),
         )),
         MirPlace::Temp(tid) => {
-            let (v, _, ref ty) = bindings.temp_vars[&tid.0];
-            Ok((builder.use_var(v), ty.clone()))
+            let temp = &bindings.temps[tid.0];
+            Ok((temp.read(builder), temp.ty.clone()))
         }
         MirPlace::ReturnSlot => Ok((
             builder.use_var(bindings.ret_var),
@@ -701,7 +702,7 @@ pub(super) fn emit_make_unique(
     )?;
     match place {
         MirPlace::Local { id, .. } => write_local(builder, bindings, id.0, copy),
-        MirPlace::Temp(id) => builder.def_var(bindings.temp_vars[&id.0].0, copy),
+        MirPlace::Temp(id) => bindings.temps[id.0].write(builder, copy),
         MirPlace::Field { base, field } => {
             let (record, record_ty) = eval_place(builder, config, refs, bindings, strings, base)?;
             let offset = config

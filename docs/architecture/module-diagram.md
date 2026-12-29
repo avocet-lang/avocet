@@ -13,7 +13,7 @@ related: [ARCH-SYS-001, ARCH-COMP-001, ARCH-RT-001]
 
 ## Overview
 
-Cargo 패키지 17개와 그 안의 Rust 모듈 226개가 서로 무엇을 쓰는지 보인다. 먼저 패키지 사이의 관계를, 이어서 패키지마다 모듈 사이의 관계를 그린다. 패키지의 책임은 [시스템 전체 구조](system-overview.md#크레이트), 모듈별 소스 파일과 줄 수는 [Rust 모듈 목록](../refactoring/module-list.md)에 있다.
+Cargo 패키지 17개와 그 안의 Rust 모듈 227개가 서로 무엇을 쓰는지 보인다. 먼저 패키지 사이의 관계를, 이어서 패키지마다 모듈 사이의 관계를 그린다. 패키지의 책임은 [시스템 전체 구조](system-overview.md#크레이트), 모듈별 소스 파일과 줄 수는 [Rust 모듈 목록](../refactoring/module-list.md)에 있다.
 
 ### 읽는 방법
 
@@ -215,6 +215,7 @@ flowchart TB
         n_mir["mir"]
         n_cfg["cfg"]
         n_cfg_locals["cfg_locals"]
+        n_dominators["dominators"]
         n_cross_module["cross_module"]
         n_project_types["project_types"]
     end
@@ -248,7 +249,7 @@ flowchart TB
         n_codegen_support["codegen_support"]
         n_incremental["incremental"]
     end
-    n_cfg --> n_cfg_locals & n_perceus
+    n_cfg --> n_cfg_locals & n_dominators & n_perceus
     n_cfg_locals --> n_cfg
     n_cfg_builder --> n_cfg & n_contracts & n_ffi_safety & n_perceus & n_promote & n_value_eq_glue
     n_codegen_support --> n_cfg & n_kernel_safety & n_par_kernel & n_release_plan
@@ -289,13 +290,13 @@ flowchart LR
 
 ### avocet-codegen-cranelift
 
-모듈 39개를 역할로 묶은 전체 관계다.
+모듈 40개를 역할로 묶은 전체 관계다.
 
 ```mermaid
 flowchart TB
     n_진입점_빌드["<b>진입점·빌드</b><br/>crate, jit<br/>jit::symbols, jit::far_module<br/>aot, linker<br/>incremental, object_cache"]
     n_준비_메타데이터["<b>준비·메타데이터</b><br/>prepare, meta<br/>support::project"]
-    n_CFG_하강["<b>CFG 하강</b><br/>cfg, cfg::calls<br/>cfg::fbip, cfg::insts<br/>cfg::places, cfg::prepare<br/>cfg::rvalues, cfg::state"]
+    n_CFG_하강["<b>CFG 하강</b><br/>cfg, cfg::calls<br/>cfg::fbip, cfg::insts<br/>cfg::places, cfg::prepare<br/>cfg::rvalues, cfg::slots<br/>cfg::state"]
     n_연산_하강["<b>연산 하강</b><br/>checked_ops, map_ops<br/>value_ops"]
     n_지원["<b>지원</b><br/>support, support::c_abi<br/>support::contracts, support::core<br/>support::cow, support::ffi<br/>support::json, support::ownership<br/>support::par, support::py<br/>support::sys, support::task<br/>support::unused_loads, support::values"]
     n_런타임_심볼_상수["<b>런타임 심볼·상수</b><br/>runtime, runtime_abi<br/>strings"]
@@ -344,14 +345,16 @@ flowchart TB
     n_cfg_places["cfg::places"]
     n_cfg_prepare["cfg::prepare"]
     n_cfg_rvalues["cfg::rvalues"]
+    n_cfg_slots["cfg::slots"]
     n_cfg_state["cfg::state"]
     n_cfg --> n_cfg_fbip & n_cfg_insts & n_cfg_prepare & n_cfg_state
     n_cfg_calls --> n_cfg_places & n_cfg_state
     n_cfg_insts --> n_cfg_calls & n_cfg_fbip & n_cfg_places & n_cfg_rvalues & n_cfg_state
-    n_cfg_places --> n_cfg_state
+    n_cfg_places --> n_cfg_slots & n_cfg_state
     n_cfg_prepare --> n_cfg_state
     n_cfg_rvalues --> n_cfg_calls & n_cfg_fbip & n_cfg_places & n_cfg_state
-    n_cfg_state --> n_cfg_places
+    n_cfg_slots --> n_cfg_insts & n_cfg_state
+    n_cfg_state --> n_cfg_places & n_cfg_slots
 ```
 
 연산 하강과 지원 모듈의 관계다. 대부분이 쓰는 `value_ops`, `runtime`, `runtime_abi`, `strings`로 가는 화살표는 생략했다.
@@ -397,7 +400,6 @@ flowchart TB
     n_bounds_flow["bounds_flow"]
     n_contract_opt["contract_opt"]
     n_dialect["dialect"]
-    n_dominators["dominators"]
     n_fat_binary["fat_binary"]
     n_gpu_nvptx["gpu_nvptx"]
     n_gpu_outline["gpu_outline"]
@@ -419,7 +421,7 @@ flowchart TB
     n_wasm_system["wasm_system"]
     n_wit["wit"]
     n_bounds_flow --> n_contract_opt
-    n_contract_opt --> n_bounds_flow & n_dominators
+    n_contract_opt --> n_bounds_flow
     n_fat_binary --> n_gpu_outline & n_lower
     n_gpu_nvptx --> n_gpu_outline
     n_gpu_spirv --> n_gpu_nvptx & n_gpu_outline
@@ -428,7 +430,6 @@ flowchart TB
     n_lower --> n_hot_opt & n_llvm_lower
     n_native_release --> n_bounds_flow & n_contract_opt & n_hot_opt & n_llvm_lower & n_lower & n_scf_memref_lower & n_verifier
     n_target --> n_linalg_vector_lower
-    n_verifier --> n_dominators
     n_wasm_canonical --> n_wasm_emit & n_wasm_runtime
     n_wasm_emit --> n_llvm_lower & n_verifier & n_wasm_canonical & n_wasm_runtime & n_wasm_system & n_wit
     n_wasm_link --> n_lower & n_wasm_emit

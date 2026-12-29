@@ -16,6 +16,7 @@ use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 
 pub use crate::cfg_locals::MirCfgLocals;
+use crate::dominators::Dominators;
 
 /// Identifier of a basic block within a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -872,6 +873,17 @@ impl MirCfgBody {
         (place.to_string() == name).then_some(place)
     }
 
+    /// The dominator tree of the blocks.
+    pub fn dominators(&self) -> Dominators {
+        let mut preds = vec![Vec::new(); self.blocks.len()];
+        for (block, bb) in self.blocks.iter().enumerate() {
+            for succ in bb.terminator.successors() {
+                preds[succ.0].push(block);
+            }
+        }
+        Dominators::new(&preds)
+    }
+
     /// For each block, whether some path leads from the block back to itself.
     ///
     /// Such a block shares its strongly connected component with another block or jumps to
@@ -1123,6 +1135,138 @@ fn fmt_assignop(op: AssignOp) -> &'static str {
         AssignOp::BitOrAssign => "|=",
         AssignOp::ShlAssign => "<<=",
         AssignOp::ShrAssign => ">>=",
+    }
+}
+
+impl MirPlace {
+    /// Calls `f` on this place and on every place inside it: its bases and its indices.
+    pub fn for_each_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        f(self);
+        match self {
+            MirPlace::Field { base, .. } => base.for_each_place(f),
+            MirPlace::Index { base, index, .. } => {
+                base.for_each_place(f);
+                index.for_each_place(f);
+            }
+            MirPlace::Local { .. } | MirPlace::Temp(_) | MirPlace::ReturnSlot => {}
+        }
+    }
+}
+
+impl MirOperand {
+    /// Calls `f` on every place this operand reads.
+    pub fn for_each_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        if let MirOperand::Place(place) = self {
+            place.for_each_place(f);
+        }
+    }
+}
+
+impl MirRvalue {
+    /// Calls `f` on every place an operand of this rvalue reads. A callee can also spell a
+    /// place in its name (`xs[_t0].len`), which [`MirCfgBody::named_place`] resolves.
+    pub fn for_each_read_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        match self {
+            MirRvalue::Use(op)
+            | MirRvalue::Unary { operand: op, .. }
+            | MirRvalue::NumericConvert { operand: op, .. }
+            | MirRvalue::FloatUnary { operand: op, .. }
+            | MirRvalue::UnwrapTry(op)
+            | MirRvalue::PropagateTry(op)
+            | MirRvalue::VariantTag(op)
+            | MirRvalue::VariantField { operand: op, .. }
+            | MirRvalue::IterNext(op) => op.for_each_place(f),
+            MirRvalue::Binary { left, right, .. }
+            | MirRvalue::FloatMinMax { left, right, .. }
+            | MirRvalue::Shift { left, right, .. }
+            | MirRvalue::StrAppendOwned { left, right } => {
+                left.for_each_place(f);
+                right.for_each_place(f);
+            }
+            MirRvalue::Call { args, .. } => {
+                args.iter().for_each(|arg| arg.operand.for_each_place(f));
+            }
+            MirRvalue::StructInit { fields, .. } | MirRvalue::StackStructInit { fields, .. } => {
+                fields.iter().for_each(|(_, op)| op.for_each_place(f));
+            }
+            MirRvalue::AllocAt { token, fields, .. } => {
+                token.iter().for_each(|op| op.for_each_place(f));
+                fields.iter().for_each(|(_, op)| op.for_each_place(f));
+            }
+            MirRvalue::ListInit(ops)
+            | MirRvalue::StackListInit(ops)
+            | MirRvalue::TupleInit(ops)
+            | MirRvalue::StringInterp { parts: ops, .. } => {
+                ops.iter().for_each(|op| op.for_each_place(f));
+            }
+            MirRvalue::MapInit(entries) => entries.iter().for_each(|(key, value)| {
+                key.for_each_place(f);
+                value.for_each_place(f);
+            }),
+            MirRvalue::DropReuse { place, .. } => place.for_each_place(f),
+            MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) => {}
+        }
+    }
+}
+
+impl MirInst {
+    /// Calls `f` on every place this instruction reads. The binding or temporary that an
+    /// `Assign` replaces as a whole is not read; the base of an assigned field or element is.
+    /// See [`MirRvalue::for_each_read_place`] for the places a callee spells.
+    pub fn for_each_read_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        match self {
+            MirInst::Assign { place, rvalue, .. } => {
+                if matches!(place, MirPlace::Field { .. } | MirPlace::Index { .. }) {
+                    place.for_each_place(f);
+                }
+                rvalue.for_each_read_place(f);
+            }
+            MirInst::CompoundAssign { place, operand, .. } => {
+                place.for_each_place(f);
+                operand.for_each_place(f);
+            }
+            MirInst::ListMove {
+                dst,
+                dst_index,
+                src,
+                src_index,
+                ..
+            } => {
+                dst.for_each_place(f);
+                dst_index.for_each_place(f);
+                src.for_each_place(f);
+                src_index.for_each_place(f);
+            }
+            MirInst::ContractCheck { operand, .. } => {
+                operand.iter().for_each(|op| op.for_each_place(f));
+            }
+            MirInst::Eval { rvalue, .. } => rvalue.for_each_read_place(f),
+            MirInst::Dup { place, .. }
+            | MirInst::Drop { place, .. }
+            | MirInst::MakeUnique { place, .. }
+            | MirInst::PromoteAtomic { place, .. }
+            | MirInst::FfiPin { place, .. }
+            | MirInst::FfiUnpin { place, .. } => place.for_each_place(f),
+            MirInst::StorageLive { .. }
+            | MirInst::StorageDead { .. }
+            | MirInst::DeferCleanup { .. } => {}
+        }
+    }
+}
+
+impl MirTerminator {
+    /// Calls `f` on every place this terminator reads.
+    pub fn for_each_read_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        match self {
+            MirTerminator::SwitchBool { cond: op, .. }
+            | MirTerminator::SwitchTry { scrutinee: op, .. }
+            | MirTerminator::SwitchReuse { token: op, .. }
+            | MirTerminator::SwitchMatch { scrutinee: op, .. }
+            | MirTerminator::Return { value: Some(op) } => op.for_each_place(f),
+            MirTerminator::Goto { .. }
+            | MirTerminator::Return { value: None }
+            | MirTerminator::Unreachable => {}
+        }
     }
 }
 

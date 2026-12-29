@@ -18,6 +18,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::{FunctionBuilder, Switch, Variable};
 
+use super::slots::{ValueSlot, direct_values};
 use crate::meta::ProgramMeta;
 use crate::runtime_abi::{LocalRtRefs, RtFuncs};
 use crate::support::cow::CowRefs;
@@ -180,11 +181,12 @@ impl<'a> AsyncResumeState<'a> {
     }
 }
 
-/// Immutable Cranelift block, variable, `ffi.addr_of`, and `mut` parameter bindings.
+/// Immutable Cranelift block, value slot, `ffi.addr_of`, and `mut` parameter bindings.
 pub(super) struct BodyBindings<'a> {
     pub(super) blocks: Vec<Block>,
-    pub(super) local_vars: HashMap<usize, (Variable, Type, Ty)>,
-    pub(super) temp_vars: HashMap<usize, (Variable, Type, Ty)>,
+    pub(super) locals: HashMap<usize, ValueSlot>,
+    /// By [`TempId`](avocet_mir::TempId).
+    pub(super) temps: Vec<ValueSlot>,
     pub(super) ret_var: Variable,
     pub(super) addr_of_slots: HashMap<usize, StackSlot>,
     pub(super) addr_of_narrow: HashMap<usize, Ty>,
@@ -194,7 +196,7 @@ pub(super) struct BodyBindings<'a> {
 }
 
 impl<'a> BodyBindings<'a> {
-    /// Creates CFG blocks, declares local/temp/return Cranelift variables, allocates `ffi.addr_of`
+    /// Creates CFG blocks, creates the local/temp slots and the return variable, allocates `ffi.addr_of`
     /// slots, emits async poll resume dispatch when `config.polling`, and binds incoming parameters.
     pub(super) fn init(
         builder: &mut FunctionBuilder<'_>,
@@ -211,24 +213,22 @@ impl<'a> BodyBindings<'a> {
         };
         builder.append_block_params_for_function_params(entry);
 
-        // Declare Cranelift variables for locals, temps, and `_ret`.
+        // A value written once is kept as it is; the others and `_ret` are Cranelift variables.
+        let direct = direct_values(config);
         let mut next_var = 0u32;
-        let mut local_vars: HashMap<usize, (Variable, Type, Ty)> = HashMap::new();
-        for l in &cfg.locals {
-            let v = Variable::from_u32(next_var);
-            next_var += 1;
-            let ct = clif_val_ty(&l.ty);
-            builder.declare_var(v, ct);
-            local_vars.insert(l.id.0, (v, ct, l.ty.clone()));
-        }
-        let mut temp_vars: HashMap<usize, (Variable, Type, Ty)> = HashMap::new();
-        for t in &cfg.temps {
-            let v = Variable::from_u32(next_var);
-            next_var += 1;
-            let ct = clif_val_ty(&t.ty);
-            builder.declare_var(v, ct);
-            temp_vars.insert(t.id.0, (v, ct, t.ty.clone()));
-        }
+        let mut slot = |ty, direct| ValueSlot::new(builder, ty, direct, &mut next_var);
+        let locals: HashMap<usize, ValueSlot> = cfg
+            .locals
+            .iter()
+            .zip(&direct.locals)
+            .map(|(l, &direct)| (l.id.0, slot(&l.ty, direct)))
+            .collect();
+        let temps: Vec<ValueSlot> = cfg
+            .temps
+            .iter()
+            .zip(&direct.temps)
+            .map(|(t, &direct)| slot(&t.ty, direct))
+            .collect();
         let ret_var = Variable::from_u32(next_var);
         builder.declare_var(ret_var, config.ret_val_ty);
 
@@ -281,11 +281,12 @@ impl<'a> BodyBindings<'a> {
             let frame_vars: Vec<(Variable, Type, i32)> = cfg
                 .locals
                 .iter()
-                .map(|l| &local_vars[&l.id.0])
-                .chain(cfg.temps.iter().map(|t| &temp_vars[&t.id.0]))
+                .map(|l| &locals[&l.id.0])
+                .chain(&temps)
                 .zip(&frame_layout.vars)
-                .map(|(&(var, ty, _), &offset)| (var, ty, offset))
-                .collect();
+                .map(|(slot, &offset)| Some((slot.variable()?, slot.clif_ty, offset)))
+                .collect::<Option<_>>()
+                .ok_or("an async body keeps every value in a variable")?;
             let state = builder
                 .ins()
                 .load(types::I64, MemFlags::new(), frame, frame_layout.state);
@@ -329,7 +330,7 @@ impl<'a> BodyBindings<'a> {
             Some(resume_state)
         } else {
             for (idx, p) in cfg.params.iter().enumerate() {
-                if let Some(&(var, ct, _)) = local_vars.get(&p.local.0) {
+                if let Some(local) = locals.get(&p.local.0) {
                     let value = if p.is_mut {
                         mut_params.push((p.local.0, entry_params[idx], 0));
                         if avocet_mir::needs_rc(&p.ty) {
@@ -337,14 +338,14 @@ impl<'a> BodyBindings<'a> {
                         }
                         builder
                             .ins()
-                            .load(ct, MemFlags::new(), entry_params[idx], 0)
+                            .load(local.clif_ty, MemFlags::new(), entry_params[idx], 0)
                     } else {
                         entry_params[idx]
                     };
                     if let Some(&slot) = addr_of_slots.get(&p.local.0) {
                         builder.ins().stack_store(value, slot, 0);
                     } else {
-                        builder.def_var(var, value);
+                        local.write(builder, value);
                     }
                 }
             }
@@ -353,8 +354,8 @@ impl<'a> BodyBindings<'a> {
 
         Ok(Self {
             blocks,
-            local_vars,
-            temp_vars,
+            locals,
+            temps,
             ret_var,
             addr_of_slots,
             addr_of_narrow,
