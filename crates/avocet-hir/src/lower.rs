@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use avocet_diag::{
     ByteSpan, Diagnostic, DiagnosticSpan, ErrorCode, SourceFile, SpanRole, build_type_mismatch,
@@ -14,7 +14,7 @@ use crate::hir::{
     HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirInvariant,
     HirIterationPlan, HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern,
     HirPatternKind, HirProgram, HirRange, HirStmt, HirStringPart, HirStruct, HirStructField,
-    HirStructLitField, HirTest, HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId,
+    HirStructLitField, HirTest, HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId, TypeBound,
 };
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
 use crate::modules::{ModuleExport, ModuleRegistry};
@@ -110,6 +110,14 @@ struct TraitMeta {
 }
 
 #[derive(Clone, Debug)]
+struct TypeUse {
+    ty: Ty,
+    span: ByteSpan,
+    /// The type of a constructed value instead of a written one.
+    is_value: bool,
+}
+
+#[derive(Clone, Debug)]
 struct MethodMeta {
     is_pub: bool,
     module: Option<String>,
@@ -169,6 +177,11 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) definitions: Option<Vec<crate::Definition>>,
     type_definitions: HashMap<String, ByteSpan>,
     generic_scopes: Vec<(ByteSpan, Vec<ast::Ident>)>,
+    /// See [`HirProgram::type_bounds`].
+    type_bounds: BTreeMap<String, Vec<TypeBound>>,
+    /// The generic types this module writes, and those of the values it constructs, checked
+    /// against their declared bounds once every implementation is known.
+    type_uses: Vec<TypeUse>,
     /// How many type parameters each struct and enum of this module declares.
     type_arities: HashMap<String, usize>,
     /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
@@ -221,6 +234,8 @@ impl<'a> Lowerer<'a> {
             definitions: None,
             type_definitions: HashMap::new(),
             generic_scopes: Vec::new(),
+            type_bounds: BTreeMap::new(),
+            type_uses: Vec::new(),
             type_arities: HashMap::new(),
             api_status: ApiStatusTable::new(),
             inline_decls: HashSet::new(),
@@ -870,6 +885,8 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        self.collect_type_bounds(program);
+
         // Pass 1b: collect impl method signatures and trait impl relationships.
         let mut impl_blocks: Vec<ImplBlock> = Vec::new();
         for item in &program.items {
@@ -1048,6 +1065,7 @@ impl<'a> Lowerer<'a> {
         }
         functions.extend(self.default_thunks(program, &impls, &structs, &enums));
         self.check_contract_calls(&mut functions, &mut impls);
+        self.check_type_bounds(program);
         // A default is checked at its declaration and again wherever it fills an omitted
         // argument or field; report each problem in it once.
         let mut reported = HashSet::new();
@@ -1059,6 +1077,7 @@ impl<'a> Lowerer<'a> {
             .extend(attributes::api_use_diagnostics(self.source, api_uses));
         HirProgram {
             imported_consts: self.imported_consts(),
+            type_bounds: std::mem::take(&mut self.type_bounds),
             api_status: self.api_status.clone(),
             imports: self.imports.clone(),
             consts,
@@ -1281,8 +1300,161 @@ impl<'a> Lowerer<'a> {
 
     /// The bounds that the type parameters of `imp` satisfy in each of its methods. They are part
     /// of the method signatures, so a call checks them against the receiver's type arguments.
+    ///
+    /// In `impl<T> Ranked<T>`, `T` also satisfies the bounds that `Ranked` declares.
     fn impl_bounds(&self, imp: &ast::ImplDecl) -> Vec<(String, String)> {
-        self.collect_generic_bounds(&imp.generic_bounds)
+        let mut bounds = self.collect_generic_bounds(&imp.generic_bounds);
+        if let ast::TypeKind::Named { path, generic_args } = &imp.target_type.kind {
+            let name = self.canonicalize_trait_path_name(path);
+            for bound in self.declared_type_bounds(&name) {
+                if let Some(ast::TypeKind::Named { path, .. }) =
+                    generic_args.get(bound.index).map(|arg| &arg.kind)
+                    && let [param] = path.segments.as_slice()
+                    && imp.generic_params.iter().any(|p| p.name == param.name)
+                {
+                    let implied = (param.name.clone(), bound.trait_name);
+                    if !bounds.contains(&implied) {
+                        bounds.push(implied);
+                    }
+                }
+            }
+        }
+        bounds
+    }
+
+    fn collect_type_bounds(&mut self, program: &ast::Program) {
+        for item in &program.items {
+            let (name, params, declared) = match item {
+                ast::Item::Struct(s) => (&s.name, &s.generic_params, &s.generic_bounds),
+                ast::Item::Enum(e) => (&e.name, &e.generic_params, &e.generic_bounds),
+                _ => continue,
+            };
+            for bound in declared {
+                for tpath in &bound.traits {
+                    let _ = self.resolve_trait_path(tpath);
+                }
+            }
+            let bounds: Vec<TypeBound> = self
+                .collect_generic_bounds(declared)
+                .into_iter()
+                .filter_map(|(param, trait_name)| {
+                    let index = params.iter().position(|p| p.name == param)?;
+                    Some(TypeBound {
+                        index,
+                        param,
+                        trait_name,
+                    })
+                })
+                .collect();
+            if !bounds.is_empty() {
+                self.type_bounds.entry(name.name.clone()).or_insert(bounds);
+            }
+        }
+    }
+
+    /// The bounds that the declaration of `type_name` puts on its type parameters. A bound of
+    /// another module names its trait as this module does (`lib.Named`).
+    fn declared_type_bounds(&self, type_name: &str) -> Vec<TypeBound> {
+        if let Some(bounds) = self.type_bounds.get(type_name) {
+            return bounds.clone();
+        }
+        let Some((module, local)) = type_name.rsplit_once('.') else {
+            return Vec::new();
+        };
+        let Some(export) = self.registry.and_then(|registry| registry.get(module)) else {
+            return Vec::new();
+        };
+        let mut bounds = export.type_bounds.get(local).cloned().unwrap_or_default();
+        for bound in &mut bounds {
+            if export.traits.contains_key(&bound.trait_name) {
+                bound.trait_name = format!("{module}.{}", bound.trait_name);
+            }
+        }
+        bounds
+    }
+
+    /// The bounds of the type parameters in scope at `span`.
+    fn bounds_in_scope(&self, program: &ast::Program, span: ByteSpan) -> Vec<(String, String)> {
+        let within = |scope: ByteSpan| scope.start <= span.start && span.end <= scope.end;
+        let of_methods = |methods: &mut dyn Iterator<Item = (ByteSpan, &[ast::GenericBound])>| {
+            methods
+                .filter(|(scope, _)| within(*scope))
+                .flat_map(|(_, bounds)| self.collect_generic_bounds(bounds))
+                .collect::<Vec<_>>()
+        };
+        let mut found = Vec::new();
+        for item in &program.items {
+            match item {
+                ast::Item::Fn(f) if within(f.span) => {
+                    found.extend(self.collect_generic_bounds(&f.generic_bounds));
+                }
+                ast::Item::Struct(s) if within(s.span) => {
+                    found.extend(self.collect_generic_bounds(&s.generic_bounds));
+                }
+                ast::Item::Enum(e) if within(e.span) => {
+                    found.extend(self.collect_generic_bounds(&e.generic_bounds));
+                }
+                ast::Item::Impl(imp) if within(imp.span) => {
+                    found.extend(self.impl_bounds(imp));
+                    found.extend(of_methods(
+                        &mut imp.methods.iter().map(|m| (m.span, &m.generic_bounds[..])),
+                    ));
+                }
+                ast::Item::Trait(t) if within(t.span) => {
+                    found.extend(of_methods(
+                        &mut t.methods.iter().map(|m| (m.span, &m.generic_bounds[..])),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// `E4014` for each generic type whose arguments do not satisfy the bounds of its
+    /// declaration. A value is reported only when its type is not already reported where it is
+    /// written.
+    fn check_type_bounds(&mut self, program: &ast::Program) {
+        let mut uses = std::mem::take(&mut self.type_uses);
+        uses.sort_by_key(|type_use| type_use.is_value);
+        let mut checked = HashSet::new();
+        let mut written = HashSet::new();
+        for TypeUse { ty, span, is_value } in uses {
+            let Ty::Named { name, args } = &ty else {
+                continue;
+            };
+            let bounds = self.declared_type_bounds(name);
+            let text = ty.to_string();
+            if bounds.is_empty()
+                || is_value && written.contains(&text)
+                || !checked.insert((span.start, span.end, text.clone()))
+            {
+                continue;
+            }
+            let active = self.bounds_in_scope(program, span);
+            for bound in bounds {
+                let Some(arg) = args.get(bound.index).filter(|arg| !arg.contains_error()) else {
+                    continue;
+                };
+                let mut checker = BodyChecker::new(self, Ty::Unit);
+                checker.active_generic_bounds.clone_from(&active);
+                if checker.satisfies_bound(arg, &bound.trait_name) {
+                    continue;
+                }
+                if !is_value {
+                    written.insert(text.clone());
+                }
+                self.emit_error(
+                    ErrorCode::E4014,
+                    format!(
+                        "Type '{arg}' does not implement trait '{}' required by type parameter '{}' of '{name}'.",
+                        bound.trait_name, bound.param
+                    ),
+                    span,
+                    format!("'{arg}' does not implement '{}'", bound.trait_name),
+                );
+            }
+        }
     }
 
     fn lookup_trait_methods(&self, canonical_trait_name: &str) -> Option<Vec<FnSig>> {
@@ -2051,6 +2223,18 @@ impl<'a> Lowerer<'a> {
     }
 
     fn resolve_type(&mut self, ty: &ast::TypeExpr) -> Ty {
+        let resolved = self.resolve_type_kind(ty);
+        if matches!(&resolved, Ty::Named { args, .. } if !args.is_empty()) {
+            self.type_uses.push(TypeUse {
+                ty: resolved.clone(),
+                span: ty.span,
+                is_value: false,
+            });
+        }
+        resolved
+    }
+
+    fn resolve_type_kind(&mut self, ty: &ast::TypeExpr) -> Ty {
         match &ty.kind {
             ast::TypeKind::SelfType => self.current_self_ty.clone().unwrap_or_else(|| Ty::Named {
                 name: "Self".to_string(),
@@ -3791,6 +3975,26 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
     }
 
     fn check_expr(&mut self, expr: &ast::Expr, expect_ty: Option<&Ty>) -> HirExpr {
+        let checked = self.check_expr_kind(expr, expect_ty);
+        let builds_value = match &checked.kind {
+            HirExprKind::StructLit { .. } | HirExprKind::EnumVariant { .. } => true,
+            HirExprKind::Call {
+                callee: HirCallee::Dynamic(callee),
+                ..
+            } => matches!(callee.kind, HirExprKind::EnumVariant { .. }),
+            _ => false,
+        };
+        if builds_value && matches!(&checked.ty, Ty::Named { args, .. } if !args.is_empty()) {
+            self.lowerer.type_uses.push(TypeUse {
+                ty: checked.ty.clone(),
+                span: checked.span,
+                is_value: true,
+            });
+        }
+        checked
+    }
+
+    fn check_expr_kind(&mut self, expr: &ast::Expr, expect_ty: Option<&Ty>) -> HirExpr {
         let expect_ty = expect_ty.map(|ty| slot_payload(expr, ty));
         match &expr.kind {
             ast::ExprKind::IntLit(s) => self.int_literal(s.clone(), expect_ty, expr.span),
@@ -7656,26 +7860,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             if let Some(concrete_ty) = subst.get(param_name)
                 && !concrete_ty.is_error()
             {
-                let satisfied = if std_json::is_trait(req_trait) {
-                    self.supports_json(concrete_ty, req_trait, &mut Vec::new())
-                } else {
-                    match concrete_ty.named_type_name() {
-                        Some(tname) => {
-                            self.lowerer
-                                .trait_impls
-                                .contains(&(tname.to_string(), req_trait.clone()))
-                                || self
-                                    .active_generic_bounds
-                                    .iter()
-                                    .any(|(p, tr)| p == tname && tr == req_trait)
-                        }
-                        None => self
-                            .lowerer
-                            .trait_impls
-                            .contains(&(concrete_ty.to_string(), req_trait.clone())),
-                    }
-                };
-                if !satisfied {
+                if !self.satisfies_bound(concrete_ty, req_trait) {
                     self.lowerer.emit_error(
                         ErrorCode::E4014,
                         format!(
@@ -7692,6 +7877,23 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         let ret_ty = sig.return_type.substitute(&subst);
         let param_muts = sig.params.iter().map(|p| p.is_mut).collect();
         (lowered_args, ret_ty, param_muts)
+    }
+
+    /// Whether `ty` implements `req_trait`, or is a type parameter with that bound.
+    fn satisfies_bound(&self, ty: &Ty, req_trait: &str) -> bool {
+        if std_json::is_trait(req_trait) {
+            return self.supports_json(ty, req_trait, &mut Vec::new());
+        }
+        let name = ty
+            .named_type_name()
+            .map_or_else(|| ty.to_string(), str::to_string);
+        self.active_generic_bounds
+            .iter()
+            .any(|(param, bound)| *param == name && bound == req_trait)
+            || self
+                .lowerer
+                .trait_impls
+                .contains(&(name, req_trait.to_string()))
     }
 
     /// GEN-4: a type parameter of the return type that neither the arguments nor the expected

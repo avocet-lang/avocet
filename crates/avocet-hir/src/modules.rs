@@ -31,6 +31,8 @@ pub struct ModuleExport {
     pub traits: HashMap<String, (bool, HirTrait)>,
     pub methods_by_type: HashMap<String, Vec<ExportedMethod>>,
     pub trait_impls: HashSet<(String, String)>,
+    /// See [`HirProgram::type_bounds`]; the traits are named as this module names them.
+    pub type_bounds: std::collections::BTreeMap<String, Vec<crate::hir::TypeBound>>,
     /// `@deprecated` / `@experimental` status keyed by [`crate::ApiKey::as_key`] (RFC-0020).
     /// The declaration locations survive [`Self::strip_spans`] so importers can report them.
     pub api_status: crate::attributes::ApiStatusTable,
@@ -62,6 +64,7 @@ impl ModuleExport {
         let mut export = Self {
             module_path: module_path.clone(),
             imports,
+            type_bounds: hir.type_bounds.clone(),
             api_status: hir.api_status.clone(),
             ..Self::default()
         };

@@ -118,6 +118,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`time.sec(n)` out of range.** A count that 64-bit nanoseconds cannot hold raises `E3021`. `time.sec(9223372036854775807)` was `-1s`.
 - **`impl<T: Score> Ranked<T>`.** Every method of the impl can use the bound, and calling one checks it. The bound was ignored, and using it was `E4008`.
 - **`T: Display`.** A value of such a type parameter can be printed and interpolated. It was `E4001`.
+- **Bounds on structs and enums.** `struct Ranked<T: Score>` rejects a type argument that does not implement `Score` (`E4014`). The bound was ignored.
 
 ## [0.1.6] - 2026-12-25
 

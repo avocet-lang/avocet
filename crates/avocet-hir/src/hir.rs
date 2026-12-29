@@ -1,7 +1,7 @@
 use avocet_diag::{ByteSpan, ContextSymbol, DiagnosticSpan};
 use avocet_parser::{AssignOp, BinaryOp, ContractKind, UnaryOp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::ty::Ty;
 
@@ -337,6 +337,15 @@ pub struct HirImpl {
     pub span: ByteSpan,
 }
 
+/// `T: Trait` on a type parameter of a struct or enum.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeBound {
+    /// The position of the type parameter.
+    pub index: usize,
+    pub param: String,
+    pub trait_name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HirProgram {
     pub imports: Vec<HirUse>,
@@ -359,6 +368,9 @@ pub struct HirProgram {
     /// scalar or `str` value is left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imported_consts: Vec<HirConst>,
+    /// The trait bounds on the type parameters of this module's structs and enums, by type name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub type_bounds: BTreeMap<String, Vec<TypeBound>>,
     /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
     #[serde(default)]
     pub api_status: crate::attributes::ApiStatusTable,

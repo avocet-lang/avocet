@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [구조체와 enum의 타입 매개변수 제한을 검사하지 않음](2026-12-28-type-parameter-bounds.md) | `struct Ranked<T: Score>`에 `Score`를 구현하지 않은 타입을 받아들임 | 완료 |
 | [`T: Display` 값을 보간하거나 출력할 수 없음](2026-12-28-display-generic-bound.md) | `T: Display`인 값의 `"{value}"`를 `E4001`로 거부 | 완료 |
 | [`impl<T: Trait>`의 제한을 메서드 본문에서 쓸 수 없음](2026-12-28-impl-type-parameter-bound.md) | `impl<T: Score>`의 메서드에서 `self.item.score()`를 `E4008`로 거부 | 완료 |
 | [`time.sec`와 `time.ms`가 큰 값을 잘못된 기간으로 바꿈](2026-12-28-duration-unit-overflow.md) | 긴 제한 시간이 음수가 됨. 11u와 같은 규칙으로 처리 | 완료 |

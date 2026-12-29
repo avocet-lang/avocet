@@ -251,6 +251,7 @@ edges! {
     receiver_snapshots: native,
     result_payload_wrapping,
     sorted_widths: native,
+    type_bounds,
     unit_returns,
     variant_instances,
 }
@@ -297,6 +298,7 @@ cases! {
     struct_literal_in_condition_call,
     trait_impl_mut_mismatch,
     type_argument_count,
+    type_parameter_bounds,
     u64_literal_conversion,
     u64_to_str: native,
     unit_return_value,

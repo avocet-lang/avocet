@@ -1,0 +1,41 @@
+trait Score {
+    fn score(self) -> i64
+}
+
+struct Player {
+    points: i64
+}
+
+impl Score for Player {
+    fn score(self) -> i64 { return self.points }
+}
+
+struct Ranked<T: Score> {
+    item: T
+}
+
+enum Slot<T: Score> {
+    Empty
+    Full(T)
+}
+
+impl<T> Ranked<T> {
+    fn rank(self) -> i64 { return self.item.score() + 1 }
+}
+
+fn value_of<T: Score>(slot: Slot<T>) -> i64 {
+    return match slot {
+        Slot.Full(item) => item.score()
+        Slot.Empty => 0
+    }
+}
+
+test "the bound of the type holds in its impl" {
+    assert Ranked { item: Player { points: 4 } }.rank() == 5
+}
+
+test "an enum with a bound" {
+    let empty: Slot<Player> = Slot.Empty
+    assert value_of(Slot.Full(Player { points: 3 })) == 3
+    assert value_of(empty) == 0
+}

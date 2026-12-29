@@ -602,3 +602,175 @@ fn main() {}"#,
         rejects(source, code, text);
     }
 }
+
+/// Hotfix 12w: written types and constructed values obey the bounds of a struct or enum.
+#[test]
+fn a_type_argument_satisfies_the_bound_of_its_type() {
+    for (source, code, text) in [
+        (
+            r#"trait Score {
+    fn score(self) -> i64
+}
+struct Player {
+    points: i64
+}
+impl Score for Player {
+    fn score(self) -> i64 { return self.points }
+}
+struct Ranked<T: Score> {
+    item: T
+}
+enum Slot<T: Score> {
+    Empty
+    Full(T)
+}
+fn main() { println("{Ranked { item: 1 }.item}") }"#,
+            "E4014",
+            "Ranked",
+        ),
+        (
+            r#"trait Score {
+    fn score(self) -> i64
+}
+struct Player {
+    points: i64
+}
+impl Score for Player {
+    fn score(self) -> i64 { return self.points }
+}
+struct Ranked<T: Score> {
+    item: T
+}
+enum Slot<T: Score> {
+    Empty
+    Full(T)
+}
+fn size(items: [Ranked<str>]) -> i64 { return items.len }
+fn main() {}"#,
+            "E4014",
+            "'str'",
+        ),
+        (
+            r#"trait Score {
+    fn score(self) -> i64
+}
+struct Player {
+    points: i64
+}
+impl Score for Player {
+    fn score(self) -> i64 { return self.points }
+}
+struct Ranked<T: Score> {
+    item: T
+}
+enum Slot<T: Score> {
+    Empty
+    Full(T)
+}
+struct Holder {
+    slot: Slot<bool>?
+}
+fn main() {}"#,
+            "E4014",
+            "Slot",
+        ),
+        (
+            r#"trait Score {
+    fn score(self) -> i64
+}
+struct Player {
+    points: i64
+}
+impl Score for Player {
+    fn score(self) -> i64 { return self.points }
+}
+struct Ranked<T: Score> {
+    item: T
+}
+enum Slot<T: Score> {
+    Empty
+    Full(T)
+}
+fn main() {
+    let slot = Slot.Full(2)
+    match slot {
+        Slot.Full(n) => println("{n}")
+        Slot.Empty => println("empty")
+    }
+}"#,
+            "E4014",
+            "Slot",
+        ),
+        (
+            r#"trait Score {
+    fn score(self) -> i64
+}
+struct Player {
+    points: i64
+}
+impl Score for Player {
+    fn score(self) -> i64 { return self.points }
+}
+struct Ranked<T: Score> {
+    item: T
+}
+enum Slot<T: Score> {
+    Empty
+    Full(T)
+}
+fn wrap<T>(item: T) -> Ranked<T> { return Ranked { item: item } }
+fn main() {}"#,
+            "E4014",
+            "'T'",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
+
+/// Hotfix 12w: a bound in scope satisfies the bound of the type.
+#[test]
+fn a_type_parameter_with_the_bound_is_an_argument() {
+    for source in [
+        r#"trait Score {
+    fn score(self) -> i64
+}
+struct Player {
+    points: i64
+}
+impl Score for Player {
+    fn score(self) -> i64 { return self.points }
+}
+struct Ranked<T: Score> {
+    item: T
+}
+enum Slot<T: Score> {
+    Empty
+    Full(T)
+}
+fn wrap<T: Score>(item: T) -> Ranked<T> { return Ranked { item: item } }
+fn main() { println("{wrap(Player { points: 1 }).item.points}") }"#,
+        r#"trait Score {
+    fn score(self) -> i64
+}
+struct Player {
+    points: i64
+}
+impl Score for Player {
+    fn score(self) -> i64 { return self.points }
+}
+struct Ranked<T: Score> {
+    item: T
+}
+enum Slot<T: Score> {
+    Empty
+    Full(T)
+}
+struct Team<T: Score> {
+    best: Ranked<T>
+}
+fn main() {}"#,
+    ] {
+        accepts(source);
+    }
+}
