@@ -1,6 +1,6 @@
 # Hotfix: 계약식의 `??`와 값 생성식이 빌드에서 실패함
 
-상태: `구현 완료, 회귀 대기` | 담당: `에이전트` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `CON-4` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/contract_coalesce.avo`](../../testset/defects/contract_coalesce.avo)
+케이스: [`testset/defects/contract_coalesce.avo`](../../../testset/defects/contract_coalesce.avo)
 
 ```avocet
 fn page_size(limit: i64?) -> i64
@@ -70,8 +70,8 @@ error: Cranelift JIT failed: unsupported integer binary op Coalesce in contract
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/contract_coalesce.avo`](../../testset/defects/contract_coalesce.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/contract_coalesce.avo`](../../../testset/defects/contract_coalesce.avo)
 
 ## 수정 계획
 
@@ -84,13 +84,15 @@ error: Cranelift JIT failed: unsupported integer binary op Coalesce in contract
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet test --offline testset/defects/contract_coalesce.avo` | 컴파일 성공, “a precondition can use a fallback” 통과, “a failed fallback precondition traps” `E3012` | 통과 |
-| 관련 회귀 | 컴파일러 저장소의 관련 범위 테스트 | 기존 케이스 모두 통과 | 대기 |
+| 재현 사례 | `language_defect_cases_e2e`의 `contract_coalesce` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `language_contract_clause_calls_e2e`, `language_contract_conditions_e2e`, `language_contract_old_values_e2e` | 모두 통과 | 16건 통과 |
 
 ## 결과
 
-`??`, `if` 식, `Some(...)`, 튜플, 문자열 보간은 [11e](completed/2026-12-26-contract-clause-calls.md)에서 해결됐다.
+`??`, `if` 식, `Some(...)`, 튜플, 문자열 보간은 [11e](2026-12-26-contract-clause-calls.md)에서 해결됐다.
 
-값을 담는 enum 생성(`Shape.Line(n)`)은 11e의 호출 검사가 함수 값 호출로 잘못 판단해 `E4030`으로 거부했다. 계약식이 부르는 함수의 본문에 있어도 같았다. [`contract_calls.rs`](../../crates/avocet-hir/src/lower/contract_calls.rs)가 variant 생성자를 값 생성으로 다루고 인자만 검사하도록 고쳤다. 명세는 호출이 아닌 식을 제한하지 않으므로 바뀌지 않는다.
+값을 담는 enum 생성(`Shape.Line(n)`)은 11e의 호출 검사가 함수 값 호출로 잘못 판단해 `E4030`으로 거부했다. 계약식이 부르는 함수의 본문에 있어도 같았다. [`contract_calls.rs`](../../../crates/avocet-hir/src/lower/contract_calls.rs)가 variant 생성자를 값 생성으로 다루고 인자만 검사하도록 고쳤다. 명세는 호출이 아닌 식을 제한하지 않으므로 바뀌지 않는다.
 
 `language_contract_clause_calls_e2e`가 JIT, Debug, LLVM Release, WASM에서 같은 결과를 확인한다. 문자열과 리스트를 담는 variant, 제네릭 enum, 다른 모듈의 enum, 호출한 함수 안의 생성, 위반과 남은 할당을 포함한다.
+
+[`language_defect_cases_e2e`](../../../crates/avocet-cli/tests/language_defect_cases_e2e.rs)를 추가했다. `testset/defects`의 케이스 가운데 결함을 고친 것을 네 백엔드에서 실행하고 `.json`의 기대값과 비교한다.

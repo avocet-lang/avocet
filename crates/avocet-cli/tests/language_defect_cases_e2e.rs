@@ -1,0 +1,195 @@
+//! The reproductions in `testset/defects` whose defect is fixed. Each case runs in the JIT, in a
+//! Debug and an LLVM Release executable and, unless WASM lacks a feature that it uses, in a WASM
+//! component. The `.json` next to a case states the result that every backend must give.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+struct Expected {
+    error_code: Option<String>,
+    /// The name of each test, and the code of its trap.
+    tests: Vec<(String, Option<String>)>,
+}
+
+fn case_path(name: &str, extension: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testset/defects")
+        .join(format!("{name}.{extension}"))
+}
+
+fn expected(name: &str) -> Expected {
+    let text = fs::read_to_string(case_path(name, "json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let string = |value: &serde_json::Value| value.as_str().map(str::to_string);
+    let tests = json["tests"].as_array().unwrap().iter();
+    Expected {
+        error_code: string(&json["compile"]["error_code"]),
+        tests: tests
+            .map(|test| (string(&test["name"]).unwrap(), string(&test["error_code"])))
+            .collect(),
+    }
+}
+
+fn run(command: &mut Command) -> (Output, String) {
+    let output = command.output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    (output, text.replace("\r\n", "\n"))
+}
+
+fn avocet(command: &str, flags: &[&str], source: &Path) -> (Output, String) {
+    run(Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg(command)
+        .args(flags)
+        .arg(source))
+}
+
+/// Every `test` of the case as a function, and a `main` that runs the one whose number it reads.
+fn native_program(source: &str, tests: usize) -> String {
+    let run_async = source.contains("await ");
+    let (prefix, call) = if run_async {
+        ("async ", "await ")
+    } else {
+        ("", "")
+    };
+    let mut text = String::from("use std.io\n");
+    let mut count = 0;
+    for line in source.lines() {
+        if line.starts_with("test \"") {
+            text.push_str(&format!("{prefix}fn defect_case_{count}() {{\n"));
+            count += 1;
+        } else if line != "use std.io" {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    assert_eq!(count, tests, "the .json must list every test of the case");
+    text.push_str(
+        "\nfn chosen_case() -> str {\n    match io.read_line() {\n        Ok(line) => { return \
+         (line ?? \"\").trim() }\n        Err(_) => { return \"\" }\n    }\n}\n",
+    );
+    text.push_str(&format!(
+        "\npub {prefix}fn main() {{\n    let chosen = chosen_case()\n"
+    ));
+    for index in 0..count {
+        text.push_str(&format!(
+            "    if chosen == \"{index}\" {{ {call}defect_case_{index}() }}\n"
+        ));
+    }
+    text.push_str("    println(\"done\")\n}\n");
+    text
+}
+
+fn check_program(
+    expected: &Expected,
+    source: &Path,
+    flags: &[&str],
+    target: &Path,
+    start: impl Fn() -> Command,
+) {
+    let mut arguments = flags.to_vec();
+    arguments.extend(["-o", target.to_str().unwrap()]);
+    let (output, text) = avocet("build", &arguments, source);
+    if text.contains("LLVM compiler unavailable")
+        && std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none()
+    {
+        return;
+    }
+    assert!(output.status.success(), "{flags:?}: {text}");
+    for (index, (test, code)) in expected.tests.iter().enumerate() {
+        let input = target.with_extension("txt");
+        fs::write(&input, format!("{index}\n")).unwrap();
+        let (output, text) = run(start().stdin(Stdio::from(fs::File::open(&input).unwrap())));
+        match code {
+            None => assert!(
+                output.status.success() && text.ends_with("done\n"),
+                "{flags:?}: {test}: {output:?}"
+            ),
+            Some(code) => assert!(
+                !output.status.success() && text.contains(code.as_str()),
+                "{flags:?}: {test}: expected {code}: {output:?}"
+            ),
+        }
+    }
+}
+
+fn check(name: &str, wasm: bool) {
+    let expected = expected(name);
+    let path = case_path(name, "avo");
+    if let Some(code) = &expected.error_code {
+        for command in ["check", "test"] {
+            let (output, text) = avocet(command, &["--offline"], &path);
+            assert_eq!(output.status.code(), Some(1), "{command}: {text}");
+            assert!(
+                text.contains(&format!("error[{code}]")),
+                "{command}: {text}"
+            );
+        }
+        return;
+    }
+
+    let (_, text) = avocet("test", &["--offline"], &path);
+    for (test, code) in &expected.tests {
+        let result = if code.is_none() { "ok" } else { "FAILED" };
+        assert!(
+            text.contains(&format!("test \"{test}\" ... {result} (")),
+            "{test}: {text}"
+        );
+        if let Some(code) = code {
+            assert!(text.contains(&format!("error[{code}]")), "{test}: {text}");
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("avocet_defect_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("main.avo");
+    let program = native_program(&fs::read_to_string(&path).unwrap(), expected.tests.len());
+    fs::write(&source, program).unwrap();
+    for (profile, flags) in [("debug", &[][..]), ("release", &["--release"][..])] {
+        let target = dir.join(format!("{profile}{}", std::env::consts::EXE_SUFFIX));
+        check_program(&expected, &source, flags, &target, || Command::new(&target));
+    }
+    if cfg!(feature = "mlir") && wasm {
+        let available = Command::new("wasmtime")
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        assert!(
+            available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+            "Wasmtime CLI is required"
+        );
+        if available {
+            let target = dir.join("case.wasm");
+            let flags = ["--target=wasm32-wasip2"];
+            check_program(&expected, &source, &flags, &target, || {
+                let mut command = Command::new("wasmtime");
+                command
+                    .args(["run", "-C", "cache=n"])
+                    .arg(target.with_extension("component.wasm"));
+                command
+            });
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// One test per case. `native` cases use a feature that WASM does not support.
+macro_rules! cases {
+    ($($name:ident $(: $native:ident)?),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                let native_only: &[&str] = &[$(stringify!($native))?];
+                check(stringify!($name), native_only.is_empty());
+            }
+        )*
+    };
+}
+
+cases! {
+    contract_coalesce,
+    shift_precedence,
+}
