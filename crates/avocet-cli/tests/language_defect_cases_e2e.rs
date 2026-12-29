@@ -227,6 +227,8 @@ macro_rules! edges {
 
 edges! {
     bitwise_widths,
+    predicate_receivers,
+    receiver_snapshots: native,
     unit_returns,
 }
 
@@ -243,6 +245,7 @@ cases! {
     nested_tuple_index,
     old_outside_ensures,
     pattern_literal_range,
+    predicate_source_mutation,
     scope_handle_function_type,
     shift_precedence,
     struct_literal_in_condition_call,

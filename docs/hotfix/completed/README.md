@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [`any`·`all`·`find`가 순회 중에 바뀐 원본을 읽음](2026-12-28-predicate-source-mutation.md) | 클로저가 원본을 바꾸면 틀린 답을 내거나 끝나지 않음 | 완료 |
 | [트레이트 구현이 매개변수에 `mut`를 붙여도 통과하고 접근 위반이 발생함](2026-12-28-trait-impl-mut-mismatch.md) | `score(self)`를 `score(mut self)`로 구현해도 `check`를 통과하고, 제네릭 호출에서 접근 위반 | 완료 |
 | [함수 타입 안의 `[TaskHandle<T>]`를 `E4017`로 보고함](2026-12-28-scope-handle-function-type.md) | `E2044` 대신 호출 규약 미지원으로 보고 | 완료 |
 | [`ensures` 밖의 `old(...)`를 받아들여 잘못된 값을 냄](2026-12-28-old-outside-ensures.md) | 본문이나 `requires`의 `old(...)`가 `check`를 통과하고 틀린 값을 냄 | 완료 |

@@ -842,7 +842,8 @@ impl BodyChecker<'_, '_> {
     }
 
     /// Like [`Self::bind`], for a value that is used after `later` has been evaluated: a `mut`
-    /// variable is copied into the temporary when `later` could change it.
+    /// variable is copied into the temporary when `later` could change it. For a closure
+    /// `later` stands for its calls.
     fn bind_before(
         &mut self,
         b: B,
@@ -851,7 +852,15 @@ impl BodyChecker<'_, '_> {
         later: &HirExpr,
     ) -> (Vec<HirStmt>, HirExpr) {
         match value.kind {
-            HirExprKind::Local(id) if self.locals[id.0].is_mut && !is_effect_free(later, true) => {
+            HirExprKind::Local(id)
+                if self.locals[id.0].is_mut
+                    && !match &later.kind {
+                        HirExprKind::Lambda { body, .. } => is_effect_free(body, true),
+                        // A function has no access to the caller's variables.
+                        HirExprKind::FnRef(_) => true,
+                        _ => is_effect_free(later, true),
+                    } =>
+            {
                 self.bind_value(b, name, value)
             }
             _ => self.bind(b, name, value),
@@ -1710,10 +1719,12 @@ impl BodyChecker<'_, '_> {
             }
             "any" | "all" | "find" => {
                 let negate = name == "all";
-                let (stmts, src, at) = self.scan(b, recv, elem, |x| {
+                let (mut stmts, recv) = self.bind_before(b, "xs", recv, f);
+                let (scan, src, at) = self.scan(b, recv, elem, |x| {
                     let hit = Self::apply(b, f, vec![x], ret);
                     if negate { b.not(hit) } else { hit }
                 });
+                stmts.extend(scan);
                 let tail = match name {
                     "any" => b.bin(BinaryOp::Ge, at, b.int(0), Ty::Bool),
                     "all" => b.bin(BinaryOp::Lt, at, b.int(0), Ty::Bool),
@@ -1733,7 +1744,7 @@ impl BodyChecker<'_, '_> {
     fn expand_merge_sort(&mut self, b: B, recv: HirExpr, elem: &Ty, f: &HirExpr) -> HirExpr {
         let i64t = Ty::I64;
         let lt = list(elem.clone());
-        let (mut stmts, src) = self.bind(b, "xs", recv);
+        let (mut stmts, src) = self.bind_before(b, "xs", recv, f);
         let n = self.tmp("n", &i64t, false, b.span);
         let a = self.tmp("a", &lt, true, b.span);
         let buf = self.tmp("b", &lt, true, b.span);

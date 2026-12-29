@@ -1,6 +1,6 @@
 # Hotfix: `any`·`all`·`find`가 순회 중에 바뀐 원본을 읽음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S1` | 진단 항목: `OWN-4` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/predicate_source_mutation.avo`](../../testset/defects/predicate_source_mutation.avo)
+케이스: [`testset/defects/predicate_source_mutation.avo`](../../../testset/defects/predicate_source_mutation.avo)
 
 ```avocet
 test "any visits the list it was called on" {
@@ -119,23 +119,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/predicate_source_mutation.avo`](../../testset/defects/predicate_source_mutation.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/predicate_source_mutation.avo`](../../../testset/defects/predicate_source_mutation.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] `expand_unary`의 `any`·`all`·`find`에서 클로저를 고려해 `bind_before`로 수신자를 고정한다. 클로저에 부작용이 없으면 지금처럼 사본을 만들지 않는다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] `expand_unary`의 `any`·`all`·`find`에서 클로저를 고려해 `bind_before`로 수신자를 고정한다. 클로저에 부작용이 없으면 지금처럼 사본을 만들지 않는다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “any visits the list it was called on” 통과, “all visits the list it was called on” 통과, “find visits the list it was called on” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `predicate_source_mutation` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `language_defect_cases_e2e`의 `edges::predicate_receivers`, `edges::receiver_snapshots` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+`any`·`all`·`find`를 펼치는 `scan`과 병합 정렬이 수신자를 `bind`로 다뤄 순회할 때마다 변수를 다시 읽었다. 뒤에 오는 식이 변수를 바꾸는지 확인하는 `bind_before`로 바꾸고, 이 확인이 클로저 본문도 보게 했다. 클로저에 부작용이 없으면 이전과 같이 사본을 만들지 않는다.
+
+같은 유형을 찾다가 `sort_by`에서도 같은 결함을 확인해 함께 고쳤다. [`predicate_receivers.avo`](../../../crates/avocet-cli/tests/defect_edges/predicate_receivers.avo)는 네 백엔드에서, [`receiver_snapshots.avo`](../../../crates/avocet-cli/tests/defect_edges/receiver_snapshots.avo)는 `sort_by`를 지원하지 않는 WASM을 뺀 네이티브에서 확인한다.
