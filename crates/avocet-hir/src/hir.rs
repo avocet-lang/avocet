@@ -816,7 +816,7 @@ impl IterationEffectSummary {
         }
     }
 
-    fn for_expression_source() -> Self {
+    pub fn for_expression_source() -> Self {
         Self {
             side_effects: IterationFact::Unknown,
             traps: IterationFact::Unknown,
@@ -829,7 +829,7 @@ impl IterationEffectSummary {
         }
     }
 
-    fn for_range_source() -> Self {
+    pub fn for_range_source() -> Self {
         Self {
             side_effects: IterationFact::Unknown,
             traps: IterationFact::Unknown,

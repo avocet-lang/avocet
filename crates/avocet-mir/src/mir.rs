@@ -226,6 +226,30 @@ pub enum MirIterationSource {
 }
 
 impl MirIterationPlan {
+    /// The plan of `for item in list`.
+    pub(crate) fn over_list(list: MirExpr, item_type: Ty) -> Self {
+        Self {
+            source: MirIterationSource::Expression(list),
+            item_type,
+            order: IterationOrder::SourceDefined,
+            access: IterationAccess::ReadOnlyBorrow,
+            effects: IterationEffectSummary::for_expression_source(),
+            adapters: None,
+        }
+    }
+
+    /// The plan of `for i in range`.
+    pub(crate) fn over_range(range: MirRange) -> Self {
+        Self {
+            item_type: range.ty.clone(),
+            source: MirIterationSource::Range(range),
+            order: IterationOrder::SourceDefined,
+            access: IterationAccess::ReadOnlyBorrow,
+            effects: IterationEffectSummary::for_range_source(),
+            adapters: None,
+        }
+    }
+
     /// Applies conservative adapter rewrites before CFG ownership analysis consumes the plan.
     pub fn apply_adapter_optimizations(&mut self) {
         let MirIterationSource::Expression(expr) = &mut self.source else {

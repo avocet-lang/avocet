@@ -1,0 +1,149 @@
+use std.par
+use kernel_loops.lib as lib
+
+fn triangle(n: i64) -> i64 {
+    let mut sum = 0
+    let mut left = n
+    while left > 0 {
+        sum += left
+        left -= 1
+    }
+    return sum
+}
+
+fn kind(n: i64) -> i64 {
+    return match n {
+        1 => 10,
+        2 => 20,
+        3 => 20,
+        _ => {
+            let mut d = n
+            d *= 2
+            d
+        }
+    }
+}
+
+fn root(x: f64) -> f64
+    requires x >= 0.0
+    ensures result >= 0.0
+{
+    let mut g = x / 2.0 + 1.0
+    for _ in 0..30 {
+        g = (g + x / g) / 2.0
+    }
+    return g
+}
+
+fn bump(n: mut i64) {
+    n += 1
+}
+
+fn both(a: i64, b: i64) -> i64 {
+    let mut out = a
+    bump(out)
+    return out * triangle(b)
+}
+
+fn repeated<T>(x: T, n: i64) -> T {
+    let mut last = x
+    for _ in 0..n {
+        last = x
+    }
+    return last
+}
+
+fn halve(x: i32) -> f32 {
+    let mut v = f32(x)
+    v /= 2.0
+    return v
+}
+
+fn triangles(xs: [i64]) -> [i64] {
+    return std.par.map(xs, |x| triangle(x))
+}
+
+
+test "a kernel calls a function with a loop" {
+    assert triangles([1, 2, 3]) == [1, 3, 6]
+    let none_: [i64] = []
+    assert triangles(none_) == none_
+    assert std.par.map([1, 2, 3], triangle) == [1, 3, 6]
+    assert std.par.map([1, 2, 3], lib.upto) == [1, 3, 6]
+    assert std.par.map([1, 2, 3], |x| lib.upto(x) + lib.plain(x)) == [3, 6, 10]
+}
+
+test "match and local changes" {
+    assert std.par.map([1, 2, 3, 4], kind) == [10, 20, 20, 8]
+    let k = 3
+    let ys = std.par.map([1, 2, 3], |x| {
+        let mut acc = k
+        for i in 0..x {
+            acc += i
+        }
+        bump(acc)
+        acc
+    })
+    assert ys == [4, 5, 7]
+    let zs = std.par.map([1, 2, 3], |x| match x {
+        1 => 7,
+        _ => x + k,
+    })
+    assert zs == [7, 5, 6]
+}
+
+test "types" {
+    let hs = std.par.map([i32(1), i32(3)], halve)
+    assert hs == [f32(0.5), f32(1.5)]
+    let bs = std.par.map([1, 2, 3], |x| triangle(x) > 2)
+    assert bs == [false, true, true]
+    assert std.par.map(bs, |b| repeated(b, 2)) == bs
+    assert std.par.map([1.5, 2.5], |b| repeated(b, 2)) == [1.5, 2.5]
+}
+
+test "zip and reduce" {
+    let xs = [1, 2, 3]
+    assert std.par.zip_map(xs, xs, both) == [2, 9, 24]
+    assert std.par.zip_map(xs, [3, 2, 1], |a, b| both(a, b) + k0(a)) == [12, 9, 4 + 0]
+    assert std.par.reduce(xs, 100, |acc, x| acc + triangle(x)) == 110
+    assert std.par.reduce(xs, 1, both) == 0 + reduce_by_hand(xs)
+    let e: [i64] = []
+    assert std.par.reduce(e, 5, both) == 5
+    let rs = std.par.map([4.0, 9.0], root)
+    assert (rs[0] - 2.0).abs() < 0.0001
+    assert (rs[1] - 3.0).abs() < 0.0001
+}
+
+fn k0(a: i64) -> i64 {
+    return 0 * a
+}
+
+fn reduce_by_hand(xs: [i64]) -> i64 {
+    let mut acc = 1
+    for x in xs {
+        acc = both(acc, x)
+    }
+    return acc
+}
+
+test "nested in other expressions" {
+    let xs = [3, 1, 2]
+    let n = std.par.map(std.par.map(xs, triangle), |x| triangle(x)).len()
+    assert n == 3
+    if std.par.reduce(std.par.map(xs, triangle), 0, |a, b| a + b) != 10 {
+        assert false
+    }
+    let total = xs.map(|x| std.par.map([x], triangle)[0])
+    assert total == [6, 1, 3]
+    assert xs == [3, 1, 2]
+}
+
+
+async fn later(xs: [i64]) -> i64 {
+    let ys = std.par.map(xs, |x| triangle(x))
+    return std.par.reduce(ys, 0, |a, b| a + triangle(b))
+}
+
+test "in an async function" {
+    assert await later([1, 2, 3]) == 28
+}

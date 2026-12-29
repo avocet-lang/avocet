@@ -1,6 +1,6 @@
 # Hotfix: 커널이 호출하는 함수에 반복문과 가변 변수를 쓸 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-30`
 
 심각도: `S4` | 진단 항목: `IMP-10` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/kernel_function_body.avo`](../../testset/defects/kernel_function_body.avo)
+케이스: [`testset/defects/kernel_function_body.avo`](../../../testset/defects/kernel_function_body.avo)
 
 ```avocet
 fn triangle(n: i64) -> i64 {
@@ -88,23 +88,30 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/kernel_function_body.avo`](../../testset/defects/kernel_function_body.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/kernel_function_body.avo`](../../../testset/defects/kernel_function_body.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 함수를 펼치는 대신 커널에서 부를 수 있는 함수로 컴파일하거나, 펼치기가 제어 흐름을 다루게 한다. 제한을 유지하려면 §6.2에 적는다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 함수를 펼치는 대신 커널에서 부를 수 있는 함수로 컴파일하거나, 펼치기가 제어 흐름을 다루게 한다. 제한을 유지하려면 §6.2에 적는다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a kernel calls a function with a loop” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `kernel_function_body` | JIT, Debug, LLVM Release에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `language_defect_cases_e2e`의 `edges::kernel_loops`(네이티브), `cli_check_build_parity_e2e`의 `std_par_check_diagnoses_unsupported_kernels_with_locations` | 모두 통과 | 통과 |
+| 관련 회귀 | `avocet-mir`의 전체 테스트, `avocet-codegen-mlir`의 GPU·`par`·계약 테스트, `avocet-cli`에서 `compute`, `gpu`, `kernel`, `wasm_build`가 있는 테스트 | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+문서에 적은 원인이 맞았다. 커널은 부르는 함수를 스칼라 식 하나로 펼쳤고, 식으로 나타낼 수 없는 반복문과 대입은 거부했다.
+
+두 계획 중에서 펼치기에 제어 흐름을 더하는 대신 `std.par` 호출을 MIR에서 일반 반복문으로 바꾸는 쪽을 택했다. 커널 생성기마다 반복문, 트랩, 계약을 따로 구현하지 않아도 되고 JIT, Debug, Release의 결과가 일반 코드와 같다. 네이티브 백엔드의 `std.par`는 원래 한 스레드의 반복문이므로 의미가 달라지지 않는다. 대신 이런 커널에는 SIMD와 GPU 코드를 만들지 않으며, 명세 §6.2에 이 점을 적었다. 식으로 펼칠 수 있는 커널은 전과 같은 코드를 만든다.
+
+확인하면서 두 가지를 더 고쳤다. 다른 모듈의 함수는 반복문이 있으면 힙 사용을 검사하기 전에 거부했으므로, 이제 부르는 함수까지 힙 사용을 먼저 검사한다. 계약의 조건도 검사한다. 값을 반환하지 않는 함수를 커널 안에서 부르면 "heap type '()'"이라는 `E5010`이 나왔는데, 지역 변수를 `mut` 인자로 넘기는 정상 코드이므로 허용한다.
+
+WASM은 인라인 커널을 지원하지 않지만, 반복문으로 바뀐 커널은 컴파일되고 같은 결과를 낸다. 커널 클로저 안의 `return`은 여전히 `E4017`이다.

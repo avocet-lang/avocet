@@ -491,29 +491,42 @@ fn std_par_check_diagnoses_unsupported_kernels_with_locations() {
             "E5010",
             3,
         ),
+        // Loops, contracts, `mut` variables and `match` are device-safe: the kernel runs as a loop.
         (
-            "callee with contract",
-            "use std.par\nfn pos(x: i64) -> i64\n    requires x >= 0\n{\n    return x + 1\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| pos(x))\n    println(ys[0])\n}\n",
-            "E4017",
+            "heap allocation behind a loop",
+            "use std.par\nfn len(n: i64) -> i64 {\n    let xs = [n]\n    return xs.len\n}\nfn count(n: i64) -> i64 {\n    let mut acc = 0\n    for i in 0..n {\n        acc += len(i)\n    }\n    return acc\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| count(x))\n    println(ys[0])\n}\n",
+            "E5010",
+            14,
+        ),
+        (
+            "heap allocation in a contract",
+            "use std.par\nfn pos(x: i64) -> i64\n    requires \"{x}\".len > 0\n{\n    return x + 1\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| pos(x))\n    println(ys[0])\n}\n",
+            "E5010",
             8,
         ),
         (
-            "callee with loop",
-            "use std.par\nfn sum_to(n: i64) -> i64 {\n    let mut acc = 0\n    let mut i = 0\n    while i < n {\n        acc += i\n        i += 1\n    }\n    return acc\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| sum_to(x))\n    println(ys[0])\n}\n",
-            "E4017",
-            12,
+            "function without a result as a kernel",
+            "use std.par\nfn nothing(x: i64) {\n}\npub fn main() {\n    let ys = par.map([1, 2], nothing)\n    println(ys.len)\n}\n",
+            "E5010",
+            5,
         ),
         (
-            "mutable local in kernel",
-            "use std.par\npub fn main() {\n    let ys = par.map([1, 2], |x| {\n        let mut y = x\n        y += 1\n        y\n    })\n    println(ys[0])\n}\n",
+            "captured variable changed",
+            "use std.par\npub fn main() {\n    let mut sum = 0\n    let ys = par.map([1, 2], |x| {\n        sum += x\n        x\n    })\n    println(ys[0] + sum)\n}\n",
             "E4017",
             5,
         ),
         (
-            "match in kernel",
-            "use std.par\npub fn main() {\n    let ys = par.map([1, 2], |x| match x {\n        1 => 10\n        _ => x\n    })\n    println(ys[0])\n}\n",
+            "captured variable changed by a call",
+            "use std.par\nfn add(total: mut i64, x: i64) {\n    total += x\n}\npub fn main() {\n    let mut sum = 0\n    let ys = par.map([1, 2], |x| {\n        add(sum, x)\n        x\n    })\n    println(ys[0] + sum)\n}\n",
             "E4017",
-            3,
+            8,
+        ),
+        (
+            "return in a loop of a kernel",
+            "use std.par\npub fn main() {\n    let ys = par.map([1, 2], |x| {\n        for i in 0..x {\n            return i\n        }\n        x\n    })\n    println(ys[0])\n}\n",
+            "E4017",
+            5,
         ),
         (
             "non-inline kernel variable",
@@ -541,18 +554,18 @@ fn std_par_check_diagnoses_unsupported_kernels_with_locations() {
         );
     }
 
-    // Cross-module unsafe and unsupported callees are diagnosed at the call site too.
+    // Cross-module unsafe callees are diagnosed at the call site too.
     let helper = dir.join("helper.avo");
     fs::write(
         &helper,
-        "pub fn bad(x: f64) -> f64 {\n    let xs = [x]\n    return xs[0]\n}\npub fn guarded(x: i64) -> i64\n    requires x >= 0\n{\n    return x + 1\n}\n",
+        "pub fn bad(x: f64) -> f64 {\n    let xs = [x]\n    return xs[0]\n}\npub fn guarded(x: i64) -> i64\n    requires \"{x}\".len > 0\n{\n    return x + 1\n}\n",
     )
     .unwrap();
     for (label, call, expected_code) in [
         ("foreign unsafe", "helper.bad(x)", "E5010"),
-        ("foreign contract", "helper.guarded(x)", "E4017"),
+        ("foreign contract", "helper.guarded(x)", "E5010"),
     ] {
-        let list = if expected_code == "E5010" {
+        let list = if label == "foreign unsafe" {
             "[1.0, 2.0]"
         } else {
             "[1, 2]"

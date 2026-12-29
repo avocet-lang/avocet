@@ -525,20 +525,14 @@ impl<'a> CfgFnBuilder<'a> {
 
     /// Checks `requires a.len == b.len` of `std.par.zip_map` before the call, unless both
     /// arguments have the length of one list or the function requires equal lengths itself.
-    fn check_equal_lengths(
-        &mut self,
-        lowered: &[MirCfgArg],
-        args: &[crate::mir::MirCallArg],
-        span: ByteSpan,
-    ) {
-        let ([a, b, ..], [a_arg, b_arg, ..]) = (lowered, args) else {
+    fn check_equal_lengths(&mut self, lowered: &[MirCfgArg], types: [&Ty; 2], span: ByteSpan) {
+        let [a, b, ..] = lowered else {
             return;
         };
         let (MirOperand::Place(a), MirOperand::Place(b)) = (&a.operand, &b.operand) else {
             return;
         };
-        if !matches!(a_arg.expr.ty, Ty::List(_))
-            || !matches!(b_arg.expr.ty, Ty::List(_))
+        if !types.iter().all(|ty| matches!(ty, Ty::List(_)))
             || a == b
             || self
                 .length_root(a)
@@ -2849,8 +2843,21 @@ impl<'a> CfgFnBuilder<'a> {
                     });
                     return MirOperand::ConstUnit;
                 }
-                if callee_name == "std.par.zip_map" {
-                    self.check_equal_lengths(&lowered_args, args, expr.span);
+                if callee_name == "std.par.zip_map"
+                    && let [a, b, ..] = args.as_slice()
+                {
+                    let types = [&a.expr.ty, &b.expr.ty];
+                    self.check_equal_lengths(&lowered_args, types, expr.span);
+                }
+                if let MirCallee::Method {
+                    receiver, method, ..
+                } = callee
+                    && method == crate::par_kernel::CHECK_EQUAL_LENGTHS
+                    && let [other] = args.as_slice()
+                {
+                    let types = [&receiver.ty, &other.expr.ty];
+                    self.check_equal_lengths(&lowered_args, types, expr.span);
+                    return MirOperand::ConstUnit;
                 }
                 // `ensures result.len == items.len` of `map`, and of `zip_map` for its first list.
                 let same_length = matches!(callee_name.as_str(), "std.par.map" | "std.par.zip_map")

@@ -241,14 +241,12 @@ impl OuterWalker<'_, '_> {
                 cx.check_params(params);
                 cx.visit(body);
                 if body.ty == Ty::Unit && cx.violations.is_empty() && cx.hoists.is_empty() {
-                    cx.push(
-                        body.span,
-                        "Parallel kernel returns '()'; 'std.par' kernels must return a scalar value."
-                            .to_string(),
-                        "'()' is not a scalar kernel result",
-                        KernelFix::NonNumericElements,
-                    );
+                    cx.push_unit_result(body.span);
                 }
+            }
+            MirExprKind::FnRef(_) | MirExprKind::ConstRef { .. } if matches!(&arg.ty, Ty::Fn { ret, .. } if **ret == Ty::Unit) =>
+            {
+                cx.push_unit_result(arg.span);
             }
             MirExprKind::FnRef(id) => {
                 if let Some((span, what)) = cx.probe_fn(*id) {
@@ -394,6 +392,16 @@ impl<'a> KernelCx<'a> {
             callee_site: None,
             fix,
         });
+    }
+
+    fn push_unit_result(&mut self, span: ByteSpan) {
+        self.push(
+            span,
+            "Parallel kernel returns '()'; 'std.par' kernels must return a scalar value."
+                .to_string(),
+            "'()' is not a scalar kernel result",
+            KernelFix::NonNumericElements,
+        );
     }
 
     fn check_params(&mut self, params: &[HirLambdaParam]) {
@@ -776,7 +784,8 @@ impl<'a> KernelCx<'a> {
                 format!("parameter '{}' has heap type '{}'", p.name, p.ty),
             ));
         }
-        if !sub.is_kernel_value(&f.sig.return_type) {
+        // A function without a value changes its `mut` parameters.
+        if f.sig.return_type != Ty::Unit && !sub.is_kernel_value(&f.sig.return_type) {
             return Some((
                 f.sig.span,
                 format!("it returns heap type '{}'", f.sig.return_type),
@@ -788,6 +797,15 @@ impl<'a> KernelCx<'a> {
         }
         sub.visiting = std::mem::take(&mut self.visiting);
         sub.visit_block(&f.body);
+        for clause in f
+            .contracts
+            .iter()
+            .flat_map(|c| std::iter::once(&c.check).chain(&c.olds))
+        {
+            if let Some((span, label)) = sub.probe_fn(clause.id) {
+                sub.push(span, String::new(), label, KernelFix::UnsafeCallee);
+            }
+        }
         self.visiting = std::mem::take(&mut sub.visiting);
         self.visiting.remove(&id);
         sub.violations

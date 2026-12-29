@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [커널이 호출하는 함수에 반복문과 가변 변수를 쓸 수 없음](2026-12-28-kernel-function-body.md) | 커널이 호출하는 함수의 반복문과 가변 변수를 거부 | 완료 |
 | [`TaskScope`를 받은 함수에서 태스크를 만들 수 없음](2026-12-28-scope-parameter-spawn.md) | `TaskScope` 매개변수의 `spawn`을 `E2044`로 거부 | 완료 |
 | [커널에서 제네릭 함수를 호출하면 힙 타입으로 잘못 판단함](2026-12-28-kernel-generic-function.md) | `i64`로 호출한 제네릭 함수를 힙 타입 `T`로 보고 `E5010`으로 거부 | 완료 |
 | [`mut` 매개변수가 있는 함수를 값으로 쓸 수 없음](2026-12-28-function-value-mut-parameter.md) | `let step = increment`가 `E4017`. 함수 타입에도 `mut`를 적을 수 없음 | 완료 |

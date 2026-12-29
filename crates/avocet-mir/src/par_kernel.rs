@@ -7,11 +7,12 @@ use avocet_diag::ByteSpan;
 use avocet_hir::const_eval::{ConstVal, eval_const_expr, eval_consts, parse_int_literal};
 use avocet_hir::{
     BindingOrigin, FnId, HirBlock, HirCallee, HirExpr, HirExprKind, HirIterationSource,
-    HirLambdaParam, HirProgram, HirStmt, HirStringPart, LocalId, LocalInfo, Ty,
+    HirLambdaParam, HirPattern, HirPatternKind, HirProgram, HirStmt, HirStringPart, LocalId,
+    LocalInfo, Ty,
 };
-use avocet_parser::{BinaryOp, UnaryOp};
+use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 
-use crate::ffi_safety::visit_block_stmts;
+use crate::ffi_safety::{visit_block_exprs, visit_block_stmts};
 use crate::kernel_safety::kernel_arg_index;
 use crate::{
     MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationPlan,
@@ -21,6 +22,8 @@ use crate::{
 
 /// Maximum AST budget when normalizing early `return`s and expanding user functions into a kernel.
 const MAX_KERNEL_EXPAND_NODES: usize = 512;
+/// Internal list method of [`run_as_loop`]: traps unless the other list has the same length.
+pub(crate) const CHECK_EQUAL_LENGTHS: &str = "$check_equal_lengths";
 /// Maximum transitive call nesting depth when expanding user functions into a kernel.
 const MAX_KERNEL_CALL_DEPTH: usize = 16;
 
@@ -86,7 +89,10 @@ pub enum KernelFnRejection {
     /// Violates the `E5010` device-safety rules (non-scalar type, heap allocation, host call,
     /// recursion).
     Unsafe(String),
-    /// Scalar code using a construct not supported by native `std.par` kernels (`E4017`).
+    /// Device-safe scalar code that an inline kernel cannot express, such as a loop. A launch
+    /// that calls it runs as an ordinary loop on the CPU ([`run_as_loop`]).
+    Loop(String),
+    /// Code that no `std.par` kernel supports (`E4017`).
     Unsupported(String),
 }
 
@@ -100,6 +106,19 @@ pub struct KernelSupportError {
     pub span: ByteSpan,
     pub what: String,
     pub label: String,
+    /// Whether the launch can run as an ordinary loop instead ([`run_as_loop`]).
+    pub as_loop: bool,
+}
+
+impl KernelSupportError {
+    /// Why the function that contains the construct has no template.
+    fn rejection(self) -> KernelFnRejection {
+        if self.as_loop {
+            KernelFnRejection::Loop(self.what)
+        } else {
+            KernelFnRejection::Unsupported(self.what)
+        }
+    }
 }
 
 /// Collects the scalar kernel's free local bindings in local-ID order.
@@ -484,10 +503,13 @@ pub struct KernelExpansionResult {
 }
 
 /// Expands non-recursive pure scalar user function calls inside every `std.par` kernel of
-/// `program`, including calls to functions from other modules supplied in `imported`.
+/// `program`, including calls to functions from other modules supplied in `imported`. A launch
+/// whose kernel is device-safe but not expressible inline becomes an ordinary loop. `unsafe_kernels`
+/// holds the kernels already reported as `E5010`.
 pub fn expand_par_kernels(
     program: &mut MirProgram,
     imported: &ImportedKernelFns,
+    unsafe_kernels: &HashSet<ByteSpan>,
 ) -> KernelExpansionResult {
     let base_consts = eval_consts(program.imported_consts.iter().chain(&program.consts));
     let snapshot_fns: Vec<MirFn> = program.functions.clone();
@@ -495,7 +517,9 @@ pub fn expand_par_kernels(
         fns: &snapshot_fns,
         base_consts: &base_consts,
         imported,
+        unsafe_kernels,
         cache: HashMap::new(),
+        safety: HashMap::new(),
         visiting: HashSet::new(),
     };
     let mut result = KernelExpansionResult::default();
@@ -566,7 +590,9 @@ pub fn export_kernel_fns(
         fns: &program.functions,
         base_consts: &base_consts,
         imported,
+        unsafe_kernels: &HashSet::new(),
         cache: HashMap::new(),
+        safety: HashMap::new(),
         visiting: HashSet::new(),
     };
     let mut out = ImportedKernelFns::new();
@@ -584,7 +610,10 @@ struct TemplateBuilder<'a> {
     fns: &'a [MirFn],
     base_consts: &'a HashMap<String, ConstVal>,
     imported: &'a ImportedKernelFns,
+    unsafe_kernels: &'a HashSet<ByteSpan>,
     cache: HashMap<FnId, Result<KernelFnTemplate, KernelFnRejection>>,
+    /// Why each checked function breaks the device-safety rules, if it does.
+    safety: HashMap<FnId, Option<String>>,
     visiting: HashSet<FnId>,
 }
 
@@ -621,47 +650,96 @@ impl<'a> TemplateBuilder<'a> {
         res
     }
 
-    fn build_template(&mut self, f: &MirFn) -> Result<KernelFnTemplate, KernelFnRejection> {
+    /// Why `f`, or a function it calls, breaks the device-safety rules.
+    fn unsafe_reason(&mut self, f: &'a MirFn) -> Option<String> {
+        if let Some(known) = self.safety.get(&f.sig.id) {
+            return known.clone();
+        }
+        // A function that reaches itself is recursive, and so is every function that calls it.
+        let recursive = format!(
+            "recursive call to '{}'",
+            crate::source_method_name(&f.sig.name)
+        );
+        self.safety.insert(f.sig.id, Some(recursive));
+        let reason = self.find_unsafe_reason(f);
+        self.safety.insert(f.sig.id, reason.clone());
+        reason
+    }
+
+    fn find_unsafe_reason(&mut self, f: &'a MirFn) -> Option<String> {
+        // Every type parameter stands for a scalar: each call checks its type arguments.
+        let generics = f.sig.generic_params.iter();
+        let as_scalars: HashMap<String, Ty> = generics.map(|g| (g.clone(), Ty::I64)).collect();
+        let is_scalar = |ty: &Ty| is_kernel_scalar(&crate::monomorph::subst_ty(ty, &as_scalars));
+        if let Some(p) = f.sig.params.iter().find(|p| !is_scalar(&p.ty)) {
+            let (name, ty) = (&p.name, &p.ty);
+            return Some(format!("parameter '{name}' has non-scalar type '{ty}'"));
+        }
+        if f.sig.return_type != Ty::Unit && !is_scalar(&f.sig.return_type) {
+            return Some(format!("returns non-scalar type '{}'", f.sig.return_type));
+        }
+        let mut body = f.body.clone();
+        crate::monomorph::subst_block(&mut body, &as_scalars);
+        if let Some((_, reason)) = first_kernel_safety_violation_in_block(&body) {
+            return Some(reason);
+        }
+
+        let clauses = f.contracts.iter();
+        let mut callees: Vec<FnId> = clauses
+            .flat_map(|c| std::iter::once(&c.check).chain(&c.olds))
+            .map(|clause| clause.id)
+            .collect();
+        let mut foreign = None;
+        visit_block_exprs(&f.body, &mut |e| match &e.kind {
+            MirExprKind::Call {
+                callee: MirCallee::Function(id),
+                ..
+            } => callees.push(*id),
+            MirExprKind::Call {
+                callee: MirCallee::ImportedFunction { module, name },
+                ..
+            } => {
+                let key = (module.clone(), name.clone());
+                if let Some(Err(KernelFnRejection::Unsafe(reason))) = self.imported.get(&key) {
+                    foreign.get_or_insert_with(|| reason.clone());
+                }
+            }
+            _ => {}
+        });
+        if foreign.is_some() {
+            return foreign;
+        }
+        callees
+            .into_iter()
+            .find_map(|id| self.unsafe_reason(self.fn_by_id(id)?))
+    }
+
+    fn build_template(&mut self, f: &'a MirFn) -> Result<KernelFnTemplate, KernelFnRejection> {
+        if let Some(reason) = self.unsafe_reason(f) {
+            return Err(KernelFnRejection::Unsafe(reason));
+        }
         if f.sig.is_async {
             return Err(KernelFnRejection::Unsupported(
                 "calling an 'async' function".to_string(),
             ));
         }
         if !f.contracts.is_empty() {
-            return Err(KernelFnRejection::Unsupported(
+            return Err(KernelFnRejection::Loop(
                 "calling a function with 'requires'/'ensures' contracts".to_string(),
             ));
         }
         if f.sig.params.iter().any(|p| p.is_mut) {
-            return Err(KernelFnRejection::Unsupported(
+            return Err(KernelFnRejection::Loop(
                 "calling a function with a 'mut' parameter".to_string(),
             ));
         }
-        // Every type parameter stands for a scalar: each call checks its type arguments.
-        let generics = &f.sig.generic_params;
-        let as_scalars: HashMap<String, Ty> =
-            generics.iter().map(|g| (g.clone(), Ty::I64)).collect();
-        let is_scalar = |ty: &Ty| is_kernel_scalar(&crate::monomorph::subst_ty(ty, &as_scalars));
-        if let Some(p) = f.sig.params.iter().find(|p| !is_scalar(&p.ty)) {
-            return Err(KernelFnRejection::Unsafe(format!(
-                "parameter '{}' has non-scalar type '{}'",
-                p.name, p.ty
-            )));
+        if f.sig.return_type == Ty::Unit {
+            return Err(KernelFnRejection::Loop(
+                "calling a function without a result".to_string(),
+            ));
         }
-        if !is_scalar(&f.sig.return_type) {
-            return Err(KernelFnRejection::Unsafe(format!(
-                "returns non-scalar type '{}'",
-                f.sig.return_type
-            )));
-        }
-
         let mut locals = f.locals.clone();
         let mut body = f.body.clone();
-        let mut scalar_body = body.clone();
-        crate::monomorph::subst_block(&mut scalar_body, &as_scalars);
-        if let Some((_, reason)) = first_kernel_safety_violation_in_block(&scalar_body) {
-            return Err(KernelFnRejection::Unsafe(reason));
-        }
         let mut const_env = self.base_consts.clone();
         fold_consts_in_block(&mut body, &mut const_env);
 
@@ -678,10 +756,11 @@ impl<'a> TemplateBuilder<'a> {
         self.expand_in_template_expr(&mut expr, &mut locals, &mut budget)?;
 
         // Operators depend on the types: a call of a generic function checks its instance.
+        let generics = &f.sig.generic_params;
         if generics.is_empty()
             && let Some(err) = first_kernel_support_error(&expr, &HashMap::new())
         {
-            return Err(KernelFnRejection::Unsupported(err.what));
+            return Err(err.rejection());
         }
 
         let param_ids: HashSet<LocalId> = f.sig.params.iter().map(|p| p.local_id).collect();
@@ -716,7 +795,7 @@ impl<'a> TemplateBuilder<'a> {
         budget: &mut usize,
     ) -> Result<(), KernelFnRejection> {
         if *budget == 0 {
-            return Err(KernelFnRejection::Unsupported(
+            return Err(KernelFnRejection::Loop(
                 "expanded kernel function exceeds size limit".to_string(),
             ));
         }
@@ -761,7 +840,7 @@ impl<'a> TemplateBuilder<'a> {
                 match callee {
                     MirCallee::Function(callee_id) => {
                         if self.visiting.len() >= MAX_KERNEL_CALL_DEPTH {
-                            return Err(KernelFnRejection::Unsupported(
+                            return Err(KernelFnRejection::Loop(
                                 "kernel call nesting exceeds depth limit".to_string(),
                             ));
                         }
@@ -780,7 +859,7 @@ impl<'a> TemplateBuilder<'a> {
                             )));
                         }
                         if self.visiting.len() >= MAX_KERNEL_CALL_DEPTH {
-                            return Err(KernelFnRejection::Unsupported(
+                            return Err(KernelFnRejection::Loop(
                                 "kernel call nesting exceeds depth limit".to_string(),
                             ));
                         }
@@ -1047,6 +1126,11 @@ fn expand_outer_expr(
                         expand_outer_expr(&mut arg.expr, caller_locals, cx, rejections, changed);
                     }
                 }
+                if needs_loop(name, args, expr.span, cx.unsafe_kernels, rejections) {
+                    let (name, args) = (name.clone(), std::mem::take(args));
+                    *expr = run_as_loop(&name, args, &expr.ty, expr.span, caller_locals);
+                    *changed = true;
+                }
                 return;
             }
             match callee {
@@ -1125,6 +1209,225 @@ fn expand_outer_expr(
         }
         _ => {}
     }
+}
+
+/// Whether the kernel of a launch is device-safe but uses constructs that inline kernels lack.
+fn needs_loop(
+    name: &str,
+    args: &[MirCallArg],
+    span: ByteSpan,
+    unsafe_kernels: &HashSet<ByteSpan>,
+    rejections: &HashMap<ByteSpan, KernelFnRejection>,
+) -> bool {
+    let is_unsafe = |span: &ByteSpan| {
+        unsafe_kernels.contains(span)
+            || matches!(rejections.get(span), Some(KernelFnRejection::Unsafe(_)))
+    };
+    if args.iter().any(|arg| is_unsafe(&arg.expr.span)) {
+        return false;
+    }
+    let mut errors = Vec::new();
+    validate_kernel_call(name, args, span, rejections, &mut errors);
+    !errors.is_empty() && errors.iter().all(|error| error.as_loop)
+}
+
+/// Builds the nodes of [`run_as_loop`], all at the span of the launch.
+struct LoopBuilder<'a> {
+    locals: &'a mut Vec<LocalInfo>,
+    span: ByteSpan,
+}
+
+impl LoopBuilder<'_> {
+    fn expr(&self, kind: MirExprKind, ty: Ty) -> MirExpr {
+        let span = self.span;
+        MirExpr { kind, ty, span }
+    }
+
+    fn block(&self, stmts: Vec<MirStmt>, tail: Option<MirExpr>) -> MirBlock {
+        MirBlock {
+            stmts,
+            ty: tail.as_ref().map_or(Ty::Unit, |tail| tail.ty.clone()),
+            tail_expr: tail.map(Box::new),
+            span: self.span,
+        }
+    }
+
+    fn local(&mut self, name: &str, ty: &Ty, is_mut: bool) -> MirExpr {
+        let id = LocalId(self.locals.len());
+        self.locals.push(LocalInfo {
+            id,
+            name: format!("__par_{name}_{}", id.0),
+            ty: ty.clone(),
+            is_mut,
+            origin: BindingOrigin::Let {
+                insert_mut_at: self.span.start,
+            },
+            decl_span: self.span,
+            borrowed: false,
+            inline_arg: false,
+        });
+        self.expr(MirExprKind::Local(id), ty.clone())
+    }
+
+    fn bind(&self, local: &MirExpr, value: MirExpr) -> MirStmt {
+        MirStmt::Let {
+            local_id: local_id(local),
+            value,
+            span: self.span,
+        }
+    }
+
+    fn call(&self, callee: MirCallee, args: Vec<MirExpr>, ty: Ty) -> MirExpr {
+        let args = args.into_iter().map(|expr| MirCallArg {
+            pass_by_mut: false,
+            span: expr.span,
+            expr,
+        });
+        let args = args.collect();
+        self.expr(MirExprKind::Call { callee, args }, ty)
+    }
+
+    fn method(&self, receiver: &MirExpr, name: &str, args: Vec<MirExpr>, ty: Ty) -> MirExpr {
+        let callee = MirCallee::Method {
+            receiver: Box::new(receiver.clone()),
+            method: name.to_string(),
+            is_mut_self: name == "push",
+        };
+        self.call(callee, args, ty)
+    }
+
+    /// The statements and the value of one call of `kernel` with `args`.
+    fn apply(&self, kernel: &MirExpr, args: Vec<MirExpr>, ret: &Ty) -> (Vec<MirStmt>, MirExpr) {
+        let callee = match &kernel.kind {
+            MirExprKind::Lambda { params, body } => {
+                let params = params.iter().map(|param| param.local_id);
+                let lets = params.zip(args).map(|(local_id, value)| MirStmt::Let {
+                    local_id,
+                    value,
+                    span: self.span,
+                });
+                return (lets.collect(), (**body).clone());
+            }
+            MirExprKind::FnRef(id) => MirCallee::Function(*id),
+            MirExprKind::ConstRef { name, .. } => {
+                let (module, name) = name.rsplit_once('.').unwrap_or(("", name));
+                MirCallee::ImportedFunction {
+                    module: module.to_string(),
+                    name: name.to_string(),
+                }
+            }
+            _ => unreachable!("only closures and functions are accepted as kernels"),
+        };
+        (Vec::new(), self.call(callee, args, ret.clone()))
+    }
+}
+
+fn local_id(local: &MirExpr) -> LocalId {
+    match local.kind {
+        MirExprKind::Local(id) => id,
+        _ => unreachable!("not a local"),
+    }
+}
+
+/// The ordinary loop that computes `std.par.<name>(args)`. The kernel is ordinary code in it, so
+/// every backend compiles its loops, `mut` variables, contracts and calls as it does elsewhere.
+fn run_as_loop(
+    name: &str,
+    args: Vec<MirCallArg>,
+    ty: &Ty,
+    span: ByteSpan,
+    locals: &mut Vec<LocalInfo>,
+) -> MirExpr {
+    let mut b = LoopBuilder { locals, span };
+    let mut args = args.into_iter().map(|arg| arg.expr);
+    let mut next = || args.next().expect("validated argument count");
+    let elem = |list: &MirExpr| match &list.ty {
+        Ty::List(elem) => (**elem).clone(),
+        _ => Ty::Error,
+    };
+
+    let source = next();
+    let item_ty = elem(&source);
+    let items = b.local("items", &source.ty, false);
+    let mut stmts = vec![b.bind(&items, source)];
+    // The second list of `zip_map` or the initial value of `reduce`.
+    let second = (name != "map").then(&mut next);
+    let kernel = next();
+
+    let result = b.local("result", ty, true);
+    let ret = match (name, ty) {
+        ("reduce", _) => ty.clone(),
+        (_, Ty::List(elem)) => (**elem).clone(),
+        _ => Ty::Error,
+    };
+    let store = |b: &LoopBuilder<'_>, args: Vec<MirExpr>| {
+        let (mut stmts, value) = b.apply(&kernel, args, &ret);
+        stmts.push(if name == "reduce" {
+            MirStmt::Assign {
+                target: result.clone(),
+                op: AssignOp::Assign,
+                value,
+                span,
+            }
+        } else {
+            MirStmt::Expr(b.method(&result, "push", vec![value], Ty::Unit))
+        });
+        b.block(stmts, None)
+    };
+
+    let (binding, plan, body) = match (name, second) {
+        ("zip_map", Some(other)) => {
+            let others = b.local("others", &other.ty, false);
+            stmts.push(b.bind(&others, other));
+            // `requires a.len == b.len` of `zip_map`.
+            let other = vec![others.clone()];
+            let check = b.method(&items, CHECK_EQUAL_LENGTHS, other, Ty::Unit);
+            stmts.push(MirStmt::Expr(check));
+
+            let index = b.local("index", &Ty::I64, false);
+            let at = |list: &MirExpr| {
+                let (base, index) = (Box::new(list.clone()), Box::new(index.clone()));
+                b.expr(MirExprKind::Index { base, index }, elem(list))
+            };
+            let body = store(&b, vec![at(&items), at(&others)]);
+            let range = MirRange {
+                start: b.expr(MirExprKind::IntLit("0".to_string()), Ty::I64),
+                end: b.method(&items, "len", Vec::new(), Ty::I64),
+                step: None,
+                ty: Ty::I64,
+                span,
+            };
+            (index, MirIterationPlan::over_range(range), body)
+        }
+        (_, second) => {
+            let item = b.local("item", &item_ty, false);
+            let mut args = vec![item.clone()];
+            if let Some(init) = second {
+                stmts.push(b.bind(&result, init));
+                args.insert(0, result.clone());
+            }
+            let body = store(&b, args);
+            (item, MirIterationPlan::over_list(items, item_ty), body)
+        }
+    };
+    if name != "reduce" {
+        stmts.push(b.bind(
+            &result,
+            b.expr(MirExprKind::ListLit(Vec::new()), ty.clone()),
+        ));
+    }
+    stmts.push(MirStmt::For {
+        pattern: HirPattern {
+            kind: HirPatternKind::Binding(local_id(&binding)),
+            ty: binding.ty.clone(),
+            span,
+        },
+        plan,
+        body,
+        span,
+    });
+    let block = b.block(stmts, Some(result));
+    b.expr(MirExprKind::Block(block), ty.clone())
 }
 
 fn expand_kernel_arg(
@@ -1436,7 +1739,7 @@ fn template_instance(
     if !subst.values().any(is_open)
         && let Some(err) = first_kernel_support_error(&instance.body, &HashMap::new())
     {
-        return Err(KernelFnRejection::Unsupported(err.what));
+        return Err(err.rejection());
     }
     Ok(instance)
 }
@@ -1621,7 +1924,7 @@ fn normalize_block_with_cont(
     budget: &mut usize,
 ) -> Result<MirExpr, KernelFnRejection> {
     if *budget == 0 {
-        return Err(KernelFnRejection::Unsupported(
+        return Err(KernelFnRejection::Loop(
             "expanded kernel function exceeds size limit".to_string(),
         ));
     }
@@ -1643,7 +1946,7 @@ fn normalize_block_with_cont(
             return normalize_returning_expr(tail_expr, cont, ret_ty, budget);
         }
         return cont.cloned().ok_or_else(|| {
-            KernelFnRejection::Unsupported("function path without return value".to_string())
+            KernelFnRejection::Loop("function path without return value".to_string())
         });
     };
 
@@ -1658,7 +1961,7 @@ fn normalize_block_with_cont(
                 Ok(v.clone())
             }
         }
-        MirStmt::Return { value: None, .. } => Err(KernelFnRejection::Unsupported(
+        MirStmt::Return { value: None, .. } => Err(KernelFnRejection::Loop(
             "unit return in scalar kernel function".to_string(),
         )),
         MirStmt::Let {
@@ -1745,7 +2048,7 @@ fn normalize_block_with_cont(
                     });
                 }
             }
-            Err(KernelFnRejection::Unsupported(
+            Err(KernelFnRejection::Loop(
                 "diverging 'return' inside 'let' initializer".to_string(),
             ))
         }
@@ -1770,17 +2073,13 @@ fn normalize_block_with_cont(
             };
             normalize_returning_expr(expr, next_cont.as_ref(), ret_ty, budget)
         }
-        MirStmt::Assign { .. } => Err(KernelFnRejection::Unsupported(
+        MirStmt::Assign { .. } => Err(KernelFnRejection::Loop(
             "mutable variable assignment".to_string(),
         )),
-        MirStmt::While { .. } => Err(KernelFnRejection::Unsupported("'while' loop".to_string())),
-        MirStmt::For { .. } => Err(KernelFnRejection::Unsupported("'for' loop".to_string())),
-        MirStmt::Assert { .. } => Err(KernelFnRejection::Unsupported(
-            "'assert' statement".to_string(),
-        )),
-        MirStmt::Defer { .. } => Err(KernelFnRejection::Unsupported(
-            "'defer' statement".to_string(),
-        )),
+        MirStmt::While { .. } => Err(KernelFnRejection::Loop("'while' loop".to_string())),
+        MirStmt::For { .. } => Err(KernelFnRejection::Loop("'for' loop".to_string())),
+        MirStmt::Assert { .. } => Err(KernelFnRejection::Loop("'assert' statement".to_string())),
+        MirStmt::Defer { .. } => Err(KernelFnRejection::Loop("'defer' statement".to_string())),
     }
 }
 
@@ -1791,7 +2090,7 @@ fn normalize_returning_expr(
     budget: &mut usize,
 ) -> Result<MirExpr, KernelFnRejection> {
     if *budget == 0 {
-        return Err(KernelFnRejection::Unsupported(
+        return Err(KernelFnRejection::Loop(
             "expanded kernel function exceeds size limit".to_string(),
         ));
     }
@@ -1812,7 +2111,7 @@ fn normalize_returning_expr(
             else_branch,
         } => {
             if expr_contains_return(condition) {
-                return Err(KernelFnRejection::Unsupported(
+                return Err(KernelFnRejection::Loop(
                     "'return' inside 'if' condition".to_string(),
                 ));
             }
@@ -1844,9 +2143,7 @@ fn normalize_returning_expr(
                     }
                 }
                 None => cont.cloned().ok_or_else(|| {
-                    KernelFnRejection::Unsupported(
-                        "missing 'else' branch for returning 'if'".to_string(),
-                    )
+                    KernelFnRejection::Loop("missing 'else' branch for returning 'if'".to_string())
                 })?,
             };
             Ok(MirExpr {
@@ -1859,7 +2156,7 @@ fn normalize_returning_expr(
                 span: expr.span,
             })
         }
-        _ => Err(KernelFnRejection::Unsupported(
+        _ => Err(KernelFnRejection::Loop(
             "nested 'return' expression".to_string(),
         )),
     }
@@ -2306,6 +2603,7 @@ pub fn validate_kernel_call(
                 span: call_span,
                 what: format!("'std.par.{name}'"),
                 label: "unsupported 'std.par' operation".to_string(),
+                as_loop: false,
             });
             return;
         }
@@ -2315,6 +2613,7 @@ pub fn validate_kernel_call(
             span: call_span,
             what: format!("'std.par.{name}' with {} argument(s)", args.len()),
             label: format!("expected {expected_args} argument(s)"),
+            as_loop: false,
         });
         return;
     }
@@ -2329,11 +2628,12 @@ pub fn validate_kernel_call(
                     // Already reported as `E5010` by `kernel_safety`.
                     return;
                 }
-                KernelFnRejection::Unsupported(reason) => {
+                KernelFnRejection::Loop(reason) | KernelFnRejection::Unsupported(reason) => {
                     out.push(KernelSupportError {
                         span: kernel_arg.span,
                         what: format!("this 'std.par.{name}' kernel function ({reason})"),
                         label: reason.clone(),
+                        as_loop: matches!(rej, KernelFnRejection::Loop(_)),
                     });
                     return;
                 }
@@ -2343,6 +2643,7 @@ pub fn validate_kernel_call(
             span: kernel_arg.span,
             what: format!("non-inline kernel functions in 'std.par.{name}'"),
             label: "pass an inline scalar lambda or a pure scalar function".to_string(),
+            as_loop: false,
         });
         return;
     };
@@ -2351,6 +2652,7 @@ pub fn validate_kernel_call(
             span: kernel_arg.span,
             what: format!("'std.par.{name}' kernel with {} parameter(s)", params.len()),
             label: format!("expected {expected_params} parameter(s)"),
+            as_loop: false,
         });
         return;
     }
@@ -2363,6 +2665,7 @@ pub fn validate_kernel_call(
                     p.name, p.ty
                 ),
                 label: format!("unsupported kernel scalar type '{}'", p.ty),
+                as_loop: false,
             });
         }
     }
@@ -2371,9 +2674,63 @@ pub fn validate_kernel_call(
             span: body.span,
             what: format!("'std.par.{name}' kernel returning type '{}'", body.ty),
             label: format!("unsupported kernel return type '{}'", body.ty),
+            as_loop: false,
         });
     }
     validate_kernel_expr(body, rejections, out);
+    reject_impure_kernel(params, body, out);
+}
+
+/// Reports what a kernel can do neither inline nor as a loop: leave the closure with `return`, or
+/// change a variable of the enclosing function.
+fn reject_impure_kernel(
+    params: &[HirLambdaParam],
+    body: &MirExpr,
+    out: &mut Vec<KernelSupportError>,
+) {
+    let mut found = Vec::new();
+    let captured = captured_locals(params, body);
+    let mut check_write = |target: &MirExpr, span: ByteSpan| {
+        let mut root = target;
+        while let MirExprKind::Field { base, .. } | MirExprKind::Index { base, .. } = &root.kind {
+            root = base;
+        }
+        if matches!(root.kind, MirExprKind::Local(id) if captured.contains(&id.0)) {
+            found.push((
+                span,
+                "changing a captured variable inside 'std.par' kernels",
+                "a kernel cannot change a variable of the enclosing function",
+            ));
+        }
+    };
+    let block = expr_as_block(body.clone(), &body.ty, body.span);
+    visit_block_exprs(&block, &mut |e| {
+        if let MirExprKind::Call { args, .. } = &e.kind {
+            for arg in args.iter().filter(|arg| arg.pass_by_mut) {
+                check_write(&arg.expr, arg.span);
+            }
+        }
+    });
+    let mut returns = Vec::new();
+    visit_block_stmts(&block, &mut |stmt| match stmt {
+        MirStmt::Assign { target, span, .. } => check_write(target, *span),
+        MirStmt::Return { span, .. } => returns.push((
+            *span,
+            "'return' inside 'std.par' kernels",
+            "'return' is not supported directly in 'std.par' closures",
+        )),
+        _ => {}
+    });
+    found.extend(returns);
+    for (span, what, label) in found {
+        out.retain(|error| error.span != span);
+        out.push(KernelSupportError {
+            span,
+            what: what.to_string(),
+            label: label.to_string(),
+            as_loop: false,
+        });
+    }
 }
 
 fn first_kernel_support_error(
@@ -2401,31 +2758,37 @@ fn validate_kernel_block(
                 span: *span,
                 what: "mutable variable assignment inside 'std.par' kernels".to_string(),
                 label: "mutable assignment is not supported in 'std.par' kernels".to_string(),
+                as_loop: true,
             }),
             MirStmt::While { span, .. } => out.push(KernelSupportError {
                 span: *span,
                 what: "'while' loops inside 'std.par' kernels".to_string(),
                 label: "loops are not supported in 'std.par' kernels".to_string(),
+                as_loop: true,
             }),
             MirStmt::For { span, .. } => out.push(KernelSupportError {
                 span: *span,
                 what: "'for' loops inside 'std.par' kernels".to_string(),
                 label: "loops are not supported in 'std.par' kernels".to_string(),
+                as_loop: true,
             }),
             MirStmt::Assert { span, .. } => out.push(KernelSupportError {
                 span: *span,
                 what: "'assert' statements inside 'std.par' kernels".to_string(),
                 label: "'assert' is not supported in 'std.par' kernels".to_string(),
+                as_loop: true,
             }),
             MirStmt::Defer { span, .. } => out.push(KernelSupportError {
                 span: *span,
                 what: "'defer' statements inside 'std.par' kernels".to_string(),
                 label: "'defer' is not supported in 'std.par' kernels".to_string(),
+                as_loop: false,
             }),
             MirStmt::Return { span, .. } => out.push(KernelSupportError {
                 span: *span,
                 what: "'return' inside 'std.par' kernels".to_string(),
                 label: "'return' is not supported directly in 'std.par' closures".to_string(),
+                as_loop: false,
             }),
         }
     }
@@ -2436,6 +2799,7 @@ fn validate_kernel_block(
             span: block.span,
             what: "a 'std.par' kernel block without a value".to_string(),
             label: "kernel block must produce a scalar value".to_string(),
+            as_loop: false,
         });
     }
 }
@@ -2462,6 +2826,7 @@ fn validate_kernel_expr(
                         expr.ty
                     ),
                     label: format!("unsupported kernel scalar type '{}'", expr.ty),
+                    as_loop: false,
                 });
             }
         }
@@ -2479,6 +2844,7 @@ fn validate_kernel_expr(
                 span: expr.span,
                 what: format!("unary operator '{op:?}' inside 'std.par' kernels"),
                 label: "unsupported unary operator in 'std.par' kernel".to_string(),
+                as_loop: true,
             }),
         },
         MirExprKind::Binary {
@@ -2533,6 +2899,7 @@ fn validate_kernel_expr(
                         left.ty
                     ),
                     label: "unsupported operator in 'std.par' kernel".to_string(),
+                    as_loop: true,
                 });
                 return;
             }
@@ -2566,10 +2933,12 @@ fn validate_kernel_expr(
                 if let Some(rej) = rejections.get(&expr.span) {
                     match rej {
                         KernelFnRejection::Unsafe(_) => {}
-                        KernelFnRejection::Unsupported(reason) => out.push(KernelSupportError {
+                        KernelFnRejection::Loop(reason)
+                        | KernelFnRejection::Unsupported(reason) => out.push(KernelSupportError {
                             span: expr.span,
                             what: format!("this call inside 'std.par' kernels ({reason})"),
                             label: reason.clone(),
+                            as_loop: matches!(rej, KernelFnRejection::Loop(_)),
                         }),
                     }
                 } else {
@@ -2577,6 +2946,7 @@ fn validate_kernel_expr(
                         span: expr.span,
                         what: "this function call inside 'std.par' kernels".to_string(),
                         label: "unsupported function call in 'std.par' kernel".to_string(),
+                        as_loop: false,
                     });
                 }
             }
@@ -2584,11 +2954,13 @@ fn validate_kernel_expr(
                 span: expr.span,
                 what: format!("method '.{method}' inside 'std.par' kernels"),
                 label: format!("method '.{method}' is not supported in 'std.par' kernels"),
+                as_loop: true,
             }),
             _ => out.push(KernelSupportError {
                 span: expr.span,
                 what: "this call inside 'std.par' kernels".to_string(),
                 label: "unsupported call in 'std.par' kernel".to_string(),
+                as_loop: false,
             }),
         },
         MirExprKind::If {
@@ -2606,6 +2978,7 @@ fn validate_kernel_expr(
                     span: expr.span,
                     what: "an 'if' expression without 'else' inside 'std.par' kernels".to_string(),
                     label: "add an 'else' branch".to_string(),
+                    as_loop: false,
                 });
             }
         }
@@ -2616,11 +2989,13 @@ fn validate_kernel_expr(
             span: expr.span,
             what: "'match' expressions inside 'std.par' kernels".to_string(),
             label: "'match' is not supported in 'std.par' kernels".to_string(),
+            as_loop: true,
         }),
         _ => out.push(KernelSupportError {
             span: expr.span,
             what: "this expression inside 'std.par' kernels".to_string(),
             label: "unsupported expression in 'std.par' kernel".to_string(),
+            as_loop: false,
         }),
     }
 }

@@ -181,7 +181,8 @@ fn lower_with_imports(
     }
     // Expand non-recursive pure scalar user function calls inside `std.par` kernels in common
     // MIR so both native backends lower the exact same scalar kernel body.
-    let kernel_expansion = par_kernel::expand_par_kernels(&mut program, imported_kernels);
+    let kernel_expansion =
+        par_kernel::expand_par_kernels(&mut program, imported_kernels, &e5010_kernels);
     // Every plan is concrete now: generate the equality function of each compared type before
     // ownership analysis infers their borrowed parameters (DESIGN-FE-003).
     value_eq_glue::run_value_eq_glue_pass(source, &mut program);

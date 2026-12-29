@@ -209,6 +209,8 @@ impl Visitor<'_, '_> {
                             self.kernel_rejections,
                             &mut errors,
                         );
+                        // A launch with only these runs as a loop.
+                        errors.retain(|err| !err.as_loop);
                         for err in errors {
                             self.report_span(err.span, &err.what, &err.label);
                         }
