@@ -190,7 +190,7 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 | 8b | `6162882` | `af144b4` | 0건 (`manifest.json`: `3a473b0a…`) | 통과 (20모듈, `pub(super)` 104) | 진입 프롤로그와 비동기 프레임을 `slots::lower_entry_frame`으로 이동 (`EntryFrame` 반환). `slotted`는 `slots`만 쓰므로 `deps`의 `lower.rs` 예외 제거, 비동기 프레임/타임아웃/스택 값 E2E 13/13 |
 | 9a | `af144b4` | `8cecfca` | 0건 (`manifest.json`: `975ed1f7…`) | 통과 (20모듈, `pub(super)` 103) | `ContractCheck`를 `contracts::lower_contract_check`로 이동, 계약 조건/이전 값 E2E 9/9 |
 | 9b | `8cecfca` | `d3db91a` | 0건 (`manifest.json`: `d6819d35…`) | 통과 (21모듈, `pub(super)` 104) | `lower/insts.rs` 생성 (`lower_inst`, 대입·복합 대입·`promote_atomic` 메서드), 시프트/Map 순서/MVS/힙 해제 E2E 66/66 |
-| 9c | `d3db91a` | `ffda121` | 실행하지 않음 | 통과 (21모듈, `pub(super)` 104) | `terminators::lower_terminator` 추출. `lower_cfg_body`는 조율만 한다, 비동기 프레임/LLVM 값 E2E 25/25 |
+| 9c | `d3db91a` | `ffda121` | 0건 (`manifest.json`: `e078f6b9…`) | 통과 (21모듈, `pub(super)` 104) | `terminators::lower_terminator` 추출. `lower_cfg_body`는 조율만 한다, 비동기 프레임/LLVM 값 E2E 25/25 |
 
 ### 중간 검증 시점 (단계 5b `5dc774f`)
 
@@ -205,7 +205,7 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 
 ### 단계 9 완료 시점 (`ffda121`)
 
-- **기준선 연결**: `42943e5`부터 `9b`까지 모든 하위 단계가 직전 단계와 0건 차이다. `9c`는 검증 범위를 줄여 단위 테스트와 종결자 관련 E2E만 실행했고 기준선은 비교하지 않았다.
+- **기준선 연결**: `42943e5`부터 `9c`까지 모든 하위 단계가 직전 단계와 0건 차이다. `9c`는 커밋한 뒤에 비교했다.
 - **성능**: 단계 9의 `measure`는 실행하지 않았다.
 - **모듈 줄 수**: `lower.rs` 832줄, `slots.rs` 693줄, `collection_calls.rs` 689줄, `calls.rs` 676줄, `contracts.rs` 665줄, `insts.rs` 342줄, `terminators.rs` 228줄.
-- **남은 항목**: [계획 6.19절](mlir-lower-structure.md#619-최종-검증과-문서--필수)의 전체 회귀(Windows, WSL), `9c`의 기준선 비교, 단계 9 성능 측정, WSL ASAN, 대표 프로그램의 빌드 시간과 결정성 측정은 아직 실행하지 않았다. 따라서 이 리팩터링은 완료가 아니다.
+- **남은 항목**: [계획 6.19절](mlir-lower-structure.md#619-최종-검증과-문서--필수)의 전체 회귀(Windows, WSL), 단계 0과 `9c`의 직접 비교, 단계 9 성능 측정, WSL ASAN, 대표 프로그램의 빌드 시간과 결정성 측정은 아직 실행하지 않았다. 따라서 이 리팩터링은 완료가 아니다.
