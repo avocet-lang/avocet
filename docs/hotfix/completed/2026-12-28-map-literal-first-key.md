@@ -1,6 +1,6 @@
 # Hotfix: 맵 리터럴의 첫 키가 식이면 블록으로 읽음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `PAR-2` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/map_literal_first_key.avo`](../../testset/defects/map_literal_first_key.avo)
+케이스: [`testset/defects/map_literal_first_key.avo`](../../../testset/defects/map_literal_first_key.avo)
 
 ```avocet
 fn code(level: i64) -> i64 {
@@ -87,23 +87,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/map_literal_first_key.avo`](../../testset/defects/map_literal_first_key.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/map_literal_first_key.avo`](../../../testset/defects/map_literal_first_key.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 첫 식을 읽은 뒤 `:`이 이어지는지로 판정하거나, 괄호 짝을 맞춰 가며 같은 깊이의 `:`을 찾는다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 첫 식을 읽은 뒤 `:`이 이어지는지로 판정하거나, 괄호 짝을 맞춰 가며 같은 깊이의 `:`을 찾는다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a map literal can start with a negative key” 통과, “a map literal can start with a computed key” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `map_literal_first_key` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-parser` 전체, `cli_fmt_e2e`, `language_spec_code_blocks_e2e`, `language_generic_inference_e2e`, `language_function_values_e2e` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+`looks_like_map_lit`은 `{` 뒤의 토큰을 훑어, 피연산자 다음에 같은 깊이의 `:`이 나오면 맵으로 판정한다. 괄호, 대괄호, 중괄호의 짝을 맞추고 클로저 매개변수의 `:`은 세지 않는다. 문장을 시작하는 토큰이나 줄바꿈으로 식이 끝나면 블록이다. 되돌아가며 두 번 읽지 않으므로 진단이 중복되지 않는다.
+
+[`expression_tests.rs`](../../../crates/avocet-parser/tests/expression_tests.rs)의 `a_map_literal_can_start_with_any_key`가 맵 14개와 블록 9개의 형태를 확인한다. 의미론과 백엔드 변경은 없다.

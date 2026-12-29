@@ -194,6 +194,7 @@ cases! {
     contract_bitwise,
     contract_coalesce,
     contract_list_index,
+    map_literal_first_key,
     shift_precedence,
     struct_literal_in_condition_call,
 }

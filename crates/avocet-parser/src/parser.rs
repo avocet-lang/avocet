@@ -2220,14 +2220,19 @@ impl<'a> Parser<'a> {
     }
 
     fn looks_like_struct_lit_body(&self) -> bool {
-        if !self.check(&TokenKind::LBrace) {
-            return false;
-        }
-        match self.peek_offset_kind(1) {
-            TokenKind::RBrace => true,
-            TokenKind::Ident(_) => matches!(self.peek_offset_kind(2), TokenKind::Colon),
-            _ => false,
-        }
+        self.struct_lit_body_at(0)
+    }
+
+    /// Whether `{}` or `{ name: ...` starts at the token `offset` tokens ahead.
+    fn struct_lit_body_at(&self, offset: usize) -> bool {
+        matches!(self.peek_offset_kind(offset), TokenKind::LBrace)
+            && match self.peek_offset_kind(offset + 1) {
+                TokenKind::RBrace => true,
+                TokenKind::Ident(_) => {
+                    matches!(self.peek_offset_kind(offset + 2), TokenKind::Colon)
+                }
+                _ => false,
+            }
     }
 
     /// Whether the `<` attached to a name opens type arguments. A `<` after a space compares.
@@ -2597,18 +2602,76 @@ impl<'a> Parser<'a> {
         if !self.check(&TokenKind::LBrace) {
             return false;
         }
-        match self.peek_offset_kind(1) {
-            // Explicit empty map literal `{:}`
-            TokenKind::Colon => matches!(self.peek_offset_kind(2), TokenKind::RBrace),
-            // Key followed immediately by `:` (e.g. `{"timeout": 30}`, `{1: "a"}`, `{k: v}`)
-            TokenKind::StringLit(_)
-            | TokenKind::IntLit(_)
-            | TokenKind::FloatLit(_)
-            | TokenKind::True
-            | TokenKind::False
-            | TokenKind::Ident(_) => matches!(self.peek_offset_kind(2), TokenKind::Colon),
-            _ => false,
+        // Explicit empty map literal `{:}`
+        if matches!(self.peek_offset_kind(1), TokenKind::Colon) {
+            return matches!(self.peek_offset_kind(2), TokenKind::RBrace);
         }
+        // Otherwise the first key is an expression that a `:` follows (`{"a": 1}`, `{-1: "a"}`,
+        // `{key(1): "a"}`). In a block, a `:` outside delimiters follows only the name of a
+        // `let` or `const`, or a closure parameter.
+        let mut depth = 0_usize;
+        let mut after_operand = false;
+        for offset in 1.. {
+            let kind = self.peek_offset_kind(offset);
+            match kind {
+                TokenKind::Eof => return false,
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::LBrace if depth > 0 || self.struct_lit_body_at(offset) => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace if depth > 0 => {
+                    depth -= 1;
+                }
+                _ if depth > 0 => {}
+                TokenKind::Colon => return after_operand,
+                // A `|` that no operand precedes starts a closure.
+                TokenKind::Pipe if after_operand => {}
+                TokenKind::Dot
+                | TokenKind::Question
+                | TokenKind::QuestionQuestion
+                | TokenKind::Not
+                | TokenKind::Tilde
+                | TokenKind::Await
+                | TokenKind::And
+                | TokenKind::Or
+                | TokenKind::EqEq
+                | TokenKind::BangEq
+                | TokenKind::Lt
+                | TokenKind::LtEq
+                | TokenKind::Gt
+                | TokenKind::GtEq
+                | TokenKind::Caret
+                | TokenKind::Amp
+                | TokenKind::Shl
+                | TokenKind::Shr
+                | TokenKind::Plus
+                | TokenKind::Minus
+                | TokenKind::Star
+                | TokenKind::Slash
+                | TokenKind::Percent
+                | TokenKind::StringLit(_)
+                | TokenKind::IntLit(_)
+                | TokenKind::FloatLit(_)
+                | TokenKind::True
+                | TokenKind::False
+                | TokenKind::None
+                | TokenKind::Ident(_) => {}
+                _ => return false,
+            }
+            after_operand = matches!(
+                kind,
+                TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::RBrace
+                    | TokenKind::Question
+                    | TokenKind::StringLit(_)
+                    | TokenKind::IntLit(_)
+                    | TokenKind::FloatLit(_)
+                    | TokenKind::True
+                    | TokenKind::False
+                    | TokenKind::None
+                    | TokenKind::Ident(_)
+            );
+        }
+        false
     }
 
     fn parse_map_lit(&mut self) -> Expr {

@@ -84,3 +84,41 @@ fn delimiters_in_a_head_allow_struct_literals() {
     let source = SourceFile::new("t.avo", "fn f() {\n    if s { w: 1 } {\n    }\n}\n");
     assert!(!parse(&source).diagnostics.is_empty());
 }
+
+#[test]
+fn a_map_literal_can_start_with_any_key() {
+    for literal in [
+        "{-1: \"a\", 0: \"b\"}",
+        "{code(1): \"a\"}",
+        "{code(1, |x: i64| x): \"a\"}",
+        "{(1 + 2) * 3: \"a\"}",
+        "{a.b: 1}",
+        "{a[0]: 1}",
+        "{not a: 1}",
+        "{a or b: 1}",
+        "{a | b: 1}",
+        "{a ?? 1: 1}",
+        "{P { x: 1 }.x: 1}",
+        "{\n        -1: 2,\n    }",
+        "{k: v}",
+        "{:}",
+    ] {
+        assert!(
+            matches!(body(literal).kind, ExprKind::MapLit(_)),
+            "{literal}"
+        );
+    }
+    for block in [
+        "{ a }",
+        "{ -1 }",
+        "{ let a: i64 = 1 }",
+        "{\n        g()\n        let a: i64 = 1\n        a\n    }",
+        "{ |x: i64| x }",
+        "{ a or |x: i64| x }",
+        "{ g(P { x: 1 }) }",
+        "{ if a { P { x: 1 } } else { P { x: 2 } } }",
+        "{}",
+    ] {
+        assert!(matches!(body(block).kind, ExprKind::Block(_)), "{block}");
+    }
+}
