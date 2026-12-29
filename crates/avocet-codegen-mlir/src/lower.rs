@@ -62,9 +62,7 @@ pub(crate) use ffi::CRecordBox;
 use layout::{int_signed, int_width};
 use par_kernel::collect_par_lambdas_in_block;
 use promote::lower_promote_fn_spec;
-use slots::{
-    collect_operand_slot_uses, collect_rvalue_slot_uses, direct_list_params, place_root_slot,
-};
+use slots::{SlotAnalysis, SlotMode, analyze_slots, direct_list_params, place_root_slot};
 use terminators::lower_switch_match;
 
 /// Options controlling MIR → `avocet` MLIR lowering.
@@ -516,222 +514,23 @@ impl<'a> FnLowerer<'a> {
         // A CFG name identifies one local. Explicit receiver operands carry a LocalId.
         let wasm_named_receivers = cfg.locals.iter().map(|l| (l.name.clone(), l.id)).collect();
 
-        // Determine which locals/temps/ReturnSlot need entry-block `alloca` slots:
-        // Any variable written > 1 time, written in a non-entry block (`bb_idx > 0`),
-        // or mutable param gets an entry-block slot so every load/store strictly dominates!
-        let mut write_counts: HashMap<SlotKey, usize> = HashMap::new();
-        let mut written_outside_entry: HashSet<SlotKey> = HashSet::new();
-        let mut used_blocks: HashMap<SlotKey, HashSet<usize>> = HashMap::new();
-        let mut def_block: HashMap<SlotKey, usize> = HashMap::new();
-        let mut reuse_token_temps: HashSet<usize> = HashSet::new();
-        let mut addr_of_locals = HashSet::new();
-
-        for (bb_idx, bb) in cfg.blocks.iter().enumerate() {
-            for inst in &bb.insts {
-                if native_release
-                    && !is_async
-                    && let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
-                    && let MirRvalue::Call { callee, args } = rvalue
-                    && (callee == "ffi.addr_of" || callee.starts_with("ffi.addr_of$"))
-                    && let [arg] = args.as_slice()
-                    && let MirOperand::Place(MirPlace::Local { id, .. }) = &arg.operand
-                    && let Some(ty) = callee
-                        .strip_prefix("ffi.addr_of$")
-                        .and_then(Ty::from_primitive_name)
-                        .or_else(|| avo_tys.get(&SlotKey::Local(id.0)).cloned())
-                    && (matches!(
-                        ty,
-                        Ty::I8
-                            | Ty::I16
-                            | Ty::I32
-                            | Ty::U8
-                            | Ty::U16
-                            | Ty::U32
-                            | Ty::I64
-                            | Ty::U64
-                            | Ty::Bool
-                            | Ty::Unit
-                            | Ty::F32
-                            | Ty::F64
-                    ) || matches!(&ty, Ty::Optional(inner) if inner.named_type_name() == Some(avocet_ffi::FFI_PTR))
-                        || matches!(
-                            ty.named_type_name(),
-                            Some(
-                                avocet_ffi::FFI_PTR
-                                    | avocet_ffi::FFI_CALLBACK
-                                    | avocet_ffi::FFI_VIEW
-                                    | avocet_ffi::FFI_PIN_GUARD
-                                    | "std.time.Duration"
-                                    | "std.time.Instant"
-                                    | "TaskScope"
-                                    | "TaskHandle"
-                            )
-                        ))
-                {
-                    addr_of_locals.insert(id.0);
-                    avo_tys.insert(SlotKey::Local(id.0), ty.clone());
-                    *write_counts.entry(SlotKey::Local(id.0)).or_insert(0) += 2;
-                    if matches!(ty, Ty::I8 | Ty::I16 | Ty::I32 | Ty::U8 | Ty::U16 | Ty::U32) {
-                        local_tys.insert(id.0, MlirType::I64);
-                    }
-                }
-                if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
-                    && let MirRvalue::Call { callee, args } = rvalue
-                    && let Some((receiver, method, _)) =
-                        Self::wasm_method(&wasm_named_receivers, callee, args)
-                    && matches!(
-                        method,
-                        "push" | "insert" | "__pop" | "__remove" | "remove" | "clear" | "set"
-                    )
-                    && let Some(key) = place_root_slot(&receiver)
-                {
-                    *write_counts.entry(key).or_insert(0) += 2;
-                    used_blocks.entry(key).or_default().insert(bb_idx);
-                }
-                if (wasm || native_release)
-                    && let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
-                    && let MirRvalue::Call { callee, args } = rvalue
-                {
-                    for (i, arg) in args.iter().enumerate() {
-                        if arg.pass_by_mut
-                            && let MirOperand::Place(place) = &arg.operand
-                            && let Some(key) = place_root_slot(place)
-                            && !direct_lists.contains(&(callee.clone(), i))
-                        {
-                            *write_counts.entry(key).or_insert(0) += 2;
-                            used_blocks.entry(key).or_default().insert(bb_idx);
-                        }
-                    }
-                }
-                match inst {
-                    MirInst::Assign { place, rvalue, .. } => {
-                        if let Some(k) = place_root_slot(place) {
-                            *write_counts.entry(k).or_insert(0) += 1;
-                            def_block.entry(k).or_insert(bb_idx);
-                            if bb_idx > 0 {
-                                written_outside_entry.insert(k);
-                            }
-                            if matches!(rvalue, MirRvalue::DropReuse { .. })
-                                && let SlotKey::Temp(tid) = k
-                            {
-                                reuse_token_temps.insert(tid);
-                            }
-                        }
-                        collect_rvalue_slot_uses(rvalue, bb_idx, &mut used_blocks);
-                    }
-                    MirInst::CompoundAssign { place, operand, .. } => {
-                        if let Some(k) = place_root_slot(place) {
-                            *write_counts.entry(k).or_insert(0) += 2;
-                            written_outside_entry.insert(k);
-                            used_blocks.entry(k).or_default().insert(bb_idx);
-                        }
-                        collect_operand_slot_uses(operand, bb_idx, &mut used_blocks);
-                    }
-                    MirInst::ListMove {
-                        dst,
-                        dst_index,
-                        src,
-                        src_index,
-                        ..
-                    } => {
-                        for place in [dst, src] {
-                            if let Some(k) = place_root_slot(place) {
-                                used_blocks.entry(k).or_default().insert(bb_idx);
-                                *write_counts.entry(k).or_insert(0) += usize::from(place == dst);
-                            }
-                        }
-                        collect_operand_slot_uses(dst_index, bb_idx, &mut used_blocks);
-                        collect_operand_slot_uses(src_index, bb_idx, &mut used_blocks);
-                    }
-                    // Copy-on-write may store a copy back into the place it reads.
-                    MirInst::MakeUnique { place, .. } => {
-                        if let Some(k) = place_root_slot(place) {
-                            *write_counts.entry(k).or_insert(0) += 2;
-                            written_outside_entry.insert(k);
-                            used_blocks.entry(k).or_default().insert(bb_idx);
-                        }
-                    }
-                    MirInst::Eval { rvalue, .. } => {
-                        collect_rvalue_slot_uses(rvalue, bb_idx, &mut used_blocks);
-                    }
-                    MirInst::Dup { place, .. }
-                    | MirInst::Drop { place, .. }
-                    | MirInst::PromoteAtomic { place, .. }
-                    | MirInst::FfiPin { place, .. }
-                    | MirInst::FfiUnpin { place, .. } => {
-                        if let Some(k) = place_root_slot(place) {
-                            used_blocks.entry(k).or_default().insert(bb_idx);
-                        }
-                    }
-                    MirInst::StorageLive { .. }
-                    | MirInst::StorageDead { .. }
-                    | MirInst::ContractCheck { .. }
-                    | MirInst::DeferCleanup { .. } => {}
-                }
-            }
-            match &bb.terminator {
-                MirTerminator::SwitchBool { cond: op, .. }
-                | MirTerminator::SwitchTry { scrutinee: op, .. }
-                | MirTerminator::SwitchReuse { token: op, .. }
-                | MirTerminator::SwitchMatch { scrutinee: op, .. }
-                | MirTerminator::Return { value: Some(op) } => {
-                    collect_operand_slot_uses(op, bb_idx, &mut used_blocks);
-                }
-                _ => {}
-            }
-        }
-
-        // Reuse token temporaries always have MLIR type `!avocet.token`.
-        for tid in reuse_token_temps {
-            temp_tys.insert(tid, MlirType::AvocetReuseToken);
-        }
-
-        let mut needs_slot: HashSet<SlotKey> = HashSet::new();
-        for p in &cfg.params {
-            let k = SlotKey::Local(p.local.0);
-            if p.is_mut
-                || write_counts.get(&k).copied().unwrap_or(0) > 0
-                || written_outside_entry.contains(&k)
-            {
-                needs_slot.insert(k);
-            }
-        }
-        for (&k, &count) in &write_counts {
-            let crosses_blocks = def_block.get(&k).is_some_and(|&db| {
-                used_blocks
-                    .get(&k)
-                    .is_some_and(|ub| ub.iter().any(|&b| b != db))
-            });
-            let non_entry_local =
-                written_outside_entry.contains(&k) && !matches!(k, SlotKey::Temp(_));
-            if count > 1 || crosses_blocks || non_entry_local {
-                needs_slot.insert(k);
-            }
-        }
-        // Any variable read in a block where it wasn't defined in bb0 also gets a slot.
-        for (&k, ub) in &used_blocks {
-            if !def_block.contains_key(&k)
-                && !cfg.params.iter().any(|p| SlotKey::Local(p.local.0) == k)
-                && !ub.is_empty()
-            {
-                needs_slot.insert(k);
-            }
-        }
-
-        // In native async functions every local, temp, and return slot lives directly inside
-        // the coroutine frame so suspension points (`task.sleep_ms`) need no spill/reload.
-        if native_release && is_async {
-            for p in &cfg.params {
-                needs_slot.insert(SlotKey::Local(p.local.0));
-            }
-            for l in &cfg.locals {
-                needs_slot.insert(SlotKey::Local(l.id.0));
-            }
-            for t in &cfg.temps {
-                needs_slot.insert(SlotKey::Temp(t.id.0));
-            }
-            needs_slot.insert(SlotKey::ReturnSlot);
-        }
+        let SlotAnalysis {
+            needs_slot,
+            addr_of_locals,
+            map_cursors,
+        } = analyze_slots(
+            cfg,
+            SlotMode {
+                wasm,
+                native_release,
+                is_async,
+            },
+            &wasm_named_receivers,
+            direct_lists,
+            &mut avo_tys,
+            &mut local_tys,
+            &mut temp_tys,
+        );
 
         let mut par_lambdas = HashMap::new();
         if let Some(mir_body) = body {
@@ -750,25 +549,6 @@ impl<'a> FnLowerer<'a> {
         } else {
             native_par::NativePar::default()
         };
-        let map_cursors: std::collections::BTreeMap<_, _> = if native_release {
-            cfg.blocks
-                .iter()
-                .flat_map(|bb| &bb.insts)
-                .filter_map(|inst| match inst {
-                    MirInst::Assign {
-                        place: MirPlace::Temp(id),
-                        rvalue: MirRvalue::Call { callee, .. },
-                        ..
-                    } if callee == ".__map_for_keys" => {
-                        Some((id.0, MlirValue(format!("map_cursor_{}", id.0))))
-                    }
-                    _ => None,
-                })
-                .collect()
-        } else {
-            Default::default()
-        };
-        needs_slot.retain(|key| !matches!(key, SlotKey::Temp(id) if map_cursors.contains_key(id)));
         let mut lowerer = Self {
             wasm,
             const_literals,
@@ -801,17 +581,7 @@ impl<'a> FnLowerer<'a> {
             foreign: ForeignSigs::new(),
         };
 
-        // Pre-reserve slot keys (actual `avocet.alloca` ops are emitted in `bb0` prologue).
-        for k in needs_slot {
-            let ty = lowerer.slot_ty(k);
-            let slot_name = match k {
-                SlotKey::Local(id) => format!("slot_l{id}"),
-                SlotKey::Temp(id) => format!("slot_t{id}"),
-                SlotKey::ReturnSlot => "slot_ret".to_string(),
-            };
-            lowerer.slotted.insert(k, (MlirValue(slot_name), ty));
-        }
-
+        lowerer.reserve_slots(needs_slot);
         lowerer
     }
 
