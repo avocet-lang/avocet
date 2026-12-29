@@ -49,8 +49,8 @@ related: [ARCH-COMP-001, ARCH-RT-001, ARCH-AI-001, ADR-0003]
 | `avocet-lexer` | 토큰화 | diag |
 | `avocet-parser` | 오류 복구 파서, AST, 포매터 | diag, lexer |
 | `avocet-ffi` | C 헤더와 `.pyi` 투영, C 호출 계획 | abi |
-| `avocet-hir` | 이름 해석, 타입, 계약, 공통 Value Layout | diag, ffi, parser |
-| `avocet-mir` | CFG, 안전성 검사, 소유권과 최적화 패스 | diag, ffi, hir, parser, rt |
+| `avocet-hir` | 이름 해석, 타입, 계약, 공통 Value Layout | diag, ffi, lexer, parser, pkg |
+| `avocet-mir` | CFG, 안전성 검사, 소유권과 최적화 패스 | diag, ffi, hir, parser (테스트: rt) |
 | `avocet-codegen-cranelift` | JIT, AOT, 증분 캐시, 링커 호출 | hal, diag, ffi, hir, mir, parser, rt |
 | `avocet-codegen-mlir` | MLIR 방언, LLVM, WASM, GPU 코드 | hal, diag, ffi, hir, mir, parser, rt |
 | `avocet-mcp` | MCP 서버, 가상 버퍼 검사 | cranelift, diag, ffi, hal, hir, mir, parser, pkg |
