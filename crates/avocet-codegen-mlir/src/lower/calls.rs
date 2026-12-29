@@ -91,218 +91,36 @@ impl FnLowerer<'_> {
         if let Some(value) = self.try_lower_wasm_collection_call(callee, args, expected_ty, ops) {
             return value;
         }
-        let method_target = callee.strip_prefix('.').and_then(|name| {
-            let MirOperand::Place(receiver) = &args.first()?.operand else {
-                return None;
-            };
-            let ty = self.place_avo_ty(receiver)?;
-            // Monomorphized method bodies include the concrete receiver type;
-            // linked bodies use the receiver's spelling in the entry module.
-            if matches!(&ty, Ty::Named { name, args } if !args.is_empty() || name.contains('<')) {
-                let linked = format!("{ty}.{name}");
-                if self.fn_ret_tys.contains_key(&linked) {
-                    return Some(linked);
-                }
-                if self.fn_ret_tys.contains_key(name) {
-                    return Some(name.to_string());
-                }
-            }
-            let type_name = ty.named_type_name()?;
-            let qualified = format!("{type_name}.{name}");
-            if self.fn_ret_tys.contains_key(&qualified) {
-                return Some(qualified);
-            }
-            // A trait method is named `<Gauge as Describe>.describe`: the one trait
-            // implementation of the type with this method (Week 97).
-            let prefix = format!("<{type_name} as ");
-            let suffix = format!(">.{name}");
-            let mut impls = self
-                .fn_ret_tys
-                .keys()
-                .filter(|key| key.starts_with(&prefix) && key.ends_with(&suffix));
-            match (impls.next(), impls.next()) {
-                (Some(only), None) => Some(only.clone()),
-                _ => Some(qualified),
-            }
-        });
+        // Resolve the method target; the steps below compare the resolved name.
+        let method_target = self.resolve_method_target(callee, args);
         let callee = method_target.as_deref().unwrap_or(callee);
-        let local_call = self.fn_ret_tys.contains_key(callee);
-        let lowered_args: Vec<(MlirValue, MlirType)> = args
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let by_slot = self.wasm
-                    || self.native_release
-                        && matches!(a.operand, MirOperand::Place(_))
-                        && !self.direct_lists.contains(&(callee.to_string(), i));
-                if by_slot && local_call && a.pass_by_mut {
-                    self.lower_wasm_mut_arg(a, ops)
-                } else {
-                    self.lower_operand(&a.operand, ops)
-                }
-            })
-            .collect();
+        let lowered_args = self.lower_call_args(callee, args, ops);
 
         // Dedicated `avocet` dialect calls (RFC-0003 §2 & §5.2):
         if callee == "std.par.map" || callee == "std.par.zip_map" {
-            let res_ty = expected_ty
-                .cloned()
-                .unwrap_or_else(|| MlirType::TensorDyn(Box::new(MlirType::F32)));
-            let kernel_body = self
-                .par_lambdas
-                .get(&span)
-                .cloned()
-                .map(|(lparams, lbody)| self.lower_par_kernel_lambda(&lparams, &lbody, span, ops));
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetParMap {
-                result: res.clone(),
-                inputs: lowered_args,
-                result_ty: res_ty.clone(),
-                kernel_desc: callee.to_string(),
-                kernel_body,
-            });
-            return (res, res_ty);
+            return self.lower_inspect_par_map(callee, lowered_args, expected_ty, span, ops);
         }
         if callee == "std.par.reduce" {
-            let res_ty = expected_ty.cloned().unwrap_or(MlirType::F32);
-            let input = lowered_args.first().cloned().unwrap_or_else(|| {
-                let z = self.emit_default_value(&MlirType::AvocetList, ops);
-                (z, MlirType::AvocetList)
-            });
-            let init = lowered_args.get(1).cloned().unwrap_or_else(|| {
-                let z = self.emit_default_value(&res_ty, ops);
-                (z, res_ty.clone())
-            });
-            let kernel_body = self
-                .par_lambdas
-                .get(&span)
-                .cloned()
-                .map(|(lparams, lbody)| self.lower_par_kernel_lambda(&lparams, &lbody, span, ops));
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetParReduce {
-                result: res.clone(),
-                input,
-                init,
-                result_ty: res_ty.clone(),
-                op_desc: callee.to_string(),
-                kernel_body,
-            });
-            return (res, res_ty);
+            return self.lower_inspect_par_reduce(callee, lowered_args, expected_ty, span, ops);
         }
         if callee == "task.scope" {
-            let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetTaskScope {
-                result: Some((res.clone(), res_ty.clone())),
-                args: lowered_args,
-            });
-            return (res, res_ty);
+            return self.lower_task_scope(lowered_args, expected_ty, ops);
         }
         if callee == ".spawn" || callee.ends_with(".spawn") {
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetTaskSpawn {
-                result: res.clone(),
-                args: lowered_args,
-            });
-            return (res, MlirType::AvocetTaskHandle);
+            return self.lower_task_spawn(lowered_args, ops);
         }
-
         // Known user function in this module -> standard `func.call @callee(...)`
         if let Some(known_ret) = self.fn_ret_tys.get(callee) {
-            match known_ret {
-                Some(rty) => {
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::FuncCall {
-                        result: Some((res.clone(), rty.clone())),
-                        callee: callee.to_string(),
-                        args: lowered_args,
-                    });
-                    return (res, rty.clone());
-                }
-                None => {
-                    ops.push(MlirOp::FuncCall {
-                        result: None,
-                        callee: callee.to_string(),
-                        args: lowered_args,
-                    });
-                    let unit_v = self.emit_default_value(&MlirType::I64, ops);
-                    return (unit_v, MlirType::I64);
-                }
-            }
+            return self.lower_func_call(callee, known_ret.as_ref(), lowered_args, ops);
         }
-
-        // WASM formats an integer from its 64-bit word, and an `i32` word does not say
-        // whether it holds a `u32`: widen narrow integers with their signedness first.
-        let mut lowered_args = lowered_args;
-        let mut box_attrs = Vec::new();
-        if self.wasm {
-            let tagged = |payload: &Ty| (vec![payload.clone()], expected_avo_ty);
-            // `Some`/`Ok`/`Err` own their argument; an enum constructor borrows its
-            // arguments, so it dups the heap payloads it stores, as on native targets.
-            let mut borrows_payloads = false;
-            let (payload_tys, tagged_ty) = match (callee, expected_avo_ty) {
-                ("Some", Some(Ty::Optional(inner))) => tagged(inner),
-                ("Ok", Some(Ty::Result { ok, .. })) => tagged(ok),
-                ("Err", Some(Ty::Result { err, .. })) => tagged(err),
-                _ => self
-                    .enum_variant_payloads(callee, args.len(), expected_avo_ty)
-                    .map_or_else(Default::default, |(_, tys, _)| {
-                        borrows_payloads = true;
-                        (tys, None)
-                    }),
-            };
-            // One payload is at the same offset in a tagged box and in an enum box; the
-            // tagged box has the size of its widest payload.
-            if let Ok(mut layout) = self.value_layouts.enum_box_layout(&payload_tys) {
-                if let Some(Ok(size)) = tagged_ty.map(|ty| self.value_layouts.tagged_box_size(ty)) {
-                    layout.size = size;
-                }
-                box_attrs = layout_attrs(&layout);
-            }
-            for (lowered, ty) in lowered_args.iter_mut().zip(&payload_tys) {
-                let (value, value_ty) = lowered.clone();
-                *lowered = self.coerce_none(&ty_to_mlir(ty), value, value_ty, ops);
-                if borrows_payloads && avocet_mir::needs_rc(ty) {
-                    ops.push(MlirOp::AvocetDup {
-                        value: lowered.0.clone(),
-                        ty: lowered.1.clone(),
-                        avocet_ty: ty.to_string(),
-                    });
-                }
-            }
-        }
-        if self.wasm && matches!(callee, "$print" | "$println") {
-            for (arg, lowered) in args.iter().zip(lowered_args.iter_mut()) {
-                let (value, ty) = lowered.clone();
-                if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
-                    && let Some(signed) = self.operand_signed(&arg.operand)
-                {
-                    let wide = self.coerce_int(value, &ty, &MlirType::I64, Some(signed), ops);
-                    *lowered = (wide, MlirType::I64);
-                }
-            }
-        }
-
-        // External / builtin call (`Ok`, `Err`, `Some`, `print`, `std.*`).
-        let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
-        let res = self.fresh_val();
-        let mut attrs = vec![("callee".to_string(), MlirAttr::Str(callee.to_string()))];
-        attrs.extend(box_attrs);
-        if self.native_release
-            && matches!(callee, "Some" | "Ok" | "Err")
-            && let Some(dest_ty) = expected_avo_ty
-            && let Ok(box_size) = self.value_layouts.tagged_box_size(dest_ty)
-            && box_size != 16
-        {
-            attrs.push(("box_size".to_string(), MlirAttr::Int(box_size as i64)));
-        }
-        ops.push(MlirOp::AvocetGeneric {
-            op_name: "avocet.call_builtin".to_string(),
-            result: Some((res.clone(), res_ty.clone())),
-            operands: lowered_args,
-            attrs,
-        });
-        (res, res_ty)
+        self.lower_builtin_call(
+            callee,
+            args,
+            lowered_args,
+            expected_ty,
+            expected_avo_ty,
+            ops,
+        )
     }
 
     /// Dispatch step 16 (first part): WASM `str`, `Duration`, and `Instant` system methods.
@@ -573,5 +391,286 @@ impl FnLowerer<'_> {
             return Some((res, MlirType::AvocetObj));
         }
         None
+    }
+
+    /// Dispatch step 17: the function a `.method` call names. `None` keeps the callee as is.
+    fn resolve_method_target(&self, callee: &str, args: &[MirCfgArg]) -> Option<String> {
+        callee.strip_prefix('.').and_then(|name| {
+            let MirOperand::Place(receiver) = &args.first()?.operand else {
+                return None;
+            };
+            let ty = self.place_avo_ty(receiver)?;
+            // Monomorphized method bodies include the concrete receiver type;
+            // linked bodies use the receiver's spelling in the entry module.
+            if matches!(&ty, Ty::Named { name, args } if !args.is_empty() || name.contains('<')) {
+                let linked = format!("{ty}.{name}");
+                if self.fn_ret_tys.contains_key(&linked) {
+                    return Some(linked);
+                }
+                if self.fn_ret_tys.contains_key(name) {
+                    return Some(name.to_string());
+                }
+            }
+            let type_name = ty.named_type_name()?;
+            let qualified = format!("{type_name}.{name}");
+            if self.fn_ret_tys.contains_key(&qualified) {
+                return Some(qualified);
+            }
+            // A trait method is named `<Gauge as Describe>.describe`: the one trait
+            // implementation of the type with this method (Week 97).
+            let prefix = format!("<{type_name} as ");
+            let suffix = format!(">.{name}");
+            let mut impls = self
+                .fn_ret_tys
+                .keys()
+                .filter(|key| key.starts_with(&prefix) && key.ends_with(&suffix));
+            match (impls.next(), impls.next()) {
+                (Some(only), None) => Some(only.clone()),
+                _ => Some(qualified),
+            }
+        })
+    }
+
+    /// Dispatch step 17: lowers the arguments of a call to the resolved `callee`.
+    fn lower_call_args(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        ops: &mut Vec<MlirOp>,
+    ) -> Vec<(MlirValue, MlirType)> {
+        let local_call = self.fn_ret_tys.contains_key(callee);
+        args.iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let by_slot = self.wasm
+                    || self.native_release
+                        && matches!(a.operand, MirOperand::Place(_))
+                        && !self.direct_lists.contains(&(callee.to_string(), i));
+                if by_slot && local_call && a.pass_by_mut {
+                    self.lower_wasm_mut_arg(a, ops)
+                } else {
+                    self.lower_operand(&a.operand, ops)
+                }
+            })
+            .collect()
+    }
+
+    /// Dispatch step 18: `std.par.map` and `std.par.zip_map` with an inspection kernel.
+    fn lower_inspect_par_map(
+        &mut self,
+        callee: &str,
+        lowered_args: Vec<(MlirValue, MlirType)>,
+        expected_ty: Option<&MlirType>,
+        span: ByteSpan,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let res_ty = expected_ty
+            .cloned()
+            .unwrap_or_else(|| MlirType::TensorDyn(Box::new(MlirType::F32)));
+        let kernel_body = self
+            .par_lambdas
+            .get(&span)
+            .cloned()
+            .map(|(lparams, lbody)| self.lower_par_kernel_lambda(&lparams, &lbody, span, ops));
+        let res = self.fresh_val();
+        ops.push(MlirOp::AvocetParMap {
+            result: res.clone(),
+            inputs: lowered_args,
+            result_ty: res_ty.clone(),
+            kernel_desc: callee.to_string(),
+            kernel_body,
+        });
+        (res, res_ty)
+    }
+
+    /// Dispatch step 18: `std.par.reduce` with an inspection kernel.
+    fn lower_inspect_par_reduce(
+        &mut self,
+        callee: &str,
+        lowered_args: Vec<(MlirValue, MlirType)>,
+        expected_ty: Option<&MlirType>,
+        span: ByteSpan,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let res_ty = expected_ty.cloned().unwrap_or(MlirType::F32);
+        let input = lowered_args.first().cloned().unwrap_or_else(|| {
+            let z = self.emit_default_value(&MlirType::AvocetList, ops);
+            (z, MlirType::AvocetList)
+        });
+        let init = lowered_args.get(1).cloned().unwrap_or_else(|| {
+            let z = self.emit_default_value(&res_ty, ops);
+            (z, res_ty.clone())
+        });
+        let kernel_body = self
+            .par_lambdas
+            .get(&span)
+            .cloned()
+            .map(|(lparams, lbody)| self.lower_par_kernel_lambda(&lparams, &lbody, span, ops));
+        let res = self.fresh_val();
+        ops.push(MlirOp::AvocetParReduce {
+            result: res.clone(),
+            input,
+            init,
+            result_ty: res_ty.clone(),
+            op_desc: callee.to_string(),
+            kernel_body,
+        });
+        (res, res_ty)
+    }
+
+    /// Dispatch step 18: `task.scope`.
+    fn lower_task_scope(
+        &mut self,
+        lowered_args: Vec<(MlirValue, MlirType)>,
+        expected_ty: Option<&MlirType>,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
+        let res = self.fresh_val();
+        ops.push(MlirOp::AvocetTaskScope {
+            result: Some((res.clone(), res_ty.clone())),
+            args: lowered_args,
+        });
+        (res, res_ty)
+    }
+
+    /// Dispatch step 18: `.spawn`.
+    fn lower_task_spawn(
+        &mut self,
+        lowered_args: Vec<(MlirValue, MlirType)>,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let res = self.fresh_val();
+        ops.push(MlirOp::AvocetTaskSpawn {
+            result: res.clone(),
+            args: lowered_args,
+        });
+        (res, MlirType::AvocetTaskHandle)
+    }
+
+    /// Dispatch step 19: `func.call` to a function of this module.
+    fn lower_func_call(
+        &mut self,
+        callee: &str,
+        known_ret: Option<&MlirType>,
+        lowered_args: Vec<(MlirValue, MlirType)>,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        match known_ret {
+            Some(rty) => {
+                let res = self.fresh_val();
+                ops.push(MlirOp::FuncCall {
+                    result: Some((res.clone(), rty.clone())),
+                    callee: callee.to_string(),
+                    args: lowered_args,
+                });
+                (res, rty.clone())
+            }
+            None => {
+                ops.push(MlirOp::FuncCall {
+                    result: None,
+                    callee: callee.to_string(),
+                    args: lowered_args,
+                });
+                let unit_v = self.emit_default_value(&MlirType::I64, ops);
+                (unit_v, MlirType::I64)
+            }
+        }
+    }
+
+    /// Dispatch step 20: external and built-in calls (`Ok`, `Err`, `Some`, `print`, `std.*`).
+    fn lower_builtin_call(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        mut lowered_args: Vec<(MlirValue, MlirType)>,
+        expected_ty: Option<&MlirType>,
+        expected_avo_ty: Option<&Ty>,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let box_attrs =
+            self.extend_wasm_builtin_args(callee, args, &mut lowered_args, expected_avo_ty, ops);
+        let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
+        let res = self.fresh_val();
+        let mut attrs = vec![("callee".to_string(), MlirAttr::Str(callee.to_string()))];
+        attrs.extend(box_attrs);
+        if self.native_release
+            && matches!(callee, "Some" | "Ok" | "Err")
+            && let Some(dest_ty) = expected_avo_ty
+            && let Ok(box_size) = self.value_layouts.tagged_box_size(dest_ty)
+            && box_size != 16
+        {
+            attrs.push(("box_size".to_string(), MlirAttr::Int(box_size as i64)));
+        }
+        ops.push(MlirOp::AvocetGeneric {
+            op_name: "avocet.call_builtin".to_string(),
+            result: Some((res.clone(), res_ty.clone())),
+            operands: lowered_args,
+            attrs,
+        });
+        (res, res_ty)
+    }
+
+    /// Coerces and widens the arguments of a WASM built-in call in place, and returns the box
+    /// layout attributes of a tagged value or enum constructor.
+    fn extend_wasm_builtin_args(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        lowered_args: &mut [(MlirValue, MlirType)],
+        expected_avo_ty: Option<&Ty>,
+        ops: &mut Vec<MlirOp>,
+    ) -> Vec<(String, MlirAttr)> {
+        // WASM formats an integer from its 64-bit word, and an `i32` word does not say
+        // whether it holds a `u32`: widen narrow integers with their signedness first.
+        let mut box_attrs = Vec::new();
+        if self.wasm {
+            let tagged = |payload: &Ty| (vec![payload.clone()], expected_avo_ty);
+            // `Some`/`Ok`/`Err` own their argument; an enum constructor borrows its
+            // arguments, so it dups the heap payloads it stores, as on native targets.
+            let mut borrows_payloads = false;
+            let (payload_tys, tagged_ty) = match (callee, expected_avo_ty) {
+                ("Some", Some(Ty::Optional(inner))) => tagged(inner),
+                ("Ok", Some(Ty::Result { ok, .. })) => tagged(ok),
+                ("Err", Some(Ty::Result { err, .. })) => tagged(err),
+                _ => self
+                    .enum_variant_payloads(callee, args.len(), expected_avo_ty)
+                    .map_or_else(Default::default, |(_, tys, _)| {
+                        borrows_payloads = true;
+                        (tys, None)
+                    }),
+            };
+            // One payload is at the same offset in a tagged box and in an enum box; the
+            // tagged box has the size of its widest payload.
+            if let Ok(mut layout) = self.value_layouts.enum_box_layout(&payload_tys) {
+                if let Some(Ok(size)) = tagged_ty.map(|ty| self.value_layouts.tagged_box_size(ty)) {
+                    layout.size = size;
+                }
+                box_attrs = layout_attrs(&layout);
+            }
+            for (lowered, ty) in lowered_args.iter_mut().zip(&payload_tys) {
+                let (value, value_ty) = lowered.clone();
+                *lowered = self.coerce_none(&ty_to_mlir(ty), value, value_ty, ops);
+                if borrows_payloads && avocet_mir::needs_rc(ty) {
+                    ops.push(MlirOp::AvocetDup {
+                        value: lowered.0.clone(),
+                        ty: lowered.1.clone(),
+                        avocet_ty: ty.to_string(),
+                    });
+                }
+            }
+        }
+        if self.wasm && matches!(callee, "$print" | "$println") {
+            for (arg, lowered) in args.iter().zip(lowered_args.iter_mut()) {
+                let (value, ty) = lowered.clone();
+                if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                    && let Some(signed) = self.operand_signed(&arg.operand)
+                {
+                    let wide = self.coerce_int(value, &ty, &MlirType::I64, Some(signed), ops);
+                    *lowered = (wide, MlirType::I64);
+                }
+            }
+        }
+        box_attrs
     }
 }
