@@ -39,7 +39,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 12m | P1 | [`contains`와 `index_of`가 구조적 동등성을 지원하지 않음](2026-12-28-contains-structural-equality.md) | 원소가 레코드, 튜플, 옵션, 리스트면 `E4014` | 초안 |
 | 12n | P1 | [`sorted`가 `bool`, 좁은 정수, `f32`를 지원하지 않음](2026-12-28-sorted-element-types.md) | 네이티브에서 `E4017` | 초안 |
 | 12o | P1 | [네이티브가 `u64.to_str()`을 지원하지 않음](2026-12-28-u64-to-str.md) | `E4017`. 보간은 동작 | 초안 |
-| 12p | P1 | [`println(duration)`을 거부함](2026-12-28-duration-direct-output.md) | `E4001`. 보간은 동작 | 초안 |
 | 12s | P1 | [패턴의 정수 리터럴 범위를 검사하지 않음](2026-12-28-pattern-literal-range.md) | `u8`의 `match`에서 `300`이나 `-1`을 받아들임 | 초안 |
 | 12t | P1 | [사용자 타입의 연관 함수를 호출할 수 없음](2026-12-28-associated-function-call.md) | 선언은 통과하고 호출은 `E4002`. `Type.name()` 호출을 지원하고, 인스턴스를 통한 호출은 오류(ADR-0029) | 초안 |
 | 12u | P1 | [클로저의 `mut` 매개변수가 호출한 쪽의 변수를 바꾸지 않음](2026-12-28-closure-mut-parameter.md) | `\|x: mut i64\| { x += 1 }`이 컴파일되지만 호출한 쪽의 값이 그대로임 | 초안 |

@@ -2759,6 +2759,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         if value.ty.is_error() || value.ty.is_numeric() || matches!(value.ty, Ty::Str | Ty::Bool) {
             return value;
         }
+        // A `Duration` prints as `d.to_str()` (`1.5s`, `250ms`).
+        if value.ty == std_sys::duration_ty() {
+            let b = core_methods::B { span: value.span };
+            return b.method(value, "to_str", Vec::new(), Ty::Str);
+        }
         if let Some(formatted) = self.display_show_call(value.clone()) {
             return formatted;
         }
@@ -3349,12 +3354,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             format_spec,
                             span: pspan,
                         } => {
-                            let mut checked = self.check_expr(inner, None);
-                            // `{d}` on a `Duration` renders as `d.to_str()` (`1.5s`, `250ms`).
-                            if checked.ty == std_sys::duration_ty() {
-                                let b = core_methods::B { span: *pspan };
-                                checked = b.method(checked, "to_str", Vec::new(), Ty::Str);
-                            }
+                            let checked = self.check_expr(inner, None);
                             let checked =
                                 self.check_printable_value(checked, "string interpolation");
                             // `{x:.2}` becomes `{x.__fmt(".2")}` (Week 49 formatting).

@@ -237,6 +237,7 @@ cases! {
     contract_coalesce,
     contract_list_index,
     double_optional_type,
+    duration_direct_output,
     function_type_argument,
     map_literal_first_key,
     nested_tuple_index,

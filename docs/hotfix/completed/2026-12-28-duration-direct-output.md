@@ -1,6 +1,6 @@
 # Hotfix: `println(duration)`을 거부함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `STD-3` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/duration_direct_output.avo`](../../testset/defects/duration_direct_output.avo)
+케이스: [`testset/defects/duration_direct_output.avo`](../../../testset/defects/duration_direct_output.avo)
 
 ```avocet
 use std.time
@@ -65,6 +65,7 @@ test "workaround" {
 - 영향받는 타깃: 위 표에서 확인한 네이티브 경로. LLVM Release는 확인하지 않았다. WASM은 확인하지 않았다.
 - 원인 판단(가설): `crates/avocet-hir/src/lower.rs`의 `check_printable_value`가 보간과 직접 출력에 다른 타입 목록을 쓰는 것으로 보인다.
 - 근거: 위 재현 결과. 소스에서 원인을 끝까지 추적하지는 않았다. 소스 경로는 Avocet 컴파일러 저장소 기준이다.
+- 확인한 원인: 보간 분기만 `Duration`을 `to_str` 호출로 바꾸고, 직접 출력은 바꾸지 않은 값을 출력 가능 타입 목록과 비교한다.
 - 명세 근거: §2 Strings and Standard Output: “These rules apply both to direct output and to `{value}` interpolation”. `Duration`은 `"{d}"`로 `1.5s`를 낸다.
 
 ## 범위
@@ -79,23 +80,23 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/duration_direct_output.avo`](../../testset/defects/duration_direct_output.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/duration_direct_output.avo`](../../../testset/defects/duration_direct_output.avo)
 
 ## 수정 계획
 
-1. [ ] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 두 경로가 같은 출력 가능 판정과 형식화를 쓰게 한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 두 경로가 같은 출력 가능 판정과 형식화를 쓰게 한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a duration prints like its interpolation” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `duration_direct_output` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `language_defect_cases_e2e` 전체 | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+`Duration`을 문자열로 바꾸는 단계가 보간에만 있었다. 직접 출력과 보간이 함께 쓰는 `check_printable_value`로 옮겨 두 경로의 판정과 형식을 하나로 만들었다. 보간의 결과는 바뀌지 않는다.

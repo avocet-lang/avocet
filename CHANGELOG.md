@@ -86,6 +86,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`return ()`.** A function that returns `()` can return the unit value, also from a call: `return log.add(line)`.
 - **Literals in bit operations.** `let mask: u8 = 1 << 3` and `const MASK: u8 = ~5` take the declared width, as arithmetic does.
 - **Large literals in conversions.** `f64(18446744073709551615)` and other conversions accept literals above the `i64` range as `u64`.
+- **Direct output of `Duration`.** `println(d)` prints the text that `"{d}"` gives, such as `1.5s`.
 
 ## [0.1.6] - 2026-12-25
 
