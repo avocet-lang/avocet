@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [`[T?]`와 `Pool<T?>`에 `T` 값을 넣을 수 없음](2026-12-28-optional-element-insertion.md) | `[i64?]`의 `push(3)`이 `E4017`. `push(Some(3))`은 통과 | 완료 |
 | [`T?` 자리의 값에 기대 타입 `T`가 전달되지 않음](2026-12-28-optional-slot-expected-type.md) | `let n: u8? = 5`, `[i64]? = []` 등을 거부하거나 코드 생성에서 실패 | 완료 |
 | [`Result<T?, E>`에 `Ok(value)`를 넣으면 접근 위반이 발생함](2026-12-28-result-optional-payload.md) | `check`를 통과한 `Result<T?, E>` 값을 읽으면 접근 위반 | 완료 |
 | [`T?` 값을 `(T?)?` 자리에 넣으면 감싸지 않음](2026-12-28-nested-optional-wrapping.md) | `check`를 통과한 `(T?)?` 값을 읽으면 접근 위반. `none`은 다른 값이 됨 | 완료 |

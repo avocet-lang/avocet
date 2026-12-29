@@ -6519,7 +6519,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         let mut lowered_args = Vec::with_capacity(args.len());
                         for (i, arg) in args.iter().enumerate() {
                             let hint = expected_params.get(i);
-                            let checked = self.check_expr(arg, hint);
+                            let mut checked = self.check_expr(arg, hint);
                             if let Some(exp) = hint {
                                 self.expect_assignable(
                                     exp,
@@ -6527,6 +6527,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     checked.span,
                                     "arena pool method argument",
                                 );
+                                coerce_optional(&mut checked, exp);
                             }
                             lowered_args.push(checked);
                         }

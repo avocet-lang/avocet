@@ -19,7 +19,7 @@ use ast::{AssignOp, BinaryOp, UnaryOp};
 use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, Patch, SpanRole};
 use avocet_parser as ast;
 
-use super::BodyChecker;
+use super::{BodyChecker, coerce_optional};
 use crate::hir::{
     BindingOrigin, FloatUnaryOp, HirBlock, HirCallee, HirExpr, HirExprKind, HirIterationPlan,
     HirMatchArm, HirPattern, HirPatternKind, HirRange, HirStmt, HirStringPart,
@@ -743,9 +743,10 @@ impl BodyChecker<'_, '_> {
             .enumerate()
             .map(|(i, a)| {
                 let hint = params.get(i);
-                let checked = self.check_expr(a, hint);
+                let mut checked = self.check_expr(a, hint);
                 if let Some(exp) = hint {
                     self.expect_assignable(exp, &checked.ty, checked.span, "method argument");
+                    coerce_optional(&mut checked, exp);
                 }
                 checked
             })

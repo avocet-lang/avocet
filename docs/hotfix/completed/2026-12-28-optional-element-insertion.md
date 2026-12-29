@@ -1,6 +1,6 @@
 # Hotfix: `[T?]`와 `Pool<T?>`에 `T` 값을 넣을 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-7` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/optional_element_insertion.avo`](../../testset/defects/optional_element_insertion.avo)
+케이스: [`testset/defects/optional_element_insertion.avo`](../../../testset/defects/optional_element_insertion.avo)
 
 ```avocet
 test "push wraps a plain value" {
@@ -96,23 +96,23 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/optional_element_insertion.avo`](../../testset/defects/optional_element_insertion.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/optional_element_insertion.avo`](../../../testset/defects/optional_element_insertion.avo)
 
 ## 수정 계획
 
-1. [ ] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 내장 메서드의 인자에도 사용자 함수의 인자와 같은 변환을 적용한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 내장 메서드의 인자에도 사용자 함수의 인자와 같은 변환을 적용한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “push wraps a plain value” 통과, “insert wraps a plain value” 통과, “a pool wraps a plain value” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `optional_element_insertion` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::optional_insertions` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+원인은 가설대로였다. 내장 메서드의 인자 검사는 대입 가능 여부만 보고 변환을 넣지 않았다. 리스트 메서드가 함께 쓰는 `check_args`와 풀 메서드의 인자 검사에 사용자 함수와 같은 변환을 넣었다. [`optional_insertions.avo`](../../../crates/avocet-cli/tests/defect_edges/optional_insertions.avo)가 `insert`, `Pool.set`과 이미 옵션인 값을 네 백엔드에서 확인한다.
