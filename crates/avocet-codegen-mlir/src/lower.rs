@@ -62,7 +62,9 @@ pub(crate) use ffi::CRecordBox;
 use layout::{int_signed, int_width};
 use par_kernel::collect_par_lambdas_in_block;
 use promote::lower_promote_fn_spec;
-use slots::{SlotAnalysis, SlotMode, analyze_slots, direct_list_params, place_root_slot};
+use slots::{
+    EntryFrame, SlotAnalysis, SlotMode, analyze_slots, direct_list_params, place_root_slot,
+};
 use terminators::lower_switch_match;
 
 /// Options controlling MIR → `avocet` MLIR lowering.
@@ -693,11 +695,6 @@ fn lower_cfg_body(
         active_consts,
     );
     lowerer.foreign = foreign.clone();
-    // A `mut` parameter passed by slot address already is the slot.
-    let by_slot_param = |idx: usize, p: &avocet_mir::MirCfgParam| {
-        p.ownership == ParamOwnership::MutRef
-            && (wasm || native_release && !direct_lists.contains(&(cfg.name.clone(), idx)))
-    };
 
     // Build MLIR function parameters carrying MVS ownership & `noalias` attributes.
     let mut params = Vec::with_capacity(cfg.params.len());
@@ -723,7 +720,7 @@ fn lower_cfg_body(
             attrs.push(("wasm.owned_ref".into(), MlirAttr::Bool(true)));
         }
         let key = SlotKey::Local(p.local.0);
-        let by_ref = by_slot_param(idx, p);
+        let by_ref = lowerer.by_slot_param(cfg, idx, p);
         params.push(MlirParam {
             value: arg_val.clone(),
             ty: if by_ref {
@@ -733,11 +730,7 @@ fn lower_cfg_body(
             },
             attrs,
         });
-        if by_ref {
-            lowerer.slotted.insert(key, (arg_val, mlir_ty));
-        } else if !lowerer.slotted.contains_key(&key) {
-            lowerer.direct_ssa.insert(key, (arg_val, mlir_ty));
-        }
+        lowerer.bind_param(key, arg_val, mlir_ty, by_ref);
     }
 
     // Check if any block branches back to `bb0` (if so, prepend a tiny entry trampoline).
@@ -750,137 +743,7 @@ fn lower_cfg_body(
 
     // Entry prologue: emit deterministic `avocet.alloca` slots and store slotted parameters.
     let mut entry_prologue: Vec<MlirOp> = Vec::new();
-    let mut sorted_slots: Vec<(SlotKey, MlirValue, MlirType)> = lowerer
-        .slotted
-        .iter()
-        .map(|(&k, (v, ty))| (k, v.clone(), ty.clone()))
-        .collect();
-    sorted_slots.sort_by_key(|(k, _, _)| match *k {
-        SlotKey::Local(id) => (0u8, id),
-        SlotKey::Temp(id) => (1u8, id),
-        SlotKey::ReturnSlot => (2u8, 0),
-    });
-    let async_poll_frame = native_release && is_async;
-    let async_state_offset: i64 = if matches!(lowerer.return_ty, Some(MlirType::I128)) {
-        16
-    } else {
-        8
-    };
-    let mut async_next_offset: i64 = async_state_offset + 8;
-    let mut async_param_offsets: Vec<(usize, i64)> = Vec::new();
-    for (k, slot_val, ty) in sorted_slots {
-        if cfg
-            .params
-            .iter()
-            .enumerate()
-            .any(|(idx, p)| SlotKey::Local(p.local.0) == k && by_slot_param(idx, p))
-        {
-            continue;
-        }
-        let name = match k {
-            SlotKey::Local(id) => cfg
-                .locals
-                .iter()
-                .find(|l| l.id.0 == id)
-                .map(|l| l.name.clone())
-                .or_else(|| {
-                    cfg.params
-                        .iter()
-                        .find(|p| p.local.0 == id)
-                        .map(|p| p.name.clone())
-                })
-                .unwrap_or_else(|| format!("l{id}")),
-            SlotKey::Temp(id) => format!("_t{id}"),
-            SlotKey::ReturnSlot => "_ret".to_string(),
-        };
-        let mut attrs = vec![
-            ("name".to_string(), MlirAttr::Str(name)),
-            ("ty".to_string(), MlirAttr::Str(ty.to_string())),
-        ];
-        if matches!(k, SlotKey::Local(id) if lowerer.addr_of_locals.contains(&id)) {
-            attrs.push(("address_exposed".into(), MlirAttr::Bool(true)));
-        }
-        if let Some(avo_ty) = lowerer.avo_tys.get(&k)
-            && let Ok(layout) = lowerer.value_layouts.memory_layout(avo_ty)
-        {
-            attrs.push(("size".into(), MlirAttr::Int(layout.size.max(1) as i64)));
-            attrs.push(("align".into(), MlirAttr::Int(layout.align as i64)));
-        }
-        if async_poll_frame {
-            let offset = async_next_offset;
-            async_next_offset += if ty == MlirType::I128 { 16 } else { 8 };
-            attrs.push(("async_slot_offset".to_string(), MlirAttr::Int(offset)));
-            if let Some((param_idx, _)) = cfg
-                .params
-                .iter()
-                .enumerate()
-                .find(|(_, p)| SlotKey::Local(p.local.0) == k)
-            {
-                async_param_offsets.push((param_idx, offset));
-            }
-            entry_prologue.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.async_slot".to_string(),
-                result: Some((slot_val, MlirType::AvocetPtr)),
-                operands: Vec::new(),
-                attrs,
-            });
-        } else {
-            entry_prologue.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.alloca".to_string(),
-                result: Some((slot_val, MlirType::AvocetPtr)),
-                operands: Vec::new(),
-                attrs,
-            });
-        }
-    }
-    for cursor in lowerer.map_cursors.values() {
-        let (op_name, attrs) = if async_poll_frame {
-            let offset = async_next_offset;
-            async_next_offset += MAP_CURSOR_BYTES as i64;
-            (
-                "avocet.async_slot",
-                vec![("async_slot_offset".into(), MlirAttr::Int(offset))],
-            )
-        } else {
-            ("avocet.map_iter_storage", Vec::new())
-        };
-        entry_prologue.push(MlirOp::AvocetGeneric {
-            op_name: op_name.into(),
-            result: Some((cursor.clone(), MlirType::AvocetPtr)),
-            operands: Vec::new(),
-            attrs,
-        });
-    }
-    // The frame keeps the address of a `mut` argument: the caller waits for the whole call, so
-    // its place outlives every suspension.
-    let mut async_ref_params: Vec<usize> = Vec::new();
-    if async_poll_frame {
-        for (idx, p) in cfg.params.iter().enumerate() {
-            if by_slot_param(idx, p) {
-                async_param_offsets.push((idx, async_next_offset));
-                async_ref_params.push(idx);
-                async_next_offset += 8;
-            }
-        }
-    } else {
-        for (idx, p) in cfg.params.iter().enumerate() {
-            if by_slot_param(idx, p) {
-                continue;
-            }
-            let key = SlotKey::Local(p.local.0);
-            if let Some((slot_ptr, slot_ty)) = lowerer.slotted.get(&key).cloned() {
-                entry_prologue.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.store".to_string(),
-                    result: None,
-                    operands: vec![
-                        (MlirValue(format!("arg{idx}")), slot_ty),
-                        (slot_ptr, MlirType::AvocetPtr),
-                    ],
-                    attrs: Vec::new(),
-                });
-            }
-        }
-    }
+    let entry_frame: EntryFrame = lowerer.lower_entry_frame(cfg, is_async, &mut entry_prologue);
 
     let mut async_sleep_state: i64 = 0;
 
@@ -1214,7 +1077,7 @@ fn lower_cfg_body(
                     });
                 }
                 MirInst::Eval { rvalue, span } => {
-                    if async_poll_frame
+                    if entry_frame.async_poll_frame
                         && let MirRvalue::Call { callee, args } = rvalue
                         && callee == "task.sleep_ms"
                         && let [delay] = args.as_slice()
@@ -1385,7 +1248,7 @@ fn lower_cfg_body(
                     }
                 }
                 (Some(rty), None) => {
-                    if async_poll_frame {
+                    if entry_frame.async_poll_frame {
                         ops.push(MlirOp::AvocetGeneric {
                             op_name: "avocet.async_exit_none".to_string(),
                             result: None,
@@ -1444,23 +1307,23 @@ fn lower_cfg_body(
             MlirAttr::Int(cfg.elided_rc_pairs as i64),
         ));
     }
-    if async_poll_frame {
+    if entry_frame.async_poll_frame {
         fn_attrs.push(("avocet.async".to_string(), MlirAttr::Bool(true)));
         fn_attrs.push((
             "avocet.async_state_offset".to_string(),
-            MlirAttr::Int(async_state_offset),
+            MlirAttr::Int(entry_frame.async_state_offset),
         ));
         fn_attrs.push((
             "avocet.async_frame_bytes".to_string(),
-            MlirAttr::Int(async_next_offset),
+            MlirAttr::Int(entry_frame.async_frame_bytes),
         ));
-        for (param_idx, offset) in async_param_offsets {
+        for (param_idx, offset) in entry_frame.async_param_offsets {
             fn_attrs.push((
                 format!("avocet.async_param_offset_{param_idx}"),
                 MlirAttr::Int(offset),
             ));
         }
-        for param_idx in async_ref_params {
+        for param_idx in entry_frame.async_ref_params {
             fn_attrs.push((
                 format!("avocet.async_param_ref_{param_idx}"),
                 MlirAttr::Bool(true),

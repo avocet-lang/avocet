@@ -797,14 +797,6 @@ def cmd_deps(_args: argparse.Namespace) -> int:
                 # Before the owning child module is created, the code still resides in `lower.rs`.
                 if mod_name == "lower" and not any(o in modules for o in owners):
                     continue
-                # Special staged case: `slots.rs` gets free functions at 3a, while `FnLowerer::new`
-                # and entry prologue move at 8a/8b.
-                if (
-                    mod_name == "lower"
-                    and field in ("slotted", "direct_ssa")
-                    and current_fn in ("new", "lower_cfg_body")
-                ):
-                    continue
                 if (
                     mod_name == "lower"
                     and field == "direct_ssa"
