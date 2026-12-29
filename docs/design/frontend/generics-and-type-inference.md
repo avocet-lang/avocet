@@ -49,6 +49,8 @@ MIR에서 트레이트 메서드의 이름은 트레이트를 포함한다(`lib-
 2. 정해지지 않은 매개변수는 기대 타입으로 정한다. 기대 타입은 `let` 주석, `return`, 매개변수, 구조체 필드, 리스트 원소, `if`와 `match` 분기, 기본값에서 오고 중첩 호출 안쪽으로 전달된다.
 3. 둘이 충돌하거나 끝까지 정해지지 않으면 `E4001`이다. 정해지지 않은 매개변수의 이름과 타입 인자를 적는 패치를 함께 보고한다.
 
+타입 이름만으로 구현을 정할 수 없는 `impl` 블록이 있다. 내장 타입, 다른 모듈의 타입, 타입 인자를 정한 제네릭 타입이 대상일 때다. HIR은 이런 블록의 메서드를 수신자를 첫 인자로 받는 함수로도 만든다(`HirImpl::functions`, `lib--Named-label$impl$i64`). 수신 타입을 아는 호출은 HIR이 바로 이 함수의 호출로 바꾼다. 수신자가 타입 매개변수면 단형화가 `MirProgram::impl_fns`에서 대상 타입이 맞는 함수를 찾는다. 이 표에는 가져온 모듈의 구현이 들어 있고, 인스턴스를 만드는 모듈에는 `CrossModuleGenerics`가 나머지 모듈의 구현을 더한다. 그 뒤의 모듈 간 호출, 제네릭 인스턴스, 백엔드 처리는 일반 함수와 같다. 구현이 타입에 적용되는지는 어디서나 `Ty::match_target`으로 정한다.
+
 제네릭 트레이트의 구현은 `resolve_trait_path`가 준 타입 매개변수를 구현의 타입 인자로 치환한 시그니처와 비교한다(`lower_impl`). 제약에는 타입 인자를 쓸 자리가 없으므로 제네릭 트레이트를 거부한다.
 
 트레이트 제약은 트레이트와 구현을 모두 정의 모듈 이름으로 한정해 비교한다. `impl`의 제약은 각 메서드 시그니처의 `generic_bounds`에 넣는다. 본문 검사와 호출 검사가 같은 목록을 쓰고, 다른 모듈에도 시그니처와 함께 전달된다. 구조체와 enum의 제약은 `HirProgram::type_bounds`에 있다. 타입 표기와 생성한 값의 타입을 모아 두었다가 모든 구현을 등록한 뒤 `check_type_bounds`가 검사한다. 그래서 선언 순서가 결과에 영향을 주지 않는다.
@@ -76,6 +78,7 @@ MIR에서 트레이트 메서드의 이름은 트레이트를 포함한다(`lib-
 | 모듈 간 인스턴스, `check`와 실행의 일치 | [cli_check_build_parity_e2e.rs](../../../crates/avocet-cli/tests/cli_check_build_parity_e2e.rs) |
 | 선언 기본값 | [language_declaration_defaults_e2e.rs](../../../crates/avocet-cli/tests/language_declaration_defaults_e2e.rs) |
 | 기대 타입 추론 | [language_generic_inference_e2e.rs](../../../crates/avocet-cli/tests/language_generic_inference_e2e.rs) |
+| 트레이트 구현의 대상 타입 | [language_defect_cases_e2e.rs](../../../crates/avocet-cli/tests/language_defect_cases_e2e.rs)의 `trait_targets`, `trait_std_targets`, [defect_rules_tests.rs](../../../crates/avocet-hir/tests/defect_rules_tests.rs) |
 | 열린 바인딩 | [open_binding_tests.rs](../../../crates/avocet-hir/tests/open_binding_tests.rs), [memory_storage_matrix_e2e.rs](../../../crates/avocet-cli/tests/memory_storage_matrix_e2e.rs)의 `open_bindings_take_the_type_of_their_use_in_every_backend` |
 
 ## Implementation Status

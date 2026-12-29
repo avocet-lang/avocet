@@ -613,18 +613,18 @@ impl BodyChecker<'_, '_> {
                     &NUMBER_METHODS[..5]
                 };
                 if !available.contains(&name) {
-                    return Ok(self.unknown_method(recv, method, args, available));
+                    return self.unknown_method(recv, method, args, available);
                 }
                 Ok(self.number_method(b, recv, method, args))
             }
             t if super::std_sys::is_time_scalar(t) => {
-                Ok(self.check_time_method(recv, method, args, span))
+                self.check_time_method(recv, method, args, span)
             }
             t if t.named_type_name().is_some_and(crate::ty::is_db_handle) => {
-                Ok(self.check_db_method(recv, method, args, span))
+                self.check_db_method(recv, method, args, span)
             }
             t if t.named_type_name() == Some(crate::ty::TENSOR) => {
-                Ok(self.check_tensor_method(recv, method, args, span))
+                self.check_tensor_method(recv, method, args, span)
             }
             _ => Err(recv),
         }
@@ -667,14 +667,19 @@ impl BodyChecker<'_, '_> {
         ))
     }
 
-    /// `E4008` for an unknown built-in method, with a rename patch when one is likely.
+    /// `E4008` for an unknown built-in method, with a rename patch when one is likely. The
+    /// receiver comes back when a trait that it implements declares the method.
+    #[allow(clippy::result_large_err)]
     fn unknown_method(
         &mut self,
         recv: HirExpr,
         method: &ast::Ident,
         args: &[ast::Expr],
         available: &[&str],
-    ) -> HirExpr {
+    ) -> Result<HirExpr, HirExpr> {
+        if !self.declared_methods(&recv.ty, &method.name).is_empty() {
+            return Err(recv);
+        }
         let lowered: Vec<HirExpr> = args.iter().map(|a| self.check_expr(a, None)).collect();
         if !recv.ty.is_error() {
             let ty = &recv.ty;
@@ -717,7 +722,7 @@ impl BodyChecker<'_, '_> {
             self.lowerer.diagnostics.push(builder.build());
         }
         let b = B { span: recv.span };
-        b.method(recv, &method.name, lowered, Ty::Error)
+        Ok(b.method(recv, &method.name, lowered, Ty::Error))
     }
 
     /// Checks `args` against `params`, reporting arity (`E4003`) and type (`E4001`) errors.
@@ -799,7 +804,7 @@ impl BodyChecker<'_, '_> {
             "parse_float" => sig(vec![], opt(Ty::F64)),
             "pad_left" | "pad_right" => sig(vec![Ty::I64, s.clone()], s.clone()),
             // `as_c_str` and friends are FFI methods; let the caller handle anything else.
-            _ => return Ok(self.unknown_method(recv, method, args, STR_METHODS)),
+            _ => return self.unknown_method(recv, method, args, STR_METHODS),
         };
         let mut lowered = self.check_args(method, args, &sig.params);
         let out = match method.name.as_str() {
@@ -1615,7 +1620,7 @@ impl BodyChecker<'_, '_> {
                 let out = self.expand_merge_sort(b, recv, elem, &f);
                 b.after(stmts, out)
             }
-            _ => return Ok(self.unknown_method(recv, method, args, LIST_METHODS)),
+            _ => return self.unknown_method(recv, method, args, LIST_METHODS),
         };
         Ok(out)
     }

@@ -17,9 +17,9 @@ use crate::aliasing::{
 use crate::cfg_builder::CfgLoweringContext;
 use crate::contracts::{ClauseBody, ClauseBuilder, MirContract};
 use crate::mir::{
-    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImpl, MirIterationPlan,
-    MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt, MirStringPart,
-    MirStructLitField, MirTest, RootPlace,
+    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImpl, MirImplFn,
+    MirIterationPlan, MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt,
+    MirStringPart, MirStructLitField, MirTest, RootPlace,
 };
 
 /// The name of method `method` of trait `trait_name` in MIR (`lib--Named-label`). `trait_name` is
@@ -33,11 +33,6 @@ pub(crate) fn trait_method_name(module: &str, trait_name: &str, method: &str) ->
         format!("{module}.{trait_name}").replace('.', "--")
     };
     format!("{owner}-{method}")
-}
-
-/// The name in the source of a method that MIR calls `method`.
-pub fn source_method_name(method: &str) -> &str {
-    method.rsplit('-').next().unwrap_or(method)
 }
 
 pub(crate) struct MirBuilder<'a> {
@@ -128,8 +123,13 @@ impl<'a> MirBuilder<'a> {
             .iter()
             .map(|f| self.lower_contracts(f, f.sig.name.clone(), &[], &mut clauses))
             .collect();
-        let methods: Vec<Vec<MirContract>> = hir
+        // The methods of other implementations are functions.
+        let by_type: Vec<&HirImpl> = hir
             .impls
+            .iter()
+            .filter(|imp| imp.functions.is_empty())
+            .collect();
+        let methods: Vec<Vec<MirContract>> = by_type
             .iter()
             .flat_map(|imp| imp.methods.iter().map(move |m| (imp, m)))
             .map(|(imp, m)| {
@@ -180,8 +180,8 @@ impl<'a> MirBuilder<'a> {
             });
         }
 
-        let mut impls = Vec::with_capacity(hir.impls.len());
-        for imp in &hir.impls {
+        let mut impls = Vec::with_capacity(by_type.len());
+        for imp in by_type {
             let mut methods = Vec::with_capacity(imp.methods.len());
             for m in &imp.methods {
                 self.current_fn_ret_has_ref = self.check_fn_return_type_escape(&m.sig);
@@ -245,6 +245,17 @@ impl<'a> MirBuilder<'a> {
             imported_enums: hir.imported_enums.clone(),
             imported_consts: hir.imported_consts.clone(),
             owned_imports: Default::default(),
+            impl_fns: hir
+                .impl_fns
+                .iter()
+                .map(|f| MirImplFn {
+                    method: trait_method_name(self.module, &f.trait_name, &f.method),
+                    generic_params: f.generic_params.clone(),
+                    target_type: f.target_type.clone(),
+                    module: f.module.clone(),
+                    function: f.function.clone(),
+                })
+                .collect(),
             value_eq_errors: Vec::new(),
         }
     }
@@ -899,7 +910,7 @@ impl<'a> MirBuilder<'a> {
                 self.source,
                 format!(
                     "Function '{}' cannot return second-class reference type '{ref_ty}'.",
-                    sig.name
+                    crate::source_method_name(&sig.name)
                 ),
                 sig.span,
                 format!("second-class reference '{ref_ty}' cannot escape via function return"),

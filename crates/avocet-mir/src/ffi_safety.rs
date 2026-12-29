@@ -47,7 +47,7 @@ pub fn run_ffi_safety_pass(
                 source,
                 format!(
                     "Function '{}' cannot return foreign view type '{view_ty}'; return an owned value instead.",
-                    f.sig.name
+                    crate::source_method_name(&f.sig.name)
                 ),
                 f.sig.span,
                 format!("'{view_ty}' cannot escape via function return (RFC-0004 rule 3)"),
@@ -147,7 +147,7 @@ fn check_returned_storage(source: &SourceFile, sig: &FnSig, out: &mut Vec<Diagno
         found.kind,
         format!(
             "Function '{}' cannot return '{ret}': scope-bound '{cap}' ({path}) cannot be stored in an optional, Result, tuple, record, enum, or collection.",
-            sig.name
+            crate::source_method_name(&sig.name)
         ),
         sig.span,
         format!("'{ret}' stores '{cap}' as {path}"),

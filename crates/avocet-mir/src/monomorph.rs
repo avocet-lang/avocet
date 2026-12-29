@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use crate::contracts::MirContract;
 use crate::cross_module::{InstanceRoot, RootTemplate};
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
-    MirStringPart,
+    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImplFn, MirIterationSource,
+    MirProgram, MirStmt, MirStringPart,
 };
 use avocet_hir::{
     FnId, HirEnum, HirExpr, HirExprKind, HirPattern, HirPatternKind, HirStruct, Ty,
@@ -39,6 +39,7 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
     equality_enums.extend(program.imported_enums.iter().cloned());
     let mut st = Mono {
         templates: &program.functions,
+        impl_fns: &program.impl_fns,
         method_templates: &program.impls,
         equality_structs: &equality_structs,
         equality_enums: &equality_enums,
@@ -132,6 +133,7 @@ enum Work {
 /// the specializations made so far.
 struct Mono<'a> {
     templates: &'a [MirFn],
+    impl_fns: &'a [MirImplFn],
     method_templates: &'a [crate::mir::MirImpl],
     equality_structs: &'a [HirStruct],
     equality_enums: &'a [HirEnum],
@@ -213,6 +215,22 @@ impl Mono<'_> {
                 })?;
                 Some((i, j))
             })
+    }
+
+    /// The function that implements `method` for `receiver`'s type, if one does.
+    fn impl_fn(&self, receiver: &Ty, method: &str) -> Option<MirCallee> {
+        let f = self.impl_fns.iter().find(|f| {
+            f.method == method
+                && Ty::match_target(&f.target_type, &f.generic_params, receiver).is_some()
+        })?;
+        if let Some(module) = &f.module {
+            return Some(MirCallee::ImportedFunction {
+                module: module.clone(),
+                name: f.function.clone(),
+            });
+        }
+        let function = self.templates.iter().find(|t| t.sig.name == f.function)?;
+        Some(MirCallee::Function(function.sig.id))
     }
 
     /// The type parameters of method template `(imp, meth)`: its impl's, then its own.
@@ -340,11 +358,29 @@ fn rewrite_expr(expr: &mut MirExpr, st: &mut Mono<'_>) {
             for a in args.iter_mut() {
                 rewrite_expr(&mut a.expr, st);
             }
+            if let MirCallee::Method {
+                receiver,
+                method,
+                is_mut_self,
+            } = callee
+            {
+                rewrite_expr(receiver, st);
+                if let Some(function) = st.impl_fn(&receiver.ty, method) {
+                    args.insert(
+                        0,
+                        MirCallArg {
+                            span: receiver.span,
+                            pass_by_mut: *is_mut_self,
+                            expr: receiver.as_ref().clone(),
+                        },
+                    );
+                    *callee = function;
+                }
+            }
             match callee {
                 MirCallee::Method {
                     receiver, method, ..
                 } => {
-                    rewrite_expr(receiver, st);
                     if let Some((imp, meth)) = st.method_template(&receiver.ty, method) {
                         let block = &st.method_templates[imp];
                         let mut subst =

@@ -47,9 +47,25 @@ pub struct MirProgram {
     /// Imported calls whose owned parameters have been accounted for by Perceus.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub owned_imports: BTreeSet<String>,
+    /// The trait methods that functions implement, for calls whose receiver type
+    /// monomorphization decides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impl_fns: Vec<MirImplFn>,
     /// Concrete generic equality requirements rejected during monomorphization.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_eq_errors: Vec<avocet_hir::ValueEqInstantiationError>,
+}
+
+/// A trait method that a function implements (see [`avocet_hir::ImplFn`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirImplFn {
+    /// The method's name in MIR calls.
+    pub method: String,
+    pub generic_params: Vec<String>,
+    pub target_type: Ty,
+    /// The module that defines `function`; `None` for this one.
+    pub module: Option<String>,
+    pub function: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

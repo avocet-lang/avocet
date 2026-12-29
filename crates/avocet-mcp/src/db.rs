@@ -578,7 +578,7 @@ fn native_selection_interface_eq(a: &MirProgram, b: &MirProgram) -> bool {
         && a.functions.iter().zip(&b.functions).all(|(a, b)| {
             a.sig.name == b.sig.name
                 && a.sig.is_pub == b.sig.is_pub
-                && a.sig.is_default_thunk() == b.sig.is_default_thunk()
+                && a.sig.is_synthesized() == b.sig.is_synthesized()
                 && a.sig.generic_params == b.sig.generic_params
         })
         && a.impls.len() == b.impls.len()

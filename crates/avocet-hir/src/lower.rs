@@ -14,11 +14,12 @@ use crate::hir::{
     HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirInvariant,
     HirIterationPlan, HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern,
     HirPatternKind, HirProgram, HirRange, HirStmt, HirStringPart, HirStruct, HirStructField,
-    HirStructLitField, HirTest, HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId, TypeBound,
+    HirStructLitField, HirTest, HirTrait, HirUse, IMPL_FN, ImplFn, LocalId, LocalInfo, StructId,
+    TraitId, TypeBound,
 };
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
-use crate::modules::{ModuleExport, ModuleRegistry};
-use crate::ty::Ty;
+use crate::modules::{ExportedTraitImpl, ModuleExport, ModuleRegistry};
+use crate::ty::{Ty, encode_symbol, is_std_type};
 use avocet_parser::attributes::AttrTarget;
 
 mod async_calls;
@@ -126,6 +127,42 @@ struct MethodMeta {
     impl_generic_params: Vec<String>,
     target_type: Ty,
     sig: FnSig,
+    /// The function that a call uses instead of a method of the type (see
+    /// [`HirImpl::functions`]).
+    function: Option<HirCallee>,
+}
+
+impl MethodMeta {
+    /// Whether the method belongs to values of type `ty`.
+    fn applies_to(&self, ty: &Ty) -> bool {
+        Ty::match_target(&self.target_type, &self.impl_generic_params, ty).is_some()
+    }
+
+    /// The callee and arguments of `receiver.method(args)`.
+    fn call(
+        &self,
+        receiver: HirExpr,
+        param_muts: Vec<bool>,
+        mut args: Vec<HirExpr>,
+    ) -> (HirCallee, Vec<HirExpr>) {
+        if let Some(function) = &self.function {
+            args.insert(0, receiver);
+            return (function.clone(), args);
+        }
+        let is_mut_self = self
+            .sig
+            .params
+            .first()
+            .is_some_and(|p| p.is_self && p.is_mut);
+        let callee = HirCallee::Method {
+            receiver: Box::new(receiver),
+            method: self.sig.name.clone(),
+            trait_name: self.trait_name.clone(),
+            is_mut_self,
+            param_muts,
+        };
+        (callee, args)
+    }
 }
 
 pub(crate) struct Lowerer<'a> {
@@ -147,7 +184,9 @@ pub(crate) struct Lowerer<'a> {
     traits: Vec<TraitMeta>,
     trait_map: HashMap<String, TraitId>,
     type_methods: HashMap<String, Vec<MethodMeta>>,
-    trait_impls: HashSet<(String, String)>,
+    trait_impls: Vec<ExportedTraitImpl>,
+    /// The functions of each `impl` block in source order (see [`HirImpl::functions`]).
+    impl_functions: Vec<Vec<FnId>>,
     current_self_ty: Option<Ty>,
     /// RFC-0004 scanned C headers keyed by foreign module path (`c:sqlite3.h`).
     foreign_headers: HashMap<String, avocet_ffi::CHeader>,
@@ -217,7 +256,8 @@ impl<'a> Lowerer<'a> {
             traits: Vec::new(),
             trait_map: HashMap::new(),
             type_methods: HashMap::new(),
-            trait_impls: HashSet::new(),
+            trait_impls: Vec::new(),
+            impl_functions: Vec::new(),
             current_self_ty: None,
             foreign_headers: HashMap::new(),
             c_include_dirs: Vec::new(),
@@ -700,13 +740,35 @@ impl<'a> Lowerer<'a> {
             .map(|(_, export)| export.clone())
             .collect();
         for export in reachable {
-            for (ty_name, trait_name) in export.trait_impls {
-                self.trait_impls.insert((ty_name, trait_name));
+            for imported in export.trait_impls {
+                // Neither module sees the other's implementation; this one sees both.
+                if let Some(first) = self.trait_impls.iter().find(|i| i.overlaps(&imported)) {
+                    let modules = format!("'{}' and '{}'", first.module, imported.module);
+                    let direct = |u: &&HirUse| u.path.join(".") == imported.module;
+                    let span = self.imports.iter().find(direct).or(self.imports.first());
+                    let span = span.map_or_else(ByteSpan::default, |u| u.span);
+                    self.emit_error(
+                        ErrorCode::E4004,
+                        format!(
+                            "Modules {modules} both implement '{}' for '{}'.",
+                            imported.trait_name, imported.target_type
+                        ),
+                        span,
+                        "a type has one implementation of each trait",
+                    );
+                }
+                self.trait_impls.push(imported);
             }
             for (ty_name, methods) in export.methods_by_type {
                 let entry = self.type_methods.entry(ty_name).or_default();
                 for m in methods {
+                    let function = m.function.map(|name| HirCallee::ImportedFunction {
+                        module: export.module_path.clone(),
+                        name,
+                        param_muts: m.sig.params.iter().map(|p| p.is_mut).collect(),
+                    });
                     entry.push(MethodMeta {
+                        function,
                         is_pub: m.is_pub,
                         module: Some(export.module_path.clone()),
                         trait_name: m.trait_name,
@@ -895,7 +957,10 @@ impl<'a> Lowerer<'a> {
                 self.current_self_ty = Some(target_type.clone());
                 let impl_generics: Vec<String> =
                     imp.generic_params.iter().map(|g| g.name.clone()).collect();
-                if let Some(type_name) = target_type.named_type_name().map(str::to_string) {
+                let mut functions = Vec::new();
+                if self.check_impl_target(imp, &target_type, &impl_generics) {
+                    let type_name = target_type.method_owner();
+                    let bounds = self.impl_bounds(imp);
                     // D1: `a.f(x)` names either a method or a function value field of `a`,
                     // never both. A trait implementation also brings the trait's methods.
                     let mut method_names: Vec<(String, ByteSpan)> = imp
@@ -918,8 +983,29 @@ impl<'a> Lowerer<'a> {
                                 method_names.push((tm.name.clone(), tpath.span));
                             }
                         }
-                        self.trait_impls
-                            .insert((type_name.clone(), canonical_trait));
+                        let own = ExportedTraitImpl {
+                            module: String::new(),
+                            trait_name: canonical_trait,
+                            target_type: target_type.clone(),
+                            generic_params: impl_generics.clone(),
+                            generic_bounds: bounds.clone(),
+                        };
+                        // `check_duplicate_impl` compares the blocks of this module.
+                        let imported = |i: &&ExportedTraitImpl| !i.module.is_empty();
+                        let mut imported = self.trait_impls.iter().filter(imported);
+                        if let Some(first) = imported.find(|i| i.overlaps(&own)) {
+                            let module = first.module.clone();
+                            self.emit_error(
+                                ErrorCode::E4004,
+                                format!(
+                                    "Module '{module}' already implements '{}' for '{target_type}'.",
+                                    own.trait_name
+                                ),
+                                tpath.span,
+                                "a type has one implementation of each trait",
+                            );
+                        }
+                        self.trait_impls.push(own);
                     }
                     self.check_field_method_clash(&type_name, &method_names);
                     let block = ImplBlock {
@@ -933,10 +1019,26 @@ impl<'a> Lowerer<'a> {
                     };
                     self.check_duplicate_impl(&impl_blocks, &block);
                     impl_blocks.push(block);
-                    let bounds = self.impl_bounds(imp);
+                    let as_functions = self.implements_by_type(
+                        &target_type,
+                        &impl_generics,
+                        imp.trait_path.is_some(),
+                    );
                     for (idx, m) in imp.methods.iter().enumerate() {
                         let mut sig = self.build_fn_sig(FnId(idx), m);
                         sig.generic_bounds.extend(bounds.iter().cloned());
+                        let function = as_functions.then(|| {
+                            let id = FnId(self.fn_sigs.len());
+                            self.fn_sigs.push(impl_fn_sig(
+                                id,
+                                &sig,
+                                impl_trait.as_deref(),
+                                &target_type,
+                                &impl_generics,
+                            ));
+                            functions.push(id);
+                            HirCallee::Function(id)
+                        });
                         let is_pub = imp.trait_path.is_some() || sig.is_pub;
                         self.type_methods
                             .entry(type_name.clone())
@@ -948,9 +1050,11 @@ impl<'a> Lowerer<'a> {
                                 impl_generic_params: impl_generics.clone(),
                                 target_type: target_type.clone(),
                                 sig,
+                                function,
                             });
                     }
                 }
+                self.impl_functions.push(functions);
                 self.current_self_ty = None;
             }
         }
@@ -1031,7 +1135,9 @@ impl<'a> Lowerer<'a> {
                     });
                 }
                 ast::Item::Impl(imp) => {
-                    impls.push(self.lower_impl(imp));
+                    let mut lowered = self.lower_impl(imp);
+                    lowered.functions = std::mem::take(&mut self.impl_functions[impls.len()]);
+                    impls.push(lowered);
                 }
                 ast::Item::Fn(f) => {
                     let sig = self.fn_sigs[fn_idx].clone();
@@ -1063,6 +1169,13 @@ impl<'a> Lowerer<'a> {
         if self.uses_process_output {
             imported_structs.push(std_sys::process_output_struct());
         }
+        for imp in &impls {
+            for (id, m) in imp.functions.iter().zip(&imp.methods) {
+                let mut f = m.clone();
+                f.sig = self.fn_sigs[id.0].clone();
+                functions.push(f);
+            }
+        }
         functions.extend(self.default_thunks(program, &impls, &structs, &enums));
         self.check_contract_calls(&mut functions, &mut impls);
         self.check_type_bounds(program);
@@ -1076,6 +1189,7 @@ impl<'a> Lowerer<'a> {
         self.diagnostics
             .extend(attributes::api_use_diagnostics(self.source, api_uses));
         HirProgram {
+            impl_fns: self.impl_fns(),
             imported_consts: self.imported_consts(),
             type_bounds: std::mem::take(&mut self.type_bounds),
             api_status: self.api_status.clone(),
@@ -1092,6 +1206,74 @@ impl<'a> Lowerer<'a> {
             value_eq_plans: std::mem::take(&mut self.value_eq_plans),
             value_eq_requirements: std::mem::take(&mut self.value_eq_requirements),
         }
+    }
+
+    /// The trait methods that functions implement, in a deterministic order.
+    fn impl_fns(&self) -> Vec<ImplFn> {
+        let mut out: Vec<ImplFn> = self
+            .type_methods
+            .values()
+            .flatten()
+            .filter_map(|m| {
+                let (module, function) = match m.function.as_ref()? {
+                    HirCallee::Function(id) => (None, self.fn_sigs[id.0].name.clone()),
+                    HirCallee::ImportedFunction { module, name, .. } => {
+                        (Some(module.clone()), name.clone())
+                    }
+                    _ => return None,
+                };
+                Some(ImplFn {
+                    trait_name: m.trait_name.clone()?,
+                    method: m.sig.name.clone(),
+                    generic_params: m.impl_generic_params.clone(),
+                    target_type: m.target_type.clone(),
+                    module,
+                    function,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| (&a.module, &a.function).cmp(&(&b.module, &b.function)));
+        out
+    }
+
+    /// Whether the type parameters of `target` are those of its declaration in this module, so
+    /// its name is enough to find a method.
+    fn implements_by_type(&self, target: &Ty, generics: &[String], is_trait: bool) -> bool {
+        let Ty::Named { name, args } = target else {
+            return true;
+        };
+        if !self.struct_map.contains_key(name) && !self.enum_map.contains_key(name) {
+            return is_trait;
+        }
+        let mut open = HashSet::new();
+        !args.iter().all(|arg| match arg {
+            Ty::Named { name, args } => {
+                args.is_empty() && generics.contains(name) && open.insert(name)
+            }
+            _ => false,
+        })
+    }
+
+    /// Reports an `impl` block whose target cannot have it: any type at all, or a built-in type
+    /// without a trait.
+    fn check_impl_target(&mut self, imp: &ast::ImplDecl, target: &Ty, generics: &[String]) -> bool {
+        let own =
+            |name: &String| self.struct_map.contains_key(name) || self.enum_map.contains_key(name);
+        let (message, label) = match target {
+            Ty::Error => return false,
+            Ty::Named { name, .. } if generics.contains(name) => (
+                format!("An implementation cannot target every type '{name}'."),
+                "name a type such as a struct, 'i64' or '[T]'",
+            ),
+            Ty::Named { name, .. } if own(name) || !is_std_type(name) => return true,
+            _ if imp.trait_path.is_some() => return true,
+            _ => (
+                format!("Methods of the built-in type '{target}' need a trait."),
+                "declare a trait with these methods and implement it for the type",
+            ),
+        };
+        self.emit_error(ErrorCode::E4001, message, imp.target_type.span, label);
+        false
     }
 
     /// Exports of modules directly or transitively imported by this module, following
@@ -1886,6 +2068,8 @@ impl<'a> Lowerer<'a> {
             trait_name,
             target_type,
             methods,
+            generic_bounds: bounds,
+            functions: Vec::new(),
             span: imp.span,
         }
     }
@@ -2118,12 +2302,13 @@ impl<'a> Lowerer<'a> {
                 ast::Item::Impl(imp) => {
                     let hir_imp = &impls[impl_idx];
                     impl_idx += 1;
-                    let Some(type_name) = hir_imp.target_type.named_type_name() else {
-                        continue;
-                    };
-                    for (m, hir_m) in imp.methods.iter().zip(&hir_imp.methods) {
+                    let type_name = hir_imp.target_type.method_owner();
+                    for (i, (m, hir_m)) in imp.methods.iter().zip(&hir_imp.methods).enumerate() {
                         if hir_m.sig.is_pub || hir_imp.trait_name.is_some() {
-                            let owner = format!("{type_name}${}", hir_m.sig.name);
+                            let owner = match hir_imp.functions.get(i) {
+                                Some(id) => self.fn_sigs[id.0].name.clone(),
+                                None => format!("{type_name}${}", hir_m.sig.name),
+                            };
                             requests.extend(param_default_thunks(
                                 m,
                                 &hir_m.sig,
@@ -2747,7 +2932,7 @@ impl<'a> Lowerer<'a> {
                 .filter_map(|other| other.trait_impl.as_ref())
                 .find(|(prev, _)| prev == name);
             if let Some((_, prev_span)) = first {
-                let target = block.target.named_type_name().unwrap_or_default();
+                let target = block.target.method_owner();
                 self.emit_duplicate(&format!("impl {name} for {target}"), *span, *prev_span);
             }
             return;
@@ -3175,49 +3360,57 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
+    /// The methods named `name` that `impl` blocks declare for values of type `ty`.
+    fn declared_methods(&self, ty: &Ty, name: &str) -> Vec<&MethodMeta> {
+        self.lowerer
+            .type_methods
+            .get(&ty.method_owner())
+            .into_iter()
+            .flatten()
+            .filter(|m| m.sig.name == name && m.applies_to(ty))
+            .collect()
+    }
+
     fn display_show_call(&self, value: HirExpr) -> Option<HirExpr> {
-        let type_name = value.ty.named_type_name()?;
         let is_show = |sig: &FnSig| {
             sig.name == "show"
                 && sig.params.len() == 1
                 && sig.params[0].is_self
                 && sig.return_type == Ty::Str
         };
-        let display_show = |trait_name: &str| {
-            let methods = (trait_name.rsplit('.').next() == Some("Display"))
-                .then(|| self.lowerer.lookup_trait_methods(trait_name))??;
-            methods.into_iter().find(|sig| is_show(sig))
-        };
+        let is_display = |trait_name: &str| trait_name.rsplit('.').next() == Some("Display");
         // A type parameter prints when one of its bounds is `Display`.
         let bounds = self
             .active_generic_bounds
             .iter()
-            .filter(|(param, _)| param == type_name)
-            .map(|(_, trait_name)| trait_name);
+            .filter(|(param, bound)| {
+                value.ty.named_type_name() == Some(param.as_str()) && is_display(bound)
+            })
+            .filter_map(|(_, bound)| {
+                let methods = self.lowerer.lookup_trait_methods(bound)?;
+                Some(MethodMeta {
+                    is_pub: true,
+                    module: None,
+                    trait_name: Some(bound.clone()),
+                    impl_generic_params: Vec::new(),
+                    target_type: value.ty.clone(),
+                    sig: methods.into_iter().find(is_show)?,
+                    function: None,
+                })
+            });
         let impls = self
-            .lowerer
-            .trait_impls
-            .iter()
-            .filter(|(target, _)| target == type_name)
-            .map(|(_, trait_name)| trait_name);
+            .declared_methods(&value.ty, "show")
+            .into_iter()
+            .filter(|m| m.trait_name.as_deref().is_some_and(is_display) && is_show(&m.sig))
+            .cloned();
         // The first by name when several modules' `Display` traits apply.
-        let (trait_name, sig) = bounds
+        let show = bounds
             .chain(impls)
-            .filter_map(|trait_name| Some((trait_name.clone(), display_show(trait_name)?)))
-            .min_by(|a, b| a.0.cmp(&b.0))?;
-        let is_mut_self = sig.params[0].is_mut;
+            .min_by(|a, b| a.trait_name.cmp(&b.trait_name))?;
         let span = value.span;
+        let (callee, args) = show.call(value, Vec::new(), Vec::new());
         Some(HirExpr {
-            kind: HirExprKind::Call {
-                callee: HirCallee::Method {
-                    receiver: Box::new(value),
-                    method: "show".into(),
-                    trait_name: Some(trait_name),
-                    is_mut_self,
-                    param_muts: Vec::new(),
-                },
-                args: Vec::new(),
-            },
+            kind: HirExprKind::Call { callee, args },
             ty: Ty::Str,
             span,
         })
@@ -6809,6 +7002,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     Ok(lowered) => return lowered,
                     Err(base) => base,
                 };
+                // The methods of a built-in type come before those of the traits it implements.
+                let has_trait_method = !self
+                    .declared_methods(&checked_base.ty, &field.name)
+                    .is_empty();
                 // Built-in combinator methods on `Result<T, E>`, `Option<T>` (`T?`), and `TaskScope`
                 match &checked_base.ty {
                     Ty::Map { key, value }
@@ -6887,7 +7084,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         args: pool_args,
                     } if name == "std.arena.Pool"
                         && pool_args.len() == 1
-                        && self.lowerer.lookup_struct_info(name).is_none() =>
+                        && self.lowerer.lookup_struct_info(name).is_none()
+                        && !(has_trait_method && !POOL_METHODS.contains(&field.name.as_str())) =>
                     {
                         let elem_ty = pool_args[0].clone();
                         let id_ty = Ty::Named {
@@ -7295,7 +7493,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             span,
                         };
                     }
-                    Ty::Optional(_) | Ty::Result { .. } => {
+                    Ty::Optional(_) | Ty::Result { .. } if !has_trait_method => {
                         let available = if matches!(checked_base.ty, Ty::Result { .. }) {
                             "map, map_err, unwrap_or"
                         } else {
@@ -7323,16 +7521,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     }
                     _ => {}
                 }
-                if let Ty::Named { name, .. } = &checked_base.ty {
-                    let candidates: Vec<MethodMeta> = self
-                        .lowerer
-                        .type_methods
-                        .get(name)
-                        .into_iter()
-                        .flatten()
-                        .filter(|m| m.sig.name == field.name)
-                        .cloned()
-                        .collect();
+                let owner_name = checked_base.ty.method_owner();
+                let candidates: Vec<MethodMeta> = self
+                    .declared_methods(&checked_base.ty, &field.name)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                if !candidates.is_empty() {
+                    let name = &owner_name;
                     // A method of the type itself comes before the methods of its traits.
                     let own = candidates.iter().find(|m| m.trait_name.is_none());
                     let declaring: BTreeSet<&str> = candidates
@@ -7373,20 +7569,19 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
                         // Strip leading `self` receiver from callable argument signature
                         let mut call_sig = mmeta.sig.clone();
-                        let is_mut_self = call_sig
-                            .params
-                            .first()
-                            .is_some_and(|p| p.is_self && p.is_mut);
                         if call_sig.params.first().is_some_and(|p| p.is_self) {
                             call_sig.params.remove(0);
                         }
                         let defaults = match &mmeta.module {
                             Some(module) => DefaultSource::Imported {
-                                owner: format!(
-                                    "{}${}",
-                                    name.strip_prefix(&format!("{module}.")).unwrap_or(name),
-                                    field.name
-                                ),
+                                owner: match &mmeta.function {
+                                    Some(HirCallee::ImportedFunction { name, .. }) => name.clone(),
+                                    _ => format!(
+                                        "{}${}",
+                                        name.strip_prefix(&format!("{module}.")).unwrap_or(name),
+                                        field.name
+                                    ),
+                                },
                                 module: module.clone(),
                             },
                             None => DefaultSource::Local,
@@ -7403,22 +7598,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             field.span,
                         );
 
+                        let (callee, args) = mmeta.call(checked_base, param_muts, lowered_args);
                         return HirExpr {
-                            kind: HirExprKind::Call {
-                                callee: HirCallee::Method {
-                                    receiver: Box::new(checked_base),
-                                    method: field.name.clone(),
-                                    trait_name: mmeta.trait_name.clone(),
-                                    is_mut_self,
-                                    param_muts,
-                                },
-                                args: lowered_args,
-                            },
+                            kind: HirExprKind::Call { callee, args },
                             ty: ret_ty,
                             span,
                         };
                     }
-
+                }
+                if let Ty::Named { name, .. } = &checked_base.ty {
                     // Check methods from active generic trait bounds (e.g. `x.format()` where `T: Printable`)
                     let bound_traits: BTreeSet<String> = self
                         .active_generic_bounds
@@ -8006,16 +8194,20 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         if std_json::is_trait(req_trait) {
             return self.supports_json(ty, req_trait, &mut Vec::new());
         }
-        let name = ty
-            .named_type_name()
-            .map_or_else(|| ty.to_string(), str::to_string);
         self.active_generic_bounds
             .iter()
-            .any(|(param, bound)| *param == name && bound == req_trait)
-            || self
-                .lowerer
-                .trait_impls
-                .contains(&(name, req_trait.to_string()))
+            .any(|(param, bound)| ty.named_type_name() == Some(param) && bound == req_trait)
+            || self.lowerer.trait_impls.iter().any(|imp| {
+                imp.trait_name == req_trait
+                    && Ty::match_target(&imp.target_type, &imp.generic_params, ty).is_some_and(
+                        |args| {
+                            imp.generic_bounds.iter().all(|(param, bound)| {
+                                args.get(param)
+                                    .is_none_or(|arg| self.satisfies_bound(arg, bound))
+                            })
+                        },
+                    )
+            })
     }
 
     /// GEN-4: a type parameter of the return type that neither the arguments nor the expected
@@ -9336,6 +9528,37 @@ struct DefaultThunk {
     bounds: Vec<(String, String)>,
     ty: Ty,
     expr: ast::Expr,
+}
+
+/// The methods of `std.arena.Pool`.
+const POOL_METHODS: &[&str] = &[
+    "insert", "get", "set", "remove", "contains", "len", "is_empty", "clear",
+];
+
+/// The function for a method with signature `sig` of an implementation for `target` (see
+/// [`HirImpl::functions`]).
+fn impl_fn_sig(
+    id: FnId,
+    sig: &FnSig,
+    trait_name: Option<&str>,
+    target: &Ty,
+    impl_generics: &[String],
+) -> FnSig {
+    let mut sig = sig.clone();
+    sig.id = id;
+    let owner = trait_name.map_or_else(String::new, |t| format!("{}-", t.replace('.', "--")));
+    sig.name = format!(
+        "{owner}{}{IMPL_FN}{}",
+        sig.name,
+        encode_symbol(&target.to_string())
+    );
+    sig.is_pub = false;
+    sig.generic_params
+        .splice(0..0, impl_generics.iter().cloned());
+    if let Some(receiver) = sig.params.first_mut() {
+        receiver.is_self = false;
+    }
+    sig
 }
 
 fn param_default_thunks(

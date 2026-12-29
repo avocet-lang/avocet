@@ -6,7 +6,7 @@
 //! below names it.
 
 use super::*;
-use crate::hir::{ContractBlocker, HirStringPart};
+use crate::hir::{ContractBlocker, HirStringPart, source_method_name};
 
 /// Built-in operations whose result depends only on their arguments, by public name.
 pub const PURE_BUILTINS: &[&str] = &[
@@ -566,7 +566,7 @@ impl<'a, 'b> Walk<'a, 'b> {
             // `E4029` reports a call of an async function without `await`.
             HirCallee::Function(id) if self.lowerer.fn_sigs[id.0].is_async => {}
             HirCallee::Function(id) => {
-                let name = &self.lowerer.fn_sigs[id.0].name;
+                let name = source_method_name(&self.lowerer.fn_sigs[id.0].name);
                 let blocker = self
                     .clause
                     .and_then(|judged| judged.functions[id.0].1.clone());
@@ -589,7 +589,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                 }
                 let blocker = sig.and_then(|(_, sig)| sig.contract_blocker.clone());
                 // The function another module exports for a default is part of this one.
-                if name.contains('$') {
+                if name.contains('$') && !name.contains(IMPL_FN) {
                     if let Some(blocker) = blocker {
                         self.found.push(Violation {
                             span,
@@ -601,7 +601,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                     }
                     return;
                 }
-                self.user_call(name, blocker, span);
+                self.user_call(source_method_name(name), blocker, span);
             }
             HirCallee::Method {
                 receiver,

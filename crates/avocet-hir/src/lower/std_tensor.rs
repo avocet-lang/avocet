@@ -126,13 +126,14 @@ impl BodyChecker<'_, '_> {
         call(&name.name, lowered, result(tensor(elem.clone()), err), span)
     }
 
+    #[allow(clippy::result_large_err)]
     pub(super) fn check_tensor_method(
         &mut self,
         recv: HirExpr,
         name: &ast::Ident,
         args: &[ast::Expr],
         span: ByteSpan,
-    ) -> HirExpr {
+    ) -> Result<HirExpr, HirExpr> {
         let Ty::Named { args: types, .. } = &recv.ty else {
             unreachable!()
         };
@@ -147,13 +148,14 @@ impl BodyChecker<'_, '_> {
             "to_cuda" => (vec![Ty::I64], same),
             "to_dlpack" => (vec![], result(py::py_object_ty(), py::py_error_ty())),
             "add" | "matmul" => (vec![receiver], same),
+            _ if !self.declared_methods(&recv.ty, &name.name).is_empty() => return Err(recv),
             _ => {
                 self.lowerer.emit_error(ErrorCode::E4008, format!("Unknown tensor method '{}'.", name.name), name.span, "available: shape, device_type, device_id, to_list, to_cpu, to_cuda, to_dlpack, add, matmul");
-                return error(span);
+                return Ok(error(span));
             }
         };
         let mut lowered = vec![recv];
         lowered.extend(self.check_args(name, args, &params));
-        call(&name.name, lowered, ret, span)
+        Ok(call(&name.name, lowered, ret, span))
     }
 }

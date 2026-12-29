@@ -12,9 +12,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use avocet_hir::{FnId, FnSig, HirEnum, HirEnumVariantKind, HirStruct, ModuleExport, Ty};
+use avocet_hir::{
+    FnId, FnSig, HirEnum, HirEnumVariantKind, HirStruct, ModuleExport, Ty, encode_symbol,
+};
 
-use crate::mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirProgram, MirStmt, MirStringPart};
+use crate::mir::{
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirImplFn, MirProgram, MirStmt, MirStringPart,
+};
 use crate::mvs::trait_method_name;
 
 /// A concrete instance of a generic function that another module calls.
@@ -43,19 +47,6 @@ pub(crate) fn is_cross_module_instance(name: &str) -> bool {
     !name.starts_with('$') && name.contains('$')
 }
 
-/// Escapes `text` into `[A-Za-z0-9_]`, injectively: `_` becomes `__` and any other byte `_xx`.
-fn encode_symbol(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        match byte {
-            b'_' => out.push_str("__"),
-            b if b.is_ascii_alphanumeric() => out.push(b as char),
-            b => out.push_str(&format!("_{b:02x}")),
-        }
-    }
-    out
-}
-
 /// What lowering one module needs to know about generics across module boundaries.
 #[derive(Clone, Debug, Default)]
 pub struct CrossModuleGenerics {
@@ -73,6 +64,9 @@ pub struct CrossModuleGenerics {
     /// Definitions of other modules' types the instances use, under qualified names.
     foreign_structs: Vec<HirStruct>,
     foreign_enums: Vec<HirEnum>,
+    /// The trait methods that functions of other modules implement. An instance can be for a
+    /// type whose implementation this module does not import.
+    impl_fns: Vec<MirImplFn>,
 }
 
 impl CrossModuleGenerics {
@@ -98,7 +92,7 @@ impl CrossModuleGenerics {
                 continue;
             }
             for (fname, (is_pub, sig)) in &export.functions {
-                if (*is_pub || sig.is_default_thunk()) && !sig.generic_params.is_empty() {
+                if (*is_pub || sig.is_synthesized()) && !sig.generic_params.is_empty() {
                     imported.insert((name.clone(), fname.clone()), sig.clone());
                 }
             }
@@ -106,7 +100,7 @@ impl CrossModuleGenerics {
                 for m in methods {
                     let generic =
                         !m.impl_generic_params.is_empty() || !m.sig.generic_params.is_empty();
-                    if m.is_pub && generic {
+                    if m.is_pub && generic && m.function.is_none() {
                         let mut sig = m.sig.clone();
                         if let Some(trait_name) = &m.trait_name {
                             sig.name = trait_method_name(name, trait_name, &sig.name);
@@ -132,9 +126,42 @@ impl CrossModuleGenerics {
             instances,
             foreign_structs: Vec::new(),
             foreign_enums: Vec::new(),
+            impl_fns: Vec::new(),
         };
         cx.collect_foreign_types(exports);
+        if !cx.instances.is_empty() {
+            cx.collect_impl_fns(exports);
+        }
         cx
+    }
+
+    fn collect_impl_fns(&mut self, exports: &HashMap<String, ModuleExport>) {
+        let mut found = Vec::new();
+        for (name, export) in exports.iter().filter(|(name, _)| **name != self.module) {
+            for m in export.methods_by_type.values().flatten() {
+                if let (Some(function), Some(trait_name)) = (&m.function, &m.trait_name) {
+                    found.push(MirImplFn {
+                        method: trait_method_name(name, trait_name, &m.sig.name),
+                        generic_params: m.impl_generic_params.clone(),
+                        target_type: self.to_module_view(&m.target_type, name, &self.module),
+                        module: Some(name.clone()),
+                        function: function.clone(),
+                    });
+                }
+            }
+        }
+        found.sort_by(|a, b| (&a.module, &a.function).cmp(&(&b.module, &b.function)));
+        self.impl_fns = found;
+    }
+
+    /// Adds the implementations that `program` does not import but its instances can call.
+    pub(crate) fn add_impl_fns(&self, program: &mut MirProgram) {
+        for f in &self.impl_fns {
+            let known = |g: &MirImplFn| (&g.module, &g.function) == (&f.module, &f.function);
+            if !program.impl_fns.iter().any(known) {
+                program.impl_fns.push(f.clone());
+            }
+        }
     }
 
     /// Adds the qualified definitions of other modules' types that the instances mention,

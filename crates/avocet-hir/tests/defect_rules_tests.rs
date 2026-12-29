@@ -2,7 +2,7 @@
 //! the reproductions leave out. Accepted forms that run are in `avocet-cli`'s `defect_edges`.
 
 use avocet_diag::{Severity, SourceFile};
-use avocet_hir::lower_and_check;
+use avocet_hir::{ModuleExport, ModuleRegistry, lower_and_check, lower_with_registry};
 
 /// The code and message of each error in `source`.
 fn errors(source: &str) -> Vec<String> {
@@ -989,4 +989,244 @@ fn main() {}"#,
     ] {
         rejects(source, code, text);
     }
+}
+
+/// Hotfix 12z: an implementation belongs to one type or one form of types.
+#[test]
+fn an_implementation_applies_to_its_target_type() {
+    for (source, code, text) in [
+        (
+            r#"impl i64 {
+    fn tag(self) -> str { return "x" }
+}
+"#,
+            "E4001",
+            "built-in type 'i64' need a trait",
+        ),
+        (
+            r#"impl<U> [U] {
+    fn tag(self) -> str { return "x" }
+}
+"#,
+            "E4001",
+            "built-in type '[U]' need a trait",
+        ),
+        (
+            r#"trait A {
+    fn tag(self) -> str
+}
+trait B {
+    fn tag(self) -> str
+}
+struct Box<T> {
+    v: T
+}
+fn of<T: A>(v: T) -> str { return v.tag() }
+impl<U> A for U {
+    fn tag(self) -> str { return "x" }
+}
+"#,
+            "E4001",
+            "cannot target every type 'U'",
+        ),
+        (
+            r#"trait A {
+    fn tag(self) -> str
+}
+trait B {
+    fn tag(self) -> str
+}
+struct Box<T> {
+    v: T
+}
+fn of<T: A>(v: T) -> str { return v.tag() }
+impl A for i64 {
+    fn tag(self) -> str { return "x" }
+}
+impl A for i64 {
+    fn tag(self) -> str { return "x" }
+}
+"#,
+            "E4004",
+            "impl A for i64",
+        ),
+        (
+            r#"trait A {
+    fn tag(self) -> str
+}
+trait B {
+    fn tag(self) -> str
+}
+struct Box<T> {
+    v: T
+}
+fn of<T: A>(v: T) -> str { return v.tag() }
+impl<U> A for [U] {
+    fn tag(self) -> str { return "x" }
+}
+impl A for [i64] {
+    fn tag(self) -> str { return "x" }
+}
+"#,
+            "E4004",
+            "impl A for [T]",
+        ),
+        (
+            r#"trait A {
+    fn tag(self) -> str
+}
+trait B {
+    fn tag(self) -> str
+}
+struct Box<T> {
+    v: T
+}
+fn of<T: A>(v: T) -> str { return v.tag() }
+impl A for str {
+    fn tag(self) -> str { return "x" }
+}
+impl B for str {
+    fn tag(self) -> str { return "x" }
+}
+fn f() -> str { return "s".tag() }"#,
+            "E4008",
+            "traits 'A' and 'B' declare it",
+        ),
+        (
+            r#"trait A {
+    fn tag(self) -> str
+}
+trait B {
+    fn tag(self) -> str
+}
+struct Box<T> {
+    v: T
+}
+fn of<T: A>(v: T) -> str { return v.tag() }
+impl A for Box<i64> {
+    fn tag(self) -> str { return "x" }
+}
+fn f() -> str { return Box { v: "s" }.tag() }"#,
+            "E4008",
+            "tag",
+        ),
+        (
+            r#"trait A {
+    fn tag(self) -> str
+}
+trait B {
+    fn tag(self) -> str
+}
+struct Box<T> {
+    v: T
+}
+fn of<T: A>(v: T) -> str { return v.tag() }
+impl A for Box<i64> {
+    fn tag(self) -> str { return "x" }
+}
+fn f() -> str { return of(Box { v: "s" }) }"#,
+            "E4014",
+            "'Box<str>' does not implement trait 'A'",
+        ),
+        (
+            r#"trait A {
+    fn tag(self) -> str
+}
+trait B {
+    fn tag(self) -> str
+}
+struct Box<T> {
+    v: T
+}
+fn of<T: A>(v: T) -> str { return v.tag() }
+impl<U: A> A for [U] {
+    fn tag(self) -> str { return "x" }
+}
+fn f() -> str { return of([1.5]) }"#,
+            "E4014",
+            "'[f64]' does not implement trait 'A'",
+        ),
+        (
+            r#"trait A {
+    fn tag(self) -> str
+}
+trait B {
+    fn tag(self) -> str
+}
+struct Box<T> {
+    v: T
+}
+fn of<T: A>(v: T) -> str { return v.tag() }
+impl A for i64 {
+    fn tag(self) -> str {
+        println("x")
+        return "x"
+    }
+}
+fn f(n: i64)
+    requires n.tag() == "x"
+{
+}"#,
+            "E4030",
+            "Function 'tag' cannot be called",
+        ),
+        (
+            r#"trait A {
+    fn tag(self) -> str
+}
+trait B {
+    fn tag(self) -> str
+}
+struct Box<T> {
+    v: T
+}
+fn of<T: A>(v: T) -> str { return v.tag() }
+impl A for i64 {
+    fn tag(self) -> str { return "x" }
+}
+fn f() -> str { return of(1.5) }"#,
+            "E4014",
+            "'f64' does not implement trait 'A'",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
+
+/// A type has one implementation of a trait, also when other modules hold them.
+#[test]
+fn modules_do_not_repeat_an_implementation() {
+    let named = "trait_module.Named for i64 { fn label(self) -> i64 { return 1 } }\n";
+    let modules = [
+        (
+            "trait_module",
+            "pub trait Named { fn label(self) -> i64 }\n".to_string(),
+        ),
+        ("a", format!("use trait_module\nimpl {named}")),
+        ("b", format!("use trait_module\nimpl {named}")),
+    ];
+    let mut registry = ModuleRegistry::new();
+    let mut check = |name: &str, source: &str| {
+        let file = SourceFile::new(format!("{name}.avo"), source.to_string());
+        let ast = avocet_parser::parse(&file);
+        let result = lower_with_registry(&file, &ast.program, &registry);
+        registry.register(ModuleExport::from_hir(name, &result.program));
+        let found = result.diagnostics.iter();
+        found
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .collect::<Vec<_>>()
+    };
+    for (name, source) in &modules {
+        assert_eq!(check(name, source), Vec::<String>::new());
+    }
+    let both = check("both", "use a\nuse b\n");
+    assert_eq!(
+        both,
+        ["E4004: Modules 'a' and 'b' both implement 'trait_module.Named' for 'i64'."]
+    );
+    let own = check("own", &format!("use trait_module\nuse a\nimpl {named}"));
+    assert_eq!(
+        own,
+        ["E4004: Module 'a' already implements 'trait_module.Named' for 'i64'."]
+    );
 }

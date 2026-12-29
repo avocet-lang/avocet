@@ -34,8 +34,10 @@ pub use index::{
 };
 pub use lower::contract_calls::{LOCAL_MUTATION_BUILTINS, PURE_BUILTINS};
 pub use lower::refine_expr_ty;
-pub use modules::{ExportedMethod, ModuleExport, ModuleRegistry, ProjectHirResult};
-pub use ty::{Ty, int_literal_value};
+pub use modules::{
+    ExportedMethod, ExportedTraitImpl, ModuleExport, ModuleRegistry, ProjectHirResult,
+};
+pub use ty::{Ty, encode_symbol, int_literal_value};
 pub use value_eq::{
     EqualityProperties, OrderingProperties, ProofState, ValueEqInstantiationError, ValueEqKind,
     ValueEqPlan, ValueEqPlanError, ValueEqPlanId, ValueEqPlanNode, ValueEqProperties,

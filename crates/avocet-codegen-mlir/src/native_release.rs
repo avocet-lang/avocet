@@ -378,7 +378,7 @@ fn prepare(
         );
         // A Cranelift caller in another module hands an `owned` argument over only to a
         // function it calls with the native convention.
-        let exported = function.sig.is_pub || function.sig.is_default_thunk();
+        let exported = function.sig.is_pub || function.sig.is_synthesized();
         let stranded_owned = workspace.is_some_and(|module| {
             exported
                 && takes_owned_heap(function)

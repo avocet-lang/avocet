@@ -21,6 +21,24 @@ pub fn is_db_handle(name: &str) -> bool {
     )
 }
 
+/// Types of the standard library that a program can name.
+pub(crate) fn is_std_type(name: &str) -> bool {
+    name.starts_with("std.") || matches!(name, "TaskScope" | "TaskHandle")
+}
+
+/// Escapes `text` into `[A-Za-z0-9_]`, injectively: `_` becomes `__` and any other byte `_xx`.
+pub fn encode_symbol(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'_' => out.push_str("__"),
+            b if b.is_ascii_alphanumeric() => out.push(b as char),
+            b => out.push_str(&format!("_{b:02x}")),
+        }
+    }
+    out
+}
+
 /// Static type representation in Avocet HIR.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Ty {
@@ -212,6 +230,37 @@ impl Ty {
             Self::Named { name, .. } => Some(name.as_str()),
             _ => None,
         }
+    }
+
+    /// The name that methods of this type are registered under: a named type's own, and one for
+    /// all types of a built-in form (`[T]`).
+    pub fn method_owner(&self) -> String {
+        match self {
+            Self::Named { name, .. } => name.clone(),
+            Self::List(_) => "[T]".into(),
+            Self::Map { .. } => "{K: V}".into(),
+            Self::Optional(_) => "T?".into(),
+            Self::Tuple(elems) => format!("({})", elems.len()),
+            Self::Result { .. } => "Result".into(),
+            Self::Fn { params, .. } => format!("fn({})", params.len()),
+            other => other.to_string(),
+        }
+    }
+
+    /// The type arguments for which `target`, the target type of an implementation with the type
+    /// parameters `params`, is `actual`; `None` when it never is.
+    pub fn match_target(
+        target: &Self,
+        params: &[String],
+        actual: &Self,
+    ) -> Option<HashMap<String, Self>> {
+        let mut bindings = HashMap::new();
+        Self::infer_generic_bindings(target, actual, params, &mut bindings);
+        target
+            .substitute(&bindings)
+            .erase_params(params)
+            .agrees_with(actual)
+            .then_some(bindings)
     }
 
     /// Substitutes generic type parameters (e.g. `T -> i64`) recursively.

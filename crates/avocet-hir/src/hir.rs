@@ -99,11 +99,14 @@ pub struct ContractBlocker {
 }
 
 impl FnSig {
-    /// Whether the compiler synthesized this function for a declared parameter or field
-    /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`). Other modules call it
-    /// although it is not `pub`; it has no source declaration of its own.
-    pub fn is_default_thunk(&self) -> bool {
-        self.name.contains("$default$") || self.name.contains("$field$")
+    /// Whether the compiler synthesized this function: for a declared parameter or field
+    /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`), or for a method of an
+    /// implementation that is called by its target type ([`HirImpl::functions`]). Other modules
+    /// call it although it is not `pub`.
+    pub fn is_synthesized(&self) -> bool {
+        ["$default$", "$field$", IMPL_FN]
+            .iter()
+            .any(|part| self.name.contains(part))
     }
 
     pub fn format_signature(&self) -> String {
@@ -334,7 +337,38 @@ pub struct HirImpl {
     pub trait_name: Option<String>,
     pub target_type: Ty,
     pub methods: Vec<HirFn>,
+    /// The bounds on `generic_params`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generic_bounds: Vec<(String, String)>,
+    /// The functions that calls of `methods` use, when the name of the target type does not tell
+    /// its implementations apart (`impl Tr for i64`, `[T]`, `Box<str>`) or belongs to another
+    /// module. They take the receiver as their first argument.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<FnId>,
     pub span: ByteSpan,
+}
+
+/// The part before the target type in the name of a function in [`HirImpl::functions`].
+pub const IMPL_FN: &str = "$impl$";
+
+/// The name in the source of a function or method that MIR calls `name`: `label` for
+/// `lib--Named-label` and for `lib--Named-label$impl$i64`.
+pub fn source_method_name(name: &str) -> &str {
+    let name = name.split(IMPL_FN).next().unwrap_or(name);
+    name.rsplit('-').next().unwrap_or(name)
+}
+
+/// A trait method that a function implements, for calls whose receiver has a type parameter's
+/// type until monomorphization.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImplFn {
+    pub trait_name: String,
+    pub method: String,
+    pub generic_params: Vec<String>,
+    pub target_type: Ty,
+    /// The module that defines `function`; `None` for this one.
+    pub module: Option<String>,
+    pub function: String,
 }
 
 /// `T: Trait` on a type parameter of a struct or enum.
@@ -371,6 +405,9 @@ pub struct HirProgram {
     /// The trait bounds on the type parameters of this module's structs and enums, by type name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub type_bounds: BTreeMap<String, Vec<TypeBound>>,
+    /// The trait methods that functions of this module and of those it imports implement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impl_fns: Vec<ImplFn>,
     /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
     #[serde(default)]
     pub api_status: crate::attributes::ApiStatusTable,

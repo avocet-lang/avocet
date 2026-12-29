@@ -41,6 +41,7 @@ pub use async_lower::{
     AsyncFrameField, AsyncState, AsyncStateMachine, SuspendPoint, TaskScopeSite,
     run_async_and_task_scope_pass, ty_contains_task_capability,
 };
+pub use avocet_hir::source_method_name;
 pub use cfg::*;
 pub use contracts::{ClauseFn, MirContract};
 pub use control_flow::{ControlFlow, ControlFlowCache};
@@ -63,7 +64,6 @@ pub use large_functions::LARGE_FUNCTION_INSTS;
 pub use map_value::{MapValuePlan, MapValuePlanner, UnsupportedMapValue};
 pub use mir::*;
 pub use monomorph::monomorphize_program;
-pub use mvs::source_method_name;
 pub use par_kernel::{
     ImportedKernelFns, KernelFnRejection, KernelFnTemplate, export_kernel_fns, hir_uses_std_par,
 };
@@ -140,6 +140,7 @@ fn lower_with_imports(
     };
     let mut builder = mvs::MirBuilder::new(source, hir, &generics.module);
     let mut program = builder.lower_and_verify(hir);
+    generics.add_impl_fns(&mut program);
     inline::run_hot_inlining_pass(source, &mut program, true);
     async_lower::run_async_and_task_scope_pass(source, &mut program, &mut builder.diagnostics);
     ffi_safety::run_ffi_safety_pass(source, &program, &mut builder.diagnostics);

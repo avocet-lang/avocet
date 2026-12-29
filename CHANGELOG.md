@@ -124,6 +124,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Generic traits.** `impl Convert<str> for Celsius` compares its methods with `T` as `str`. It was `E4001`. A wrong number of type arguments, and a generic trait in a bound, are now `E4003`.
 - **Traits with the same method name.** A type can implement several traits that declare the same method, also from different modules, and a bound selects the method of its trait. The call was `E4017`. A direct call that only the traits declare is `E4008`.
 - **Memory reuse of generic records.** A record could take over the memory of a dropped record with other type arguments, such as `Box<bool>` after `Box<i64>`, although their sizes differ.
+- **Traits for built-in types.** `impl Doubled for i64` can be called, also for `str`, `[T]`, `T?`, maps, tuples, standard library types, types of other modules and generic types with fixed arguments (`Box<i64>`). These were `E4008`, `E4014` or `E4017`. A bound on an implementation is now checked where a type has to satisfy the trait. Methods of a built-in type without a trait, and `impl<T> Tr for T`, are `E4001`.
 
 ## [0.1.6] - 2026-12-25
 

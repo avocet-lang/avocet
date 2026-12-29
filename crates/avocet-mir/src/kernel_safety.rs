@@ -236,7 +236,10 @@ impl OuterWalker<'_, '_> {
             }
             MirExprKind::FnRef(id) => {
                 if let Some((span, what)) = cx.probe_fn(*id) {
-                    let name = self.fns.get(id).map_or("?", |f| f.sig.name.as_str());
+                    let name = self
+                        .fns
+                        .get(id)
+                        .map_or("?", |f| crate::source_method_name(&f.sig.name));
                     cx.violations.push(Violation {
                         span: arg.span,
                         message: format!(
@@ -657,7 +660,10 @@ impl<'a> KernelCx<'a> {
             }
             MirCallee::Function(id) => {
                 if let Some((site, what)) = self.probe_fn(*id) {
-                    let name = self.fns.get(id).map_or("?", |f| f.sig.name.as_str());
+                    let name = self
+                        .fns
+                        .get(id)
+                        .map_or("?", |f| crate::source_method_name(&f.sig.name));
                     self.violations.push(Violation {
                         span,
                         message: format!(
@@ -723,7 +729,8 @@ impl<'a> KernelCx<'a> {
             ));
         }
         if !self.visiting.insert(id) {
-            return Some((f.sig.span, format!("recursive call to '{}'", f.sig.name)));
+            let name = crate::source_method_name(&f.sig.name);
+            return Some((f.sig.span, format!("recursive call to '{name}'")));
         }
         let mut sub = KernelCx {
             source: self.source,

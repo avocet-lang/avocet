@@ -266,6 +266,8 @@ edges! {
     sorted_widths: native,
     std_function_values,
     trait_overlap,
+    trait_std_targets: native,
+    trait_targets,
     type_bounds,
     unit_returns,
     variant_instances,
@@ -274,6 +276,7 @@ edges! {
 cases! {
     async_block_return_type: native,
     bitwise_literal_expected_type,
+    builtin_type_trait_impl,
     clone_method,
     comparison_parsed_as_generic_call,
     const_cycle,

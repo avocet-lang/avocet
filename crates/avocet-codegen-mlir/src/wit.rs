@@ -294,7 +294,7 @@ impl<'a> WitInterface<'a> {
             .filter(|f| {
                 f.sig.is_pub
                     && f.sig.generic_params.is_empty()
-                    && !f.sig.is_default_thunk()
+                    && !f.sig.is_synthesized()
                     && f.sig.name != "main"
             })
             .collect();

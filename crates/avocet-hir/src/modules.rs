@@ -15,6 +15,30 @@ pub struct ExportedMethod {
     pub impl_generic_params: Vec<String>,
     pub target_type: Ty,
     pub sig: FnSig,
+    /// See [`crate::hir::HirImpl::functions`].
+    pub function: Option<String>,
+}
+
+/// A trait implementation of a module, with its type and traits qualified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportedTraitImpl {
+    /// The module with the implementation.
+    pub module: String,
+    pub trait_name: String,
+    pub target_type: Ty,
+    pub generic_params: Vec<String>,
+    pub generic_bounds: Vec<(String, String)>,
+}
+
+impl ExportedTraitImpl {
+    /// Whether both implement one trait for a common type.
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.trait_name == other.trait_name
+            && self
+                .target_type
+                .erase_params(&self.generic_params)
+                .agrees_with(&other.target_type.erase_params(&other.generic_params))
+    }
 }
 
 /// Exported symbol surface of a single compiled Avocet module.
@@ -31,7 +55,7 @@ pub struct ModuleExport {
     pub enums: HashMap<String, (bool, HirEnum)>,
     pub traits: HashMap<String, (bool, HirTrait)>,
     pub methods_by_type: HashMap<String, Vec<ExportedMethod>>,
-    pub trait_impls: HashSet<(String, String)>,
+    pub trait_impls: Vec<ExportedTraitImpl>,
     /// See [`HirProgram::type_bounds`]; the traits are named as this module names them.
     pub type_bounds: std::collections::BTreeMap<String, Vec<crate::hir::TypeBound>>,
     /// `@deprecated` / `@experimental` status keyed by [`crate::ApiKey::as_key`] (RFC-0020).
@@ -134,34 +158,46 @@ impl ModuleExport {
         }
         for imp in &hir.impls {
             let q_target = qualify_ty(&imp.target_type, &local_types, &module_path);
-            if let Some(type_name) = q_target.named_type_name() {
-                let trait_name = imp.trait_name.as_ref().map(|tname| {
-                    if hir.traits.iter().any(|t| t.name == *tname) {
-                        format!("{module_path}.{tname}")
-                    } else {
-                        tname.clone()
-                    }
+            let qualify_trait = |name: &String| {
+                if hir.traits.iter().any(|t| t.name == *name) {
+                    format!("{module_path}.{name}")
+                } else {
+                    name.clone()
+                }
+            };
+            let trait_name = imp.trait_name.as_ref().map(qualify_trait);
+            if let Some(trait_name) = &trait_name {
+                export.trait_impls.push(ExportedTraitImpl {
+                    module: module_path.clone(),
+                    trait_name: trait_name.clone(),
+                    target_type: q_target.clone(),
+                    generic_params: imp.generic_params.clone(),
+                    generic_bounds: imp
+                        .generic_bounds
+                        .iter()
+                        .map(|(param, bound)| (param.clone(), qualify_trait(bound)))
+                        .collect(),
                 });
-                if let Some(trait_name) = &trait_name {
-                    export
-                        .trait_impls
-                        .insert((type_name.to_string(), trait_name.clone()));
-                }
-                let entry = export
-                    .methods_by_type
-                    .entry(type_name.to_string())
-                    .or_default();
-                for m in &imp.methods {
-                    // Trait impl methods are always accessible when the trait/type is in scope.
-                    let is_pub = imp.trait_name.is_some() || m.sig.is_pub;
-                    entry.push(ExportedMethod {
-                        is_pub,
-                        trait_name: trait_name.clone(),
-                        impl_generic_params: imp.generic_params.clone(),
-                        target_type: q_target.clone(),
-                        sig: qualify_fn_sig(&m.sig, &local_types, &module_path),
-                    });
-                }
+            }
+            let entry = export
+                .methods_by_type
+                .entry(q_target.method_owner())
+                .or_default();
+            for (i, m) in imp.methods.iter().enumerate() {
+                // Trait impl methods are always accessible when the trait/type is in scope.
+                let is_pub = imp.trait_name.is_some() || m.sig.is_pub;
+                entry.push(ExportedMethod {
+                    is_pub,
+                    trait_name: trait_name.clone(),
+                    impl_generic_params: imp.generic_params.clone(),
+                    target_type: q_target.clone(),
+                    sig: qualify_fn_sig(&m.sig, &local_types, &module_path),
+                    function: imp
+                        .functions
+                        .get(i)
+                        .and_then(|id| hir.fn_sig(*id))
+                        .map(|sig| sig.name.clone()),
+                });
             }
         }
 

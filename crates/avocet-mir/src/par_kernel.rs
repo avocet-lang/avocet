@@ -537,7 +537,7 @@ pub fn export_kernel_fns(
     };
     let mut out = ImportedKernelFns::new();
     for f in &program.functions {
-        if (!f.sig.is_pub && !f.sig.is_default_thunk()) || !f.sig.generic_params.is_empty() {
+        if (!f.sig.is_pub && !f.sig.is_synthesized()) || !f.sig.generic_params.is_empty() {
             continue;
         }
         let entry = cx.template_for(f.sig.id);
@@ -574,7 +574,7 @@ impl<'a> TemplateBuilder<'a> {
         if !self.visiting.insert(id) {
             return Err(KernelFnRejection::Unsafe(format!(
                 "recursive call to '{}'",
-                f.sig.name
+                crate::source_method_name(&f.sig.name)
             )));
         }
         let res = self.build_template(f);

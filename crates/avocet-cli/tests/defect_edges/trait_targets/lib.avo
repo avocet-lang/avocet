@@ -1,0 +1,50 @@
+pub struct Thing {
+    pub id: i64
+}
+
+pub trait Named {
+    fn label(self) -> str
+}
+
+pub trait Sized {
+    fn size(self) -> i64
+}
+
+pub trait Bump {
+    fn bump(mut self, by: i64)
+        requires by > 0
+}
+
+impl Named for i64 {
+    fn label(self) -> str { return "int {self}" }
+}
+
+impl<T> Sized for [T] {
+    fn size(self) -> i64 { return self.len() }
+}
+
+impl<T: Named> Named for T? {
+    fn label(self) -> str {
+        return match self {
+            Some(value) => "some {value.label()}",
+            none => "none",
+        }
+    }
+}
+
+impl Bump for i64 {
+    fn bump(mut self, by: i64)
+        requires by > 0
+    {
+        self += by
+    }
+}
+
+pub fn name_of<T: Named>(value: T) -> str { return value.label() }
+
+pub fn size_of<T: Sized>(value: T) -> i64 { return value.size() }
+
+pub fn bump_twice<T: Bump>(value: mut T, by: i64) {
+    value.bump(by)
+    value.bump(by)
+}

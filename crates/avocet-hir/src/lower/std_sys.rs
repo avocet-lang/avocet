@@ -426,16 +426,17 @@ fn nearest(name: &str, available: &[&str]) -> Option<String> {
 }
 
 impl BodyChecker<'_, '_> {
+    #[allow(clippy::result_large_err)]
     pub(super) fn check_db_method(
         &mut self,
         recv: HirExpr,
         method: &ast::Ident,
         args: &[ast::Expr],
         span: ByteSpan,
-    ) -> HirExpr {
+    ) -> Result<HirExpr, HirExpr> {
         let receiver = recv.ty.named_type_name().unwrap();
         if receiver == "std.db.Transaction" && method.name == "insert" {
-            return self.check_db_insert(recv, method, args, span);
+            return Ok(self.check_db_insert(recv, method, args, span));
         }
         let handle = |name: &str| Ty::Named {
             name: name.into(),
@@ -457,6 +458,7 @@ impl BodyChecker<'_, '_> {
             }
             ("std.db.Transaction", "commit") => ("commit", vec![], io(Ty::Unit)),
             ("std.db.Transaction", "rollback") => ("rollback", vec![], io(Ty::Unit)),
+            _ if !self.declared_methods(&recv.ty, &method.name).is_empty() => return Err(recv),
             _ => {
                 self.lowerer.emit_error(
                     ErrorCode::E4008,
@@ -467,16 +469,16 @@ impl BodyChecker<'_, '_> {
                 for arg in args {
                     self.check_expr(arg, None);
                 }
-                return HirExpr {
+                return Ok(HirExpr {
                     kind: HirExprKind::Error,
                     ty: Ty::Error,
                     span,
-                };
+                });
             }
         };
         let mut lowered = vec![recv];
         lowered.extend(self.check_args(method, args, &params));
-        self.db_runtime_call(symbol, lowered, ret, span)
+        Ok(self.db_runtime_call(symbol, lowered, ret, span))
     }
 
     fn db_runtime_call(
@@ -764,19 +766,23 @@ impl BodyChecker<'_, '_> {
     }
 
     /// `d.as_millis()`, `t.elapsed()`, ... on `Duration` / `Instant` receivers.
+    #[allow(clippy::result_large_err)]
     pub(super) fn check_time_method(
         &mut self,
         recv: HirExpr,
         method: &ast::Ident,
         args: &[ast::Expr],
         span: ByteSpan,
-    ) -> HirExpr {
+    ) -> Result<HirExpr, HirExpr> {
         let recv_name = match &recv.ty {
             Ty::Named { name, .. } if name == DURATION => DURATION,
             _ => INSTANT,
         };
         let b = B { span };
         let Some((params, ret)) = time_method(recv_name, &method.name) else {
+            if !self.declared_methods(&recv.ty, &method.name).is_empty() {
+                return Err(recv);
+            }
             let available = if recv_name == DURATION {
                 DURATION_METHODS
             } else {
@@ -795,10 +801,10 @@ impl BodyChecker<'_, '_> {
             for a in args {
                 self.check_expr(a, None);
             }
-            return b.method(recv, &method.name, Vec::new(), Ty::Error);
+            return Ok(b.method(recv, &method.name, Vec::new(), Ty::Error));
         };
         let lowered = self.check_args(method, args, &params);
-        b.method(recv, &method.name, lowered, ret)
+        Ok(b.method(recv, &method.name, lowered, ret))
     }
 }
 
