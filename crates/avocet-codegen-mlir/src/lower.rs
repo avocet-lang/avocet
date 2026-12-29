@@ -20,8 +20,8 @@ use std::collections::{HashMap, HashSet};
 use avocet_diag::ByteSpan;
 use avocet_hir::{FnSig, HirLambdaParam, Ty, ValueLayouts};
 use avocet_mir::{
-    BlockId, ContractCheckKind, MirBlock, MirCallee, MirCfgBody, MirExpr, MirExprKind, MirInst,
-    MirOperand, MirPlace, MirProgram, MirRvalue, MirStmt, MirTerminator, ParamOwnership,
+    BlockId, MirBlock, MirCallee, MirCfgBody, MirExpr, MirExprKind, MirInst, MirOperand, MirPlace,
+    MirProgram, MirRvalue, MirStmt, MirTerminator, ParamOwnership,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 
@@ -958,100 +958,13 @@ fn lower_cfg_body(
                     target,
                     ..
                 } => {
-                    // A struct invariant checks the record `operand` holds after a field
-                    // assignment, or the binding `target` names (Week 97).
-                    let invariant = match kind {
-                        ContractCheckKind::Invariant { struct_name, .. }
-                            if native_release || wasm =>
-                        {
-                            let place = match (operand, target) {
-                                (Some(MirOperand::Place(place)), _) => Some(place.clone()),
-                                (None, Some(name)) if name == "_ret" => Some(MirPlace::ReturnSlot),
-                                (None, Some(name)) => {
-                                    lowerer.name_to_local.get(name).map(|&id| MirPlace::Local {
-                                        id: avocet_hir::LocalId(id),
-                                        name: name.clone(),
-                                    })
-                                }
-                                _ => None,
-                            };
-                            // The record's type carries the arguments of a generic struct.
-                            place.and_then(|place| {
-                                let record_ty = lowerer.place_avo_ty(&place)?;
-                                let record = lowerer.lower_place_read(&place, &mut ops).0;
-                                lowerer.lower_invariant(
-                                    struct_name,
-                                    condition,
-                                    (record, record_ty),
-                                    &mut ops,
-                                )
-                            })
-                        }
-                        _ => None,
-                    };
-                    // A `requires` of a built-in function is checked at the call.
-                    let at_call = *kind == ContractCheckKind::Requires && target.is_some();
-                    let cond_v = if let Some(value) = invariant {
-                        value
-                    } else if wasm && matches!(kind, ContractCheckKind::Invariant { .. }) {
-                        let value = lowerer.fresh_val();
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.unsupported_invariant".into(),
-                            result: Some((value.clone(), MlirType::I1)),
-                            operands: Vec::new(),
-                            attrs: vec![("expr".into(), MlirAttr::Str(condition.clone()))],
-                        });
-                        value
-                    } else if !matches!(kind, ContractCheckKind::Invariant { .. })
-                        && let Some(operand) = operand
-                    {
-                        let (value, ty) = lowerer.lower_operand(operand, &mut ops);
-                        lowerer.coerce_type(value, &ty, &MlirType::I1, &mut ops)
-                    } else {
-                        lowerer.opaque_condition(condition, &mut ops)
-                    };
-                    match kind {
-                        ContractCheckKind::Requires => {
-                            if wasm || at_call {
-                                ops.push(MlirOp::AvocetAssert {
-                                    cond: cond_v.clone(),
-                                    contract_kind: "requires".to_string(),
-                                    expr_text: condition.clone(),
-                                });
-                            }
-                            // `contract_opt` reads an assumption as a fact about the whole
-                            // block and the parameters of this function. A check at a call is
-                            // neither: it names the callee's parameters.
-                            if !at_call {
-                                ops.push(MlirOp::AvocetAssume {
-                                    cond: cond_v,
-                                    contract_kind: "requires".to_string(),
-                                    expr_text: condition.clone(),
-                                });
-                            }
-                        }
-                        ContractCheckKind::Ensures => {
-                            ops.push(MlirOp::AvocetAssert {
-                                cond: cond_v,
-                                contract_kind: "ensures".to_string(),
-                                expr_text: condition.clone(),
-                            });
-                        }
-                        ContractCheckKind::Invariant { struct_name, phase } => {
-                            ops.push(MlirOp::AvocetAssert {
-                                cond: cond_v,
-                                contract_kind: format!("invariant:{struct_name}@{phase}"),
-                                expr_text: condition.clone(),
-                            });
-                        }
-                        ContractCheckKind::Assert => {
-                            ops.push(MlirOp::AvocetAssert {
-                                cond: cond_v,
-                                contract_kind: "assert".to_string(),
-                                expr_text: condition.clone(),
-                            });
-                        }
-                    }
+                    lowerer.lower_contract_check(
+                        kind,
+                        condition,
+                        operand.as_ref(),
+                        target.as_deref(),
+                        &mut ops,
+                    );
                 }
                 MirInst::DeferCleanup {
                     scope_depth,

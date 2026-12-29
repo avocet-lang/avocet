@@ -1,7 +1,7 @@
 //! Contract and struct `invariant` lowering for MIR → `avocet` MLIR lowering.
 
 use avocet_hir::{HirExpr, HirExprKind, Ty};
-use avocet_mir::MirOperand;
+use avocet_mir::{ContractCheckKind, MirOperand, MirPlace};
 use avocet_parser::{BinaryOp, UnaryOp};
 
 use super::consts::literal_word;
@@ -13,7 +13,7 @@ use crate::dialect::{
 
 impl FnLowerer<'_> {
     /// A condition that this pipeline only shows, by its source text.
-    pub(super) fn opaque_condition(&mut self, expr: &str, ops: &mut Vec<MlirOp>) -> MlirValue {
+    fn opaque_condition(&mut self, expr: &str, ops: &mut Vec<MlirOp>) -> MlirValue {
         let res = self.fresh_val();
         ops.push(MlirOp::AvocetGeneric {
             op_name: "avocet.contract_cond".to_string(),
@@ -494,7 +494,7 @@ impl FnLowerer<'_> {
 
     /// The condition of the struct `invariant` of `struct_name` written `text`, over the
     /// record `record` of type `record_ty` (Week 97), or `None` when it has no lowering here.
-    pub(super) fn lower_invariant(
+    fn lower_invariant(
         &mut self,
         struct_name: &str,
         text: &str,
@@ -531,6 +531,117 @@ impl FnLowerer<'_> {
         let value = self.lower_invariant_condition(&condition, ops);
         self.invariant_record = None;
         value
+    }
+
+    /// Lowers one contract check: an `avocet.assume` for a `requires` of this function, and an
+    /// `avocet.assert` for the others.
+    pub(super) fn lower_contract_check(
+        &mut self,
+        kind: &ContractCheckKind,
+        condition: &str,
+        operand: Option<&MirOperand>,
+        target: Option<&str>,
+        ops: &mut Vec<MlirOp>,
+    ) {
+        let cond_v = self.lower_contract_condition(kind, condition, operand, target, ops);
+        // A `requires` of a built-in function is checked at the call.
+        let at_call = *kind == ContractCheckKind::Requires && target.is_some();
+        match kind {
+            ContractCheckKind::Requires => {
+                if self.wasm || at_call {
+                    ops.push(MlirOp::AvocetAssert {
+                        cond: cond_v.clone(),
+                        contract_kind: "requires".to_string(),
+                        expr_text: condition.to_string(),
+                    });
+                }
+                // `contract_opt` reads an assumption as a fact about the whole
+                // block and the parameters of this function. A check at a call is
+                // neither: it names the callee's parameters.
+                if !at_call {
+                    ops.push(MlirOp::AvocetAssume {
+                        cond: cond_v,
+                        contract_kind: "requires".to_string(),
+                        expr_text: condition.to_string(),
+                    });
+                }
+            }
+            ContractCheckKind::Ensures => {
+                ops.push(MlirOp::AvocetAssert {
+                    cond: cond_v,
+                    contract_kind: "ensures".to_string(),
+                    expr_text: condition.to_string(),
+                });
+            }
+            ContractCheckKind::Invariant { struct_name, phase } => {
+                ops.push(MlirOp::AvocetAssert {
+                    cond: cond_v,
+                    contract_kind: format!("invariant:{struct_name}@{phase}"),
+                    expr_text: condition.to_string(),
+                });
+            }
+            ContractCheckKind::Assert => {
+                ops.push(MlirOp::AvocetAssert {
+                    cond: cond_v,
+                    contract_kind: "assert".to_string(),
+                    expr_text: condition.to_string(),
+                });
+            }
+        }
+    }
+
+    /// The `i1` that a contract check tests.
+    fn lower_contract_condition(
+        &mut self,
+        kind: &ContractCheckKind,
+        condition: &str,
+        operand: Option<&MirOperand>,
+        target: Option<&str>,
+        ops: &mut Vec<MlirOp>,
+    ) -> MlirValue {
+        // A struct invariant checks the record `operand` holds after a field
+        // assignment, or the binding `target` names (Week 97).
+        let invariant = match kind {
+            ContractCheckKind::Invariant { struct_name, .. }
+                if self.native_release || self.wasm =>
+            {
+                let place = match (operand, target) {
+                    (Some(MirOperand::Place(place)), _) => Some(place.clone()),
+                    (None, Some("_ret")) => Some(MirPlace::ReturnSlot),
+                    (None, Some(name)) => self.name_to_local.get(name).map(|&id| MirPlace::Local {
+                        id: avocet_hir::LocalId(id),
+                        name: name.to_string(),
+                    }),
+                    _ => None,
+                };
+                // The record's type carries the arguments of a generic struct.
+                place.and_then(|place| {
+                    let record_ty = self.place_avo_ty(&place)?;
+                    let record = self.lower_place_read(&place, ops).0;
+                    self.lower_invariant(struct_name, condition, (record, record_ty), ops)
+                })
+            }
+            _ => None,
+        };
+        if let Some(value) = invariant {
+            value
+        } else if self.wasm && matches!(kind, ContractCheckKind::Invariant { .. }) {
+            let value = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.unsupported_invariant".into(),
+                result: Some((value.clone(), MlirType::I1)),
+                operands: Vec::new(),
+                attrs: vec![("expr".into(), MlirAttr::Str(condition.to_string()))],
+            });
+            value
+        } else if !matches!(kind, ContractCheckKind::Invariant { .. })
+            && let Some(operand) = operand
+        {
+            let (value, ty) = self.lower_operand(operand, ops);
+            self.coerce_type(value, &ty, &MlirType::I1, ops)
+        } else {
+            self.opaque_condition(condition, ops)
+        }
     }
 }
 
