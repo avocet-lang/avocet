@@ -108,6 +108,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Cyclic constants.** `check` reports `E4007` at the declaration. They passed when unused, and the build failed without a location.
 - **Optional constants.** `const LIMIT: i64? = none` and `= 5` compile. They were `E4017` and `E4007`. `none ?? 3` compiles too.
 - **`u64.to_str()`.** It returns the same text as `"{n}"`. It was `E4017`.
+- **`sorted` on narrow elements.** `i8` to `i32`, `u8` to `u32`, `f32` and `bool` lists sort. They were `E4017`.
 
 ## [0.1.6] - 2026-12-25
 

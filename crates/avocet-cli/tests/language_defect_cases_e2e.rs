@@ -239,6 +239,7 @@ edges! {
     predicate_receivers,
     receiver_snapshots: native,
     result_payload_wrapping,
+    sorted_widths: native,
     unit_returns,
     variant_instances,
 }
@@ -270,6 +271,7 @@ cases! {
     result_optional_payload,
     scope_handle_function_type,
     shift_precedence,
+    sorted_element_types: native,
     std_io_print,
     string_compound_assignment,
     struct_literal_in_condition_call,

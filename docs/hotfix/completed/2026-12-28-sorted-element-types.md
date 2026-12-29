@@ -1,6 +1,6 @@
 # Hotfix: `sorted`가 `bool`, 좁은 정수, `f32`를 지원하지 않음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `COL-2` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/sorted_element_types.avo`](../../testset/defects/sorted_element_types.avo)
+케이스: [`testset/defects/sorted_element_types.avo`](../../../testset/defects/sorted_element_types.avo)
 
 ```avocet
 test "narrow integers sort by value" {
@@ -91,23 +91,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/sorted_element_types.avo`](../../testset/defects/sorted_element_types.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/sorted_element_types.avo`](../../../testset/defects/sorted_element_types.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 원소의 저장 폭에 맞는 정렬 루틴을 추가하거나, 지원하지 않는 폭은 `sort_by`와 같은 병합 정렬로 하강한다. 부호 없는 타입의 순서를 확인한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 원소의 저장 폭에 맞는 정렬 루틴을 추가하거나, 지원하지 않는 폭은 `sort_by`와 같은 병합 정렬로 하강한다. 부호 없는 타입의 순서를 확인한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “narrow integers sort by value” 통과, “bool sorts false before true” 통과, “f32 sorts by value” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `sorted_element_types` | JIT, Debug, LLVM Release에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::sorted_widths` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+네이티브의 정렬 루틴은 8바이트 원소만 받는다. 원소를 `i64`, `u64`, `f64`로 넓혀 정렬한 뒤 원래 타입으로 되돌린다. 넓힌 값은 원래 폭의 범위 안이므로 되돌릴 때 값이 바뀌지 않는다. 리스트를 두 번 더 복사하므로 8바이트 원소보다 느리다. 폭마다 정렬 루틴을 두는 최적화는 이 결함의 범위 밖이다.
+
+WASM은 `sorted`를 지원하지 않는다(기존 제한). [`sorted_widths.avo`](../../../crates/avocet-cli/tests/defect_edges/sorted_widths.avo)가 네이티브 백엔드에서 부호 없는 순서와 원래 리스트의 보존을 확인한다.

@@ -127,7 +127,6 @@ const PURE_INTERNAL: &[&str] = &[
     "[T].__join",
     "[T].__reversed",
     "[T].__slice",
-    "[T].__sorted_f32",
     "[T].__sorted_f64",
     "[T].__sorted_i64",
     "[T].__sorted_str",

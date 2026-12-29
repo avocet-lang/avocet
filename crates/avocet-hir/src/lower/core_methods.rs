@@ -271,15 +271,15 @@ fn is_ordered(ty: &Ty) -> bool {
     ty.is_numeric() || matches!(ty, Ty::Str | Ty::Error)
 }
 
-/// Runtime sort routine for `xs.sorted()`.
-fn sorted_kind(elem: &Ty) -> Option<&'static str> {
+/// Runtime sort routine for `xs.sorted()` and the element type it sorts. The runtime sorts
+/// 64-bit words and strings; a narrower element is widened to `i64` or `f64`, which keeps its
+/// order, and converted back.
+fn sorted_kind(elem: &Ty) -> Option<(&'static str, Ty)> {
     match elem {
-        Ty::U64 => Some("__sorted_u64"),
-        t if t.is_int() => Some("__sorted_i64"),
-        Ty::Bool => Some("__sorted_i64"),
-        Ty::F64 => Some("__sorted_f64"),
-        Ty::F32 => Some("__sorted_f32"),
-        Ty::Str => Some("__sorted_str"),
+        Ty::U64 => Some(("__sorted_u64", Ty::U64)),
+        t if t.is_int() || *t == Ty::Bool => Some(("__sorted_i64", Ty::I64)),
+        t if t.is_float() => Some(("__sorted_f64", Ty::F64)),
+        Ty::Str => Some(("__sorted_str", Ty::Str)),
         _ => None,
     }
 }
@@ -1339,7 +1339,15 @@ impl BodyChecker<'_, '_> {
             "sorted" => {
                 self.check_args(method, args, &[]);
                 match sorted_kind(elem) {
-                    Some(kind) => b.method(recv, kind, Vec::new(), list_ty.clone()),
+                    Some((kind, sorted)) if sorted == *elem => {
+                        b.method(recv, kind, Vec::new(), list_ty.clone())
+                    }
+                    Some((kind, sorted)) => {
+                        let wide = self.convert_elements(b, recv, elem, &sorted);
+                        let wide_ty = wide.ty.clone();
+                        let wide = b.method(wide, kind, Vec::new(), wide_ty);
+                        self.convert_elements(b, wide, &sorted, elem)
+                    }
                     None => {
                         if !elem.is_error() {
                             // Point the agent at the comparator form.
@@ -1642,6 +1650,35 @@ impl BodyChecker<'_, '_> {
             ],
         ));
         (stmts, src, b.local(at, &Ty::I64))
+    }
+
+    /// A list of `from` elements with each one converted to `to`; `bool` is 0 or 1.
+    fn convert_elements(&mut self, b: B, recv: HirExpr, from: &Ty, to: &Ty) -> HirExpr {
+        let out_ty = list(to.clone());
+        let out = self.tmp("converted", &out_ty, true, b.span);
+        let x = self.tmp("x", from, false, b.span);
+        let item = b.local(x, from);
+        let converted = if *from == Ty::Bool {
+            b.if_expr(item, b.int(1), b.int(0))
+        } else if *to == Ty::Bool {
+            b.bin(BinaryOp::Ne, item, b.int(0), Ty::Bool)
+        } else {
+            b.e(
+                HirExprKind::Call {
+                    callee: HirCallee::BuiltinCast(to.clone()),
+                    args: vec![item],
+                },
+                to.clone(),
+            )
+        };
+        let push = b.method(b.local(out, &out_ty), "push", vec![converted], Ty::Unit);
+        b.block_expr(
+            vec![
+                b.let_(out, b.e(HirExprKind::ListLit(Vec::new()), out_ty.clone())),
+                b.for_(x, from, recv, vec![b.expr(push)]),
+            ],
+            b.local(out, &out_ty),
+        )
     }
 
     /// `map`, `filter`, `any`, `all`, `count`, `find` with a one-parameter closure.
