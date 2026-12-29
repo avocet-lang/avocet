@@ -256,7 +256,7 @@ fn promote_object_tree_nested_structs_lists_and_strings_then_multithreaded_stres
 
     // 4. StaticConst objects are untouched and short-circuited cleanly.
     static IMMORTAL_NUM: StaticBox<i64> = StaticBox::new(999);
-    let static_promoted = unsafe { promote(IMMORTAL_NUM.as_payload_ptr() as *const u8, LEAF) };
+    let static_promoted = unsafe { promote(IMMORTAL_NUM.as_payload_ptr(), LEAF) };
     assert_eq!(static_promoted, 0);
     assert_eq!(IMMORTAL_NUM.header().kind(), HeaderKind::StaticConst);
 

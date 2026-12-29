@@ -48,9 +48,9 @@ pub fn decode_symbol(symbol: &str) -> String {
         let hex = escaped
             .get(..2)
             .and_then(|h| u8::from_str_radix(h, 16).ok());
-        if escaped.starts_with('_') {
+        if let Some(after) = escaped.strip_prefix('_') {
             out.push(b'_');
-            rest = &escaped[1..];
+            rest = after;
         } else if let Some(byte) = hex {
             out.push(byte);
             rest = &escaped[2..];

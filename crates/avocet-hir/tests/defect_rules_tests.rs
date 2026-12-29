@@ -144,12 +144,10 @@ fn old_reads_entry_values_only_in_ensures() {
 /// Nested in calls and conditions of `ensures`.
 #[test]
 fn old_is_allowed_in_every_part_of_a_postcondition() {
-    for source in [
+    accepts(
         r#"fn f(x: mut i64) -> i64 ensures old(x) == 0 or (if old(x) > 1 { result } else { 1 }) > 0 { x += 1
  return x }"#,
-    ] {
-        accepts(source);
-    }
+    );
 }
 
 /// `mut` decides how a call passes the argument, so both directions are errors.
@@ -310,11 +308,10 @@ fn f(x: [P<i64>]) -> i64 { return 1 }"#,
 /// `H` is the parameter here.
 #[test]
 fn a_type_parameter_hides_a_type_of_the_same_name() {
-    for source in [r#"struct H<A> { v: A }
-fn f<H>(x: H) -> i64 { return 1 }"#]
-    {
-        accepts(source);
-    }
+    accepts(
+        r#"struct H<A> { v: A }
+fn f<H>(x: H) -> i64 { return 1 }"#,
+    );
 }
 
 /// The arguments belong to the enum, not to the variant.
@@ -345,28 +342,25 @@ fn f() -> i64 { let x: S<str> = S.E<i64>
 /// `std.io.print` and `println` take what the global functions take.
 #[test]
 fn std_io_writes_like_the_global_functions() {
-    for source in [r#"use std.io
+    accepts(
+        r#"use std.io
 fn f(x: u8, s: str, d: std.time.Duration) { io.print(x)
  std.io.println(s)
  io.println("{x}")
- io.println(d) }"#]
-    {
-        accepts(source);
-    }
+ io.println(d) }"#,
+    );
 }
 
 /// The rules are those of the global functions.
 #[test]
 fn std_io_rejects_values_that_cannot_be_printed() {
-    for (source, code, text) in [(
+    rejects(
         r#"use std.io
 struct P { n: i64 }
 fn f(p: P) { io.println(p) }"#,
         "E4001",
         "P",
-    )] {
-        rejects(source, code, text);
-    }
+    );
 }
 
 /// `str` has only `+`, `Duration` only `+` and `-`.
@@ -516,14 +510,12 @@ fn f() -> i64 { return USE }"#,
 /// Its value must be known when compiling.
 #[test]
 fn an_optional_constant_is_a_constant() {
-    for (source, code, text) in [(
+    rejects(
         r#"fn g() -> i64 { return 1 }
 const A: i64? = g()"#,
         "E4007",
         "",
-    )] {
-        rejects(source, code, text);
-    }
+    );
 }
 
 /// The element type must support `==`.
@@ -548,7 +540,8 @@ fn searching_a_list_needs_equality() {
 /// It returns the value as an independent one.
 #[test]
 fn clone_takes_no_arguments() {
-    for (source, code, text) in [(r#"fn f(a: i64) -> i64 { return a.clone(1) }"#, "E4003", "")] {
+    {
+        let (source, code, text) = (r#"fn f(a: i64) -> i64 { return a.clone(1) }"#, "E4003", "");
         rejects(source, code, text);
     }
 }
@@ -556,20 +549,18 @@ fn clone_takes_no_arguments() {
 /// Hotfix 11t: a constant obeys the range of the conversion.
 #[test]
 fn a_constant_float_conversion_is_range_checked() {
-    for (source, code, text) in [(
+    rejects(
         r#"const N: i64 = i64(1.0e19)
 fn main() { println("{N}") }"#,
         "E3021",
         "i64",
-    )] {
-        rejects(source, code, text);
-    }
+    );
 }
 
 /// Hotfix 13b: a method of `impl<T: Score> Box<T>` needs `T: Score`.
 #[test]
 fn a_call_satisfies_the_bounds_of_the_impl() {
-    for (source, code, text) in [(
+    rejects(
         r#"trait Score {
     fn score(self) -> i64
 }
@@ -582,15 +573,13 @@ impl<T: Score> Box<T> {
 fn main() { println("{Box { item: 1 }.rank()}") }"#,
         "E4014",
         "Score",
-    )] {
-        rejects(source, code, text);
-    }
+    );
 }
 
 /// Hotfix 13c: another bound does not make a type parameter printable.
 #[test]
 fn only_a_display_bound_allows_interpolation() {
-    for (source, code, text) in [(
+    rejects(
         r#"trait Score {
     fn score(self) -> i64
 }
@@ -598,9 +587,7 @@ fn text<T: Score>(value: T) -> str { return "{value}" }
 fn main() {}"#,
         "E4001",
         "T",
-    )] {
-        rejects(source, code, text);
-    }
+    );
 }
 
 /// Hotfix 12w: written types and constructed values obey the bounds of a struct or enum.

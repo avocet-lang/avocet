@@ -5180,7 +5180,6 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 } else {
                     Ty::Unit
                 };
-                let mut then_hir = then_hir;
                 let mut else_hir = else_hir;
                 if else_hir.is_some() {
                     refine_block_ty(&mut then_hir, &ty);
@@ -8529,9 +8528,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             };
             if let Some(concrete_ty) = subst.get(param_name)
                 && !concrete_ty.is_error()
+                && !self.satisfies_bound(concrete_ty, req_trait)
             {
-                if !self.satisfies_bound(concrete_ty, req_trait) {
-                    self.lowerer.emit_error(
+                self.lowerer.emit_error(
                         ErrorCode::E4014,
                         format!(
                             "Type '{concrete_ty}' does not implement trait '{req_trait}' required by generic parameter '{param_name}' of '{}'.",
@@ -8540,7 +8539,6 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         span,
                         format!("'{concrete_ty}' does not implement '{req_trait}'"),
                     );
-                }
             }
         }
 
