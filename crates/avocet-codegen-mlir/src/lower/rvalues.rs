@@ -24,343 +24,29 @@ impl FnLowerer<'_> {
         match rvalue {
             MirRvalue::Use(op) => self.lower_typed_operand(op, expected_ty, ops),
             MirRvalue::NumericConvert { target, operand } => {
-                if self.wasm && target.narrow_int_range().is_some() {
-                    let (value, ty) = self.lower_operand(operand, ops);
-                    let signed = self.operand_signed(operand);
-                    let wide = self.coerce_int(value, &ty, &MlirType::I64, signed, ops);
-                    if matches!(ty, MlirType::F32 | MlirType::F64)
-                        && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
-                    {
-                        // Native conversions saturate to i64 first, then check the narrow range.
-                        attrs.push(("saturating".into(), MlirAttr::Bool(true)));
-                    }
-                    if ty == MlirType::I64 && signed == Some(false) {
-                        // A u64 with its high bit set cannot fit any narrow signed conversion.
-                        self.int_range_assert(&wide, 0, CmpIPred::Sge, target, ops);
-                    }
-                    return self.check_wasm_narrow_result(wide, target, ops);
-                }
-                // `i64`, `u64`, `f32` and `f64` conversions match Cranelift and LLVM:
-                // narrow integers widen with their signedness, `u64` integer conversions and
-                // float-to-`u64` conversions range-check with `E3021`, and `u64`-to-float uses
-                // unsigned conversion.
-                if self.wasm {
-                    let result_ty = if target.is_float() {
-                        ty_to_mlir(target)
-                    } else {
-                        MlirType::I64
-                    };
-                    let (mut value, mut ty) = self.lower_operand(operand, ops);
-                    let from_u64 =
-                        ty == MlirType::I64 && self.operand_signed(operand) == Some(false);
-                    if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32) {
-                        let signed = self.operand_signed(operand);
-                        value = self.coerce_int(value, &ty, &MlirType::I64, signed, ops);
-                        ty = MlirType::I64;
-                    }
-                    let float_source = matches!(ty, MlirType::F32 | MlirType::F64);
-                    if *target == Ty::U64 && float_source {
-                        let zero = self.fresh_val();
-                        ops.push(MlirOp::ConstFloat {
-                            result: zero.clone(),
-                            raw: "0.0".into(),
-                            ty: ty.clone(),
-                        });
-                        let limit = self.fresh_val();
-                        ops.push(MlirOp::ConstFloat {
-                            result: limit.clone(),
-                            raw: "18446744073709551616.0".into(),
-                            ty: ty.clone(),
-                        });
-                        let ge_zero = self.fresh_val();
-                        ops.push(MlirOp::CmpF {
-                            result: ge_zero.clone(),
-                            pred: CmpFPred::Oge,
-                            lhs: value.clone(),
-                            rhs: zero,
-                            ty: ty.clone(),
-                        });
-                        let lt_limit = self.fresh_val();
-                        ops.push(MlirOp::CmpF {
-                            result: lt_limit.clone(),
-                            pred: CmpFPred::Olt,
-                            lhs: value.clone(),
-                            rhs: limit,
-                            ty: ty.clone(),
-                        });
-                        let fits = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: fits.clone(),
-                            op: ArithIntBinOp::AndI,
-                            lhs: ge_zero,
-                            rhs: lt_limit,
-                            ty: MlirType::I1,
-                        });
-                        ops.push(MlirOp::AvocetAssert {
-                            cond: fits,
-                            contract_kind: "integer_overflow".into(),
-                            expr_text: "result fits u64".into(),
-                        });
-                    } else if *target == Ty::U64 && !from_u64 {
-                        self.int_range_assert(&value, 0, CmpIPred::Sge, &Ty::U64, ops);
-                    } else if *target == Ty::I64 && from_u64 {
-                        self.int_range_assert(&value, 0, CmpIPred::Sge, &Ty::I64, ops);
-                    }
-                    let value = self.coerce_type(value, &ty, &result_ty, ops);
-                    if float_source
-                        && result_ty == MlirType::I64
-                        && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
-                    {
-                        attrs.push(("saturating".into(), MlirAttr::Bool(true)));
-                        if *target == Ty::U64 {
-                            attrs.push(("unsigned".into(), MlirAttr::Bool(true)));
-                        }
-                    } else if from_u64
-                        && matches!(result_ty, MlirType::F32 | MlirType::F64)
-                        && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
-                    {
-                        attrs.push(("unsigned".into(), MlirAttr::Bool(true)));
-                    }
-                    return (value, result_ty);
-                }
-                let from_u64 = matches!(operand, MirOperand::ConstU64(_))
-                    || matches!(operand, MirOperand::Place(place) if self.place_avo_ty(place) == Some(Ty::U64));
-                let value = self.lower_operand(operand, ops);
-                self.lower_native_numeric_convert(value, target, from_u64, ops)
+                self.lower_convert(target, operand, ops)
             }
             MirRvalue::Unary { op, operand } => {
-                let (v, ty) = self.lower_operand(operand, ops);
-                match op {
-                    UnaryOp::Neg => {
-                        if self.wasm
-                            && let Some(target) =
-                                expected_avo_ty.filter(|ty| ty.narrow_int_range().is_some())
-                        {
-                            let zero = self.emit_default_value(&MlirType::I64, ops);
-                            return self.lower_wasm_narrow_binop(
-                                BinaryOp::Sub,
-                                (zero, MlirType::I64),
-                                (v, ty),
-                                target,
-                                ops,
-                            );
-                        }
-                        let zero = self.emit_default_value(&ty, ops);
-                        if (self.wasm || self.native_release) && ty == MlirType::I64 {
-                            let signed = self.operand_signed(operand);
-                            return self.lower_binop(
-                                BinaryOp::Sub,
-                                (zero, ty.clone()),
-                                (v, ty),
-                                [signed; 2],
-                                ops,
-                            );
-                        }
-                        let res = self.fresh_val();
-                        if matches!(ty, MlirType::F32 | MlirType::F64) {
-                            ops.push(MlirOp::AvocetGeneric {
-                                op_name: "avocet.float_neg".into(),
-                                result: Some((res.clone(), ty.clone())),
-                                operands: vec![(v, ty.clone())],
-                                attrs: Vec::new(),
-                            });
-                        } else {
-                            let ity = ensure_int_ty(&ty);
-                            let zv = self.coerce_type(zero, &ty, &ity, ops);
-                            let vv = self.coerce_type(v, &ty, &ity, ops);
-                            ops.push(MlirOp::ArithIntBin {
-                                result: res.clone(),
-                                op: ArithIntBinOp::SubI,
-                                lhs: zv,
-                                rhs: vv,
-                                ty: ity.clone(),
-                            });
-                            return (res, ity);
-                        }
-                        (res, ty)
-                    }
-                    UnaryOp::Not => {
-                        let b = self.coerce_type(v, &ty, &MlirType::I1, ops);
-                        let one = self.fresh_val();
-                        ops.push(MlirOp::ConstBool {
-                            result: one.clone(),
-                            value: true,
-                        });
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: res.clone(),
-                            op: ArithIntBinOp::XorI,
-                            lhs: b,
-                            rhs: one,
-                            ty: MlirType::I1,
-                        });
-                        (res, MlirType::I1)
-                    }
-                    UnaryOp::BitNot => {
-                        let ity = ensure_int_ty(&ty);
-                        let all_ones = self.fresh_val();
-                        ops.push(MlirOp::ConstInt {
-                            result: all_ones.clone(),
-                            value: -1,
-                            ty: ity.clone(),
-                        });
-                        let lhs = self.coerce_type(v, &ty, &ity, ops);
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: res.clone(),
-                            op: ArithIntBinOp::XorI,
-                            lhs,
-                            rhs: all_ones,
-                            ty: ity.clone(),
-                        });
-                        if let Some(target) = expected_avo_ty
-                            && matches!(target, Ty::U8 | Ty::U16 | Ty::U32)
-                        {
-                            let mask = (1_i64 << int_width(target)) - 1;
-                            let mask_v = self.fresh_val();
-                            ops.push(MlirOp::ConstInt {
-                                result: mask_v.clone(),
-                                value: mask,
-                                ty: ity.clone(),
-                            });
-                            let masked = self.fresh_val();
-                            ops.push(MlirOp::ArithIntBin {
-                                result: masked.clone(),
-                                op: ArithIntBinOp::AndI,
-                                lhs: res,
-                                rhs: mask_v,
-                                ty: ity.clone(),
-                            });
-                            return (masked, ity);
-                        }
-                        (res, ity)
-                    }
-                    UnaryOp::Await => {
-                        if self.native_release {
-                            return (v, ty);
-                        }
-                        let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.await".to_string(),
-                            result: Some((res.clone(), out_ty.clone())),
-                            operands: vec![(v, ty)],
-                            attrs: Vec::new(),
-                        });
-                        (res, out_ty)
-                    }
-                }
+                self.lower_unary(*op, operand, expected_ty, expected_avo_ty, ops)
             }
-            MirRvalue::Binary { op, left, right }
-            | MirRvalue::Shift {
-                op, left, right, ..
-            } => {
-                if matches!(rvalue, MirRvalue::Binary { .. })
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && matches!(
-                        (left, right),
-                        (MirOperand::ConstNone, MirOperand::ConstNone)
-                    )
-                {
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::ConstInt {
-                        result: res.clone(),
-                        value: i64::from(*op == BinaryOp::Eq),
-                        ty: MlirType::I1,
-                    });
-                    return (res, MlirType::I1);
-                }
-                if matches!(rvalue, MirRvalue::Binary { .. })
-                    && (self.wasm || self.native_release)
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some((place, ty)) = match (left, right) {
-                        (MirOperand::Place(place), MirOperand::ConstNone)
-                        | (MirOperand::ConstNone, MirOperand::Place(place)) => {
-                            self.place_avo_ty(place).map(|ty| (place, ty))
-                        }
-                        _ => None,
-                    }
-                    && matches!(ty, Ty::Optional(_))
-                {
-                    // `x == none` and `none == x` read only the tag: a null box or a zero `Id`
-                    // handle. Only the non-`none` operand is lowered.
-                    let value = self.lower_operand(&MirOperand::Place(place.clone()), ops);
-                    let res = self.fresh_val();
-                    let negate = ("negate".to_string(), MlirAttr::Bool(*op == BinaryOp::Ne));
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.none_eq".into(),
-                        result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![value],
-                        attrs: vec![
-                            (
-                                "two_word".into(),
-                                MlirAttr::Bool(is_two_word_id_optional(&ty)),
-                            ),
-                            negate,
-                        ],
-                    });
-                    return (res, MlirType::I1);
-                }
-                let (lv, lty) = self.lower_operand(left, ops);
-                let (rv, rty) = self.lower_operand(right, ops);
-                if let MirRvalue::Shift {
-                    left_ty, right_ty, ..
-                } = rvalue
-                {
-                    let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
-                    return self.lower_checked_shift(
-                        *op == BinaryOp::Shl,
-                        (lv, lty),
-                        (rv, rty),
-                        (left_ty, right_ty),
-                        result_ty,
-                        ops,
-                    );
-                }
-                if self.wasm
-                    && matches!(
-                        op,
-                        BinaryOp::Add
-                            | BinaryOp::Sub
-                            | BinaryOp::Mul
-                            | BinaryOp::Div
-                            | BinaryOp::Mod
-                    )
-                    && let Some(target) =
-                        expected_avo_ty.filter(|ty| ty.narrow_int_range().is_some())
-                {
-                    return self.lower_wasm_narrow_binop(*op, (lv, lty), (rv, rty), target, ops);
-                }
-                let negate = ("negate".to_string(), MlirAttr::Bool(*op == BinaryOp::Ne));
-                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(Ty::Map { value, .. }) =
-                        [left, right].into_iter().find_map(|operand| match operand {
-                            MirOperand::Place(place) => self.place_avo_ty(place),
-                            _ => None,
-                        })
-                {
-                    // DESIGN-FE-003: only the Map primitive of a Map's generated equality
-                    // function stays a `Binary`. Values compare by a primitive comparison or by
-                    // the value type's generated function; no plan crosses into the backend.
-                    let value_attr = match map_value_kind(&value) {
-                        Some(kind) => ("value_kind".to_string(), MlirAttr::Str(kind.into())),
-                        None => (
-                            "value_fn".to_string(),
-                            MlirAttr::Str(avocet_mir::value_eq_glue::eq_function_name(&value)),
-                        ),
-                    };
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.map_eq".into(),
-                        result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![(lv, lty), (rv, rty)],
-                        attrs: vec![value_attr, negate],
-                    });
-                    return (res, MlirType::I1);
-                }
-                let signs = [self.operand_signed(left), self.operand_signed(right)];
-                self.lower_binop(*op, (lv, lty), (rv, rty), signs, ops)
+            MirRvalue::Binary { op, left, right } => {
+                self.lower_binary(*op, left, right, None, expected_ty, expected_avo_ty, ops)
             }
+            MirRvalue::Shift {
+                op,
+                left,
+                right,
+                left_ty,
+                right_ty,
+            } => self.lower_binary(
+                *op,
+                left,
+                right,
+                Some((left_ty, right_ty)),
+                expected_ty,
+                expected_avo_ty,
+                ops,
+            ),
             MirRvalue::StrAppendOwned { left, right } => {
                 let left = self.lower_operand(left, ops);
                 let right = self.lower_operand(right, ops);
@@ -2051,6 +1737,357 @@ impl FnLowerer<'_> {
                 (res, res_ty)
             }
         }
+    }
+
+    fn lower_convert(
+        &mut self,
+        target: &Ty,
+        operand: &MirOperand,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        if self.wasm && target.narrow_int_range().is_some() {
+            let (value, ty) = self.lower_operand(operand, ops);
+            let signed = self.operand_signed(operand);
+            let wide = self.coerce_int(value, &ty, &MlirType::I64, signed, ops);
+            if matches!(ty, MlirType::F32 | MlirType::F64)
+                && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
+            {
+                // Native conversions saturate to i64 first, then check the narrow range.
+                attrs.push(("saturating".into(), MlirAttr::Bool(true)));
+            }
+            if ty == MlirType::I64 && signed == Some(false) {
+                // A u64 with its high bit set cannot fit any narrow signed conversion.
+                self.int_range_assert(&wide, 0, CmpIPred::Sge, target, ops);
+            }
+            return self.check_wasm_narrow_result(wide, target, ops);
+        }
+        // `i64`, `u64`, `f32` and `f64` conversions match Cranelift and LLVM:
+        // narrow integers widen with their signedness, `u64` integer conversions and
+        // float-to-`u64` conversions range-check with `E3021`, and `u64`-to-float uses
+        // unsigned conversion.
+        if self.wasm {
+            let result_ty = if target.is_float() {
+                ty_to_mlir(target)
+            } else {
+                MlirType::I64
+            };
+            let (mut value, mut ty) = self.lower_operand(operand, ops);
+            let from_u64 = ty == MlirType::I64 && self.operand_signed(operand) == Some(false);
+            if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32) {
+                let signed = self.operand_signed(operand);
+                value = self.coerce_int(value, &ty, &MlirType::I64, signed, ops);
+                ty = MlirType::I64;
+            }
+            let float_source = matches!(ty, MlirType::F32 | MlirType::F64);
+            if *target == Ty::U64 && float_source {
+                let zero = self.fresh_val();
+                ops.push(MlirOp::ConstFloat {
+                    result: zero.clone(),
+                    raw: "0.0".into(),
+                    ty: ty.clone(),
+                });
+                let limit = self.fresh_val();
+                ops.push(MlirOp::ConstFloat {
+                    result: limit.clone(),
+                    raw: "18446744073709551616.0".into(),
+                    ty: ty.clone(),
+                });
+                let ge_zero = self.fresh_val();
+                ops.push(MlirOp::CmpF {
+                    result: ge_zero.clone(),
+                    pred: CmpFPred::Oge,
+                    lhs: value.clone(),
+                    rhs: zero,
+                    ty: ty.clone(),
+                });
+                let lt_limit = self.fresh_val();
+                ops.push(MlirOp::CmpF {
+                    result: lt_limit.clone(),
+                    pred: CmpFPred::Olt,
+                    lhs: value.clone(),
+                    rhs: limit,
+                    ty: ty.clone(),
+                });
+                let fits = self.fresh_val();
+                ops.push(MlirOp::ArithIntBin {
+                    result: fits.clone(),
+                    op: ArithIntBinOp::AndI,
+                    lhs: ge_zero,
+                    rhs: lt_limit,
+                    ty: MlirType::I1,
+                });
+                ops.push(MlirOp::AvocetAssert {
+                    cond: fits,
+                    contract_kind: "integer_overflow".into(),
+                    expr_text: "result fits u64".into(),
+                });
+            } else if *target == Ty::U64 && !from_u64 {
+                self.int_range_assert(&value, 0, CmpIPred::Sge, &Ty::U64, ops);
+            } else if *target == Ty::I64 && from_u64 {
+                self.int_range_assert(&value, 0, CmpIPred::Sge, &Ty::I64, ops);
+            }
+            let value = self.coerce_type(value, &ty, &result_ty, ops);
+            if float_source
+                && result_ty == MlirType::I64
+                && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
+            {
+                attrs.push(("saturating".into(), MlirAttr::Bool(true)));
+                if *target == Ty::U64 {
+                    attrs.push(("unsigned".into(), MlirAttr::Bool(true)));
+                }
+            } else if from_u64
+                && matches!(result_ty, MlirType::F32 | MlirType::F64)
+                && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
+            {
+                attrs.push(("unsigned".into(), MlirAttr::Bool(true)));
+            }
+            return (value, result_ty);
+        }
+        let from_u64 = matches!(operand, MirOperand::ConstU64(_))
+            || matches!(operand, MirOperand::Place(place) if self.place_avo_ty(place) == Some(Ty::U64));
+        let value = self.lower_operand(operand, ops);
+        self.lower_native_numeric_convert(value, target, from_u64, ops)
+    }
+
+    fn lower_unary(
+        &mut self,
+        op: UnaryOp,
+        operand: &MirOperand,
+        expected_ty: Option<&MlirType>,
+        expected_avo_ty: Option<&Ty>,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let (v, ty) = self.lower_operand(operand, ops);
+        match op {
+            UnaryOp::Neg => {
+                if self.wasm
+                    && let Some(target) =
+                        expected_avo_ty.filter(|ty| ty.narrow_int_range().is_some())
+                {
+                    let zero = self.emit_default_value(&MlirType::I64, ops);
+                    return self.lower_wasm_narrow_binop(
+                        BinaryOp::Sub,
+                        (zero, MlirType::I64),
+                        (v, ty),
+                        target,
+                        ops,
+                    );
+                }
+                let zero = self.emit_default_value(&ty, ops);
+                if (self.wasm || self.native_release) && ty == MlirType::I64 {
+                    let signed = self.operand_signed(operand);
+                    return self.lower_binop(
+                        BinaryOp::Sub,
+                        (zero, ty.clone()),
+                        (v, ty),
+                        [signed; 2],
+                        ops,
+                    );
+                }
+                let res = self.fresh_val();
+                if matches!(ty, MlirType::F32 | MlirType::F64) {
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.float_neg".into(),
+                        result: Some((res.clone(), ty.clone())),
+                        operands: vec![(v, ty.clone())],
+                        attrs: Vec::new(),
+                    });
+                } else {
+                    let ity = ensure_int_ty(&ty);
+                    let zv = self.coerce_type(zero, &ty, &ity, ops);
+                    let vv = self.coerce_type(v, &ty, &ity, ops);
+                    ops.push(MlirOp::ArithIntBin {
+                        result: res.clone(),
+                        op: ArithIntBinOp::SubI,
+                        lhs: zv,
+                        rhs: vv,
+                        ty: ity.clone(),
+                    });
+                    return (res, ity);
+                }
+                (res, ty)
+            }
+            UnaryOp::Not => {
+                let b = self.coerce_type(v, &ty, &MlirType::I1, ops);
+                let one = self.fresh_val();
+                ops.push(MlirOp::ConstBool {
+                    result: one.clone(),
+                    value: true,
+                });
+                let res = self.fresh_val();
+                ops.push(MlirOp::ArithIntBin {
+                    result: res.clone(),
+                    op: ArithIntBinOp::XorI,
+                    lhs: b,
+                    rhs: one,
+                    ty: MlirType::I1,
+                });
+                (res, MlirType::I1)
+            }
+            UnaryOp::BitNot => {
+                let ity = ensure_int_ty(&ty);
+                let all_ones = self.fresh_val();
+                ops.push(MlirOp::ConstInt {
+                    result: all_ones.clone(),
+                    value: -1,
+                    ty: ity.clone(),
+                });
+                let lhs = self.coerce_type(v, &ty, &ity, ops);
+                let res = self.fresh_val();
+                ops.push(MlirOp::ArithIntBin {
+                    result: res.clone(),
+                    op: ArithIntBinOp::XorI,
+                    lhs,
+                    rhs: all_ones,
+                    ty: ity.clone(),
+                });
+                if let Some(target) = expected_avo_ty
+                    && matches!(target, Ty::U8 | Ty::U16 | Ty::U32)
+                {
+                    let mask = (1_i64 << int_width(target)) - 1;
+                    let mask_v = self.fresh_val();
+                    ops.push(MlirOp::ConstInt {
+                        result: mask_v.clone(),
+                        value: mask,
+                        ty: ity.clone(),
+                    });
+                    let masked = self.fresh_val();
+                    ops.push(MlirOp::ArithIntBin {
+                        result: masked.clone(),
+                        op: ArithIntBinOp::AndI,
+                        lhs: res,
+                        rhs: mask_v,
+                        ty: ity.clone(),
+                    });
+                    return (masked, ity);
+                }
+                (res, ity)
+            }
+            UnaryOp::Await => {
+                if self.native_release {
+                    return (v, ty);
+                }
+                let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.await".to_string(),
+                    result: Some((res.clone(), out_ty.clone())),
+                    operands: vec![(v, ty)],
+                    attrs: Vec::new(),
+                });
+                (res, out_ty)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_binary(
+        &mut self,
+        op: BinaryOp,
+        left: &MirOperand,
+        right: &MirOperand,
+        shift_tys: Option<(&Ty, &Ty)>,
+        expected_ty: Option<&MlirType>,
+        expected_avo_ty: Option<&Ty>,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        if shift_tys.is_none()
+            && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && matches!(
+                (left, right),
+                (MirOperand::ConstNone, MirOperand::ConstNone)
+            )
+        {
+            let res = self.fresh_val();
+            ops.push(MlirOp::ConstInt {
+                result: res.clone(),
+                value: i64::from(op == BinaryOp::Eq),
+                ty: MlirType::I1,
+            });
+            return (res, MlirType::I1);
+        }
+        if shift_tys.is_none()
+            && (self.wasm || self.native_release)
+            && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && let Some((place, ty)) = match (left, right) {
+                (MirOperand::Place(place), MirOperand::ConstNone)
+                | (MirOperand::ConstNone, MirOperand::Place(place)) => {
+                    self.place_avo_ty(place).map(|ty| (place, ty))
+                }
+                _ => None,
+            }
+            && matches!(ty, Ty::Optional(_))
+        {
+            // `x == none` and `none == x` read only the tag: a null box or a zero `Id`
+            // handle. Only the non-`none` operand is lowered.
+            let value = self.lower_operand(&MirOperand::Place(place.clone()), ops);
+            let res = self.fresh_val();
+            let negate = ("negate".to_string(), MlirAttr::Bool(op == BinaryOp::Ne));
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.none_eq".into(),
+                result: Some((res.clone(), MlirType::I1)),
+                operands: vec![value],
+                attrs: vec![
+                    (
+                        "two_word".into(),
+                        MlirAttr::Bool(is_two_word_id_optional(&ty)),
+                    ),
+                    negate,
+                ],
+            });
+            return (res, MlirType::I1);
+        }
+        let (lv, lty) = self.lower_operand(left, ops);
+        let (rv, rty) = self.lower_operand(right, ops);
+        if let Some((left_ty, right_ty)) = shift_tys {
+            let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
+            return self.lower_checked_shift(
+                op == BinaryOp::Shl,
+                (lv, lty),
+                (rv, rty),
+                (left_ty, right_ty),
+                result_ty,
+                ops,
+            );
+        }
+        if self.wasm
+            && matches!(
+                op,
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
+            )
+            && let Some(target) = expected_avo_ty.filter(|ty| ty.narrow_int_range().is_some())
+        {
+            return self.lower_wasm_narrow_binop(op, (lv, lty), (rv, rty), target, ops);
+        }
+        let negate = ("negate".to_string(), MlirAttr::Bool(op == BinaryOp::Ne));
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && let Some(Ty::Map { value, .. }) =
+                [left, right].into_iter().find_map(|operand| match operand {
+                    MirOperand::Place(place) => self.place_avo_ty(place),
+                    _ => None,
+                })
+        {
+            // DESIGN-FE-003: only the Map primitive of a Map's generated equality
+            // function stays a `Binary`. Values compare by a primitive comparison or by
+            // the value type's generated function; no plan crosses into the backend.
+            let value_attr = match map_value_kind(&value) {
+                Some(kind) => ("value_kind".to_string(), MlirAttr::Str(kind.into())),
+                None => (
+                    "value_fn".to_string(),
+                    MlirAttr::Str(avocet_mir::value_eq_glue::eq_function_name(&value)),
+                ),
+            };
+            let res = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.map_eq".into(),
+                result: Some((res.clone(), MlirType::I1)),
+                operands: vec![(lv, lty), (rv, rty)],
+                attrs: vec![value_attr, negate],
+            });
+            return (res, MlirType::I1);
+        }
+        let signs = [self.operand_signed(left), self.operand_signed(right)];
+        self.lower_binop(op, (lv, lty), (rv, rty), signs, ops)
     }
 }
 
