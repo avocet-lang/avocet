@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [값이 없는 variant에 타입 인자를 적을 수 없음](2026-12-28-unit-variant-type-argument.md) | `Slot.Empty<i64>`를 `E4001`로 거부 | 완료 |
 | [타입 표기의 타입 인자 개수를 검사하지 않음](2026-12-28-type-argument-count.md) | `Holder<i64, str>`의 오류가 인자 개수 대신 네이티브 미지원으로 나옴 | 완료 |
 | [서로 다른 `impl` 블록의 중복 메서드를 `E4017`로 보고함](2026-12-28-duplicate-impl-method.md) | 오류가 중복을 언급하지 않고 네이티브 미지원으로 나옴 | 완료 |
 | [`main`의 매개변수와 반환 타입을 검사하지 않음](2026-12-28-main-signature.md) | `main() -> str`과 매개변수가 있는 `main`이 `check`를 통과 | 완료 |

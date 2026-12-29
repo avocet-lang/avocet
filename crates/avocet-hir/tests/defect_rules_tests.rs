@@ -316,3 +316,28 @@ fn f<H>(x: H) -> i64 { return 1 }"#]
         accepts(source);
     }
 }
+
+/// The arguments belong to the enum, not to the variant.
+#[test]
+fn variant_type_arguments_match_the_enum() {
+    for (source, code, text) in [
+        (
+            r#"enum S<T> { F(T)
+ E }
+fn f() -> i64 { let x = S.E<i64, str>
+ return 1 }"#,
+            "E4003",
+            "1",
+        ),
+        (
+            r#"enum S<T> { F(T)
+ E }
+fn f() -> i64 { let x: S<str> = S.E<i64>
+ return 1 }"#,
+            "E4001",
+            "S<",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

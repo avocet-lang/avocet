@@ -230,6 +230,7 @@ edges! {
     predicate_receivers,
     receiver_snapshots: native,
     unit_returns,
+    variant_instances,
 }
 
 cases! {
@@ -255,4 +256,5 @@ cases! {
     type_argument_count,
     u64_literal_conversion,
     unit_return_value,
+    unit_variant_type_argument,
 }

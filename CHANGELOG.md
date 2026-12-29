@@ -95,6 +95,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Signature of `main`.** `check` reports `E4001` for a `main` with parameters or a return type other than `()` and `i32`. `-> str` was ignored, and parameters failed in the linker step without a location. Change `-> i64` to `-> i32`.
 - **Duplicate methods in separate `impl` blocks.** The second definition, or a second implementation of a trait for one type, is `E4004` instead of `E4017` from the backend.
 - **Number of type arguments.** `Holder<i64, str>` or a bare `Holder` for a type with one parameter is `E4003` with the expected number instead of `E4017`.
+- **Type arguments on enum variants.** `Slot.Empty<i64>` is a value of `Slot<i64>`, and `Slot.Full<i64>` without a call is a constructor function.
 
 ## [0.1.6] - 2026-12-25
 

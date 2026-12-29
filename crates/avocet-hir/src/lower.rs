@@ -7584,6 +7584,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             span,
         };
         let Some(sig) = self.generic_fn_sig(base) else {
+            if let Some((name, variant)) = self.enum_variant_ref(base) {
+                return self.check_variant_instance(base, &name, &variant, generic_args, span);
+            }
             self.lowerer.emit_error(
                 ErrorCode::E4001,
                 "Only a generic function can take type arguments as a value.".to_string(),
@@ -7615,8 +7618,101 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             params: sig.params.iter().map(|p| p.ty.substitute(&subst)).collect(),
             ret: Box::new(sig.return_type.substitute(&subst)),
         };
+        self.instantiated_call(base, generic_args, sig.params.len(), &fn_ty, span)
+    }
+
+    /// The enum and variant that `base` names, `Slot.Empty` or `shapes.Slot.Empty`.
+    fn enum_variant_ref(&self, base: &ast::Expr) -> Option<(String, EnumVariantMetaKind)> {
+        let ast::ExprKind::Field { base, field } = &base.kind else {
+            return None;
+        };
+        match &base.kind {
+            ast::ExprKind::Ident(id) if self.lookup_local(&id.name).is_none() => {
+                let meta = &self.lowerer.enums[self.lowerer.enum_map.get(&id.name)?.0];
+                let variant = meta.variants.iter().find(|v| v.name == field.name)?;
+                Some((meta.name.clone(), variant.kind.clone()))
+            }
+            ast::ExprKind::Field {
+                base: module,
+                field: name,
+            } => {
+                let ast::ExprKind::Ident(alias) = &module.kind else {
+                    return None;
+                };
+                if self.lookup_local(&alias.name).is_some() {
+                    return None;
+                }
+                let (module, _) = self.lowerer.import_aliases.get(&alias.name)?;
+                let (_, def) = self.lowerer.registry?.get(module)?.enums.get(&name.name)?;
+                let variant = def.variants.iter().find(|v| v.name == field.name)?;
+                let kind = match &variant.kind {
+                    HirEnumVariantKind::Tuple(params) => EnumVariantMetaKind::Tuple(params.clone()),
+                    // A struct variant is reported where the variant itself is checked.
+                    _ => EnumVariantMetaKind::Unit,
+                };
+                Some((format!("{module}.{}", def.name), kind))
+            }
+            _ => None,
+        }
+    }
+
+    /// `Slot.Empty<i64>` is a value of `Slot<i64>`, and `Slot.Full<i64>` a function value.
+    fn check_variant_instance(
+        &mut self,
+        base: &ast::Expr,
+        enum_name: &str,
+        variant: &EnumVariantMetaKind,
+        generic_args: &[ast::TypeExpr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let generics = self.enum_generic_params(enum_name);
+        if generics.len() != generic_args.len() {
+            self.lowerer.emit_error(
+                ErrorCode::E4003,
+                format!(
+                    "Expected {} type argument(s), found {}.",
+                    generics.len(),
+                    generic_args.len()
+                ),
+                span,
+                format!("expected {} type argument(s)", generics.len()),
+            );
+            return HirExpr {
+                kind: HirExprKind::Error,
+                ty: Ty::Error,
+                span,
+            };
+        }
+        let args: Vec<Ty> = generic_args
+            .iter()
+            .map(|t| self.lowerer.resolve_type(t))
+            .collect();
+        let instance = Ty::Named {
+            name: enum_name.to_string(),
+            args: args.clone(),
+        };
+        let EnumVariantMetaKind::Tuple(params) = variant else {
+            return self.check_expr(base, Some(&instance));
+        };
+        let subst: HashMap<String, Ty> = generics.into_iter().zip(args).collect();
+        let fn_ty = Ty::Fn {
+            params: params.iter().map(|p| p.substitute(&subst)).collect(),
+            ret: Box::new(instance),
+        };
+        self.instantiated_call(base, generic_args, params.len(), &fn_ty, span)
+    }
+
+    /// The lambda `|$0, ...| base<generic_args>($0, ...)` of type `fn_ty`.
+    fn instantiated_call(
+        &mut self,
+        base: &ast::Expr,
+        generic_args: &[ast::TypeExpr],
+        arity: usize,
+        fn_ty: &Ty,
+        span: ByteSpan,
+    ) -> HirExpr {
         // `$` keeps the parameter names apart from every name a program can spell.
-        let names: Vec<ast::Ident> = (0..sig.params.len())
+        let names: Vec<ast::Ident> = (0..arity)
             .map(|i| ast::Ident {
                 name: format!("${i}"),
                 span,
@@ -7645,7 +7741,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             },
             span,
         };
-        self.check_lambda(&params, &body, Some(&fn_ty), span)
+        self.check_lambda(&params, &body, Some(fn_ty), span)
     }
 
     fn check_lambda(
