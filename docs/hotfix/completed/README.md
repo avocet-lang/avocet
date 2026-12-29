@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [문자열과 `Duration`에 `+=`를 쓸 수 없음](2026-12-28-string-compound-assignment.md) | `text += "b"`를 `E4001`로 거부 | 완료 |
 | [`std.io.print`와 `std.io.println`이 없음](2026-12-28-std-io-print.md) | `std.io.println("x")`를 `E4002`로 거부 | 완료 |
 | [값이 없는 variant에 타입 인자를 적을 수 없음](2026-12-28-unit-variant-type-argument.md) | `Slot.Empty<i64>`를 `E4001`로 거부 | 완료 |
 | [타입 표기의 타입 인자 개수를 검사하지 않음](2026-12-28-type-argument-count.md) | `Holder<i64, str>`의 오류가 인자 개수 대신 네이티브 미지원으로 나옴 | 완료 |

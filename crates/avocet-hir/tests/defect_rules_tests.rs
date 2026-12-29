@@ -368,3 +368,36 @@ fn f(p: P) { io.println(p) }"#,
         rejects(source, code, text);
     }
 }
+
+/// `str` has only `+`, `Duration` only `+` and `-`.
+#[test]
+fn compound_assignment_uses_the_operators_of_the_type() {
+    for (source, code, text) in [
+        (
+            r#"fn f() { let mut s = "a"
+ s -= "b" }"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn f() { let mut s = "a"
+ s += 1 }"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn f() { let mut b = true
+ b += true }"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn f() { let mut d = std.time.sec(1)
+ d *= std.time.sec(1) }"#,
+            "E4001",
+            "",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

@@ -3412,7 +3412,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 | ast::AssignOp::ShlAssign
                                 | ast::AssignOp::ShrAssign
                         );
+                        // `+` also joins strings, and `+` and `-` take durations.
+                        let duration = target.ty == std_sys::duration_ty();
+                        let other_operator = match a.op {
+                            ast::AssignOp::AddAssign => target.ty == Ty::Str || duration,
+                            ast::AssignOp::SubAssign => duration,
+                            _ => false,
+                        };
                         if !target.ty.is_error()
+                            && !other_operator
                             && if integer_op {
                                 !target.ty.is_int()
                             } else {

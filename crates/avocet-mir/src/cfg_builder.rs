@@ -830,6 +830,13 @@ impl<'a> CfgFnBuilder<'a> {
                 span,
             } => {
                 let compound = *op != AssignOp::Assign;
+                // Strings and durations have no in-place operator: the target takes the result
+                // of `+` or `-` on the value it had.
+                let operator = match (op, &target.ty) {
+                    (AssignOp::AddAssign, Ty::Str | Ty::Named { .. }) => Some(BinaryOp::Add),
+                    (AssignOp::SubAssign, Ty::Named { .. }) => Some(BinaryOp::Sub),
+                    _ => None,
+                };
                 let target_place = self.lower_update_place(target, compound, &[value]);
                 // The right side can change the Map entries around the target. The part that is
                 // stored goes into the entries as they are then, so read them again.
@@ -846,7 +853,9 @@ impl<'a> CfgFnBuilder<'a> {
                     .map(|(place, _)| place.clone())
                     .filter(|place| {
                         !self.terminated
-                            && (reread || evaluation_order::must_read_before(place, &[value]))
+                            && (operator.is_some()
+                                || reread
+                                || evaluation_order::must_read_before(place, &[value]))
                     })
                     .map(|place| {
                         let old = self.new_temp(target.ty.clone());
@@ -885,6 +894,21 @@ impl<'a> CfgFnBuilder<'a> {
                     self.push_inst(MirInst::Assign {
                         place: place.clone(),
                         rvalue: MirRvalue::Use(val_op),
+                        span: *span,
+                    });
+                } else if let (Some(operator), Some(old)) = (operator, &early_read) {
+                    let result = self.assign_temp(
+                        target.ty.clone(),
+                        MirRvalue::Binary {
+                            op: operator,
+                            left: MirOperand::Place(old.clone()),
+                            right: val_op,
+                        },
+                        *span,
+                    );
+                    self.push_inst(MirInst::Assign {
+                        place: place.clone(),
+                        rvalue: MirRvalue::Use(result),
                         span: *span,
                     });
                 } else {

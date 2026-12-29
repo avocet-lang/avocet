@@ -1,6 +1,6 @@
 # Hotfix: 문자열과 `Duration`에 `+=`를 쓸 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-6` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/string_compound_assignment.avo`](../../testset/defects/string_compound_assignment.avo)
+케이스: [`testset/defects/string_compound_assignment.avo`](../../../testset/defects/string_compound_assignment.avo)
 
 ```avocet
 test "a string supports +=" {
@@ -89,23 +89,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/string_compound_assignment.avo`](../../testset/defects/string_compound_assignment.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/string_compound_assignment.avo`](../../../testset/defects/string_compound_assignment.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] `+=`와 `-=`가 이항 연산자의 타입 규칙을 함께 쓰게 한다. 대상의 위치는 한 번만 평가한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] `+=`와 `-=`가 이항 연산자의 타입 규칙을 함께 쓰게 한다. 대상의 위치는 한 번만 평가한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a string supports +=” 통과, “a duration supports +=” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `string_compound_assignment` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::compound_assignment_places` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+복합 대입은 숫자 대상만 받았다. 이제 `str`의 `+=`와 `Duration`의 `+=`·`-=`를 이항 연산과 같은 규칙으로 받는다. MIR은 대상의 위치를 한 번 평가하고, 현재 값을 읽어 새 값을 계산한 뒤 대입한다.
+
+[`compound_assignment_places.avo`](../../../crates/avocet-cli/tests/defect_edges/compound_assignment_places.avo)가 필드·원소·맵 항목, 위치의 단일 평가, 이전 문자열을 함께 가진 변수를 네 백엔드와 엄격 할당 감사로 확인한다. 정의되지 않은 연산은 [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 확인한다.

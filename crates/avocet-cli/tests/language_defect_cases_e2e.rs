@@ -227,6 +227,7 @@ macro_rules! edges {
 
 edges! {
     bitwise_widths,
+    compound_assignment_places,
     predicate_receivers,
     receiver_snapshots: native,
     unit_returns,
@@ -252,6 +253,7 @@ cases! {
     scope_handle_function_type,
     shift_precedence,
     std_io_print,
+    string_compound_assignment,
     struct_literal_in_condition_call,
     trait_impl_mut_mismatch,
     type_argument_count,
