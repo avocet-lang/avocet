@@ -103,6 +103,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`Ok(1)` for a `Result<i64?, E>`.** The payload is wrapped as `Ok(Some(1))`. It was stored unwrapped, and reading it crashed. An existing `Result<i64, E>`, `[i64]`, tuple or map given where the parts are optional is now `E4001` instead of memory corruption.
 - **Expected type in optional slots.** `let n: u8? = 5`, `let xs: [i64]? = []`, `let r: Result<i64, str>? = Ok(1)` and a lambda in a function slot compile. They needed an explicit `Some(...)`.
 - **`push(3)` on a `[i64?]`.** List methods and `Pool.insert`/`set` wrap a plain value. They were `E4017`.
+- **List methods on immutable values.** `push`, `pop`, `insert`, `remove` and `clear` need a mutable receiver (`E2042`), like the map and pool methods. They changed the caller's list through a read-only parameter and could free a captured list twice. Declare the variable with `mut`.
 
 ## [0.1.6] - 2026-12-25
 

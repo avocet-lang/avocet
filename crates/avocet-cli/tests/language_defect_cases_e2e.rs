@@ -251,6 +251,7 @@ cases! {
     duplicate_impl_method,
     duration_direct_output,
     function_type_argument,
+    immutable_list_mutation,
     main_signature,
     map_literal_first_key,
     nested_optional_wrapping,

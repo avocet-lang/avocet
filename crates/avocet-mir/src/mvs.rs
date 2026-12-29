@@ -496,6 +496,66 @@ impl<'a> MirBuilder<'a> {
         }
     }
 
+    /// Checks that the receiver of a method that changes it is a mutable place, and returns the
+    /// place the call holds for itself while its arguments are checked.
+    fn check_mut_receiver(
+        &mut self,
+        mir_recv: &MirExpr,
+        method: &str,
+        locals: &[LocalInfo],
+    ) -> Option<(AccessPath, ByteSpan)> {
+        match mir_recv.root_place() {
+            RootPlace::Local(local_id) => {
+                let local = &locals[local_id.0];
+                if !local.is_mut {
+                    let patch_site = origin_to_patch_site(local.origin);
+                    self.diagnostics.push(build_immutability_violation(
+                        self.source,
+                        &local.name,
+                        mir_recv.span,
+                        format!(
+                            "cannot call 'mut self' method '{method}' on immutable variable '{}'",
+                            local.name
+                        ),
+                        Some(local.decl_span),
+                        patch_site,
+                        None,
+                    ));
+                }
+                return AccessPath::extract(mir_recv, locals, &self.const_indices)
+                    .map(|path| (path, mir_recv.span));
+            }
+            RootPlace::Const { name, decl_span } => {
+                self.diagnostics.push(build_immutability_violation(
+                    self.source,
+                    &name,
+                    mir_recv.span,
+                    format!(
+                        "cannot call 'mut self' method '{method}' on compile-time constant '{name}'"
+                    ),
+                    Some(decl_span),
+                    ImmutableBindingPatchSite::NotPatchable,
+                    None,
+                ));
+            }
+            RootPlace::NonPlace => {
+                if !matches!(mir_recv.kind, MirExprKind::Error) {
+                    let raw = self.source.slice(mir_recv.span).trim();
+                    self.diagnostics.push(build_immutability_violation(
+                        self.source,
+                        raw,
+                        mir_recv.span,
+                        format!("cannot call 'mut self' method '{method}' on a temporary value"),
+                        None,
+                        ImmutableBindingPatchSite::NotPatchable,
+                        None,
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     fn lower_call(
         &mut self,
         callee: &HirCallee,
@@ -527,60 +587,7 @@ impl<'a> MirBuilder<'a> {
             } => {
                 let mir_recv = self.lower_expr(receiver, locals);
                 if *is_mut_self {
-                    match mir_recv.root_place() {
-                        RootPlace::Local(local_id) => {
-                            let local = &locals[local_id.0];
-                            if !local.is_mut {
-                                let patch_site = origin_to_patch_site(local.origin);
-                                self.diagnostics.push(build_immutability_violation(
-                                    self.source,
-                                    &local.name,
-                                    mir_recv.span,
-                                    format!(
-                                        "cannot call 'mut self' method '{method}' on immutable variable '{}'",
-                                        local.name
-                                    ),
-                                    Some(local.decl_span),
-                                    patch_site,
-                                    None,
-                                ));
-                            }
-                            if let Some(path) =
-                                AccessPath::extract(&mir_recv, locals, &self.const_indices)
-                            {
-                                seen_mut_paths.push((path, mir_recv.span));
-                            }
-                        }
-                        RootPlace::Const { name, decl_span } => {
-                            self.diagnostics.push(build_immutability_violation(
-                                self.source,
-                                &name,
-                                mir_recv.span,
-                                format!(
-                                    "cannot call 'mut self' method '{method}' on compile-time constant '{name}'"
-                                ),
-                                Some(decl_span),
-                                ImmutableBindingPatchSite::NotPatchable,
-                                None,
-                            ));
-                        }
-                        RootPlace::NonPlace => {
-                            if !matches!(mir_recv.kind, MirExprKind::Error) {
-                                let raw = self.source.slice(mir_recv.span).trim();
-                                self.diagnostics.push(build_immutability_violation(
-                                    self.source,
-                                    raw,
-                                    mir_recv.span,
-                                    format!(
-                                        "cannot call 'mut self' method '{method}' on a temporary value"
-                                    ),
-                                    None,
-                                    ImmutableBindingPatchSite::NotPatchable,
-                                    None,
-                                ));
-                            }
-                        }
-                    }
+                    seen_mut_paths.extend(self.check_mut_receiver(&mir_recv, method, locals));
                 }
                 (
                     MirCallee::Method {
@@ -617,10 +624,18 @@ impl<'a> MirBuilder<'a> {
             HirCallee::BuiltinOk => (MirCallee::BuiltinOk, None),
             HirCallee::BuiltinErr => (MirCallee::BuiltinErr, None),
             HirCallee::BuiltinSome => (MirCallee::BuiltinSome, None),
-            HirCallee::Dynamic(expr) => (
-                MirCallee::Dynamic(Box::new(self.lower_expr(expr, locals))),
-                None,
-            ),
+            HirCallee::Dynamic(expr) => {
+                let mir_callee = self.lower_expr(expr, locals);
+                // The core methods of a list arrive in this form, without a `mut self` mark.
+                if let MirExprKind::Field { base, field } = &mir_callee.kind
+                    && matches!(base.ty, avocet_hir::Ty::List(_))
+                    && crate::mir::MUTATING_METHODS.contains(&field.as_str())
+                {
+                    let shown = field.trim_start_matches("__");
+                    seen_mut_paths.extend(self.check_mut_receiver(base, shown, locals));
+                }
+                (MirCallee::Dynamic(Box::new(mir_callee)), None)
+            }
         };
 
         let callee_sig = match callee {
