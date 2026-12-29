@@ -100,9 +100,8 @@ pub struct ContractBlocker {
 
 impl FnSig {
     /// Whether the compiler synthesized this function: for a declared parameter or field
-    /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`), or for a method of an
-    /// implementation that is called by its target type ([`HirImpl::functions`]). Other modules
-    /// call it although it is not `pub`.
+    /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`), or for a method
+    /// ([`HirImpl::functions`]). Other modules call it although it is not `pub`.
     pub fn is_synthesized(&self) -> bool {
         ["$default$", "$field$", IMPL_FN]
             .iter()
@@ -340,11 +339,12 @@ pub struct HirImpl {
     /// The bounds on `generic_params`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generic_bounds: Vec<(String, String)>,
-    /// The functions that calls of `methods` use, when the name of the target type does not tell
-    /// its implementations apart (`impl Tr for i64`, `[T]`, `Box<str>`) or belongs to another
-    /// module. They take the receiver as their first argument.
+    /// The function that calls of each of `methods` use instead: for one without `self`, and for
+    /// all when the name of the target type does not tell its implementations apart
+    /// (`impl Tr for i64`, `[T]`, `Box<str>`) or belongs to another module. It takes a receiver
+    /// as its first argument.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub functions: Vec<FnId>,
+    pub functions: Vec<Option<FnId>>,
     pub span: ByteSpan,
 }
 
@@ -419,6 +419,16 @@ pub struct HirProgram {
     #[serde(default)]
     pub value_eq_requirements:
         std::collections::HashMap<ByteSpan, crate::value_eq::ValueEqRequirement>,
+}
+
+impl HirImpl {
+    /// The methods that belong to the type, without those that are functions.
+    pub fn type_methods(&self) -> impl Iterator<Item = &HirFn> {
+        let mut functions = self.functions.iter();
+        self.methods
+            .iter()
+            .filter(move |_| functions.next().is_none_or(Option::is_none))
+    }
 }
 
 impl HirProgram {

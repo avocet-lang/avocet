@@ -815,3 +815,22 @@ fn a_public_trait_method_is_exported_under_its_source_name() {
         report.wit_text
     );
 }
+
+#[test]
+fn a_public_function_of_a_type_is_exported_with_its_type() {
+    let source = "pub struct Own_er { id: i64 }\n\
+                  struct Hidden { id: i64 }\n\
+                  impl Own_er {\n\
+                      pub fn make(id: i64) -> Own_er { return Own_er { id: id } }\n\
+                      fn quiet() -> i64 { return 1 }\n\
+                  }\n\
+                  impl Hidden { pub fn count() -> i64 { return 1 } }\n";
+    let mir = compile_mir("type_function.avo", source);
+    let report = generate_wit(&mir, &WitOptions::for_module("type_function")).unwrap();
+    let functions: Vec<&str> = report
+        .wit_text
+        .lines()
+        .filter(|l| l.contains("func("))
+        .collect();
+    assert_eq!(functions, ["    own-er-make: func(id: s64) -> own-er;"]);
+}

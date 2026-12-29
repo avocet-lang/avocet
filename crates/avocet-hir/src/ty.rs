@@ -39,6 +39,29 @@ pub fn encode_symbol(text: &str) -> String {
     out
 }
 
+/// The text that [`encode_symbol`] turned into `symbol`.
+pub fn decode_symbol(symbol: &str) -> String {
+    let mut out = Vec::with_capacity(symbol.len());
+    let mut rest = symbol;
+    while let Some((plain, escaped)) = rest.split_once('_') {
+        out.extend_from_slice(plain.as_bytes());
+        let hex = escaped
+            .get(..2)
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        if escaped.starts_with('_') {
+            out.push(b'_');
+            rest = &escaped[1..];
+        } else if let Some(byte) = hex {
+            out.push(byte);
+            rest = &escaped[2..];
+        } else {
+            rest = escaped;
+        }
+    }
+    out.extend_from_slice(rest.as_bytes());
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Static type representation in Avocet HIR.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Ty {

@@ -37,7 +37,7 @@ pub use lower::refine_expr_ty;
 pub use modules::{
     ExportedMethod, ExportedTraitImpl, ModuleExport, ModuleRegistry, ProjectHirResult,
 };
-pub use ty::{Ty, encode_symbol, int_literal_value};
+pub use ty::{Ty, decode_symbol, encode_symbol, int_literal_value};
 pub use value_eq::{
     EqualityProperties, OrderingProperties, ProofState, ValueEqInstantiationError, ValueEqKind,
     ValueEqPlan, ValueEqPlanError, ValueEqPlanId, ValueEqPlanNode, ValueEqProperties,

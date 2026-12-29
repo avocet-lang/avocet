@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use avocet_diag::{ByteSpan, Diagnostic, Severity, SourceFile, SpanRole};
 use avocet_hir::{
     ApiStatus, HirFn, HirProgram, LocalInfo, ModuleIndex, ProjectSymbolIndex, SymbolKind,
-    SymbolQueryMatch, Ty,
+    SymbolMember, SymbolQueryMatch, Ty,
 };
 use avocet_parser::{Item, Program, TypeKind};
 use serde_json::{Value, json};
@@ -997,7 +997,8 @@ pub fn build_completion(
             && let Some(type_name) = named_type_of(&local.ty)
             && let Some(owner) = find_exact_symbol(project_index, type_name, &mod_index.module_name)
         {
-            for member in &owner.members {
+            // A function without `self` is called on the type.
+            for member in owner.members.iter().filter(|m| !is_type_function(m)) {
                 if !partial.is_empty() && !member.name.to_ascii_lowercase().starts_with(&partial) {
                     continue;
                 }
@@ -1023,19 +1024,27 @@ pub fn build_completion(
             return items;
         }
 
-        // A2. Enum or Struct static members (`Unit.` -> variants; `Pool.` -> associated methods)
-        if let Some(owner) = find_exact_symbol(project_index, &prefix, &mod_index.module_name)
+        // A2. Members of the type itself (`Unit.`, `lib.Unit.` -> variants, functions without
+        // `self`)
+        let type_name = if prefix.contains('.') {
+            resolve_import_alias(mod_index, &prefix)
+        } else {
+            prefix.clone()
+        };
+        if let Some(owner) = find_exact_symbol(project_index, &type_name, &mod_index.module_name)
             && !owner.members.is_empty()
         {
             for member in &owner.members {
+                if member.kind != "variant" && !is_type_function(member) {
+                    continue;
+                }
                 if !partial.is_empty() && !member.name.to_ascii_lowercase().starts_with(&partial) {
                     continue;
                 }
                 if seen.insert(member.name.clone()) {
                     let kind = match member.kind.as_str() {
                         "variant" => 20,
-                        "field" => 5,
-                        _ => 2,
+                        _ => 3, // Function
                     };
                     items.push(completion_item(
                         &member.name,
@@ -1385,6 +1394,16 @@ fn resolve_import_alias(mod_index: &ModuleIndex, prefix: &str) -> String {
         return imp.path.clone();
     }
     prefix.to_string()
+}
+
+/// Whether `member` is a function that is called on its type, not on a value.
+fn is_type_function(member: &SymbolMember) -> bool {
+    let has_self = |signature: &str| {
+        signature
+            .split_once('(')
+            .is_some_and(|(_, params)| params.starts_with("self") || params.starts_with("mut self"))
+    };
+    matches!(member.kind.as_str(), "method" | "trait_method") && !has_self(&member.signature)
 }
 
 fn find_exact_symbol(

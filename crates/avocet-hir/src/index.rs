@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::attributes::{ApiKey, ApiStatus};
 use crate::hir::{
     FnSig, HirBlock, HirCallee, HirConst, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirFn,
-    HirPattern, HirPatternKind, HirProgram, HirStmt, HirStringPart, HirStruct, HirTrait,
+    HirPattern, HirPatternKind, HirProgram, HirStmt, HirStringPart, HirStruct, HirTrait, IMPL_FN,
+    source_method_name,
 };
-use crate::ty::Ty;
+use crate::ty::{Ty, decode_symbol};
 
 /// Kind of indexed Avocet symbol.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1273,7 +1274,11 @@ impl ExprCollector<'_> {
                 match callee {
                     HirCallee::Function(fid) => {
                         if let Some(name) = self.fn_names.get(fid.0) {
-                            let q = qualify(self.module_name, name);
+                            let method = method_path(name);
+                            let q = method
+                                .clone()
+                                .unwrap_or_else(|| qualify(self.module_name, name));
+                            let name = method.as_ref().unwrap_or(name);
                             self.calls.insert(q);
                             self.record_usage(name, expr.span);
                         }
@@ -1284,7 +1289,14 @@ impl ExprCollector<'_> {
                             .get(module)
                             .map(String::as_str)
                             .unwrap_or(module.as_str());
-                        let q = format!("{resolved_mod}.{name}");
+                        let q = match method_path(name) {
+                            // A type of the module itself is named without the module.
+                            Some(path) if path.starts_with(char::is_uppercase) => {
+                                qualify(resolved_mod, &path)
+                            }
+                            Some(path) => path,
+                            None => format!("{resolved_mod}.{name}"),
+                        };
                         self.calls.insert(q.clone());
                         self.record_usage(&q, expr.span);
                     }
@@ -1518,6 +1530,17 @@ fn type_base_name(ty: &Ty) -> String {
         Ty::Named { name, .. } => name.clone(),
         other => other.to_string(),
     }
+}
+
+/// `Type.method` for the function of a method (see `HirImpl::functions`).
+fn method_path(function: &str) -> Option<String> {
+    let (_, target) = function.split_once(IMPL_FN)?;
+    let target = decode_symbol(target);
+    let base = match target.split_once('<') {
+        Some((base, _)) if base.starts_with(|c: char| c.is_alphabetic()) => base,
+        _ => &target,
+    };
+    Some(format!("{base}.{}", source_method_name(function)))
 }
 
 fn qualify(module: &str, name: &str) -> String {

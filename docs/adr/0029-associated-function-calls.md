@@ -3,9 +3,9 @@ title: 사용자 타입의 연관 함수를 타입 이름으로 호출한다
 id: ADR-0029
 type: adr
 status: active
-implementation: not-started
+implementation: verified
 since: v0.1.10
-last-reviewed: 2026-12-28
+last-reviewed: 2026-12-30
 related: [ADR-0028]
 ---
 
@@ -28,11 +28,12 @@ related: [ADR-0028]
 - 제네릭 타입의 타입 인자는 인자와 기대 타입에서 추론한다.
 - `async` 함수는 `await`가 필요하고(`E4029`), 계약식에서는 [ADR-0028](0028-contract-clause-calls.md)의 판정을 따른다.
 
-다음은 구현하기 전에 정한다.
+구현하면서 다음을 정했다(2026-12-30).
 
-- 제네릭 타입에 타입 인자를 직접 적는 문법
-- 타입과 같은 이름의 지역 변수, 또는 enum variant와 같은 이름의 연관 함수가 있을 때의 해석
-- 인스턴스를 통한 호출을 거부하는 오류 코드
+- 타입 인자는 함수 이름 뒤에 적는다(`Box.empty<i64>()`). 타입의 매개변수를 먼저, 함수의 매개변수를 다음에 쓴다. 기존 호출 문법과 같아 파서를 바꾸지 않는다.
+- 타입과 같은 이름의 지역 변수, 상수, 함수는 타입을 가린다. 다른 이름 해석과 같은 순서다.
+- enum의 variant와 같은 이름의 연관 함수는 선언에서 `E4004`로 거부한다. 허용하면 `Shape.Dot(...)`의 뜻이 둘이 된다.
+- 인스턴스를 통한 호출은 `E4008`이며 타입 이름으로 바꾸는 수정안을 함께 낸다.
 
 트레이트의 연관 함수를 타입 매개변수로 부르는 `T.make()`와, 호출하지 않고 함수 값으로 쓰는 `Point.origin`은 포함하지 않는다. 뒤의 것은 [메서드 참조](../hotfix/2026-12-26-method-references.md)에서 다룬다.
 
@@ -44,11 +45,17 @@ related: [ADR-0028]
 
 ## Consequences
 
-인스턴스를 통한 호출은 지금 `check`를 통과하지만 빌드에서 내부 오류로 실패한다. 따라서 이를 거부해도 실행되던 프로그램은 깨지지 않는다.
+구현 전에는 인스턴스를 통한 호출이 `check`를 통과한 뒤 빌드에서 내부 오류로 실패했다. 따라서 이를 거부해도 실행되던 프로그램은 깨지지 않는다.
 
-비공개 필드가 있는 타입은 모듈 함수 대신 `h.Counter.new()` 같은 생성 함수를 제공할 수 있다. 이름 해석, 모듈 export, 자동 완성과 심볼 조회가 연관 함수를 다뤄야 한다. 구현과 검증은 [hotfix 계획](../hotfix/2026-12-28-associated-function-call.md)에서 추적하며, 압축 명세의 상세 규칙은 구현과 같은 커밋에서 추가한다.
+비공개 필드가 있는 타입은 모듈 함수 대신 `h.Counter.new()` 같은 생성 함수를 제공할 수 있다. 이름 해석, 모듈 export, WIT export, 자동 완성과 심볼 조회가 연관 함수를 다룬다. 상세 규칙은 압축 명세에, 내부 표현은 [제네릭과 타입 추론](../design/frontend/generics-and-type-inference.md)에 있다.
+
+## Verification
+
+- [language_defect_cases_e2e.rs](../../crates/avocet-cli/tests/language_defect_cases_e2e.rs)의 `associated_functions`(JIT, Debug, LLVM Release, WASM)와 `associated_async_function`(네이티브)
+- [defect_rules_tests.rs](../../crates/avocet-hir/tests/defect_rules_tests.rs)의 `a_function_without_self_is_called_on_its_type`
+- [wasm_wit_tests.rs](../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs), [lsp_protocol_tests.rs](../../crates/avocet-lsp/tests/lsp_protocol_tests.rs)
 
 ## Related Documents
 
-- [연관 함수 호출 hotfix](../hotfix/2026-12-28-associated-function-call.md)
+- [연관 함수 호출 hotfix](../hotfix/completed/2026-12-28-associated-function-call.md)
 - [RFC-0028](../rfcs/0028-struct-field-visibility.md)

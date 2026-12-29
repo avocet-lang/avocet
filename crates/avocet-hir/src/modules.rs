@@ -195,7 +195,7 @@ impl ModuleExport {
                     function: imp
                         .functions
                         .get(i)
-                        .and_then(|id| hir.fn_sig(*id))
+                        .and_then(|id| hir.fn_sig((*id)?))
                         .map(|sig| sig.name.clone()),
                 });
             }

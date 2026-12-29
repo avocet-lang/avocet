@@ -123,15 +123,10 @@ impl<'a> MirBuilder<'a> {
             .iter()
             .map(|f| self.lower_contracts(f, f.sig.name.clone(), &[], &mut clauses))
             .collect();
-        // The methods of other implementations are functions.
-        let by_type: Vec<&HirImpl> = hir
+        let methods: Vec<Vec<MirContract>> = hir
             .impls
             .iter()
-            .filter(|imp| imp.functions.is_empty())
-            .collect();
-        let methods: Vec<Vec<MirContract>> = by_type
-            .iter()
-            .flat_map(|imp| imp.methods.iter().map(move |m| (imp, m)))
+            .flat_map(|imp| imp.type_methods().map(move |m| (imp, m)))
             .map(|(imp, m)| {
                 let owner = self.method_body_name(imp, m);
                 self.lower_contracts(m, owner, &imp.generic_params, &mut clauses)
@@ -180,10 +175,10 @@ impl<'a> MirBuilder<'a> {
             });
         }
 
-        let mut impls = Vec::with_capacity(by_type.len());
-        for imp in by_type {
+        let mut impls = Vec::with_capacity(hir.impls.len());
+        for imp in &hir.impls {
             let mut methods = Vec::with_capacity(imp.methods.len());
-            for m in &imp.methods {
+            for m in imp.type_methods() {
                 self.current_fn_ret_has_ref = self.check_fn_return_type_escape(&m.sig);
                 let body = self.lower_block(&m.body, &m.locals);
                 self.check_escaping_tail_expr(&body, &m.locals);

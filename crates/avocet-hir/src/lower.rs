@@ -133,6 +133,26 @@ struct MethodMeta {
 }
 
 impl MethodMeta {
+    fn has_self(&self) -> bool {
+        self.sig.params.first().is_some_and(|p| p.is_self)
+    }
+
+    /// The owner of the functions for the defaults of the parameters, as `module` exports them.
+    fn defaults_in(&self, module: &str) -> DefaultSource {
+        let ty = self.target_type.method_owner();
+        DefaultSource::Imported {
+            owner: match &self.function {
+                Some(HirCallee::ImportedFunction { name, .. }) => name.clone(),
+                _ => format!(
+                    "{}${}",
+                    ty.strip_prefix(&format!("{module}.")).unwrap_or(&ty),
+                    self.sig.name
+                ),
+            },
+            module: module.to_string(),
+        }
+    }
+
     /// Whether the method belongs to values of type `ty`.
     fn applies_to(&self, ty: &Ty) -> bool {
         Ty::match_target(&self.target_type, &self.impl_generic_params, ty).is_some()
@@ -186,7 +206,7 @@ pub(crate) struct Lowerer<'a> {
     type_methods: HashMap<String, Vec<MethodMeta>>,
     trait_impls: Vec<ExportedTraitImpl>,
     /// The functions of each `impl` block in source order (see [`HirImpl::functions`]).
-    impl_functions: Vec<Vec<FnId>>,
+    impl_functions: Vec<Vec<Option<FnId>>>,
     current_self_ty: Option<Ty>,
     /// RFC-0004 scanned C headers keyed by foreign module path (`c:sqlite3.h`).
     foreign_headers: HashMap<String, avocet_ffi::CHeader>,
@@ -1027,7 +1047,11 @@ impl<'a> Lowerer<'a> {
                     for (idx, m) in imp.methods.iter().enumerate() {
                         let mut sig = self.build_fn_sig(FnId(idx), m);
                         sig.generic_bounds.extend(bounds.iter().cloned());
-                        let function = as_functions.then(|| {
+                        let has_self = sig.params.first().is_some_and(|p| p.is_self);
+                        if !has_self {
+                            self.check_variant_clash(&type_name, &m.name);
+                        }
+                        let function = (as_functions || !has_self).then(|| {
                             let id = FnId(self.fn_sigs.len());
                             self.fn_sigs.push(impl_fn_sig(
                                 id,
@@ -1036,9 +1060,10 @@ impl<'a> Lowerer<'a> {
                                 &target_type,
                                 &impl_generics,
                             ));
-                            functions.push(id);
-                            HirCallee::Function(id)
+                            id
                         });
+                        functions.push(function);
+                        let function = function.map(HirCallee::Function);
                         let is_pub = imp.trait_path.is_some() || sig.is_pub;
                         self.type_methods
                             .entry(type_name.clone())
@@ -1171,6 +1196,9 @@ impl<'a> Lowerer<'a> {
         }
         for imp in &impls {
             for (id, m) in imp.functions.iter().zip(&imp.methods) {
+                let Some(id) = id else {
+                    continue;
+                };
                 let mut f = m.clone();
                 f.sig = self.fn_sigs[id.0].clone();
                 functions.push(f);
@@ -1214,6 +1242,7 @@ impl<'a> Lowerer<'a> {
             .type_methods
             .values()
             .flatten()
+            .filter(|m| m.has_self())
             .filter_map(|m| {
                 let (module, function) = match m.function.as_ref()? {
                     HirCallee::Function(id) => (None, self.fn_sigs[id.0].name.clone()),
@@ -2305,7 +2334,7 @@ impl<'a> Lowerer<'a> {
                     let type_name = hir_imp.target_type.method_owner();
                     for (i, (m, hir_m)) in imp.methods.iter().zip(&hir_imp.methods).enumerate() {
                         if hir_m.sig.is_pub || hir_imp.trait_name.is_some() {
-                            let owner = match hir_imp.functions.get(i) {
+                            let owner = match hir_imp.functions.get(i).copied().flatten() {
                                 Some(id) => self.fn_sigs[id.0].name.clone(),
                                 None => format!("{type_name}${}", hir_m.sig.name),
                             };
@@ -2459,6 +2488,40 @@ impl<'a> Lowerer<'a> {
         resolved
     }
 
+    /// Records the use of the struct or enum `name` of the module `export` in the path at `path`,
+    /// or reports that it is private. `false` when the module has no such type.
+    fn use_imported_type(
+        &mut self,
+        export: &ModuleExport,
+        name: &ast::Ident,
+        path: ByteSpan,
+    ) -> bool {
+        let structs = export.structs.get(&name.name);
+        let enums = export.enums.get(&name.name);
+        let (kind, is_pub, declaration) = match (structs, enums) {
+            (Some((is_pub, s)), _) => ("struct", *is_pub, s.span),
+            (None, Some((is_pub, e))) => ("enum", *is_pub, e.span),
+            (None, None) => return false,
+        };
+        let module = export.module_path.as_str();
+        if is_pub {
+            self.record_definition(name.span, Some(module), declaration);
+            self.record_api_use(path, Some(module), &ApiKey::Type(name.name.clone()));
+        } else {
+            let title = if kind == "struct" { "Struct" } else { "Enum" };
+            self.emit_error(
+                ErrorCode::E4011,
+                format!(
+                    "{title} '{}' from module '{module}' is private; mark it 'pub {kind}' to access it here.",
+                    name.name
+                ),
+                name.span,
+                format!("private {kind} cannot be accessed outside its module"),
+            );
+        }
+        true
+    }
+
     fn resolve_type_kind(&mut self, ty: &ast::TypeExpr) -> Ty {
         match &ty.kind {
             ast::TypeKind::SelfType => self.current_self_ty.clone().unwrap_or_else(|| Ty::Named {
@@ -2524,55 +2587,7 @@ impl<'a> Lowerer<'a> {
                             Some(&mod_path),
                             ByteSpan::default(),
                         );
-                        if let Some((is_pub, declaration)) = export.structs.get(sym_name) {
-                            if !*is_pub {
-                                self.emit_error(
-                                    ErrorCode::E4011,
-                                    format!(
-                                        "Struct '{sym_name}' from module '{mod_path}' is private; mark it 'pub struct' to access it here."
-                                    ),
-                                    path.segments[1].span,
-                                    "private struct cannot be accessed outside its module",
-                                );
-                            } else {
-                                self.record_definition(
-                                    path.segments[1].span,
-                                    Some(&mod_path),
-                                    declaration.span,
-                                );
-                                self.record_api_use(
-                                    path.span,
-                                    Some(&mod_path),
-                                    &ApiKey::Type(sym_name.clone()),
-                                );
-                            }
-                            return Ty::Named {
-                                name: format!("{mod_path}.{sym_name}"),
-                                args,
-                            };
-                        }
-                        if let Some((is_pub, declaration)) = export.enums.get(sym_name) {
-                            if !*is_pub {
-                                self.emit_error(
-                                    ErrorCode::E4011,
-                                    format!(
-                                        "Enum '{sym_name}' from module '{mod_path}' is private; mark it 'pub enum' to access it here."
-                                    ),
-                                    path.segments[1].span,
-                                    "private enum cannot be accessed outside its module",
-                                );
-                            } else {
-                                self.record_definition(
-                                    path.segments[1].span,
-                                    Some(&mod_path),
-                                    declaration.span,
-                                );
-                                self.record_api_use(
-                                    path.span,
-                                    Some(&mod_path),
-                                    &ApiKey::Type(sym_name.clone()),
-                                );
-                            }
+                        if self.use_imported_type(export, &path.segments[1], path.span) {
                             return Ty::Named {
                                 name: format!("{mod_path}.{sym_name}"),
                                 args,
@@ -2911,6 +2926,23 @@ impl<'a> Lowerer<'a> {
                     false,
                 ))
                 .build(),
+            );
+        }
+    }
+
+    /// Reports a function without `self` of the enum `type_name` named like one of its variants:
+    /// `Type.name(...)` means one of them.
+    fn check_variant_clash(&mut self, type_name: &str, function: &ast::Ident) {
+        let Some(&id) = self.enum_map.get(type_name) else {
+            return;
+        };
+        let mut variants = self.enums[id.0].variants.iter();
+        if let Some(variant) = variants.find(|v| v.name == function.name) {
+            let span = variant.span;
+            self.emit_duplicate(
+                &format!("{type_name}.{}", function.name),
+                function.span,
+                span,
             );
         }
     }
@@ -3350,6 +3382,281 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             method.span,
             "call it in a generic function whose bound names one of the traits",
         );
+        for arg in args {
+            self.check_expr(arg, None);
+        }
+        HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        }
+    }
+
+    /// The struct or enum that `expr` names (`Point`, `lib.Point`), and whether it is an enum
+    /// with the variant `member`.
+    fn named_type(&self, expr: &ast::Expr, member: &str) -> Option<(String, bool)> {
+        match &expr.kind {
+            ast::ExprKind::Ident(id) => {
+                let lowerer = &self.lowerer;
+                if self.lookup_local(&id.name).is_some()
+                    || lowerer.const_map.contains_key(&id.name)
+                    || lowerer.fn_map.contains_key(&id.name)
+                {
+                    return None;
+                }
+                let variant = match lowerer.enum_map.get(&id.name) {
+                    Some(id) => {
+                        let mut variants = lowerer.enums[id.0].variants.iter();
+                        variants.any(|v| v.name == member)
+                    }
+                    None => {
+                        lowerer.struct_map.get(&id.name)?;
+                        false
+                    }
+                };
+                Some((id.name.clone(), variant))
+            }
+            ast::ExprKind::Field { base, field } => {
+                let ast::ExprKind::Ident(alias) = &base.kind else {
+                    return None;
+                };
+                if self.lookup_local(&alias.name).is_some() {
+                    return None;
+                }
+                let (module, _) = self.lowerer.import_aliases.get(&alias.name)?;
+                let export = self.lowerer.registry?.get(module)?;
+                let variant = match export.enums.get(&field.name) {
+                    Some((_, e)) => e.variants.iter().any(|v| v.name == member),
+                    None => {
+                        export.structs.get(&field.name)?;
+                        false
+                    }
+                };
+                Some((format!("{module}.{}", field.name), variant))
+            }
+            _ => None,
+        }
+    }
+
+    /// Records the use of the type that `expr` names (see [`Self::named_type`]).
+    fn use_type(&mut self, expr: &ast::Expr) {
+        match &expr.kind {
+            ast::ExprKind::Ident(id) => {
+                let lowerer = &mut *self.lowerer;
+                let declaration = match lowerer.struct_map.get(&id.name) {
+                    Some(id) => Some(lowerer.structs[id.0].span),
+                    None => lowerer
+                        .enum_map
+                        .get(&id.name)
+                        .map(|id| lowerer.enums[id.0].span),
+                };
+                if let Some(declaration) = declaration {
+                    lowerer.record_definition(id.span, None, declaration);
+                    lowerer.record_api_use(id.span, None, &ApiKey::Type(id.name.clone()));
+                }
+            }
+            ast::ExprKind::Field { base, field } => {
+                if let ast::ExprKind::Ident(alias) = &base.kind
+                    && let Some((module, _)) = self.lowerer.import_aliases.get(&alias.name)
+                    && let Some(export) = self.lowerer.registry.and_then(|r| r.get(module))
+                {
+                    let module = module.clone();
+                    self.lowerer
+                        .record_definition(alias.span, Some(&module), ByteSpan::default());
+                    self.lowerer.use_imported_type(export, field, expr.span);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `Type.name(args)`: a call of a function without `self` that an `impl` of `Type` declares
+    /// (ADR-0029). `None` when `base` names no type, or the call constructs an enum variant.
+    fn check_associated_call(
+        &mut self,
+        base: &ast::Expr,
+        field: &ast::Ident,
+        generic_args: &[Ty],
+        args: &[ast::Expr],
+        span: ByteSpan,
+        expect_ty: Option<&Ty>,
+    ) -> Option<HirExpr> {
+        let (name, is_variant) = self.named_type(base, &field.name)?;
+        if is_variant {
+            return None;
+        }
+        let candidates: Vec<MethodMeta> = self
+            .lowerer
+            .type_methods
+            .get(&name)
+            .into_iter()
+            .flatten()
+            .filter(|m| m.sig.name == field.name)
+            .cloned()
+            .collect();
+        let own: Vec<&MethodMeta> = candidates
+            .iter()
+            .filter(|m| m.trait_name.is_none())
+            .collect();
+        let found: Vec<&MethodMeta> = if own.is_empty() {
+            candidates.iter().collect()
+        } else {
+            own
+        };
+        let (message, label) = match found.as_slice() {
+            // An unknown name after an enum is reported as an unknown variant.
+            [] if self.lowerer.lookup_enum_shape(&name).is_some() => {
+                return None;
+            }
+            [] => (
+                format!("Unknown function '{}' of type '{name}'.", field.name),
+                format!("no 'impl' of '{name}' declares '{}'", field.name),
+            ),
+            [method] if method.has_self() => (
+                format!("Method '{}' of '{name}' needs a value.", field.name),
+                format!("call it on a value: 'value.{}(...)'", field.name),
+            ),
+            [method] => {
+                self.use_type(base);
+                return Some(self.call_associated(
+                    method,
+                    &name,
+                    field,
+                    generic_args,
+                    args,
+                    span,
+                    expect_ty,
+                ));
+            }
+            _ => (
+                format!("Function '{}' of '{name}' is ambiguous.", field.name),
+                format!("{} 'impl' blocks of '{name}' declare it", found.len()),
+            ),
+        };
+        self.lowerer
+            .emit_error(ErrorCode::E4008, message, field.span, label);
+        for arg in args {
+            self.check_expr(arg, None);
+        }
+        Some(HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_associated(
+        &mut self,
+        method: &MethodMeta,
+        type_name: &str,
+        field: &ast::Ident,
+        generic_args: &[Ty],
+        args: &[ast::Expr],
+        span: ByteSpan,
+        expect_ty: Option<&Ty>,
+    ) -> HirExpr {
+        self.record_method_use(method, type_name, field);
+        // The type's parameters come before the function's own.
+        let mut sig = method.sig.clone();
+        sig.generic_params
+            .splice(0..0, method.impl_generic_params.iter().cloned());
+        let defaults = match &method.module {
+            Some(module) => method.defaults_in(module),
+            None => DefaultSource::Local,
+        };
+        let (args, ty, param_muts) = self.check_sig_call_args(
+            &sig,
+            generic_args,
+            args,
+            span,
+            HashMap::new(),
+            defaults,
+            expect_ty,
+            field.span,
+        );
+        let callee = match method.function.clone() {
+            Some(HirCallee::ImportedFunction { module, name, .. }) => HirCallee::ImportedFunction {
+                module,
+                name,
+                param_muts,
+            },
+            Some(callee) => callee,
+            None => unreachable!("a method without 'self' is a function"),
+        };
+        HirExpr {
+            kind: HirExprKind::Call { callee, args },
+            ty,
+            span,
+        }
+    }
+
+    /// Records the use of `method` of `type_name` at `field`, or reports that it is private.
+    fn record_method_use(&mut self, method: &MethodMeta, type_name: &str, field: &ast::Ident) {
+        if method.module.is_some() && !method.is_pub {
+            self.lowerer.emit_error(
+                ErrorCode::E4011,
+                format!(
+                    "Method '{}' on '{type_name}' is private; mark it 'pub fn' to call it here.",
+                    field.name
+                ),
+                field.span,
+                "private method cannot be called outside its defining module",
+            );
+            return;
+        }
+        self.lowerer
+            .record_definition(field.span, method.module.as_deref(), method.sig.span);
+        self.lowerer.record_method_api_use(field.span, method);
+    }
+
+    /// `value.name(args)` where `name` has no `self`.
+    fn report_receiver(
+        &mut self,
+        owner: &str,
+        base: &ast::Expr,
+        field: &ast::Ident,
+        args: &[ast::Expr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let source = self.lowerer.source;
+        // `lib.Point` is spelled with the alias of the import.
+        let alias = owner.rsplit_once('.').and_then(|(module, ty)| {
+            let aliases = &self.lowerer.import_aliases;
+            let (alias, _) = aliases.iter().find(|(_, (path, _))| path == module)?;
+            Some(format!("{alias}.{ty}"))
+        });
+        let ty = alias.unwrap_or_else(|| owner.to_string());
+        let name = &field.name;
+        let is_param = self.active_generic_bounds.iter().any(|(p, _)| p == owner);
+        let label = if is_param {
+            "a type parameter has no functions; call it on a type that implements the trait".into()
+        } else {
+            format!("write '{ty}.{name}(...)'")
+        };
+        let mut diagnostic = Diagnostic::builder(
+            ErrorCode::E4008,
+            format!("Function '{name}' of '{owner}' has no 'self'; call it on the type."),
+        )
+        .with_span(source.diagnostic_span(
+            field.span,
+            SpanRole::Primary,
+            Some(label),
+            true,
+        ));
+        if !is_param {
+            diagnostic = diagnostic.with_patch(avocet_diag::Patch {
+                patch_id: "p1".into(),
+                title: format!("Call '{ty}.{name}'"),
+                strategy: "call_on_type".into(),
+                confidence: 0.9,
+                // The receiver expression is not evaluated any more.
+                safe_auto_apply: false,
+                hint: None,
+                edits: vec![source.text_edit(base.span, &ty)],
+            });
+        }
+        self.lowerer.diagnostics.push(diagnostic.build());
         for arg in args {
             self.check_expr(arg, None);
         }
@@ -6952,6 +7259,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
 
+            if let Some(call) = self.check_associated_call(
+                base,
+                field,
+                &resolved_generic_args,
+                args,
+                span,
+                expect_ty,
+            ) {
+                return call;
+            }
+
             // 1b. Skip enum tuple variant constructors (`Enum.Variant(x)` or `alias.Enum.Variant(x)`)
             let is_local_enum = matches!(&base.kind, ast::ExprKind::Ident(id)
                 if self.lookup_local(&id.name).is_none() && self.lowerer.enum_map.contains_key(&id.name));
@@ -7539,24 +7857,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         return self.report_ambiguous_method(name, field, &declaring, args, span);
                     }
                     if let Some(mmeta) = own.or(candidates.first()) {
-                        if mmeta.module.is_some() && !mmeta.is_pub {
-                            self.lowerer.emit_error(
-                                ErrorCode::E4011,
-                                format!(
-                                    "Method '{}' on '{}' is private; mark it 'pub fn' to call it here.",
-                                    field.name, name
-                                ),
-                                field.span,
-                                "private method cannot be called outside its defining module",
-                            );
-                        } else {
-                            self.lowerer.record_definition(
-                                field.span,
-                                mmeta.module.as_deref(),
-                                mmeta.sig.span,
-                            );
-                            self.lowerer.record_method_api_use(field.span, mmeta);
+                        if !mmeta.has_self() {
+                            return self.report_receiver(name, base, field, args, span);
                         }
+                        self.record_method_use(mmeta, name, field);
 
                         // Bind impl generic parameters from receiver type (e.g. `Box<T>` vs `Box<i64>`)
                         let mut initial_subst = HashMap::new();
@@ -7573,17 +7877,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             call_sig.params.remove(0);
                         }
                         let defaults = match &mmeta.module {
-                            Some(module) => DefaultSource::Imported {
-                                owner: match &mmeta.function {
-                                    Some(HirCallee::ImportedFunction { name, .. }) => name.clone(),
-                                    _ => format!(
-                                        "{}${}",
-                                        name.strip_prefix(&format!("{module}.")).unwrap_or(name),
-                                        field.name
-                                    ),
-                                },
-                                module: module.clone(),
-                            },
+                            Some(module) => mmeta.defaults_in(module),
                             None => DefaultSource::Local,
                         };
 
@@ -7627,6 +7921,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         if let Some(tmethods) = self.lowerer.lookup_trait_methods(&trait_name)
                             && let Some(tmethod) = tmethods.iter().find(|m| m.name == field.name)
                         {
+                            if !tmethod.params.first().is_some_and(|p| p.is_self) {
+                                return self.report_receiver(name, base, field, args, span);
+                            }
                             let module = trait_name.rsplit_once('.').map(|(module, _)| module);
                             self.lowerer
                                 .record_definition(field.span, module, tmethod.span);
@@ -9552,7 +9849,9 @@ fn impl_fn_sig(
         sig.name,
         encode_symbol(&target.to_string())
     );
-    sig.is_pub = false;
+    // A method of a type of this module that can be a WIT export stays one.
+    sig.is_pub &= !sig.params.first().is_some_and(|p| p.is_self)
+        && matches!(target, Ty::Named { name, args } if args.is_empty() && !name.contains('.'));
     sig.generic_params
         .splice(0..0, impl_generics.iter().cloned());
     if let Some(receiver) = sig.params.first_mut() {

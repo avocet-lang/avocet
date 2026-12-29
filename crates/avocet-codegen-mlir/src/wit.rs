@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use avocet_hir::{HirEnum, HirEnumVariantKind, HirStruct, Ty};
+use avocet_hir::{HirEnum, HirEnumVariantKind, HirStruct, IMPL_FN, Ty, decode_symbol};
 use avocet_mir::{MirFn, MirProgram, source_method_name};
 
 /// Options controlling WIT package/interface/world generation.
@@ -99,8 +99,12 @@ const WIT_KEYWORDS: &[&str] = &[
 ];
 
 /// The WIT identifier of the function or method that MIR calls `name`: `Item.lib--Named-label`
-/// is `item-label`.
+/// is `item-label`, and so is `lib--Named-label$impl$Item`.
 pub(crate) fn wit_fn_ident(name: &str) -> String {
+    if let Some((method, target)) = name.split_once(IMPL_FN) {
+        let target = decode_symbol(target);
+        return to_wit_ident(&format!("{target}.{}", source_method_name(method)));
+    }
     match name.rsplit_once('-') {
         Some((owner, method)) => {
             let target = owner.rsplit_once('.').map_or("", |(target, _)| target);
@@ -318,6 +322,15 @@ impl<'a> WitInterface<'a> {
                 if m.sig.is_pub && m.sig.generic_params.is_empty() {
                     methods.push((name.as_str(), m));
                 }
+            }
+        }
+
+        for f in program.functions.iter().filter(|f| f.sig.is_pub) {
+            if let Some((_, target)) = f.sig.name.split_once(IMPL_FN)
+                && let Some(name) = pub_type_names.get(decode_symbol(target).as_str())
+                && f.sig.generic_params.is_empty()
+            {
+                methods.push((name, f));
             }
         }
 

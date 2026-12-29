@@ -239,6 +239,8 @@ macro_rules! edges {
 
 edges! {
     adapter_function_values,
+    associated_async_function: native,
+    associated_functions,
     async_block_returns: native,
     bitwise_widths,
     clones,
@@ -274,6 +276,7 @@ edges! {
 }
 
 cases! {
+    associated_function_call,
     async_block_return_type: native,
     bitwise_literal_expected_type,
     builtin_type_trait_impl,

@@ -1,0 +1,9 @@
+pub struct Counter {
+    count: i64
+}
+
+impl Counter {
+    pub async fn load(start: i64) -> Counter { return Counter { count: start } }
+
+    pub fn value(self) -> i64 { return self.count }
+}

@@ -1,0 +1,122 @@
+use associated_functions.lib as lib
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+struct Box<T> {
+    items: [T]
+}
+
+enum Shape {
+    Dot
+    Line(i64)
+}
+
+impl Point {
+    fn origin() -> Point { return Point { x: 0, y: 0 } }
+
+    fn at(x: i64, y: i64 = 5) -> Self { return Point { x: x, y: y } }
+
+    fn moved(self, by: i64) -> Point { return Point.at(self.x + by, self.y) }
+
+    fn bump(n: mut i64) { n += 1 }
+}
+
+impl<T> Box<T> {
+    fn empty() -> Box<T> { return Box { items: [] } }
+
+    fn of(item: T) -> Box<T> { return Box { items: [item] } }
+
+    fn len(self) -> i64 { return self.items.len() }
+
+    fn twice(item: T) -> Box<T> {
+        let mut out = Box.of(item)
+        out.items.push(item)
+        return out
+    }
+}
+
+impl Shape {
+    fn unit() -> Shape { return Shape.Line(1) }
+}
+
+impl lib.Zero for Point {
+    fn zero() -> Point { return Point.origin() }
+    fn is_zero(self) -> bool { return self.x == 0 and self.y == 0 }
+}
+
+fn length(shape: Shape) -> i64 {
+    return match shape {
+        Shape.Dot => 0,
+        Shape.Line(n) => n,
+    }
+}
+
+fn positive(n: i64) -> i64
+    requires Point.at(n).x > 0
+    ensures result == Point.at(n).x
+{
+    return n
+}
+
+test "a struct and an enum" {
+    assert Point.origin() == Point { x: 0, y: 0 }
+    assert Point.at(1) == Point { x: 1, y: 5 }
+    assert Point.origin().moved(3).x == 3
+    assert length(Shape.unit()) == 1
+}
+
+test "a generic type" {
+    let empty: Box<str> = Box.empty()
+    assert empty.len() == 0
+    assert Box.empty<i64>().len() == 0
+    assert Box.of("a").items[0] == "a"
+    assert Box.twice(2).len() == 2
+}
+
+test "types of another module" {
+    assert lib.Counter.new().value() == 7
+    assert lib.Counter.new(3).value() == 3
+    assert lib.Counter.shown() == 2
+    let level = match lib.Level.of(11) {
+        lib.Level.Low => 0,
+        lib.Level.High(n) => n,
+    }
+    assert level == 11
+    let pair = lib.Pair.of(1, "b")
+    assert pair.second == "b"
+    let (tagged, tag) = lib.Pair.tagged(1.5, true, "t")
+    assert tagged.second and tag == "t"
+}
+
+test "functions of a trait" {
+    assert Point.zero().is_zero()
+    assert lib.Counter.zero().is_zero()
+}
+
+test "a mutable argument" {
+    let mut n = 1
+    Point.bump(n)
+    assert n == 2
+}
+
+test "a contract calls a function of a type" {
+    assert positive(3) == 3
+}
+
+test "a local variable hides the type" {
+    let Point = lib.Counter.new(4)
+    assert Point.value() == 4
+}
+
+// E3012
+test "a precondition of another module" {
+    let bad = lib.Counter.new(-1)
+}
+
+// E3012
+test "a precondition that calls a function of a type" {
+    assert positive(0) == 0
+}

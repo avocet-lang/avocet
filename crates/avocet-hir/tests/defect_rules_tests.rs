@@ -1230,3 +1230,289 @@ fn modules_do_not_repeat_an_implementation() {
         ["E4004: Module 'a' already implements 'trait_module.Named' for 'i64'."]
     );
 }
+
+/// Hotfix 12t: `Type.name()` calls a function, `value.name()` a method.
+#[test]
+fn a_function_without_self_is_called_on_its_type() {
+    for (source, code, text) in [
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+fn f(p: Point, s: Shape, b: Box<i64>) {
+    let r = p.origin()
+}"#,
+            "E4008",
+            "Function 'origin' of 'Point' has no 'self'",
+        ),
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+fn f(p: Point, s: Shape, b: Box<i64>) {
+    let r = s.unit()
+}"#,
+            "E4008",
+            "Function 'unit' of 'Shape' has no 'self'",
+        ),
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+fn f(p: Point, s: Shape, b: Box<i64>) {
+    let r = b.empty()
+}"#,
+            "E4008",
+            "Function 'empty' of 'Box' has no 'self'",
+        ),
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+fn f<T: Make>(v: T) -> T { return v.make() }"#,
+            "E4008",
+            "Function 'make' of 'T' has no 'self'",
+        ),
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+fn f(p: Point, s: Shape, b: Box<i64>) {
+    let r = Point.moved()
+}"#,
+            "E4008",
+            "Method 'moved' of 'Point' needs a value",
+        ),
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+fn f(p: Point, s: Shape, b: Box<i64>) {
+    let r = Point.other()
+}"#,
+            "E4008",
+            "Unknown function 'other' of type 'Point'",
+        ),
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+fn f(p: Point, s: Shape, b: Box<i64>) {
+    let r = Point.origin(1)
+}"#,
+            "E4003",
+            "expects 0 argument(s), found 1",
+        ),
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+fn f(p: Point, s: Shape, b: Box<i64>) {
+    let r = Point.load()
+}"#,
+            "E4029",
+            "'load'",
+        ),
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+fn f(n: i64)
+    requires Point.log() == n
+{
+}"#,
+            "E4030",
+            "'log'",
+        ),
+        (
+            r#"struct Point { x: i64 }
+enum Shape {
+    Dot
+    Line(i64)
+}
+trait Make { fn make() -> Self }
+impl Point {
+    fn origin() -> Point { return Point { x: 0 } }
+    fn moved(self) -> Point { return self }
+    fn log() -> i64 {
+        println("x")
+        return 1
+    }
+    async fn load() -> i64 { return 1 }
+}
+impl Shape { fn unit() -> Shape { return Shape.Dot } }
+struct Box<T> { items: [T] }
+impl<T> Box<T> { fn empty() -> Box<T> { return Box { items: [] } } }
+impl Shape { fn Dot() -> i64 { return 1 } }"#,
+            "E4004",
+            "'Shape.Dot'",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
+
+/// Another module calls the `pub` functions of a type only.
+#[test]
+fn a_private_function_of_a_type_stays_in_its_module() {
+    let lib = "pub struct Counter { n: i64 }\nimpl Counter {\n    fn hidden() -> i64 { return 1 }\n    pub fn new() -> Counter { return Counter { n: 1 } }\n}\n";
+    let mut registry = ModuleRegistry::new();
+    let mut check = |name: &str, source: &str| {
+        let file = SourceFile::new(format!("{name}.avo"), source.to_string());
+        let ast = avocet_parser::parse(&file);
+        let result = lower_with_registry(&file, &ast.program, &registry);
+        registry.register(ModuleExport::from_hir(name, &result.program));
+        let found = result.diagnostics.iter();
+        found
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(check("lib", lib), Vec::<String>::new());
+    let call = |f: &str| format!("use lib\nfn f() {{\n    let r = lib.Counter.{f}\n}}\n");
+    assert_eq!(check("a", &call("new()")), Vec::<String>::new());
+    let hidden = check("b", &call("hidden()"));
+    assert!(
+        hidden.len() == 1 && hidden[0].starts_with("E4011: Method 'hidden'"),
+        "{hidden:?}"
+    );
+    let value = check("c", &call("new().new()"));
+    assert!(
+        value.len() == 1 && value[0].starts_with("E4008: Function 'new'"),
+        "{value:?}"
+    );
+}
