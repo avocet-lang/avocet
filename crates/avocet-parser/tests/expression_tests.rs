@@ -153,3 +153,32 @@ fn a_function_type_is_a_type_argument() {
         ExprKind::Instantiate { generic_args, .. } if generic_args.len() == 1
     ));
 }
+
+#[test]
+fn tuple_indexes_can_be_chained() {
+    for (text, fields) in [
+        ("t.0.1", vec!["1", "0"]),
+        ("t.0.1.2", vec!["2", "1", "0"]),
+        ("t.0.1.2.3.len", vec!["len", "3", "2", "1", "0"]),
+        ("t.x.10.11", vec!["11", "10", "x"]),
+    ] {
+        let mut value = body(text);
+        assert_eq!(value.span.end - value.span.start, text.len(), "{text}");
+        let mut found = Vec::new();
+        while let ExprKind::Field { base, field } = value.kind {
+            assert_eq!(field.span.end - field.span.start, field.name.len());
+            found.push(field.name);
+            value = *base;
+        }
+        assert_eq!(found, fields, "{text}");
+        let source = SourceFile::new("t.avo", format!("fn f() {{\n    g({text})\n}}\n"));
+        assert_eq!(
+            avocet_parser::format_source(&source).unwrap(),
+            source.content()
+        );
+    }
+    for text in ["t.0.1e3", "t.1e3", "t.0.1_0"] {
+        let source = SourceFile::new("t.avo", format!("fn f() {{\n    g({text})\n}}\n"));
+        assert!(!parse(&source).diagnostics.is_empty(), "{text}");
+    }
+}

@@ -105,7 +105,7 @@ ArgList        = Arg { "," Arg } [ "," ] ;
 Arg            = [ IDENT ":" ] Expr ;                  (* 이름 붙인 인자는 `ffi.callback(f, user_data: N)`만 받는다 (Week 92) *)
 InstSuffix     = GenericArgs ;                          (* `ident<i64>`: 제네릭 함수 값. `<`가 이름에 붙고 `>` 뒤에서 식이 끝날 때만 *)
 IndexSuffix    = "[" Expr "]" ;
-FieldSuffix    = "." IDENT ;
+FieldSuffix    = "." ( IDENT | DIGIT { DIGIT } ) ;        (* 숫자는 튜플 원소. `t.0.1`은 `(t.0).1` *)
 
 PrimaryExpr    = LITERAL | IDENT | Path | "(" Expr ")" | ListLit | MapLit
  | StructLit | LambdaExpr | OldExpr

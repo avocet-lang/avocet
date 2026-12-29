@@ -2145,7 +2145,30 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Dot => {
                 self.bump();
+                let mut lhs = lhs;
                 let field = match self.peek_kind().clone() {
+                    // The lexer joins the two indexes of `t.0.1` into a number.
+                    TokenKind::FloatLit(raw) if is_index_pair(&raw) => {
+                        let tok = self.bump();
+                        let (outer, inner) = raw.split_once('.').expect("two indexes");
+                        let split = tok.span.start + outer.len();
+                        let outer = Ident {
+                            name: outer.to_string(),
+                            span: ByteSpan::new(tok.span.start, split),
+                        };
+                        let span = lhs.span.merge(outer.span);
+                        lhs = Expr {
+                            kind: ExprKind::Field {
+                                base: Box::new(lhs),
+                                field: outer,
+                            },
+                            span,
+                        };
+                        Ident {
+                            name: inner.to_string(),
+                            span: ByteSpan::new(split + 1, tok.span.end),
+                        }
+                    }
                     TokenKind::IntLit(idx) => {
                         let tok = self.bump();
                         Ident {
@@ -3375,6 +3398,15 @@ impl<'a> Parser<'a> {
             span,
         }
     }
+}
+
+/// Whether a number is spelled like two tuple indexes: digits, one `.`, digits.
+fn is_index_pair(raw: &str) -> bool {
+    raw.split_once('.').is_some_and(|(outer, inner)| {
+        [outer, inner]
+            .iter()
+            .all(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 fn expr_to_path(expr: &Expr) -> Option<Path> {

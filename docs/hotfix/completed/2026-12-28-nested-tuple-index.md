@@ -1,6 +1,6 @@
 # Hotfix: 중첩 튜플의 원소를 `t.0.1`로 읽을 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-6` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/nested_tuple_index.avo`](../../testset/defects/nested_tuple_index.avo)
+케이스: [`testset/defects/nested_tuple_index.avo`](../../../testset/defects/nested_tuple_index.avo)
 
 ```avocet
 test "nested tuple elements are read with chained indexes" {
@@ -85,23 +85,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/nested_tuple_index.avo`](../../testset/defects/nested_tuple_index.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/nested_tuple_index.avo`](../../../testset/defects/nested_tuple_index.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 필드 접근에서 실수 토큰의 원문이 `숫자.숫자`이면 인덱스 두 개로 나눈다. `1e3` 같은 표기는 계속 거부한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 필드 접근에서 실수 토큰의 원문이 `숫자.숫자`이면 인덱스 두 개로 나눈다. `1e3` 같은 표기는 계속 거부한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “nested tuple elements are read with chained indexes” 통과, “nested tuple elements are assigned with chained indexes” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `nested_tuple_index` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-parser` 전체, `cli_fmt_e2e`, `language_spec_code_blocks_e2e`, `language_generic_inference_e2e`, `language_function_values_e2e` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+필드 접근에서 `.` 뒤의 실수 토큰이 `숫자.숫자`이면 필드 접근 두 개로 나누고 위치를 각각 붙인다. `1e3`, `0.1e3`, `0.1_0`은 계속 거부한다. 읽기와 대입이 같은 경로를 쓴다. 문법의 `FieldSuffix`에는 튜플 인덱스가 빠져 있어 함께 적었다.
+
+[`expression_tests.rs`](../../../crates/avocet-parser/tests/expression_tests.rs)의 `tuple_indexes_can_be_chained`가 세 단계 이상의 접근, 두 자리 인덱스, 포매터 왕복을 확인한다. 의미론과 백엔드 변경은 없다.

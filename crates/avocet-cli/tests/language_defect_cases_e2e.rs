@@ -197,6 +197,7 @@ cases! {
     double_optional_type,
     function_type_argument,
     map_literal_first_key,
+    nested_tuple_index,
     shift_precedence,
     struct_literal_in_condition_call,
 }
