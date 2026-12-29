@@ -1,0 +1,47 @@
+//! Diagnostics of the rules that the hotfixes of `testset/defects` restored, for the forms that
+//! the reproductions leave out. Accepted forms that run are in `avocet-cli`'s `defect_edges`.
+
+use avocet_diag::{Severity, SourceFile};
+use avocet_hir::lower_and_check;
+
+/// The code and message of each error in `source`.
+fn errors(source: &str) -> Vec<String> {
+    let file = SourceFile::new("main.avo", source.to_string());
+    let parsed = avocet_parser::parse(&file);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "{source}: {:?}",
+        parsed.diagnostics
+    );
+    lower_and_check(&file, &parsed.program)
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| format!("{}: {}", d.code, d.message))
+        .collect()
+}
+
+/// `source` has one error, with this code and this text in its message.
+fn rejects(source: &str, code: &str, text: &str) {
+    let found = errors(source);
+    assert!(
+        found.len() == 1 && found[0].starts_with(code) && found[0].contains(text),
+        "{source}\nexpected {code} with '{text}', found {found:#?}"
+    );
+}
+
+fn accepts(source: &str) {
+    assert_eq!(errors(source), Vec::<String>::new(), "{source}");
+}
+
+/// `return ()` needs no other type, and any other value is still an error.
+#[test]
+fn only_a_unit_value_is_returned_from_a_unit_function() {
+    for (source, code, text) in [
+        (r#"fn f() -> () { return 3 }"#, "E4001", "no return type"),
+        (r#"fn f() { return "a" }"#, "E4001", "no return type"),
+        (r#"fn f() -> i64 { return () }"#, "E4001", "i64"),
+    ] {
+        rejects(source, code, text);
+    }
+}

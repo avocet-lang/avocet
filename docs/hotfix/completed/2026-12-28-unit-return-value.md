@@ -1,6 +1,6 @@
 # Hotfix: `-> ()` 함수에서 `return ()`을 거부함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `TYP-9` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/unit_return_value.avo`](../../testset/defects/unit_return_value.avo)
+케이스: [`testset/defects/unit_return_value.avo`](../../../testset/defects/unit_return_value.avo)
 
 ```avocet
 fn record(log: mut [str], entry: str) -> () {
@@ -90,23 +90,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/unit_return_value.avo`](../../testset/defects/unit_return_value.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/unit_return_value.avo`](../../../testset/defects/unit_return_value.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 값의 타입이 `()`이면 허용한다. 다른 타입은 지금처럼 거부한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 값의 타입이 `()`이면 허용한다. 다른 타입은 지금처럼 거부한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a unit function returns the unit value” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `unit_return_value` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::unit_returns` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+`return` 검사는 반환 타입이 `()`이면 식의 타입을 보지 않고 거부했다. 이제 식을 검사해 타입이 `()`이면 받고, 다른 타입은 지금처럼 `E4001`로 거부한다. MIR은 식을 평가하되 `()`에는 반환 슬롯이 없으므로 값을 저장하지 않는다.
+
+[`unit_returns.avo`](../../../crates/avocet-cli/tests/defect_edges/unit_returns.avo)가 메서드, 부작용이 있는 호출의 반환, `Result<(), str>`를 네 백엔드에서 확인하고, [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 거부하는 형태를 확인한다. 하네스에는 재현 코드가 다루지 않는 형태를 실행하는 `edges` 목록을 추가했다.

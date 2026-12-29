@@ -928,7 +928,10 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return;
                 }
-                if let Some(op) = ret_op {
+                // `return ()` has no value to store.
+                if let Some(op) = ret_op
+                    && self.return_type != Ty::Unit
+                {
                     self.push_inst(MirInst::Assign {
                         place: MirPlace::ReturnSlot,
                         rvalue: MirRvalue::Use(op),

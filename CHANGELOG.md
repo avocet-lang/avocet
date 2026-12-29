@@ -83,6 +83,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`T??` in types.** `i64??` is `(i64?)?`. The lexer reads `??` as one token, and the type parser rejected it.
 - **Function types as type arguments.** `Pool.new<fn(i64) -> i64>()` and other calls accept a function type between `<` and `>`.
 - **Chained tuple indexes.** `t.0.1` reads and assigns the element `(t.0).1`.
+- **`return ()`.** A function that returns `()` can return the unit value, also from a call: `return log.add(line)`.
 
 ## [0.1.6] - 2026-12-25
 

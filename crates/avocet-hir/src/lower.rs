@@ -3027,7 +3027,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let value = match &r.value {
                     Some(expr) => {
                         let checked = self.check_expr(expr, Some(&expected));
-                        if expected == Ty::Unit {
+                        if expected == Ty::Unit && checked.ty != Ty::Unit {
                             self.lowerer.emit_error(
                                 ErrorCode::E4001,
                                 format!(

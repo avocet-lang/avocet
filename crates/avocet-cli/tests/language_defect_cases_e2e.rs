@@ -1,6 +1,8 @@
 //! The reproductions in `testset/defects` whose defect is fixed. Each case runs in the JIT, in a
 //! Debug and an LLVM Release executable and, unless WASM lacks a feature that it uses, in a WASM
-//! component. The `.json` next to a case states the result that every backend must give.
+//! component. The `.json` next to a case states the result that every backend must give. The
+//! programs in `defect_edges` cover the forms that the reproductions leave out; all their tests
+//! pass.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,12 +117,32 @@ fn check_program(
     }
 }
 
+fn check_edge(name: &str, wasm: bool) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/defect_edges")
+        .join(format!("{name}.avo"));
+    let source = fs::read_to_string(&path).unwrap();
+    let names = source
+        .lines()
+        .filter_map(|line| line.strip_prefix("test \""));
+    let tests = names
+        .map(|rest| (rest.split('"').next().unwrap().to_string(), None))
+        .collect();
+    let expected = Expected {
+        error_code: None,
+        tests,
+    };
+    check_source(name, &path, &expected, wasm);
+}
+
 fn check(name: &str, wasm: bool) {
-    let expected = expected(name);
-    let path = case_path(name, "avo");
+    check_source(name, &case_path(name, "avo"), &expected(name), wasm);
+}
+
+fn check_source(name: &str, path: &Path, expected: &Expected, wasm: bool) {
     if let Some(code) = &expected.error_code {
         for command in ["check", "test"] {
-            let (output, text) = avocet(command, &["--offline"], &path);
+            let (output, text) = avocet(command, &["--offline"], path);
             assert_eq!(output.status.code(), Some(1), "{command}: {text}");
             assert!(
                 text.contains(&format!("error[{code}]")),
@@ -130,7 +152,7 @@ fn check(name: &str, wasm: bool) {
         return;
     }
 
-    let (_, text) = avocet("test", &["--offline"], &path);
+    let (_, text) = avocet("test", &["--offline"], path);
     for (test, code) in &expected.tests {
         let result = if code.is_none() { "ok" } else { "FAILED" };
         assert!(
@@ -146,11 +168,11 @@ fn check(name: &str, wasm: bool) {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let source = dir.join("main.avo");
-    let program = native_program(&fs::read_to_string(&path).unwrap(), expected.tests.len());
+    let program = native_program(&fs::read_to_string(path).unwrap(), expected.tests.len());
     fs::write(&source, program).unwrap();
     for (profile, flags) in [("debug", &[][..]), ("release", &["--release"][..])] {
         let target = dir.join(format!("{profile}{}", std::env::consts::EXE_SUFFIX));
-        check_program(&expected, &source, flags, &target, || Command::new(&target));
+        check_program(expected, &source, flags, &target, || Command::new(&target));
     }
     if cfg!(feature = "mlir") && wasm {
         let available = Command::new("wasmtime")
@@ -164,7 +186,7 @@ fn check(name: &str, wasm: bool) {
         if available {
             let target = dir.join("case.wasm");
             let flags = ["--target=wasm32-wasip2"];
-            check_program(&expected, &source, &flags, &target, || {
+            check_program(expected, &source, &flags, &target, || {
                 let mut command = Command::new("wasmtime");
                 command
                     .args(["run", "-C", "cache=n"])
@@ -189,6 +211,24 @@ macro_rules! cases {
     };
 }
 
+macro_rules! edges {
+    ($($name:ident $(: $native:ident)?),* $(,)?) => {
+        mod edges {
+            $(
+                #[test]
+                fn $name() {
+                    let native_only: &[&str] = &[$(stringify!($native))?];
+                    super::check_edge(stringify!($name), native_only.is_empty());
+                }
+            )*
+        }
+    };
+}
+
+edges! {
+    unit_returns,
+}
+
 cases! {
     comparison_parsed_as_generic_call,
     contract_bitwise,
@@ -200,4 +240,5 @@ cases! {
     nested_tuple_index,
     shift_precedence,
     struct_literal_in_condition_call,
+    unit_return_value,
 }

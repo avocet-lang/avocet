@@ -1,0 +1,32 @@
+struct Log {
+    lines: [str]
+}
+
+impl Log {
+    fn add(mut self, line: str) -> () {
+        if line == "" { return () }
+        self.lines.push(line)
+        return ()
+    }
+}
+
+fn twice(log: mut Log, line: str) -> () {
+    log.add(line)
+    return log.add(line)
+}
+
+fn checked(log: mut Log, line: str) -> Result<(), str> {
+    if line == "" { return Err("empty") }
+    log.add(line)
+    return Ok(())
+}
+
+test "unit values are returned after effects" {
+    let mut log = Log { lines: [] }
+    log.add("")
+    twice(log, "a")
+    assert log.lines == ["a", "a"]
+    assert checked(log, "") == Err("empty")
+    assert checked(log, "b") == Ok(())
+    assert log.lines.len == 3
+}
