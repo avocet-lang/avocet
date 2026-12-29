@@ -3,7 +3,7 @@
 use avocet_hir::Ty;
 use avocet_mir::{MirCfgArg, MirOperand, MirPlace};
 
-use super::descriptors::map_descriptor_attrs;
+use super::descriptors::{map_descriptor_attrs, pool_elem, pool_elem_attrs};
 use super::{FnLowerer, ty_to_mlir};
 use crate::dialect::{ArithIntBinOp, CmpIPred, MlirAttr, MlirOp, MlirType, MlirValue};
 
@@ -526,6 +526,163 @@ impl FnLowerer<'_> {
                 attrs: Vec::new(),
             });
             return Some((res, MlirType::AvocetStr));
+        }
+        None
+    }
+
+    /// Dispatch step 15: native `Pool` constructors and methods.
+    ///
+    /// Returns `Some(value)` if handled, or `None` if this branch did not handle the call.
+    /// `None` does not guarantee that `ops` or `next_ssa` are unchanged; callers must not
+    /// roll them back.
+    pub(super) fn try_lower_native_pool_call(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        expected_ty: Option<&MlirType>,
+        expected_avo_ty: Option<&Ty>,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<(MlirValue, MlirType)> {
+        // `Pool.new` / `Pool.with_capacity` on the native path: a pool that owns one
+        // reference to each value and releases it as the element's layout says (Week 97).
+        if self.native_release
+            && matches!(
+                callee,
+                "std.arena.Pool.new" | "std.arena.Pool.with_capacity"
+            )
+            && let Some(elem) = expected_avo_ty.and_then(pool_elem)
+        {
+            let cap = match args.first() {
+                Some(arg) => self.lower_operand(&arg.operand, ops),
+                None => (self.emit_default_value(&MlirType::I64, ops), MlirType::I64),
+            };
+            let mut attrs =
+                pool_elem_attrs(self.value_layouts, self.enum_defs, elem).unwrap_or_default();
+            let op_name = if callee.ends_with(".with_capacity") {
+                "Pool.with_capacity"
+            } else {
+                "Pool.new"
+            };
+            attrs.push(("op".to_string(), MlirAttr::Str(op_name.to_string())));
+            let res = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.pool_new".into(),
+                result: Some((res.clone(), MlirType::AvocetObj)),
+                operands: vec![cap],
+                attrs,
+            });
+            return Some((res, MlirType::AvocetObj));
+        }
+        // `std.arena.Pool<T>` methods as Cranelift's `ArenaOp`s lower them (Week 97).
+        if self.native_release
+            && !self.fn_ret_tys.contains_key(callee)
+            && let Some((receiver, method, method_args)) =
+                Self::wasm_method(&self.wasm_named_receivers, callee, args)
+            && matches!(
+                method,
+                "insert" | "get" | "set" | "remove" | "contains" | "len" | "is_empty" | "clear"
+            )
+            && let Some(ty) = self.place_avo_ty(&receiver)
+            && let Some(elem) = pool_elem(&ty).cloned()
+        {
+            let elem_ty = ty_to_mlir(&elem);
+            let mut operands = Vec::with_capacity(method_args.len() + 1);
+            for (i, arg) in method_args.iter().enumerate() {
+                let (value, value_ty) = self.lower_operand(&arg.operand, ops);
+                // The value argument of `insert(v)` and `set(id, v)`.
+                let is_value = (method, i) == ("insert", 0) || (method, i) == ("set", 1);
+                operands.push(if is_value {
+                    (
+                        self.coerce_type(value, &value_ty, &elem_ty, ops),
+                        elem_ty.clone(),
+                    )
+                } else {
+                    (value, value_ty)
+                });
+            }
+            let pool = if matches!(method, "insert" | "set" | "remove" | "clear") {
+                self.lower_wasm_make_unique(&receiver, &ty, ops)
+            } else {
+                self.lower_place_read(&receiver, ops)
+            };
+            operands.insert(0, pool);
+            let attrs =
+                pool_elem_attrs(self.value_layouts, self.enum_defs, &elem).unwrap_or_default();
+            let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
+            let res = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: format!("avocet.pool.{method}"),
+                result: Some((res.clone(), result_ty.clone())),
+                operands,
+                attrs,
+            });
+            return Some((res, result_ty));
+        }
+        None
+    }
+
+    /// Dispatch step 16 (second part): WASM `len` and `Pool` methods.
+    ///
+    /// Returns `Some(value)` if handled, or `None` if this branch did not handle the call.
+    /// `None` does not guarantee that `ops` or `next_ssa` are unchanged; callers must not
+    /// roll them back.
+    pub(super) fn try_lower_wasm_collection_call(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        expected_ty: Option<&MlirType>,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<(MlirValue, MlirType)> {
+        if self.wasm
+            && let Some((receiver, method, method_args)) =
+                Self::wasm_method(&self.wasm_named_receivers, callee, args)
+            && let Some(ty) = self.place_avo_ty(&receiver)
+        {
+            if matches!(ty, Ty::List(_) | Ty::Str) && method == "len" && method_args.is_empty() {
+                let input = self.lower_place_read(&receiver, ops);
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.len".into(),
+                    result: Some((res.clone(), MlirType::I64)),
+                    operands: vec![input],
+                    attrs: vec![],
+                });
+                return Some((res, MlirType::I64));
+            }
+            if let Ty::Named {
+                name,
+                args: type_args,
+                ..
+            } = &ty
+                && name == "std.arena.Pool"
+                && let [element] = type_args.as_slice()
+            {
+                let mut operands = method_args
+                    .iter()
+                    .map(|arg| self.lower_operand(&arg.operand, ops))
+                    .collect::<Vec<_>>();
+                let pool = if matches!(method, "insert" | "set" | "remove" | "clear") {
+                    self.lower_wasm_make_unique(&receiver, &ty, ops)
+                } else {
+                    self.lower_place_read(&receiver, ops)
+                };
+                operands.insert(0, pool);
+                let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: format!("avocet.pool.{method}"),
+                    result: Some((res.clone(), result_ty.clone())),
+                    operands,
+                    attrs: vec![
+                        (
+                            "elem_rc".into(),
+                            MlirAttr::Bool(avocet_mir::needs_rc(element)),
+                        ),
+                        ("pool_ty".into(), MlirAttr::Str(ty.to_string())),
+                    ],
+                });
+                return Some((res, result_ty));
+            }
         }
         None
     }

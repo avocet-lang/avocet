@@ -5,7 +5,7 @@ use avocet_hir::Ty;
 use avocet_mir::{MirCfgArg, MirOperand, clamp_bounds_are_proven_valid};
 use avocet_parser::BinaryOp;
 
-use super::descriptors::{fn_value_words, pool_elem, pool_elem_attrs};
+use super::descriptors::fn_value_words;
 use super::layout::{int_signed, layout_attrs};
 use super::{FnLowerer, ty_to_mlir};
 use crate::dialect::{MlirAttr, MlirOp, MlirType, MlirValue};
@@ -218,169 +218,17 @@ impl FnLowerer<'_> {
         {
             return lowered;
         }
-        // `Pool.new` / `Pool.with_capacity` on the native path: a pool that owns one
-        // reference to each value and releases it as the element's layout says (Week 97).
-        if self.native_release
-            && matches!(
-                callee,
-                "std.arena.Pool.new" | "std.arena.Pool.with_capacity"
-            )
-            && let Some(elem) = expected_avo_ty.and_then(pool_elem)
+        if let Some(value) =
+            self.try_lower_native_pool_call(callee, args, expected_ty, expected_avo_ty, ops)
         {
-            let cap = match args.first() {
-                Some(arg) => self.lower_operand(&arg.operand, ops),
-                None => (self.emit_default_value(&MlirType::I64, ops), MlirType::I64),
-            };
-            let mut attrs =
-                pool_elem_attrs(self.value_layouts, self.enum_defs, elem).unwrap_or_default();
-            let op_name = if callee.ends_with(".with_capacity") {
-                "Pool.with_capacity"
-            } else {
-                "Pool.new"
-            };
-            attrs.push(("op".to_string(), MlirAttr::Str(op_name.to_string())));
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.pool_new".into(),
-                result: Some((res.clone(), MlirType::AvocetObj)),
-                operands: vec![cap],
-                attrs,
-            });
-            return (res, MlirType::AvocetObj);
+            return value;
         }
-        // `std.arena.Pool<T>` methods as Cranelift's `ArenaOp`s lower them (Week 97).
-        if self.native_release
-            && !self.fn_ret_tys.contains_key(callee)
-            && let Some((receiver, method, method_args)) =
-                Self::wasm_method(&self.wasm_named_receivers, callee, args)
-            && matches!(
-                method,
-                "insert" | "get" | "set" | "remove" | "contains" | "len" | "is_empty" | "clear"
-            )
-            && let Some(ty) = self.place_avo_ty(&receiver)
-            && let Some(elem) = pool_elem(&ty).cloned()
+        if let Some(value) = self.try_lower_wasm_system_method_call(callee, args, expected_ty, ops)
         {
-            let elem_ty = ty_to_mlir(&elem);
-            let mut operands = Vec::with_capacity(method_args.len() + 1);
-            for (i, arg) in method_args.iter().enumerate() {
-                let (value, value_ty) = self.lower_operand(&arg.operand, ops);
-                // The value argument of `insert(v)` and `set(id, v)`.
-                let is_value = (method, i) == ("insert", 0) || (method, i) == ("set", 1);
-                operands.push(if is_value {
-                    (
-                        self.coerce_type(value, &value_ty, &elem_ty, ops),
-                        elem_ty.clone(),
-                    )
-                } else {
-                    (value, value_ty)
-                });
-            }
-            let pool = if matches!(method, "insert" | "set" | "remove" | "clear") {
-                self.lower_wasm_make_unique(&receiver, &ty, ops)
-            } else {
-                self.lower_place_read(&receiver, ops)
-            };
-            operands.insert(0, pool);
-            let attrs =
-                pool_elem_attrs(self.value_layouts, self.enum_defs, &elem).unwrap_or_default();
-            let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: format!("avocet.pool.{method}"),
-                result: Some((res.clone(), result_ty.clone())),
-                operands,
-                attrs,
-            });
-            return (res, result_ty);
+            return value;
         }
-        if self.wasm
-            && let Some((receiver, method, method_args)) =
-                Self::wasm_method(&self.wasm_named_receivers, callee, args)
-            && let Some(ty) = self.place_avo_ty(&receiver)
-        {
-            let system = match (&ty, method) {
-                (Ty::Str, "starts_with" | "contains") => Some(format!("std.core.string.{method}")),
-                (Ty::Named { name, .. }, _)
-                    if name == "std.time.Duration" || name == "std.time.Instant" =>
-                {
-                    Some(format!("{name}.{method}"))
-                }
-                _ => None,
-            };
-            if let Some(system) = system {
-                let mut operands = vec![self.lower_place_read(&receiver, ops)];
-                operands.extend(
-                    method_args
-                        .iter()
-                        .map(|arg| self.lower_operand(&arg.operand, ops)),
-                );
-                // The checked `i64` division, as in the native backends.
-                if system == "std.time.Duration.div"
-                    && let [value, divisor] = operands.as_slice()
-                {
-                    return self.lower_binop(
-                        BinaryOp::Div,
-                        value.clone(),
-                        divisor.clone(),
-                        [Some(true), Some(true)],
-                        ops,
-                    );
-                }
-                let res = self.fresh_val();
-                let ty = expected_ty.cloned().unwrap_or(MlirType::I64);
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.call_builtin".into(),
-                    result: Some((res.clone(), ty.clone())),
-                    operands,
-                    attrs: vec![("callee".into(), MlirAttr::Str(system))],
-                });
-                return (res, ty);
-            }
-            if matches!(ty, Ty::List(_) | Ty::Str) && method == "len" && method_args.is_empty() {
-                let input = self.lower_place_read(&receiver, ops);
-                let res = self.fresh_val();
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.len".into(),
-                    result: Some((res.clone(), MlirType::I64)),
-                    operands: vec![input],
-                    attrs: vec![],
-                });
-                return (res, MlirType::I64);
-            }
-            if let Ty::Named {
-                name,
-                args: type_args,
-                ..
-            } = &ty
-                && name == "std.arena.Pool"
-                && let [element] = type_args.as_slice()
-            {
-                let mut operands = method_args
-                    .iter()
-                    .map(|arg| self.lower_operand(&arg.operand, ops))
-                    .collect::<Vec<_>>();
-                let pool = if matches!(method, "insert" | "set" | "remove" | "clear") {
-                    self.lower_wasm_make_unique(&receiver, &ty, ops)
-                } else {
-                    self.lower_place_read(&receiver, ops)
-                };
-                operands.insert(0, pool);
-                let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
-                let res = self.fresh_val();
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: format!("avocet.pool.{method}"),
-                    result: Some((res.clone(), result_ty.clone())),
-                    operands,
-                    attrs: vec![
-                        (
-                            "elem_rc".into(),
-                            MlirAttr::Bool(avocet_mir::needs_rc(element)),
-                        ),
-                        ("pool_ty".into(), MlirAttr::Str(ty.to_string())),
-                    ],
-                });
-                return (res, result_ty);
-            }
+        if let Some(value) = self.try_lower_wasm_collection_call(callee, args, expected_ty, ops) {
+            return value;
         }
         let method_target = callee.strip_prefix('.').and_then(|name| {
             let MirOperand::Place(receiver) = &args.first()?.operand else {
@@ -594,5 +442,64 @@ impl FnLowerer<'_> {
             attrs,
         });
         (res, res_ty)
+    }
+
+    /// Dispatch step 16 (first part): WASM `str`, `Duration`, and `Instant` system methods.
+    ///
+    /// Returns `Some(value)` if handled, or `None` if this branch did not handle the call.
+    /// `None` does not guarantee that `ops` or `next_ssa` are unchanged; callers must not
+    /// roll them back.
+    fn try_lower_wasm_system_method_call(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        expected_ty: Option<&MlirType>,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<(MlirValue, MlirType)> {
+        if self.wasm
+            && let Some((receiver, method, method_args)) =
+                Self::wasm_method(&self.wasm_named_receivers, callee, args)
+            && let Some(ty) = self.place_avo_ty(&receiver)
+        {
+            let system = match (&ty, method) {
+                (Ty::Str, "starts_with" | "contains") => Some(format!("std.core.string.{method}")),
+                (Ty::Named { name, .. }, _)
+                    if name == "std.time.Duration" || name == "std.time.Instant" =>
+                {
+                    Some(format!("{name}.{method}"))
+                }
+                _ => None,
+            };
+            if let Some(system) = system {
+                let mut operands = vec![self.lower_place_read(&receiver, ops)];
+                operands.extend(
+                    method_args
+                        .iter()
+                        .map(|arg| self.lower_operand(&arg.operand, ops)),
+                );
+                // The checked `i64` division, as in the native backends.
+                if system == "std.time.Duration.div"
+                    && let [value, divisor] = operands.as_slice()
+                {
+                    return Some(self.lower_binop(
+                        BinaryOp::Div,
+                        value.clone(),
+                        divisor.clone(),
+                        [Some(true), Some(true)],
+                        ops,
+                    ));
+                }
+                let res = self.fresh_val();
+                let ty = expected_ty.cloned().unwrap_or(MlirType::I64);
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.call_builtin".into(),
+                    result: Some((res.clone(), ty.clone())),
+                    operands,
+                    attrs: vec![("callee".into(), MlirAttr::Str(system))],
+                });
+                return Some((res, ty));
+            }
+        }
+        None
     }
 }
