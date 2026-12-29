@@ -226,7 +226,9 @@ macro_rules! edges {
 }
 
 edges! {
+    async_block_returns: native,
     bitwise_widths,
+    closure_returns,
     compound_assignment_places,
     predicate_receivers,
     receiver_snapshots: native,
@@ -235,6 +237,7 @@ edges! {
 }
 
 cases! {
+    async_block_return_type: native,
     bitwise_literal_expected_type,
     comparison_parsed_as_generic_call,
     contract_bitwise,

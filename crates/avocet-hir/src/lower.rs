@@ -2542,6 +2542,11 @@ struct ListShape {
 struct BodyChecker<'a, 'b> {
     lowerer: &'b mut Lowerer<'a>,
     return_type: Ty,
+    /// Whether the closure or `async` block being checked takes `return_type` from its own
+    /// `return`s, because its context expects no complete type.
+    return_open: bool,
+    /// Whether that body has a `return` or `?`.
+    body_returns: bool,
     /// The type of `result`, in an `ensures` clause.
     ensures_result: Option<Ty>,
     active_generic_bounds: Vec<(String, String)>,
@@ -2573,6 +2578,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         Self {
             lowerer,
             return_type,
+            return_open: false,
+            body_returns: false,
             ensures_result: None,
             active_generic_bounds: Vec::new(),
             locals: Vec::new(),
@@ -2980,6 +2987,95 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         self.lowerer.diagnostics.push(diag);
     }
 
+    /// The type a `return` or `?` leaves the enclosing body with: a body without an expected
+    /// type takes it from the first one, and later ones fill what it left open (`Ok(1)`, then
+    /// `Err("x")`).
+    fn learn_return(&mut self, ty: &Ty) {
+        self.body_returns = true;
+        if self.return_open
+            && let Some(unified) = unify_branch_types(&self.return_type, ty)
+        {
+            self.return_type = unified;
+        }
+    }
+
+    /// Checks the body of a closure or an `async` block. Its `return` and `?` leave the body, not
+    /// the enclosing function, so they have the body's type: the one the context expects, or
+    /// the one the body itself decides.
+    fn check_returning_body(
+        &mut self,
+        expect_ty: Option<&Ty>,
+        check: impl Fn(&mut Self, Option<&Ty>) -> HirExpr,
+    ) -> HirExpr {
+        let outer = (
+            self.return_type.clone(),
+            self.return_open,
+            self.body_returns,
+        );
+        let open = expect_ty.is_none_or(Ty::contains_error);
+        self.return_type = expect_ty.cloned().unwrap_or(Ty::Error);
+        self.return_open = open;
+        self.body_returns = false;
+        let reported = self.lowerer.diagnostics.len();
+        let mut body = check(self, expect_ty);
+        if self.body_returns && open {
+            let falls_through = !expr_always_returns(&body)
+                && !matches!(&body.kind, HirExprKind::Block(b) | HirExprKind::AsyncBlock(b)
+                    if b.tail_expr.is_none() || block_always_returns(b));
+            if falls_through {
+                self.learn_return(&body.ty.clone());
+            }
+            // `return Ok(1)` alone leaves the error type open. The body's value usually leaves
+            // the enclosing function too, so its return type fills the gap when it fits.
+            if self.return_type.contains_error()
+                && let Some(filled) = unify_branch_types(&self.return_type, &outer.0)
+                && !matches!(self.return_type, Ty::Error)
+            {
+                self.return_type = filled;
+            }
+            // Every `return` is checked again with the type they have together, so each one
+            // builds a value of that type.
+            if !self.return_type.contains_error() {
+                self.lowerer.diagnostics.truncate(reported);
+                self.return_open = false;
+                let ty = self.return_type.clone();
+                body = check(self, Some(&ty));
+            }
+        }
+        if self.body_returns {
+            self.finish_returning_body(&mut body);
+        }
+        (self.return_type, self.return_open, self.body_returns) = outer;
+        body
+    }
+
+    /// Gives a body that contains a `return` the type it returns.
+    fn finish_returning_body(&mut self, body: &mut HirExpr) {
+        let ty = self.return_type.clone();
+        match &mut body.kind {
+            HirExprKind::Block(block) | HirExprKind::AsyncBlock(block) => {
+                if block_always_returns(block) || ty == Ty::Unit {
+                } else if let Some(tail) = block.tail_expr.as_deref_mut() {
+                    self.expect_assignable(&ty, &tail.ty, tail.span, "return value");
+                    coerce_optional(tail, &ty);
+                    block.ty = tail.ty.clone();
+                } else {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4006,
+                        format!("The body must return a value of type '{ty}' on every path."),
+                        block.span,
+                        format!("missing return value of type '{ty}'"),
+                    );
+                }
+                body.ty = ty;
+            }
+            _ => {
+                self.expect_assignable(&ty, &body.ty, body.span, "return value");
+                coerce_optional(body, &ty);
+            }
+        }
+    }
+
     fn check_block(&mut self, block: &ast::Block, expect_ty: Option<&Ty>) -> HirBlock {
         self.push_scope();
         let was_dead = self.unreachable_bounds;
@@ -3200,6 +3296,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let value = match &r.value {
                     Some(expr) => {
                         let checked = self.check_expr(expr, Some(&expected));
+                        self.learn_return(&checked.ty);
                         if expected == Ty::Unit && checked.ty != Ty::Unit {
                             self.lowerer.emit_error(
                                 ErrorCode::E4001,
@@ -3223,6 +3320,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         Some(checked)
                     }
                     None => {
+                        self.learn_return(&Ty::Unit);
                         if expected != Ty::Unit && !expected.is_error() {
                             self.lowerer.emit_error(
                                 ErrorCode::E4001,
@@ -4092,23 +4190,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::ExprKind::AsyncBlock(b) => {
                 self.async_depth += 1;
-                let blk = self.check_block(b, expect_ty);
+                let body = self.check_returning_body(expect_ty, |this, expected| {
+                    let block = this.check_block(b, expected);
+                    let ty = block.ty.clone();
+                    HirExpr {
+                        kind: HirExprKind::AsyncBlock(block),
+                        ty,
+                        span: expr.span,
+                    }
+                });
                 self.async_depth -= 1;
-                let ty = if blk.tail_expr.is_some() {
-                    blk.ty.clone()
-                } else if let Some(ret_ty) = blk.stmts.iter().rev().find_map(|s| match s {
-                    HirStmt::Return { value: Some(v), .. } => Some(v.ty.clone()),
-                    _ => None,
-                }) {
-                    ret_ty
-                } else {
-                    blk.ty.clone()
-                };
-                HirExpr {
-                    kind: HirExprKind::AsyncBlock(blk),
-                    ty,
-                    span: expr.span,
-                }
+                body
             }
             // RFC-0004 `ffi { ... }`: typed like an ordinary block; foreign calls inside carry
             // `c:` / `py:` module paths that the MIR pinning and FFI safety passes key on.
@@ -5205,6 +5297,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 "early return from a default argument",
             );
         }
+        match &checked.ty {
+            Ty::Optional(_) => self.learn_return(&Ty::Optional(Box::new(Ty::Error))),
+            Ty::Result { err, .. } => self.learn_return(&Ty::Result {
+                ok: Box::new(Ty::Error),
+                err: err.clone(),
+            }),
+            _ => {}
+        }
         let fn_ret = self.return_type.clone();
         let ty = match &checked.ty {
             Ty::Optional(t) => {
@@ -6133,7 +6233,29 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     params: Vec::new(),
                                     ret: Box::new(Ty::Error),
                                 };
-                                let checked = self.check_task_body(arg, Some(&fn_hint));
+                                let reported = self.lowerer.diagnostics.len();
+                                let mut checked = self.check_task_body(arg, Some(&fn_hint));
+                                // A timeout is an `Err(str)`, so a body that only returns
+                                // `Ok(...)` has that error type.
+                                let timed_out = Ty::Result {
+                                    ok: Box::new(Ty::Error),
+                                    err: Box::new(Ty::Str),
+                                };
+                                if let Ty::Fn { ret, .. } = &checked.ty
+                                    && matches!(**ret, Ty::Result { .. })
+                                    && ret.contains_error()
+                                    && let Some(ret) = unify_branch_types(ret, &timed_out)
+                                {
+                                    let ret = expect_ty
+                                        .and_then(|ty| unify_branch_types(&ret, ty))
+                                        .unwrap_or(ret);
+                                    self.lowerer.diagnostics.truncate(reported);
+                                    let hint = Ty::Fn {
+                                        params: Vec::new(),
+                                        ret: Box::new(ret),
+                                    };
+                                    checked = self.check_task_body(arg, Some(&hint));
+                                }
                                 match &checked.ty {
                                     Ty::Fn { ret, .. } => inner_ret = ret.as_ref().clone(),
                                     other => inner_ret = other.clone(),
@@ -7804,14 +7926,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             });
         }
 
-        let prev_ret = self.return_type.clone();
-        if let Some(er) = exp_ret
-            && !er.is_error()
-        {
-            self.return_type = er.clone();
-        }
-        let checked_body = self.check_expr(body, exp_ret);
-        self.return_type = prev_ret;
+        let checked_body =
+            self.check_returning_body(exp_ret, |this, expected| this.check_expr(body, expected));
         self.pop_scope();
 
         let ret_ty = checked_body.ty.clone();

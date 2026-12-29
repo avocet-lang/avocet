@@ -98,6 +98,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Type arguments on enum variants.** `Slot.Empty<i64>` is a value of `Slot<i64>`, and `Slot.Full<i64>` without a call is a constructor function.
 - **`std.io.print` and `std.io.println`.** Both are listed in the specification and now work like the global functions.
 - **`+=` on `str` and `Duration`.** `text += "b"` and `total -= time.ms(5)` work on variables, fields, elements, and map entries.
+- **`return` in closures and `async` blocks.** `return` and `?` use the block's own result type. They were checked against the enclosing function, so a block with another type was `E4001`.
 
 ## [0.1.6] - 2026-12-25
 

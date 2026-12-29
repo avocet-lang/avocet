@@ -401,3 +401,25 @@ fn compound_assignment_uses_the_operators_of_the_type() {
         rejects(source, code, text);
     }
 }
+
+/// The returns and the last value of a closure have one type.
+#[test]
+fn returns_of_a_closure_agree() {
+    for (source, code, text) in [
+        (
+            r#"fn f() -> i64 { let g = |n: i64| { if n > 1 { return "a" }
+ return n }
+ return 1 }"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn f() -> i64 { let g = |n: i64| { if n > 1 { return 2 } }
+ return 1 }"#,
+            "E4",
+            "",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
