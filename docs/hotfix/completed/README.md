@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [`contains`와 `index_of`가 구조적 동등성을 지원하지 않음](2026-12-28-contains-structural-equality.md) | 원소가 레코드, 튜플, 옵션, 리스트면 `E4014` | 완료 |
 | [`Ok(none) == Ok(none)`을 컴파일하지 못함](2026-12-28-ok-none-equality.md) | `Ok(none) == Ok(none)`과 `Ok([]) == Ok([])`이 `E4017` | 완료 |
 | [`sorted`가 `bool`, 좁은 정수, `f32`를 지원하지 않음](2026-12-28-sorted-element-types.md) | 네이티브에서 `E4017` | 완료 |
 | [네이티브가 `u64.to_str()`을 지원하지 않음](2026-12-28-u64-to-str.md) | `E4017`. 보간은 동작 | 완료 |

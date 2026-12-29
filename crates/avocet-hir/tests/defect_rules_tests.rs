@@ -525,3 +525,22 @@ const A: i64? = g()"#,
         rejects(source, code, text);
     }
 }
+
+/// The element type must support `==`.
+#[test]
+fn searching_a_list_needs_equality() {
+    for (source, code, text) in [
+        (
+            r#"fn f(xs: [fn(i64) -> i64], g: fn(i64) -> i64) -> bool { return xs.contains(g) }"#,
+            "E40",
+            "",
+        ),
+        (
+            r#"fn f(xs: [i64]) -> bool { return xs.contains("a") }"#,
+            "E4001",
+            "",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

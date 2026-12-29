@@ -3030,6 +3030,51 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
+    /// Records how the `==` or `!=` at `span` compares two values of type `ty`, or reports at
+    /// `err_span` that the type has no equality.
+    fn plan_equality(
+        &mut self,
+        op: ast::BinaryOp,
+        ty: &Ty,
+        span: ByteSpan,
+        compares_none: bool,
+        err_span: ByteSpan,
+    ) {
+        let generic = self.lowerer.has_generic_type_param(ty, span);
+        self.lowerer.value_eq_requirements.insert(
+            span,
+            crate::value_eq::ValueEqRequirement {
+                op,
+                operand_ty: ty.clone(),
+                span,
+                // A comparison with `none` reads only the tag, so a generic one asks nothing of
+                // its payload type, like the concrete case below.
+                deferred: generic && !compares_none,
+            },
+        );
+        if generic || compares_none {
+            return;
+        }
+        let (structs, enums) = self.lowerer.equality_type_definitions();
+        match crate::value_eq::ValueEqPlan::build(ty, &structs, &enums).and_then(|plan| {
+            plan.validate_current_lowering()?;
+            Ok(plan)
+        }) {
+            Ok(plan) => {
+                self.lowerer.value_eq_plans.insert(span, plan);
+            }
+            Err(error) => {
+                let op = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!("Equality operator '{op}' is not supported: {error}."),
+                    err_span,
+                    error.to_string(),
+                );
+            }
+        }
+    }
+
     fn u64_to_string(value: HirExpr) -> HirExpr {
         let span = value.span;
         let spec = HirExpr {
@@ -5534,45 +5579,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         refine_expr_ty(&mut r, &compared_ty);
                     }
                     if !contains_error_ty(&compared_ty) {
-                        // A comparison with `none` reads only the tag, so a generic one asks
-                        // nothing of its payload type, like the concrete case below.
-                        let deferred = !compares_none
-                            && self.lowerer.has_generic_type_param(&compared_ty, span);
-                        self.lowerer.value_eq_requirements.insert(
-                            span,
-                            crate::value_eq::ValueEqRequirement {
-                                op,
-                                operand_ty: compared_ty.clone(),
-                                span,
-                                deferred,
-                            },
-                        );
-                    }
-                    if !contains_error_ty(&compared_ty)
-                        && !self.lowerer.has_generic_type_param(&compared_ty, span)
-                        && !compares_none
-                    {
-                        let (structs, enums) = self.lowerer.equality_type_definitions();
-                        match crate::value_eq::ValueEqPlan::build(&compared_ty, &structs, &enums)
-                            .and_then(|plan| {
-                                plan.validate_current_lowering()?;
-                                Ok(plan)
-                            }) {
-                            Ok(plan) => {
-                                self.lowerer.value_eq_plans.insert(span, plan);
-                            }
-                            Err(error) => {
-                                let op_str = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
-                                self.lowerer.emit_error(
-                                    ErrorCode::E4001,
-                                    format!(
-                                        "Equality operator '{op_str}' is not supported: {error}."
-                                    ),
-                                    err_span,
-                                    error.to_string(),
-                                );
-                            }
-                        }
+                        self.plan_equality(op, &compared_ty, span, compares_none, err_span);
                     }
                 }
                 let expected_ty = if !expr_has_error_leaf(&l) {

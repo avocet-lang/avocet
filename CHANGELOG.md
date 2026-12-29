@@ -110,6 +110,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`u64.to_str()`.** It returns the same text as `"{n}"`. It was `E4017`.
 - **`sorted` on narrow elements.** `i8` to `i32`, `u8` to `u32`, `f32` and `bool` lists sort. They were `E4017`.
 - **`Ok(none) == Ok(none)`.** Comparisons whose contents have no type of their own, also `Ok([]) == Ok([])`, compile. They were `E4017`.
+- **`contains` and `index_of`.** They compare elements with `==`, so lists of records, tuples, enums, optionals and lists work. They were `E4014`.
 
 ## [0.1.6] - 2026-12-25
 

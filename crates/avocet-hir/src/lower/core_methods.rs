@@ -259,13 +259,6 @@ fn suggest(name: &str, available: &[&str]) -> Option<&'static str> {
         .map(|(_, m)| m)
 }
 
-/// Does `ty` support `==` in generated code?
-fn is_equatable(ty: &Ty) -> bool {
-    ty.is_numeric()
-        || matches!(ty, Ty::Bool | Ty::Str | Ty::Error)
-        || matches!(ty, Ty::Named { name, .. } if name == "std.arena.Id")
-}
-
 /// Does `ty` support `<` (directly, or through `compare` for strings)?
 fn is_ordered(ty: &Ty) -> bool {
     ty.is_numeric() || matches!(ty, Ty::Str | Ty::Error)
@@ -1397,13 +1390,19 @@ impl BodyChecker<'_, '_> {
                 b.block_expr(stmts, b.if_expr(empty, b.none(opt(elem.clone())), hit))
             }
             "contains" | "index_of" => {
-                need(is_equatable(elem), "comparable ('==')", self);
                 let lowered = self.check_args(method, args, std::slice::from_ref(elem));
+                // The comparison takes the span of the method name, which no expression has, so
+                // the plan of an `==` in the argument stays apart.
+                if !elem.contains_error() {
+                    self.plan_equality(BinaryOp::Eq, elem, method.span, false, method.span);
+                }
                 let needle = lowered
                     .into_iter()
                     .next()
                     .unwrap_or_else(|| b.zero_of(elem));
-                let pred = |x: HirExpr, needle: HirExpr| b.bin(BinaryOp::Eq, x, needle, Ty::Bool);
+                let equal = B { span: method.span };
+                let pred =
+                    |x: HirExpr, needle: HirExpr| equal.bin(BinaryOp::Eq, x, needle, Ty::Bool);
                 let (mut stmts, src) = self.bind_before(b, "xs", recv, &needle);
                 let (mut needle_stmts, needle) = self.bind(b, "needle", needle);
                 stmts.append(&mut needle_stmts);
