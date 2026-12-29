@@ -123,6 +123,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Standard library functions as values.** `let clean = std.path.normalize` works. It was `E4002`. An unknown name used as a value through a module alias is now `E4002`; it was accepted.
 - **Generic traits.** `impl Convert<str> for Celsius` compares its methods with `T` as `str`. It was `E4001`. A wrong number of type arguments, and a generic trait in a bound, are now `E4003`.
 - **Traits with the same method name.** A type can implement several traits that declare the same method, also from different modules, and a bound selects the method of its trait. The call was `E4017`. A direct call that only the traits declare is `E4008`.
+- **Memory reuse of generic records.** A record could take over the memory of a dropped record with other type arguments, such as `Box<bool>` after `Box<i64>`, although their sizes differ.
 
 ## [0.1.6] - 2026-12-25
 

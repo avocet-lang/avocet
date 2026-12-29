@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [타입 인자가 다른 제네릭 레코드의 메모리를 재사용함](2026-12-30-generic-record-reuse.md) | `Box<i64>`를 해제한 자리에 `Box<bool>`을 만들어 메모리 검사가 실패함 | 완료 |
 | [두 트레이트의 메서드 이름이 같으면 제한을 통한 호출도 컴파일하지 못함](2026-12-28-trait-method-name-overlap.md) | `T: Named`로 한 트레이트만 지정한 호출도 `E4017` | 완료 |
 | [타입 매개변수가 있는 트레이트를 구현할 수 없음](2026-12-28-generic-trait-impl.md) | `impl Convert<str> for Celsius`를 `E4001`로 거부 | 완료 |
 | [표준 라이브러리 함수를 값으로 쓸 수 없음](2026-12-28-std-function-value.md) | `let root = std.math.sqrt`를 `E4002`로 거부 | 완료 |

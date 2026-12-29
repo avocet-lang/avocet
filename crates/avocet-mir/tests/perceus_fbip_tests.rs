@@ -480,3 +480,41 @@ fn fbip_keeps_a_record_read_by_a_map_key_until_the_assignment() {
         "key is released before the Map assignment reads it:\n{dump}"
     );
 }
+
+#[test]
+fn reuse_needs_the_same_type_arguments() {
+    let program = |second: &str| {
+        format!(
+            "struct Box<T> {{ value: T }}\n\
+             fn read<T>(box: Box<T>) -> i64 {{ return 1 }}\n\
+             fn both() -> i64 {{\n\
+                 let a = read(Box {{ value: 1 }})\n\
+                 let b = read(Box {{ value: {second} }})\n\
+                 return a + b\n\
+             }}\n"
+        )
+    };
+    let reuses = |second: &str| {
+        let src = SourceFile::new("reuse.avo", program(second));
+        let hir = avocet_hir::lower_and_check(&src, &avocet_parser::parse(&src).program);
+        let mir = avocet_mir::lower_and_check(&src, &hir.program);
+        assert!(mir.diagnostics.is_empty() && hir.diagnostics.is_empty());
+        let both = mir
+            .program
+            .functions
+            .iter()
+            .find(|f| f.sig.name == "both")
+            .unwrap();
+        both.cfg.blocks.iter().flat_map(|bb| &bb.insts).any(|inst| {
+            matches!(
+                inst,
+                MirInst::Assign {
+                    rvalue: MirRvalue::DropReuse { .. },
+                    ..
+                }
+            )
+        })
+    };
+    assert!(reuses("2"));
+    assert!(!reuses("true"));
+}

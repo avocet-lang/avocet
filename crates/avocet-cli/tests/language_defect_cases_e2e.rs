@@ -291,6 +291,7 @@ cases! {
     duration_unit_overflow,
     float_to_i64_range,
     function_type_argument,
+    generic_record_reuse,
     generic_trait_impl,
     immutable_list_mutation,
     impl_type_parameter_bound,
