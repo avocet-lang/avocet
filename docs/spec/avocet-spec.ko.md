@@ -202,7 +202,7 @@ while n > 0 { n -= 1 }
 
 ### 기본 라이브러리 (`std.core`, `std.collections`, `std.arena`, `std.fs`, `std.path`, `std.time`, `std.env`, `std.io`, `std.process`)
 
-내장 메서드는 `use` 없이 쓴다. 리스트 `push`, `pop`, `insert`, `remove`, `clear`는 copy-on-write로 수신자를 변경한다. 요소를 제거한 `pop()`과 `remove(index)`는 `Some(value)`를 반환하고, 빈 리스트이거나 범위 밖 index면 `none`을 반환한다. `insert(index, value)`는 `0..=len`를 허용하며 범위 밖에서는 트랩을 발생시킨다. `clear()`는 unit을 반환한다. 이 메서드는 Cranelift JIT, Cranelift Debug/AOT, LLVM Release와 WASM에서 지원한다. 다른 리스트 메서드는 새 값을 반환한다. `map`·`filter` 등에 넘기는 클로저는 지역 변수를 캡처할 수 있지만 `return`이나 `?`는 쓸 수 없습니다(`E4015`). 없는 메서드를 호출하면 `E4008`이 나며, 다른 언어에서 흔히 쓰는 이름(`length` → `len`, `to_uppercase` → `to_upper`)에는 안전한 이름 변경 패치가 붙습니다.
+내장 메서드는 `use` 없이 쓴다. `value.clone()`은 모든 값 타입에서 독립된 값을 반환하며, 타입이 직접 선언한 `clone`이 있으면 그 메서드를 호출한다. 리스트 `push`, `pop`, `insert`, `remove`, `clear`는 copy-on-write로 수신자를 변경한다. 요소를 제거한 `pop()`과 `remove(index)`는 `Some(value)`를 반환하고, 빈 리스트이거나 범위 밖 index면 `none`을 반환한다. `insert(index, value)`는 `0..=len`를 허용하며 범위 밖에서는 트랩을 발생시킨다. `clear()`는 unit을 반환한다. 이 메서드는 Cranelift JIT, Cranelift Debug/AOT, LLVM Release와 WASM에서 지원한다. 다른 리스트 메서드는 새 값을 반환한다. `map`·`filter` 등에 넘기는 클로저는 지역 변수를 캡처할 수 있지만 `return`이나 `?`는 쓸 수 없습니다(`E4015`). 없는 메서드를 호출하면 `E4008`이 나며, 다른 언어에서 흔히 쓰는 이름(`length` → `len`, `to_uppercase` → `to_upper`)에는 안전한 이름 변경 패치가 붙습니다.
 
 | 수신자 | 메서드 |
 | :--- | :--- |

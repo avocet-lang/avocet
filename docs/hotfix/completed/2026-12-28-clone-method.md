@@ -1,6 +1,6 @@
 # Hotfix: `clone()`을 쓸 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-7` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/clone_method.avo`](../../testset/defects/clone_method.avo)
+케이스: [`testset/defects/clone_method.avo`](../../../testset/defects/clone_method.avo)
 
 ```avocet
 struct Account {
@@ -102,23 +102,23 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/clone_method.avo`](../../testset/defects/clone_method.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/clone_method.avo`](../../../testset/defects/clone_method.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 값 의미론에서는 같은 값을 돌려주면 충분하므로 `clone`을 수신자의 공유 복사로 낮춘다. 없앨 계획이면 명세의 안내를 `let copy = acc`로 고친다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 값 의미론에서는 같은 값을 돌려주면 충분하므로 `clone`을 수신자의 공유 복사로 낮춘다. 없앨 계획이면 명세의 안내를 `let copy = acc`로 고친다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a cloned record is independent” 통과, “a cloned list is independent” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `clone_method` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::clones` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+Avocet의 값은 대입만으로 독립된 값이 되므로(변경할 때 복사) `clone()`은 수신자의 값을 그대로 돌려준다. 새 변수에 담긴 값은 원래 변수와 겹치지 않아 `E2041`의 안내대로 쓸 수 있다. 타입이 직접 선언한 `clone`은 그대로 호출한다. [`clones.avo`](../../../crates/avocet-cli/tests/defect_edges/clones.avo)가 스칼라, 문자열, 튜플, 옵션, enum, 레코드, 맵, 제네릭 값과 직접 선언한 메서드를 네 백엔드에서 확인한다.

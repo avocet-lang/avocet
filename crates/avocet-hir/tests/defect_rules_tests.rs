@@ -544,3 +544,11 @@ fn searching_a_list_needs_equality() {
         rejects(source, code, text);
     }
 }
+
+/// It returns the value as an independent one.
+#[test]
+fn clone_takes_no_arguments() {
+    for (source, code, text) in [(r#"fn f(a: i64) -> i64 { return a.clone(1) }"#, "E4003", "")] {
+        rejects(source, code, text);
+    }
+}

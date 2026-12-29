@@ -3075,6 +3075,60 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
+    /// Whether an `impl` of `ty`, or a bound of the type parameter `ty`, declares `method`.
+    fn declares_method(&self, ty: &Ty, method: &str) -> bool {
+        let Some(name) = ty.named_type_name() else {
+            return false;
+        };
+        self.lowerer
+            .type_methods
+            .get(name)
+            .is_some_and(|methods| methods.iter().any(|m| m.sig.name == method))
+            || self.active_generic_bounds.iter().any(|(param, bound)| {
+                param == name
+                    && self
+                        .lowerer
+                        .lookup_trait_methods(bound)
+                        .is_some_and(|methods| methods.iter().any(|m| m.name == method))
+            })
+    }
+
+    /// `x.clone()`: values are independent already, so the copy is the value itself. The block
+    /// makes it a temporary, which a `mut` parameter does not accept in place of `x`.
+    fn check_clone(
+        &mut self,
+        value: HirExpr,
+        method: &ast::Ident,
+        args: &[ast::Expr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        self.check_args(method, args, &[]);
+        if value.ty.named_type_name().is_some_and(|name| {
+            matches!(
+                name,
+                avocet_ffi::FFI_VIEW | avocet_ffi::FFI_PIN_GUARD | "TaskHandle" | "TaskScope"
+            )
+        }) {
+            self.lowerer.emit_error(
+                ErrorCode::E4008,
+                format!("A value of type '{}' cannot be cloned.", value.ty),
+                method.span,
+                "it belongs to its scope",
+            );
+        }
+        let ty = value.ty.clone();
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                stmts: Vec::new(),
+                tail_expr: Some(Box::new(value)),
+                ty: ty.clone(),
+                span,
+            }),
+            ty,
+            span,
+        }
+    }
+
     fn u64_to_string(value: HirExpr) -> HirExpr {
         let span = value.span;
         let spec = HirExpr {
@@ -6441,6 +6495,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     return self.check_range_enumerate(range, span);
                 }
                 let checked_base = self.check_expr(base, None);
+                if field.name == "clone" && !self.declares_method(&checked_base.ty, "clone") {
+                    return self.check_clone(checked_base, field, args, span);
+                }
                 if let Some(sig) = Self::ffi_method_sig(&checked_base.ty, &field.name) {
                     return self.finish_ffi_method_call(checked_base, field, sig, args, span);
                 }

@@ -228,6 +228,7 @@ macro_rules! edges {
 edges! {
     async_block_returns: native,
     bitwise_widths,
+    clones,
     closure_returns,
     compound_assignment_places,
     const_optionals,
@@ -249,6 +250,7 @@ edges! {
 cases! {
     async_block_return_type: native,
     bitwise_literal_expected_type,
+    clone_method,
     comparison_parsed_as_generic_call,
     const_cycle,
     const_forward_reference,

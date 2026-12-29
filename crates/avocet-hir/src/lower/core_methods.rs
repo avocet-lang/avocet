@@ -780,9 +780,7 @@ impl BodyChecker<'_, '_> {
             "is_empty" => sig(vec![], Ty::Bool),
             "contains" | "starts_with" | "ends_with" => sig(vec![s.clone()], Ty::Bool),
             "find" => sig(vec![s.clone()], opt(Ty::I64)),
-            "trim" | "trim_start" | "trim_end" | "to_upper" | "to_lower" | "clone" => {
-                sig(vec![], s.clone())
-            }
+            "trim" | "trim_start" | "trim_end" | "to_upper" | "to_lower" => sig(vec![], s.clone()),
             "replace" => sig(vec![s.clone(), s.clone()], s.clone()),
             "repeat" => sig(vec![Ty::I64], s.clone()),
             "split" => sig(vec![s.clone()], list(s.clone())),
@@ -1283,7 +1281,7 @@ impl BodyChecker<'_, '_> {
                     b.local(out, &out_ty),
                 )
             }
-            "len" | "clone" | "reversed" => {
+            "len" | "reversed" => {
                 self.check_args(method, args, &[]);
                 let ret = if name == "len" {
                     Ty::I64
