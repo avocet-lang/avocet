@@ -1,0 +1,13 @@
+test "empty contents are equal" {
+    assert Ok([]) == Ok([])
+    assert Err(none) == Err(none)
+    assert Some(none) == Some(none)
+    assert Ok({}) == Ok({})
+    assert not (Ok(none) != Ok(none))
+}
+
+test "one side fixes the type of the other" {
+    assert Ok(none) != Ok(Some(1))
+    assert Ok([]) != Ok(["a"])
+    assert Ok(none) != Err("e")
+}

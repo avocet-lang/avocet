@@ -5524,10 +5524,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         l.span
                     };
                     let mut compared_ty = merge_eq_ty(&l.ty, &r.ty);
-                    // When only `Ok(...)` or only `Err(...)` appears on both sides with no
-                    // expected type, the unreachable opposite variant defaults to `()`.
+                    // With no expected type, `Ok(none) == Ok(none)` leaves the error type and the
+                    // optional's payload open. Neither is read, so they default to `()`.
                     if !compares_none && !expr_has_error_leaf(&l) && !expr_has_error_leaf(&r) {
-                        compared_ty = default_uninferred_result_half(&compared_ty);
+                        compared_ty = default_uninferred_parts(&compared_ty);
                     }
                     if !contains_error_ty(&compared_ty) {
                         refine_expr_ty(&mut l, &compared_ty);
@@ -5576,12 +5576,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     }
                 }
                 let expected_ty = if !expr_has_error_leaf(&l) {
-                    default_uninferred_result_half(&l.ty)
+                    default_uninferred_parts(&l.ty)
                 } else {
                     l.ty.clone()
                 };
                 let actual_ty = if !expr_has_error_leaf(&r) {
-                    default_uninferred_result_half(&r.ty)
+                    default_uninferred_parts(&r.ty)
                 } else {
                     r.ty.clone()
                 };
@@ -9035,30 +9035,29 @@ fn merge_eq_ty(lhs: &Ty, rhs: &Ty) -> Ty {
     }
 }
 
-/// Replaces an unreachable uninferred `Result` half (`Ok(a) == Ok(b)` -> `Result<T, ()>`,
-/// `Err(a) == Err(b)` -> `Result<(), E>`) with `()` while leaving genuine double-error
-/// types untouched.
-fn default_uninferred_result_half(ty: &Ty) -> Ty {
+/// Fills the parts of a compared type that neither operand decides: the other half of
+/// `Ok(a) == Ok(b)` and the element of `Ok(none) == Ok(none)` or `[] == []`. No value of such a
+/// part exists, so it is `()`, or `i64` for the key of an empty map. A type that is unknown as
+/// a whole comes from an error and stays.
+fn default_uninferred_parts(ty: &Ty) -> Ty {
+    let part = |ty: &Ty| match ty {
+        Ty::Error => Ty::Unit,
+        ty => default_uninferred_parts(ty),
+    };
     match ty {
-        Ty::Result { ok, err } => {
-            let ok = default_uninferred_result_half(ok);
-            let err = default_uninferred_result_half(err);
-            let (ok, err) = match (ok.is_error(), err.is_error()) {
-                (false, true) => (ok, Ty::Unit),
-                (true, false) => (Ty::Unit, err),
-                _ => (ok, err),
-            };
-            Ty::Result {
-                ok: Box::new(ok),
-                err: Box::new(err),
-            }
-        }
-        Ty::Optional(inner) => Ty::Optional(Box::new(default_uninferred_result_half(inner))),
-        Ty::List(elem) => Ty::List(Box::new(default_uninferred_result_half(elem))),
-        Ty::Tuple(elems) => Ty::Tuple(elems.iter().map(default_uninferred_result_half).collect()),
+        Ty::Result { ok, err } => Ty::Result {
+            ok: Box::new(part(ok)),
+            err: Box::new(part(err)),
+        },
+        Ty::Optional(inner) => Ty::Optional(Box::new(part(inner))),
+        Ty::List(elem) => Ty::List(Box::new(part(elem))),
+        Ty::Tuple(elems) => Ty::Tuple(elems.iter().map(part).collect()),
         Ty::Map { key, value } => Ty::Map {
-            key: Box::new(default_uninferred_result_half(key)),
-            value: Box::new(default_uninferred_result_half(value)),
+            key: Box::new(match key.as_ref() {
+                Ty::Error => Ty::I64,
+                key => default_uninferred_parts(key),
+            }),
+            value: Box::new(part(value)),
         },
         _ => ty.clone(),
     }

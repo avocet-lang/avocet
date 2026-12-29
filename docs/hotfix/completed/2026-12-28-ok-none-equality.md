@@ -1,6 +1,6 @@
 # Hotfix: `Ok(none) == Ok(none)`을 컴파일하지 못함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-6` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/ok_none_equality.avo`](../../testset/defects/ok_none_equality.avo)
+케이스: [`testset/defects/ok_none_equality.avo`](../../../testset/defects/ok_none_equality.avo)
 
 ```avocet
 test "results that hold none are equal" {
@@ -76,23 +76,23 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/ok_none_equality.avo`](../../testset/defects/ok_none_equality.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/ok_none_equality.avo`](../../../testset/defects/ok_none_equality.avo)
 
 ## 수정 계획
 
-1. [ ] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 비교할 때 끝까지 정해지지 않은 안쪽 타입에도 기본값을 채우거나, 타입을 정할 수 없다는 `E4001`을 낸다. 어느 쪽인지 명세에 적는다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 비교할 때 끝까지 정해지지 않은 안쪽 타입에도 기본값을 채우거나, 타입을 정할 수 없다는 `E4001`을 낸다. 어느 쪽인지 명세에 적는다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “results that hold none are equal” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `ok_none_equality` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::open_payload_equality` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+원인은 가설대로였다. 기본값을 `Result`의 도달하지 않는 쪽에만 채웠다. `default_uninferred_parts`가 비교하는 타입에 남은 열린 부분을 모두 `()`로 채운다. 이런 값은 비어 있어 내용을 읽지 않으므로 결과에 영향이 없다. [`open_payload_equality.avo`](../../../crates/avocet-cli/tests/defect_edges/open_payload_equality.avo)가 네 백엔드에서 확인한다.
