@@ -2090,7 +2090,11 @@ fn emit_closure_adapter(
             abi.params[..arity]
                 .iter()
                 .enumerate()
-                .map(|(i, (ty, _))| format!("{} %w{i}", clif_ty(ty))),
+                .map(|(i, (ty, is_mut))| {
+                    // The address of a `mut` argument is a word.
+                    let word = if *is_mut { "i64" } else { clif_ty(ty) };
+                    format!("{word} %w{i}")
+                }),
         )
         .collect();
     let _ = writeln!(

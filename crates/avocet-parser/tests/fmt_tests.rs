@@ -760,3 +760,13 @@ fn f(a: P) -> i64
     assert!(parse(&file).diagnostics.is_empty());
     assert_eq!(format_source(&file).unwrap(), source);
 }
+
+/// Hotfix 12u: `mut` before a parameter of a function type.
+#[test]
+fn a_function_type_keeps_mut_on_its_parameters() {
+    let source = SourceFile::new("mut.avo", "fn f(step: fn( mut i64,str) -> bool) {}\n");
+    let parsed = parse(&source);
+    assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+    let formatted = format_source(&source).unwrap();
+    assert_eq!(formatted, "fn f(step: fn(mut i64, str) -> bool) {}\n");
+}

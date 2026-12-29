@@ -600,6 +600,9 @@ impl<'a> MirBuilder<'a> {
     ) -> MirExpr {
         let mut seen_mut_paths: Vec<(AccessPath, ByteSpan)> = Vec::new();
 
+        // The `mut` parameters in the type of a called function value.
+        let mut fn_value_muts: Vec<bool> = Vec::new();
+
         let (mir_callee, param_muts_override): (MirCallee, Option<&[bool]>) = match callee {
             HirCallee::Function(fn_id) => (MirCallee::Function(*fn_id), None),
             HirCallee::ImportedFunction {
@@ -672,7 +675,16 @@ impl<'a> MirBuilder<'a> {
                     let shown = field.trim_start_matches("__");
                     seen_mut_paths.extend(self.check_mut_receiver(base, shown, locals));
                 }
-                (MirCallee::Dynamic(Box::new(mir_callee)), None)
+                if let avocet_hir::Ty::Fn { params, .. } = &mir_callee.ty {
+                    fn_value_muts = params
+                        .iter()
+                        .map(|p| matches!(p, avocet_hir::Ty::Mut(_)))
+                        .collect();
+                }
+                (
+                    MirCallee::Dynamic(Box::new(mir_callee)),
+                    Some(fn_value_muts.as_slice()),
+                )
             }
         };
 

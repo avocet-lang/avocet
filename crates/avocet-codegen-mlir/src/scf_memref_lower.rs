@@ -162,10 +162,15 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
     // `avocet.alloca`: the callee reads and writes it through the pointer.
     for bb in &func.blocks {
         for op in &bb.ops {
-            if let MlirOp::FuncCall { args, .. } = op {
-                for (value, _) in args {
-                    scalar_slots.remove(&value.0);
-                }
+            let args = match op {
+                MlirOp::FuncCall { args, .. } => args,
+                MlirOp::AvocetGeneric {
+                    op_name, operands, ..
+                } if op_name == "avocet.invoke" => operands,
+                _ => continue,
+            };
+            for (value, _) in args {
+                scalar_slots.remove(&value.0);
             }
         }
     }

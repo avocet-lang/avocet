@@ -399,6 +399,7 @@ pub fn ty_to_mlir(ty: &Ty) -> MlirType {
         // An `ffi.Callback` is a handle word, not a Perceus value (Week 95).
         Ty::Named { name, .. } if name == avocet_ffi::FFI_CALLBACK => MlirType::I64,
         Ty::Unit | Ty::Error => MlirType::I64,
+        Ty::Mut(_) => MlirType::AvocetPtr,
         _ => MlirType::AvocetObj,
     }
 }

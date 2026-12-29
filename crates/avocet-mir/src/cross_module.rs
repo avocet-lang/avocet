@@ -360,7 +360,7 @@ fn named_types(ty: &Ty, out: &mut Vec<String>) {
                 named_types(a, out);
             }
         }
-        Ty::List(inner) | Ty::Optional(inner) => named_types(inner, out),
+        Ty::List(inner) | Ty::Optional(inner) | Ty::Mut(inner) => named_types(inner, out),
         Ty::Map { key, value } => {
             named_types(key, out);
             named_types(value, out);
@@ -388,6 +388,7 @@ fn map_named(ty: &Ty, rename: &dyn Fn(&str) -> String) -> Ty {
         },
         Ty::List(inner) => Ty::List(m(inner)),
         Ty::Optional(inner) => Ty::Optional(m(inner)),
+        Ty::Mut(inner) => Ty::Mut(m(inner)),
         Ty::Map { key, value } => Ty::Map {
             key: m(key),
             value: m(value),
@@ -420,7 +421,9 @@ fn unify(pattern: &Ty, concrete: &Ty, generics: &[String], subst: &mut HashMap<S
                 unify(p, c, generics, subst);
             }
         }
-        (Ty::List(p), Ty::List(c)) | (Ty::Optional(p), Ty::Optional(c)) => {
+        (Ty::List(p), Ty::List(c))
+        | (Ty::Optional(p), Ty::Optional(c))
+        | (Ty::Mut(p), Ty::Mut(c)) => {
             unify(p, c, generics, subst);
         }
         (Ty::Map { key, value }, Ty::Map { key: ck, value: cv }) => {

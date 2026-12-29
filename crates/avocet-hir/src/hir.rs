@@ -108,6 +108,14 @@ impl FnSig {
             .any(|part| self.name.contains(part))
     }
 
+    /// The type of this function as a value.
+    pub fn value_ty(&self) -> Ty {
+        Ty::Fn {
+            params: self.params.iter().map(|p| p.ty.clone()).collect(),
+            ret: Box::new(self.return_type.clone()),
+        }
+    }
+
     pub fn format_signature(&self) -> String {
         let mut out = String::new();
         if self.is_pub {
@@ -997,6 +1005,8 @@ pub struct HirMapEntry {
 pub struct HirLambdaParam {
     pub local_id: LocalId,
     pub name: String,
+    /// The parameter is a variable of the caller. A closure called with a value can still change
+    /// its own copy: `LocalInfo::is_mut` tells that.
     pub is_mut: bool,
     pub ty: Ty,
     pub span: ByteSpan,

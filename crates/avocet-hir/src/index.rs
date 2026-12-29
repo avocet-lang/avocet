@@ -1515,6 +1515,7 @@ fn collect_named_types(ty: &Ty, out: &mut BTreeSet<String>) {
             collect_named_types(ok, out);
             collect_named_types(err, out);
         }
+        Ty::Mut(inner) => collect_named_types(inner, out),
         Ty::Fn { params, ret } => {
             for p in params {
                 collect_named_types(p, out);

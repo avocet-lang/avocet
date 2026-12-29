@@ -1516,3 +1516,34 @@ fn a_private_function_of_a_type_stays_in_its_module() {
         "{value:?}"
     );
 }
+
+/// Hotfix 12u: `fn(mut T)` and `fn(T)` are different types.
+#[test]
+fn mut_is_a_part_of_the_function_type() {
+    for (source, code, text) in [
+        (
+            r#"fn f() { let g: fn(mut i64) -> i64 = |x: i64| x }"#,
+            "E4001",
+            "expected 'fn(mut i64) -> i64', found 'fn(i64) -> i64'",
+        ),
+        (
+            r#"fn call(g: fn(i64)) { g(1) }
+fn f() {
+    let step = |x: mut i64| { x += 1 }
+    call(step)
+}"#,
+            "E4001",
+            "expected 'fn(i64)', found 'fn(mut i64)'",
+        ),
+        (
+            r#"fn f(xs: [i64]) -> [i64] {
+    let step = |x: mut i64| x + 1
+    return xs.map(step)
+}"#,
+            "E4001",
+            "'mut i64'",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

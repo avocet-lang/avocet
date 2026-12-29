@@ -657,7 +657,11 @@ pub(crate) fn mangle_ty(ty: &Ty) -> String {
             format!("tup_{}", inner.join("_"))
         }
         Ty::Map { key, value } => format!("map_{}_{}", mangle_ty(key), mangle_ty(value)),
-        Ty::Fn { .. } => "fn".to_string(),
+        Ty::Fn { params, ret } => {
+            let inner: Vec<String> = params.iter().map(mangle_ty).collect();
+            format!("fn{}_{}_{}", params.len(), inner.join("_"), mangle_ty(ret))
+        }
+        Ty::Mut(e) => format!("mut_{}", mangle_ty(e)),
         Ty::Error => "err".to_string(),
     }
 }
@@ -717,6 +721,7 @@ fn subst_ty(ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
         }
         Ty::List(e) => Ty::List(Box::new(subst_ty(e, subst))),
         Ty::Optional(e) => Ty::Optional(Box::new(subst_ty(e, subst))),
+        Ty::Mut(e) => Ty::Mut(Box::new(subst_ty(e, subst))),
         Ty::Map { key, value } => Ty::Map {
             key: Box::new(subst_ty(key, subst)),
             value: Box::new(subst_ty(value, subst)),

@@ -2691,6 +2691,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             ast::TypeKind::Optional(inner) => Ty::Optional(Box::new(self.resolve_type(inner))),
+            ast::TypeKind::Mut(inner) => Ty::Mut(Box::new(self.resolve_type(inner))),
             ast::TypeKind::Fn {
                 params,
                 return_type,
@@ -2818,7 +2819,7 @@ impl<'a> Lowerer<'a> {
                 Ty::Named { name, args } => {
                     names.contains(name.as_str()) || args.iter().any(|arg| contains(arg, names))
                 }
-                Ty::List(item) | Ty::Optional(item) => contains(item, names),
+                Ty::List(item) | Ty::Optional(item) | Ty::Mut(item) => contains(item, names),
                 Ty::Map { key, value } => contains(key, names) || contains(value, names),
                 Ty::Tuple(items) => items.iter().any(|item| contains(item, names)),
                 Ty::Result { ok, err } => contains(ok, names) || contains(err, names),
@@ -5241,10 +5242,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
         if let Some(&fn_id) = self.lowerer.fn_map.get(&id.name) {
             let sig = &self.lowerer.fn_sigs[fn_id.0];
-            let fn_ty = Ty::Fn {
-                params: sig.params.iter().map(|p| p.ty.clone()).collect(),
-                ret: Box::new(sig.return_type.clone()),
-            };
+            let fn_ty = sig.value_ty();
             let decl_span = sig.span;
             if sig.is_async {
                 self.report_async_value(&id.name, id.span);
@@ -5433,10 +5431,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             &ApiKey::Fn(field.name.clone()),
                         );
                     }
-                    let fn_ty = Ty::Fn {
-                        params: sig.params.iter().map(|p| p.ty.clone()).collect(),
-                        ret: Box::new(sig.return_type),
-                    };
+                    let fn_ty = sig.value_ty();
                     return HirExpr {
                         kind: HirExprKind::ConstRef {
                             name: format!("{mod_path}.{}", field.name),
@@ -8217,7 +8212,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     );
                 }
                 for (i, arg) in args.iter().enumerate() {
-                    let expected = params.get(i);
+                    let expected = params.get(i).map(Ty::param_value);
                     let mut checked = self.check_expr(arg, expected);
                     if let Some(exp) = expected {
                         self.expect_assignable(exp, &checked.ty, checked.span, "call argument");
@@ -8722,10 +8717,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             .cloned()
             .zip(generic_args.iter().map(|t| self.lowerer.resolve_type(t)))
             .collect();
-        let fn_ty = Ty::Fn {
-            params: sig.params.iter().map(|p| p.ty.substitute(&subst)).collect(),
-            ret: Box::new(sig.return_type.substitute(&subst)),
-        };
+        let fn_ty = sig.value_ty().substitute(&subst);
         self.instantiated_call(base, generic_args, sig.params.len(), &fn_ty, span)
     }
 
@@ -8869,27 +8861,29 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         let mut param_tys = Vec::with_capacity(params.len());
 
         for (i, p) in params.iter().enumerate() {
-            let ty = if let Some(t) = &p.ty {
-                self.lowerer.resolve_type(t)
-            } else if let Some(ep) = exp_params.and_then(|ps| ps.get(i)) {
-                ep.clone()
-            } else {
-                Ty::Error
+            let expected = exp_params.and_then(|ps| ps.get(i));
+            // Without a type, the parameter has the expected one, with its `mut`.
+            let (ty, is_mut) = match (&p.ty, expected) {
+                (Some(t), _) => (self.lowerer.resolve_type(t), p.is_mut),
+                (None, Some(ep)) => (ep.param_value().clone(), matches!(ep, Ty::Mut(_))),
+                (None, None) => (Ty::Error, false),
             };
+            // Called with a value, the closure changes its own copy (ADR-0011).
+            let by_ref = is_mut && expected.is_none_or(|ep| matches!(ep, Ty::Mut(_)));
             let local_id = self.add_local(
                 p.name.name.clone(),
-                p.is_mut,
+                is_mut,
                 ty.clone(),
                 p.span,
                 BindingOrigin::Param {
                     insert_mut_at: p.ty.as_ref().map_or(p.name.span.start, |t| t.span.start),
                 },
             );
-            param_tys.push(ty.clone());
+            param_tys.push(Ty::of_param(ty.clone(), by_ref));
             hir_params.push(HirLambdaParam {
                 local_id,
                 name: p.name.name.clone(),
-                is_mut: p.is_mut,
+                is_mut: by_ref,
                 ty,
                 span: p.span,
             });
@@ -10007,7 +10001,7 @@ fn expr_has_error_leaf(expr: &HirExpr) -> bool {
 fn contains_error_ty(ty: &Ty) -> bool {
     match ty {
         Ty::Error => true,
-        Ty::Optional(inner) | Ty::List(inner) => contains_error_ty(inner),
+        Ty::Optional(inner) | Ty::List(inner) | Ty::Mut(inner) => contains_error_ty(inner),
         Ty::Result { ok, err } => contains_error_ty(ok) || contains_error_ty(err),
         Ty::Tuple(elems) => elems.iter().any(contains_error_ty),
         Ty::Map { key, value } => contains_error_ty(key) || contains_error_ty(value),

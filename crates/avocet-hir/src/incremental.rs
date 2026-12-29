@@ -467,6 +467,7 @@ fn format_type_expr(ty: &TypeExpr) -> String {
                 .map_or_else(|| "()".to_string(), |t| format_type_expr(t));
             format!("fn({ps})->{r}")
         }
+        TypeKind::Mut(inner) => format!("mut {}", format_type_expr(inner)),
         TypeKind::SelfType => "Self".to_string(),
         TypeKind::Error => "<error>".to_string(),
     }

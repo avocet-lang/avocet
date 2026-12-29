@@ -1193,6 +1193,10 @@ impl Formatter<'_> {
                     self.fmt_type(ret);
                 }
             }
+            TypeKind::Mut(inner) => {
+                self.push("mut ");
+                self.fmt_type(inner);
+            }
             TypeKind::Error => self.push("<error>"),
         }
     }

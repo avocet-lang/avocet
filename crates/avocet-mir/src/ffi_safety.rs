@@ -95,7 +95,7 @@ fn find_view(ty: &Ty) -> Option<String> {
     match ty {
         Ty::Named { name, args } if name == FFI_VIEW => (!args.is_empty()).then(|| ty.to_string()),
         Ty::Named { args, .. } => args.iter().find_map(find_view),
-        Ty::List(inner) | Ty::Optional(inner) => find_view(inner),
+        Ty::List(inner) | Ty::Optional(inner) | Ty::Mut(inner) => find_view(inner),
         Ty::Map { key, value } => find_view(key).or_else(|| find_view(value)),
         Ty::Result { ok, err } => find_view(ok).or_else(|| find_view(err)),
         Ty::Tuple(elems) => elems.iter().find_map(find_view),

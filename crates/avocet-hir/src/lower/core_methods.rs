@@ -1874,8 +1874,9 @@ impl BodyChecker<'_, '_> {
         // (RFC-0011). The closure cannot name the work list `a`, which stays alive and unchanged
         // until the comparison ends. A `mut` parameter keeps its own copy.
         if let HirExprKind::Lambda { params, .. } = &f.kind {
-            for p in params.iter().filter(|p| !p.is_mut) {
-                self.locals[p.local_id.0].borrowed = true;
+            for p in params {
+                let local = &mut self.locals[p.local_id.0];
+                local.borrowed = !local.is_mut;
             }
         }
         // `a[j]` goes first only when it is strictly less than `a[i]`: ties keep input order.

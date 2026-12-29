@@ -232,7 +232,9 @@ pub fn ty_contains_task_capability(ty: &Ty) -> Option<&'static str> {
             }
             None
         }
-        Ty::Optional(inner) | Ty::List(inner) => ty_contains_task_capability(inner),
+        Ty::Optional(inner) | Ty::List(inner) | Ty::Mut(inner) => {
+            ty_contains_task_capability(inner)
+        }
         Ty::Map { key, value } => {
             ty_contains_task_capability(key).or_else(|| ty_contains_task_capability(value))
         }

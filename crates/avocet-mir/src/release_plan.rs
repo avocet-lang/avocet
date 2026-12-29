@@ -451,6 +451,11 @@ impl Builder<'_, '_> {
                 }
                 Runtime(RuntimeRelease::Closure)
             }
+            // An address: the caller keeps the value.
+            Ty::Mut(inner) => {
+                self.visit(inner)?;
+                Trivial
+            }
             Ty::List(elem) => List(self.visit(elem)?),
             Ty::Map { key, value } => {
                 if !matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str) {
@@ -570,7 +575,7 @@ pub fn native_callable_value(ty: &Ty) -> bool {
         Ty::Fn { params, ret } => {
             params.iter().all(native_callable_value) && native_callable_value(ret)
         }
-        Ty::List(inner) | Ty::Optional(inner) => native_callable_value(inner),
+        Ty::List(inner) | Ty::Optional(inner) | Ty::Mut(inner) => native_callable_value(inner),
         Ty::Map { key, value } => {
             crate::map_value::is_supported_map_key(key) && native_callable_value(value)
         }

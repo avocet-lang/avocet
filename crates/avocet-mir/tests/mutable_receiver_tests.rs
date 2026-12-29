@@ -70,3 +70,21 @@ fn mutable_places_and_other_methods_are_accepted() {
         assert!(found.is_empty(), "{source}: {found:?}");
     }
 }
+
+/// Hotfix 12u: a call of a function value checks its `mut` arguments as a direct call does.
+#[test]
+fn a_mut_argument_of_a_closure_is_a_mutable_place_passed_once() {
+    let source = "struct P { x: i64 }\nfn f(c: i64) {\n    let mut n = 1\n    let mut p = P { x: 1 }\n    let one = |x: mut i64| { x += 1 }\n    let two = |x: mut i64, y: mut i64| { x += y }\n    CALL\n}\n";
+    for (call, code) in [
+        ("one(c)", "E2042"),
+        ("one(4)", "E2042"),
+        ("two(n, n)", "E2041"),
+        ("two(p.x, p.x)", "E2041"),
+        ("two(p.x, n)", ""),
+    ] {
+        let found = errors(&source.replace("CALL", call));
+        let codes: Vec<&str> = found.iter().map(|d| &d[..5]).collect();
+        let expected: Vec<&str> = Some(code).filter(|c| !c.is_empty()).into_iter().collect();
+        assert_eq!(codes, expected, "{call}: {found:?}");
+    }
+}

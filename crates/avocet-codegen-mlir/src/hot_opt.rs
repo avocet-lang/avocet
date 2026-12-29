@@ -120,7 +120,10 @@ fn analyze_ops(ops: &[MlirOp], summary: &mut FuncSummary) {
                 summary.has_traps = true;
             }
             MlirOp::AvocetGeneric { op_name, .. } => {
-                if op_name == "avocet.bounds_trap" || op_name == "avocet.trap" {
+                if op_name == "avocet.invoke" {
+                    summary.has_calls = true;
+                    summary.has_mem_writes = true;
+                } else if op_name == "avocet.bounds_trap" || op_name == "avocet.trap" {
                     summary.has_traps = true;
                 } else if matches!(
                     op_name.as_str(),

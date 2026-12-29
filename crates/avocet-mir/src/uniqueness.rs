@@ -680,6 +680,7 @@ fn substitute(ty: &Ty, generics: &[String], args: &[Ty]) -> Ty {
         },
         Ty::List(e) => Ty::List(Box::new(sub(e))),
         Ty::Optional(e) => Ty::Optional(Box::new(sub(e))),
+        Ty::Mut(e) => Ty::Mut(Box::new(sub(e))),
         Ty::Tuple(es) => Ty::Tuple(es.iter().map(sub).collect()),
         Ty::Map { key, value } => Ty::Map {
             key: Box::new(sub(key)),

@@ -319,6 +319,8 @@ pub enum TypeKind {
         params: Vec<TypeExpr>,
         return_type: Option<Box<TypeExpr>>,
     },
+    /// A `mut` parameter of a function type: `fn(mut i64)`.
+    Mut(Box<TypeExpr>),
     SelfType,
     Error,
 }

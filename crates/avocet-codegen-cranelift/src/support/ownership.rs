@@ -1137,7 +1137,7 @@ fn cfg_body_supported(
                 && matches!(operand_ty(&map.operand), Some(Ty::Map { key: k, .. }) if operand_ty(&key.operand).as_ref() == Some(k.as_ref())));
         }
         if callee == "value.__invoke" {
-            return matches!(args, [value, rest @ ..] if args.iter().all(|arg| !arg.pass_by_mut && arg_supported(arg))
+            return matches!(args, [value, rest @ ..] if !value.pass_by_mut && args.iter().all(arg_supported)
                 && matches!(operand_ty(&value.operand), Some(Ty::Fn { params, .. }) if params.len() == rest.len()));
         }
         if let Some((kind, target)) = jit_task::closure_call(callee) {
@@ -2791,7 +2791,7 @@ fn mentions_type_param(def: &avocet_hir::HirEnum, ty: &Ty) -> bool {
         Ty::Named { args, .. } => {
             enum_type_param(def, ty) || args.iter().any(|arg| mentions_type_param(def, arg))
         }
-        Ty::List(elem) | Ty::Optional(elem) => mentions_type_param(def, elem),
+        Ty::List(elem) | Ty::Optional(elem) | Ty::Mut(elem) => mentions_type_param(def, elem),
         Ty::Tuple(elems) => elems.iter().any(|elem| mentions_type_param(def, elem)),
         Ty::Result { ok, err } => mentions_type_param(def, ok) || mentions_type_param(def, err),
         Ty::Map { key, value } => mentions_type_param(def, key) || mentions_type_param(def, value),

@@ -297,6 +297,10 @@ impl FnLowerer<'_> {
         {
             let mut operands = vec![self.lower_place_read(closure, ops)];
             for (arg, ty) in args[1..].iter().zip(&params) {
+                if arg.pass_by_mut {
+                    operands.push(self.lower_wasm_mut_arg(arg, ops));
+                    continue;
+                }
                 let value = self.lower_operand(&arg.operand, ops);
                 let expected = ty_to_mlir(ty);
                 let value = self.coerce_type(value.0, &value.1, &expected, ops);

@@ -1484,7 +1484,16 @@ impl<'a> Parser<'a> {
                 let mut params = Vec::new();
                 if let Some(open) = self.expect(&TokenKind::LParen, ErrorCode::E1022) {
                     while !self.is_eof() && !self.check(&TokenKind::RParen) {
-                        params.push(self.parse_type());
+                        let start = self.current().span;
+                        let is_mut = self.eat(&TokenKind::Mut).is_some();
+                        let mut param = self.parse_type();
+                        if is_mut {
+                            param = TypeExpr {
+                                span: start.merge(param.span),
+                                kind: TypeKind::Mut(Box::new(param)),
+                            };
+                        }
+                        params.push(param);
                         if self.eat(&TokenKind::Comma).is_none() {
                             break;
                         }

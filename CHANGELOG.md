@@ -127,6 +127,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Traits for built-in types.** `impl Doubled for i64` can be called, also for `str`, `[T]`, `T?`, maps, tuples, standard library types, types of other modules and generic types with fixed arguments (`Box<i64>`). These were `E4008`, `E4014` or `E4017`. A bound on an implementation is now checked where a type has to satisfy the trait. Methods of a built-in type without a trait, and `impl<T> Tr for T`, are `E4001`.
 - **Functions of a type.** `Point.origin()` and `lib.Counter.new()` call the functions that an `impl` declares without `self`; they were `E4002` or `E4008`. Type arguments follow the function name (`Box.empty<i64>()`). A call on a value (`p.origin()`), which failed in the build, is `E4008` in `check`. A function named like a variant of its enum is `E4004`.
 - **Handles passed by `mut`.** In a Debug build and in `avocet test`, a variable of type `Id<T>` or `Id<T>?` passed to a `mut` parameter held a wrong handle after the call.
+- **`mut` parameters of closures.** `|x: mut i64| { x += 1 }` changed a copy, and the variable of the caller kept its value. The function type is written `fn(mut i64)`, and calls follow the rules of `mut` arguments. A closure with a `mut` parameter passed as `fn([T])` changes its own copy; it changed the list of the caller.
 
 ## [0.1.6] - 2026-12-25
 

@@ -93,6 +93,8 @@ pub enum Ty {
         params: Vec<Ty>,
         ret: Box<Ty>,
     },
+    /// A `mut` parameter of a [`Ty::Fn`], passed by address. It occurs nowhere else.
+    Mut(Box<Ty>),
     /// User-defined or unresolved named type (e.g. struct/enum/generic param).
     Named {
         name: String,
@@ -131,6 +133,19 @@ pub fn int_literal_value(raw: &str) -> Option<i128> {
 }
 
 impl Ty {
+    /// The type of a parameter in a function type.
+    pub fn of_param(ty: Self, is_mut: bool) -> Self {
+        if is_mut { Self::Mut(Box::new(ty)) } else { ty }
+    }
+
+    /// The type of the values a parameter of a function type takes.
+    pub fn param_value(&self) -> &Self {
+        match self {
+            Self::Mut(inner) => inner,
+            other => other,
+        }
+    }
+
     /// The values of an integer type, inclusive.
     pub const fn int_range(&self) -> Option<(i128, i128)> {
         Some(match self {
@@ -212,9 +227,9 @@ impl Ty {
         };
         match (self, other) {
             (Self::Error, _) | (_, Self::Error) => true,
-            (Self::Optional(a), Self::Optional(b)) | (Self::List(a), Self::List(b)) => {
-                a.agrees_with(b)
-            }
+            (Self::Optional(a), Self::Optional(b))
+            | (Self::List(a), Self::List(b))
+            | (Self::Mut(a), Self::Mut(b)) => a.agrees_with(b),
             (Self::Result { ok: o1, err: e1 }, Self::Result { ok: o2, err: e2 }) => {
                 o1.agrees_with(o2) && e1.agrees_with(e2)
             }
@@ -312,6 +327,7 @@ impl Ty {
                 Self::Tuple(elems.iter().map(|e| e.substitute(mapping)).collect())
             }
             Self::Optional(inner) => Self::Optional(Box::new(inner.substitute(mapping))),
+            Self::Mut(inner) => Self::Mut(Box::new(inner.substitute(mapping))),
             Self::Result { ok, err } => Self::Result {
                 ok: Box::new(ok.substitute(mapping)),
                 err: Box::new(err.substitute(mapping)),
@@ -335,6 +351,11 @@ impl Ty {
             return;
         }
         match (pattern, actual) {
+            (Self::Mut(p), Self::Mut(a)) => {
+                Self::infer_generic_bindings(p, a, generic_params, bindings);
+            }
+            // `fn(T)` is not the type of a function with a `mut` parameter.
+            (_, Self::Mut(_)) => {}
             (Self::Named { name, args }, _)
                 if args.is_empty() && generic_params.iter().any(|g| g == name) =>
             {
@@ -406,7 +427,9 @@ impl Ty {
             Self::Named { name, args } => {
                 (args.is_empty() && name == param) || args.iter().any(|a| a.mentions_param(param))
             }
-            Self::List(inner) | Self::Optional(inner) => inner.mentions_param(param),
+            Self::List(inner) | Self::Optional(inner) | Self::Mut(inner) => {
+                inner.mentions_param(param)
+            }
             Self::Map { key, value } => key.mentions_param(param) || value.mentions_param(param),
             Self::Tuple(elems) => elems.iter().any(|e| e.mentions_param(param)),
             Self::Result { ok, err } => ok.mentions_param(param) || err.mentions_param(param),
@@ -427,7 +450,7 @@ impl Ty {
     pub fn contains_error(&self) -> bool {
         match self {
             Self::Error => true,
-            Self::List(inner) | Self::Optional(inner) => inner.contains_error(),
+            Self::List(inner) | Self::Optional(inner) | Self::Mut(inner) => inner.contains_error(),
             Self::Map { key, value } => key.contains_error() || value.contains_error(),
             Self::Tuple(elems) => elems.iter().any(Self::contains_error),
             Self::Result { ok, err } => ok.contains_error() || err.contains_error(),
@@ -476,6 +499,7 @@ impl fmt::Display for Ty {
             Self::Optional(inner) if matches!(**inner, Self::Fn { .. }) => write!(f, "({inner})?"),
             Self::Optional(inner) => write!(f, "{inner}?"),
             Self::Result { ok, err } => write!(f, "Result<{ok}, {err}>"),
+            Self::Mut(inner) => write!(f, "mut {inner}"),
             Self::Fn { params, ret } => {
                 f.write_str("fn(")?;
                 for (i, p) in params.iter().enumerate() {

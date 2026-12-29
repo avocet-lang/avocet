@@ -198,7 +198,7 @@ pub fn ty_to_wit(ty: &Ty) -> String {
             (o, e) => format!("result<{}, {}>", ty_to_wit(o), ty_to_wit(e)),
         },
         Ty::Named { name, .. } => to_wit_ident(name),
-        Ty::Unit | Ty::Error | Ty::Fn { .. } => "s64".to_string(),
+        Ty::Unit | Ty::Error | Ty::Fn { .. } | Ty::Mut(_) => "s64".to_string(),
     }
 }
 
@@ -663,7 +663,9 @@ impl<'a> WitInterface<'a> {
             | Ty::F32
             | Ty::F64
             | Ty::Str => Ok(()),
-            Ty::Map { .. } | Ty::Fn { .. } | Ty::Unit | Ty::Error => Err(format!("type '{ty}'")),
+            Ty::Map { .. } | Ty::Fn { .. } | Ty::Mut(_) | Ty::Unit | Ty::Error => {
+                Err(format!("type '{ty}'"))
+            }
             Ty::Tuple(elems) if elems.is_empty() => Err(format!("type '{ty}'")),
             Ty::Tuple(elems) => elems.iter().try_for_each(|e| {
                 self.validate_ty(e, stack, invalid_local, skip_other_local_errors)
