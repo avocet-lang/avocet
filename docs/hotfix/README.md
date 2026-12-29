@@ -30,7 +30,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 13a | P1 | [두 트레이트의 메서드 이름이 같으면 제한을 통한 호출도 컴파일하지 못함](2026-12-28-trait-method-name-overlap.md) | `T: Named`로 한 트레이트만 지정한 호출도 `E4017` | 초안 |
 | 13f | P1 | [`mut` 매개변수가 있는 함수를 값으로 쓸 수 없음](2026-12-28-function-value-mut-parameter.md) | `let step = increment`가 `E4017`. 함수 타입에도 `mut`를 적을 수 없음 | 초안 |
 | 13g | P1 | [표준 라이브러리 함수를 값으로 쓸 수 없음](2026-12-28-std-function-value.md) | `let root = std.math.sqrt`를 `E4002`로 거부 | 초안 |
-| 13h | P1 | [컬렉션 메서드에 variant 생성자와 클로저 변수를 넘길 수 없음](2026-12-28-variant-constructor-adapter.md) | `[1, 2].map(Command.Set)`을 `E4001`로 거부 | 초안 |
 | 13q | P1 | [`TaskScope`를 받은 함수에서 태스크를 만들 수 없음](2026-12-28-scope-parameter-spawn.md) | `TaskScope` 매개변수의 `spawn`을 `E2044`로 거부 | 초안 |
 | 13r | P1 | [커널이 호출하는 함수에 반복문과 가변 변수를 쓸 수 없음](2026-12-28-kernel-function-body.md) | 커널이 호출하는 함수의 반복문과 가변 변수를 거부 | 초안 |
 | 13s | P1 | [커널에서 제네릭 함수를 호출하면 힙 타입으로 잘못 판단함](2026-12-28-kernel-generic-function.md) | `i64`로 호출한 제네릭 함수를 힙 타입 `T`로 보고 `E5010`으로 거부 | 초안 |

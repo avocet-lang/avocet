@@ -415,6 +415,14 @@ impl B {
         let ty = tail.ty.clone();
         self.e(HirExprKind::Block(self.block(stmts, Some(tail))), ty)
     }
+    /// `value`, after `stmts` if there are any.
+    fn after(self, stmts: Vec<HirStmt>, value: HirExpr) -> HirExpr {
+        if stmts.is_empty() {
+            value
+        } else {
+            self.block_expr(stmts, value)
+        }
+    }
     fn while_(self, cond: HirExpr, body: Vec<HirStmt>) -> HirStmt {
         HirStmt::While {
             condition: cond,
@@ -1035,7 +1043,29 @@ impl BodyChecker<'_, '_> {
             params,
             ret: Box::new(ret_hint),
         };
-        let f = self.check_expr(arg, Some(&hint));
+        let mut f = self.check_expr(arg, Some(&hint));
+        // A variant constructor and a function of another module are called directly.
+        if matches!(f.ty, Ty::Fn { .. })
+            && matches!(
+                f.kind,
+                HirExprKind::EnumVariant { .. } | HirExprKind::ConstRef { .. }
+            )
+            && matches!(&f.ty, Ty::Fn { params, .. } if params.len() == arity)
+        {
+            f = self.instantiated_call(arg, &[], arity, &hint, f.span);
+        }
+        if let (Ty::Fn { params: given, .. }, Ty::Fn { params, .. }) = (&f.ty, &hint)
+            && given.len() == arity
+        {
+            // The values are passed as they are, so both types have to be the same.
+            for (given, passed) in given.clone().iter().zip(params) {
+                if !passed.is_assignable_from(given) {
+                    self.expect_assignable(passed, given, f.span, "parameter of the closure");
+                } else {
+                    self.expect_assignable(given, passed, f.span, "argument of the closure");
+                }
+            }
+        }
         let ret = match &f.ty {
             Ty::Fn { params, ret } if params.len() == arity => ret.as_ref().clone(),
             Ty::Fn { params, .. } => {
@@ -1061,30 +1091,41 @@ impl BodyChecker<'_, '_> {
                 Ty::Error
             }
         };
-        match &f.kind {
-            HirExprKind::Lambda { body, .. } if escapes_closure(body) => {
-                self.lowerer.emit_error(
-                    ErrorCode::E4015,
-                    "'return' and '?' cannot be used inside a closure passed to a collection method; the closure body is inlined into the enclosing function.",
-                    f.span,
-                    "compute the value without leaving the closure, or use a 'for' loop",
-                );
-            }
-            HirExprKind::Lambda { .. } | HirExprKind::FnRef(_) | HirExprKind::Error => {}
-            _ if f.ty.is_error() => {}
-            _ => {
-                self.lowerer.emit_error(
-                    ErrorCode::E4001,
-                    "Collection methods take a closure literal ('|x| ...') or a function name, not a closure stored in a variable.",
-                    f.span,
-                    "pass the closure literal directly",
-                );
-            }
+        if let HirExprKind::Lambda { body, .. } = &f.kind
+            && escapes_closure(body)
+        {
+            self.lowerer.emit_error(
+                ErrorCode::E4015,
+                "'return' and '?' cannot be used inside a closure passed to a collection method; the closure body is inlined into the enclosing function.",
+                f.span,
+                "compute the value without leaving the closure, or use a 'for' loop",
+            );
         }
         (f, ret)
     }
 
-    /// `f(args)` with the closure body inlined (or a direct call for a function name).
+    /// Evaluates a function value other than a closure literal or a function name once, after
+    /// the receiver. Returns the statements to run first, the receiver and the callable.
+    fn hold_callable(
+        &mut self,
+        b: B,
+        recv: HirExpr,
+        f: HirExpr,
+    ) -> (Vec<HirStmt>, HirExpr, HirExpr) {
+        if matches!(
+            f.kind,
+            HirExprKind::Lambda { .. } | HirExprKind::FnRef(_) | HirExprKind::Error
+        ) {
+            return (Vec::new(), recv, f);
+        }
+        let (mut stmts, recv) = self.bind_before(b, "xs", recv, &f);
+        let (held, f) = self.bind(b, "f", f);
+        stmts.extend(held);
+        (stmts, recv, f)
+    }
+
+    /// `f(args)`: the closure body inlined, a direct call for a function name, and an indirect
+    /// call for any other function value.
     fn apply(b: B, f: &HirExpr, args: Vec<HirExpr>, ret: &Ty) -> HirExpr {
         match &f.kind {
             HirExprKind::Lambda { params, body } => {
@@ -1102,7 +1143,14 @@ impl BodyChecker<'_, '_> {
                 },
                 ret.clone(),
             ),
-            _ => b.e(HirExprKind::Error, ret.clone()),
+            HirExprKind::Error => b.e(HirExprKind::Error, ret.clone()),
+            _ => b.e(
+                HirExprKind::Call {
+                    callee: HirCallee::Dynamic(Box::new(f.clone())),
+                    args,
+                },
+                ret.clone(),
+            ),
         }
     }
 
@@ -1130,16 +1178,7 @@ impl BodyChecker<'_, '_> {
                 "compute the value without leaving the closure, or use 'match'",
             );
         }
-        let call = |x: HirExpr, ret: &Ty| match &f.kind {
-            HirExprKind::Lambda { .. } | HirExprKind::FnRef(_) => Self::apply(b, &f, vec![x], ret),
-            _ => b.e(
-                HirExprKind::Call {
-                    callee: HirCallee::Dynamic(Box::new(f.clone())),
-                    args: vec![x],
-                },
-                ret.clone(),
-            ),
-        };
+        let call = |x: HirExpr, ret: &Ty| Self::apply(b, &f, vec![x], ret);
         let wrap = |callee: HirCallee, v: HirExpr, ty: &Ty| {
             b.e(
                 HirExprKind::Call {
@@ -1486,7 +1525,9 @@ impl BodyChecker<'_, '_> {
                         "expected a predicate",
                     );
                 }
-                self.expand_unary(b, name, recv, elem, &f, &ret)
+                let (stmts, recv, f) = self.hold_callable(b, recv, f);
+                let out = self.expand_unary(b, name, recv, elem, &f, &ret);
+                b.after(stmts, out)
             }
             "fold" => {
                 if args.len() != 2 {
@@ -1513,6 +1554,7 @@ impl BodyChecker<'_, '_> {
                 } else {
                     self.bind_before(b, "xs", recv, &init)
                 };
+                let (held, recv, f) = self.hold_callable(b, recv, f);
                 let acc = self.tmp("acc", &acc_ty, true, b.span);
                 let x = self.tmp("x", elem, false, b.span);
                 let step = Self::apply(
@@ -1522,15 +1564,14 @@ impl BodyChecker<'_, '_> {
                     &acc_ty,
                 );
                 let input_ty = recv.ty.clone();
-                stmts.extend([
-                    b.let_(acc, init),
-                    b.for_(
-                        x,
-                        elem,
-                        recv.clone(),
-                        vec![b.set(acc, &acc_ty, AssignOp::Assign, step)],
-                    ),
-                ]);
+                stmts.push(b.let_(acc, init));
+                stmts.extend(held);
+                stmts.push(b.for_(
+                    x,
+                    elem,
+                    recv.clone(),
+                    vec![b.set(acc, &acc_ty, AssignOp::Assign, step)],
+                ));
                 let mut graph = IterationAdapterGraph::from_expression(&recv)
                     .unwrap_or_else(|| IterationAdapterGraph::empty(input_ty.clone()));
                 graph.append(
@@ -1570,7 +1611,9 @@ impl BodyChecker<'_, '_> {
                         "expected '|a, b| a < b'",
                     );
                 }
-                self.expand_merge_sort(b, recv, elem, &f)
+                let (stmts, recv, f) = self.hold_callable(b, recv, f);
+                let out = self.expand_merge_sort(b, recv, elem, &f);
+                b.after(stmts, out)
             }
             _ => return Ok(self.unknown_method(recv, method, args, LIST_METHODS)),
         };

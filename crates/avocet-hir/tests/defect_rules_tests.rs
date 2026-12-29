@@ -774,3 +774,59 @@ fn main() {}"#,
         accepts(source);
     }
 }
+
+/// Hotfix 13h: a stored function value has to take the element and return what the adapter needs.
+#[test]
+fn adapters_check_the_type_of_a_function_value() {
+    for (source, code, text) in [
+        (
+            r#"fn main() {
+    let size = |s: str| s.len()
+    let n = [1].map(size)
+}"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn main() {
+    let n = [1].map(|s: str| s.len())
+}"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn size(s: str) -> i64 { return s.len() }
+fn main() {
+    let n = [1].map(size)
+}"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn size(s: i64?) -> i64 { return s ?? 0 }
+fn main() {
+    let n = [1].map(size)
+}"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn main() {
+    let double = |x: i64| x * 2
+    let n = [1].filter(double)
+}"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn main() {
+    let add = |a: i64, b: i64| a + b
+    let n = [1].map(add)
+}"#,
+            "E4003",
+            "",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

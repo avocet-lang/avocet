@@ -228,6 +228,7 @@ macro_rules! edges {
 }
 
 edges! {
+    adapter_function_values,
     async_block_returns: native,
     bitwise_widths,
     clones,
@@ -250,6 +251,7 @@ edges! {
     predicate_receivers,
     receiver_snapshots: native,
     result_payload_wrapping,
+    sort_by_function_value: native,
     sorted_widths: native,
     type_bounds,
     unit_returns,
@@ -303,4 +305,5 @@ cases! {
     u64_to_str: native,
     unit_return_value,
     unit_variant_type_argument,
+    variant_constructor_adapter,
 }
