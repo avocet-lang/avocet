@@ -37,6 +37,7 @@ mod baseline;
 mod calls;
 mod checked_ops;
 mod coerce;
+mod collection_calls;
 mod consts;
 mod contracts;
 mod descriptors;
