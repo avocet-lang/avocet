@@ -190,6 +190,7 @@ macro_rules! cases {
 }
 
 cases! {
+    comparison_parsed_as_generic_call,
     contract_bitwise,
     contract_coalesce,
     contract_list_index,

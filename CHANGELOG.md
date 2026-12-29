@@ -77,6 +77,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`Duration.div` by any `i64` expression.** Native targets accepted only integer literals other than `0` and `-1` and rejected the rest with `E4017`. The JIT, Debug, LLVM Release, and WASM now divide by any `i64` value and trap with `E3020` for zero and `E3021` for the least duration divided by `-1`; WASM stopped without a code before.
 - **Length contract of `std.par.zip_map`.** Lists of different lengths now trap with `E3012` in the JIT, Debug, Release, and GPU builds; the longer list was cut before. The check is left out only when the compiler proves the lengths equal. Programs that relied on the cut now stop. Native executables also print `E3012: contract precondition failed` for every unmet `requires`, which had no code before.
 - **`invariant` checks on transitively reached structs.** Records obtained through an intermediate module without a direct `use` of the defining module now also propagate their definitions, methods, trait impls, and `invariant` checks across JIT, Debug, LLVM Release, WASM, MCP, and LSP. Programs that relied on the missing check now stop.
+- **Comparisons read as type arguments.** `both(a < b, c > (d))` passes two comparisons. A `<` in an expression opens type arguments only when it is attached to the name before it.
 
 ## [0.1.6] - 2026-12-25
 

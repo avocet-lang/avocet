@@ -2068,7 +2068,8 @@ impl<'a> Parser<'a> {
             TokenKind::Lt
                 if !self.current().leading_newline
                     && matches!(lhs.kind, ExprKind::Ident(_) | ExprKind::Field { .. })
-                    && self.looks_like_generic_call(lhs.span.end == self.current().span.start) =>
+                    && lhs.span.end == self.current().span.start
+                    && self.looks_like_generic_call() =>
             {
                 let lt_open = self.bump();
                 let mut generic_args = Vec::new();
@@ -2228,7 +2229,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn looks_like_generic_call(&self, adjacent: bool) -> bool {
+    /// Whether the `<` attached to a name opens type arguments. A `<` after a space compares.
+    fn looks_like_generic_call(&self) -> bool {
         if !self.check(&TokenKind::Lt) {
             return false;
         }
@@ -2239,11 +2241,10 @@ impl<'a> Parser<'a> {
                 TokenKind::Lt => {
                     depth += 1;
                 }
-                // `>>` closes two lists. In `f(a < b, c < d >> (e))` it is a shift: only a `<`
-                // attached to its name opens type arguments that `>>` can close.
+                // `>>` closes two lists.
                 kind @ (TokenKind::Gt | TokenKind::Shr) => {
                     let closes = if *kind == TokenKind::Shr { 2 } else { 1 };
-                    if depth < closes || (closes == 2 && !adjacent) {
+                    if depth < closes {
                         return false;
                     }
                     depth -= closes;
@@ -2267,7 +2268,7 @@ impl<'a> Parser<'a> {
                                     )
                             })
                         };
-                        if adjacent && ends_value(after) {
+                        if ends_value(after) {
                             return true;
                         }
                         return match after {
@@ -2294,13 +2295,12 @@ impl<'a> Parser<'a> {
                 | TokenKind::Comma
                 | TokenKind::LBracket
                 | TokenKind::RBracket
-                | TokenKind::Question => {}
-                TokenKind::LParen
+                | TokenKind::Question
+                | TokenKind::LParen
                 | TokenKind::RParen
                 | TokenKind::LBrace
                 | TokenKind::RBrace
-                | TokenKind::Colon
-                    if adjacent => {}
+                | TokenKind::Colon => {}
                 _ => return false,
             }
             offset += 1;

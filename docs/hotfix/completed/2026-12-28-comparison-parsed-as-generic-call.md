@@ -1,6 +1,6 @@
 # Hotfix: 비교식 두 개를 제네릭 호출로 읽음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `PAR-4` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/comparison_parsed_as_generic_call.avo`](../../testset/defects/comparison_parsed_as_generic_call.avo)
+케이스: [`testset/defects/comparison_parsed_as_generic_call.avo`](../../../testset/defects/comparison_parsed_as_generic_call.avo)
 
 ```avocet
 fn both(left: bool, right: bool) -> bool {
@@ -90,23 +90,27 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/comparison_parsed_as_generic_call.avo`](../../testset/defects/comparison_parsed_as_generic_call.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/comparison_parsed_as_generic_call.avo`](../../../testset/defects/comparison_parsed_as_generic_call.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] `adjacent`가 거짓이면 제네릭 호출로 보지 않는다. `ident <T>(x)`처럼 띄어 쓴 기존 코드가 있는지 먼저 확인한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] `adjacent`가 거짓이면 제네릭 호출로 보지 않는다. `ident <T>(x)`처럼 띄어 쓴 기존 코드가 있는지 먼저 확인한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “spaced comparisons are separate arguments” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `comparison_parsed_as_generic_call` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-parser` 전체, `cli_fmt_e2e`, `language_spec_code_blocks_e2e`, `language_generic_inference_e2e`, `language_function_values_e2e` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+`looks_like_generic_call`을 `<`가 이름에 붙었을 때만 호출한다. 띄어 쓴 `<`는 뒤에 무엇이 오든 비교식이다. 판정 함수 안의 `adjacent` 분기는 필요 없어져 제거했다.
+
+저장소의 `.avo` 파일과 문서 예제에 `이름 <T>(x)`처럼 띄어 쓴 제네릭 호출은 없다. 문법의 `CallSuffix` 설명과 `>>` 설명에 같은 규칙을 적었다. 구문 분석의 결함이므로 백엔드 변경은 없다.
+
+[`expression_tests.rs`](../../../crates/avocet-parser/tests/expression_tests.rs)의 `a_spaced_less_than_compares`가 인자 수와 타입 인자 수를 확인한다.
