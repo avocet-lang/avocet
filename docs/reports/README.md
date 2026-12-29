@@ -52,6 +52,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [analysis-sharing-windows.md](benchmarks/analysis-sharing-windows.md) | 패스별 분석의 계산 횟수와 비용, 이름 색인·공통 생존 분석 도입 전후의 시간과 결과물 비교 (Windows) |
 | [large-function-policy-windows.md](benchmarks/large-function-policy-windows.md) | Cranelift 변수 축소 전후의 Debug 시간·메모리와 큰 함수 경고(`W7001`)의 기준 측정 (Windows) |
 | [compile-time-long-functions-windows.md](benchmarks/compile-time-long-functions-windows.md) | 긴 함수의 컴파일 시간이 제곱으로 늘던 원인과 수정 전후 시간·메모리·결과물 비교 (Windows) |
 | [0.1.7-w11-wasm-memory-and-map.md](benchmarks/0.1.7-w11-wasm-memory-and-map.md) | WASM 할당·해제와 Map의 실행 시간, 메모리 재사용, 코드 크기 (Linux, Wasmtime) |

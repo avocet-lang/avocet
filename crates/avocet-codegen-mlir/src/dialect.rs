@@ -660,6 +660,22 @@ pub enum MlirTerminator {
     },
 }
 
+impl MlirTerminator {
+    /// The labels of the blocks this terminator can jump to, in order.
+    pub fn targets(&self) -> impl Iterator<Item = &str> {
+        let targets = match self {
+            MlirTerminator::Br { target } => [Some(target), None],
+            MlirTerminator::CondBr {
+                then_target,
+                else_target,
+                ..
+            } => [Some(then_target), Some(else_target)],
+            MlirTerminator::Return { .. } => [None, None],
+        };
+        targets.into_iter().flatten().map(String::as_str)
+    }
+}
+
 /// Basic block inside an [`MlirFunc`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MlirBlock {

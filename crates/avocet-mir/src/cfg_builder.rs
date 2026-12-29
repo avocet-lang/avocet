@@ -297,6 +297,7 @@ impl<'a> CfgFnBuilder<'a> {
             temps: self.temps,
             blocks: self.blocks,
             elided_rc_pairs: 0,
+            control_flow: Default::default(),
         }
     }
 

@@ -154,7 +154,8 @@ pub(super) fn direct_values(config: &BodyConfig<'_>) -> DirectValues {
             }
         }
 
-        let dominators = cfg.dominators();
+        let flow = cfg.control_flow();
+        let dominators = flow.dominators();
         let mut read = |place: &MirPlace, at: Point| {
             if let Some(slot) = slot_of(place)
                 && let Writes::One(write) = writes[slot]

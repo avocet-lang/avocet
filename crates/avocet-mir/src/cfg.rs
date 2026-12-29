@@ -9,6 +9,7 @@
 //! - `ensures` postcondition checks immediately before returning
 
 use std::fmt::{self, Write};
+use std::sync::Arc;
 
 use avocet_diag::ByteSpan;
 use avocet_hir::{EnumId, FloatUnaryOp, FnId, LocalId, StructId, Ty};
@@ -16,7 +17,7 @@ use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 
 pub use crate::cfg_locals::MirCfgLocals;
-use crate::dominators::Dominators;
+use crate::control_flow::{ControlFlow, ControlFlowCache};
 
 /// Identifier of a basic block within a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -681,27 +682,30 @@ pub enum MirTerminator {
 
 impl MirTerminator {
     /// Returns all outgoing successor [`BlockId`]s referenced by this terminator.
-    pub fn successors(&self) -> Vec<BlockId> {
-        match self {
-            MirTerminator::Goto { target } => vec![*target],
+    pub fn successors(&self) -> impl Iterator<Item = BlockId> + '_ {
+        let (fixed, arms, otherwise) = match self {
+            MirTerminator::Goto { target } => ([Some(*target), None], &[][..], None),
             MirTerminator::SwitchBool {
                 then_bb, else_bb, ..
-            } => vec![*then_bb, *else_bb],
-            MirTerminator::SwitchTry { ok_bb, err_bb, .. } => vec![*ok_bb, *err_bb],
+            } => ([Some(*then_bb), Some(*else_bb)], &[][..], None),
+            MirTerminator::SwitchTry { ok_bb, err_bb, .. } => {
+                ([Some(*ok_bb), Some(*err_bb)], &[][..], None)
+            }
             MirTerminator::SwitchReuse {
                 reuse_bb, cow_bb, ..
-            } => vec![*reuse_bb, *cow_bb],
+            } => ([Some(*reuse_bb), Some(*cow_bb)], &[][..], None),
             MirTerminator::SwitchMatch {
                 arms, otherwise, ..
-            } => {
-                let mut succs: Vec<BlockId> = arms.iter().map(|(_, bb)| *bb).collect();
-                if let Some(bb) = otherwise {
-                    succs.push(*bb);
-                }
-                succs
+            } => ([None, None], &arms[..], *otherwise),
+            MirTerminator::Return { .. } | MirTerminator::Unreachable => {
+                ([None, None], &[][..], None)
             }
-            MirTerminator::Return { .. } | MirTerminator::Unreachable => Vec::new(),
-        }
+        };
+        fixed
+            .into_iter()
+            .flatten()
+            .chain(arms.iter().map(|(_, target)| *target))
+            .chain(otherwise)
     }
 }
 
@@ -854,6 +858,9 @@ pub struct MirCfgBody {
     pub blocks: Vec<BasicBlock>,
     #[serde(default)]
     pub elided_rc_pairs: usize,
+    /// Read through [`MirCfgBody::control_flow`].
+    #[serde(skip)]
+    pub control_flow: ControlFlowCache,
 }
 
 impl MirCfgBody {
@@ -873,85 +880,15 @@ impl MirCfgBody {
         (place.to_string() == name).then_some(place)
     }
 
-    /// The dominator tree of the blocks.
-    pub fn dominators(&self) -> Dominators {
-        let mut preds = vec![Vec::new(); self.blocks.len()];
-        for (block, bb) in self.blocks.iter().enumerate() {
-            for succ in bb.terminator.successors() {
-                preds[succ.0].push(block);
-            }
-        }
-        Dominators::new(&preds)
-    }
-
-    /// For each block, whether some path leads from the block back to itself.
-    ///
-    /// Such a block shares its strongly connected component with another block or jumps to
-    /// itself. Tarjan's algorithm finds the components in one traversal, with a stack of its own
-    /// because a long function has a path as long as its block list.
-    pub fn blocks_on_cycles(&self) -> Vec<bool> {
-        struct Visit {
-            block: usize,
-            succs: std::vec::IntoIter<BlockId>,
-        }
-        let n = self.blocks.len();
-        let visit = |block: usize| Visit {
-            block,
-            succs: self.blocks[block].terminator.successors().into_iter(),
-        };
-        let mut on_cycle = vec![false; n];
-        // The visit order of each block, and the earliest open block its subtree reaches.
-        let mut order: Vec<Option<usize>> = vec![None; n];
-        let mut reach = vec![0; n];
-        // Visited blocks whose component is not complete yet.
-        let mut open = Vec::new();
-        let mut is_open = vec![false; n];
-        let mut visited = 0;
-        for root in 0..n {
-            if order[root].is_some() {
-                continue;
-            }
-            let mut path = vec![visit(root)];
-            while let Some(Visit { block, succs }) = path.last_mut() {
-                let block = *block;
-                if order[block].is_none() {
-                    order[block] = Some(visited);
-                    reach[block] = visited;
-                    visited += 1;
-                    open.push(block);
-                    is_open[block] = true;
-                }
-                if let Some(BlockId(succ)) = succs.next() {
-                    if succ >= n {
-                        continue;
-                    }
-                    match order[succ] {
-                        None => path.push(visit(succ)),
-                        Some(at) if is_open[succ] => {
-                            reach[block] = reach[block].min(at);
-                            on_cycle[block] |= succ == block;
-                        }
-                        Some(_) => {}
-                    }
-                    continue;
-                }
-                path.pop();
-                if let Some(parent) = path.last() {
-                    reach[parent.block] = reach[parent.block].min(reach[block]);
-                }
-                if order[block] == Some(reach[block]) {
-                    let is_single = open.last() == Some(&block);
-                    while let Some(member) = open.pop() {
-                        is_open[member] = false;
-                        on_cycle[member] |= !is_single;
-                        if member == block {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        on_cycle
+    /// The edges between the blocks and the analyses that depend on them alone. Computed again
+    /// only when the edges changed since the last request.
+    pub fn control_flow(&self) -> Arc<ControlFlow> {
+        self.control_flow.get(self.blocks.len(), || {
+            self.blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(block, bb)| bb.terminator.successors().map(move |succ| (block, succ.0)))
+        })
     }
 
     /// Verifies structural CFG well-formedness (valid entry block and successor IDs).

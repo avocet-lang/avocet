@@ -14,13 +14,17 @@ use crate::mir::MirProgram;
 use crate::perceus::needs_rc;
 use crate::uniqueness::{StructFields, place_ty, struct_fields};
 
+mod live_vars;
+
+use live_vars::LiveVars;
+
 /// Default maximum number of elements in a literal `[e0, ..., ek]` eligible for stack promotion.
 pub const MAX_STACK_LIST_ELEMS: usize = 16;
 
 /// Release-tuned maximum stack-promoted list length (64 × 8 bytes = 512 bytes) for scratch arrays.
 pub const RELEASE_MAX_STACK_LIST_ELEMS: usize = 64;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum VarKey {
     Local(usize),
     Temp(usize),
@@ -691,8 +695,10 @@ fn promote_non_escaping_in_body(
         }
     }
 
+    let live = LiveVars::new(body);
     keep_updated_shared_values_on_heap(
         body,
+        &live,
         structs,
         &var_types,
         &copy_edges,
@@ -703,6 +709,7 @@ fn promote_non_escaping_in_body(
 
     keep_values_outliving_their_slot_on_heap(
         body,
+        &live,
         &alloc_roots,
         &copy_edges,
         &alias_edges,
@@ -896,6 +903,7 @@ fn promote_non_escaping_in_body(
 #[allow(clippy::too_many_arguments)]
 fn keep_updated_shared_values_on_heap(
     body: &MirCfgBody,
+    live: &LiveVars<'_>,
     structs: &StructFields<'_>,
     var_types: &HashMap<VarKey, Ty>,
     copy_edges: &[(VarKey, VarKey)],
@@ -967,7 +975,7 @@ fn keep_updated_shared_values_on_heap(
     // only reads through it (`for x in xs` copies `xs` into a temporary it indexes) and is dead
     // wherever the object is updated.
     let readers = read_only_copies(body, copy_edges);
-    let live_readers = live_at_updates(body, &readers);
+    let live_readers = live_at_updates(body, live, &readers);
     for &(dst, src) in copy_edges {
         if matches!(src, VarKey::Local(_))
             && (!readers.contains(&dst) || live_readers.contains(&dst))
@@ -1142,111 +1150,18 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
 
 /// The temporaries of `tracked` that are live right after some in-place update (a field or
 /// element assignment): a later instruction still reads the object through them.
-fn live_at_updates(body: &MirCfgBody, tracked: &HashSet<VarKey>) -> HashSet<VarKey> {
-    if tracked.is_empty() {
-        return HashSet::new();
-    }
-    // Every tracked temporary an instruction or terminator names.
-    let uses = |inst: &MirInst| -> Vec<VarKey> {
-        let mut out = HashSet::new();
-        match inst {
-            MirInst::Assign { place, rvalue, .. } => {
-                if !matches!(place, MirPlace::Local { .. } | MirPlace::Temp(_))
-                    && let Some(k) = root_key(place)
-                {
-                    out.insert(k);
-                }
-                mark_rvalue_vars(rvalue, &mut out);
-            }
-            MirInst::Eval { rvalue, .. } => mark_rvalue_vars(rvalue, &mut out),
-            MirInst::CompoundAssign { place, operand, .. } => {
-                out.extend(root_key(place));
-                mark_operand_var(operand, &mut out);
-            }
-            MirInst::ListMove {
-                dst,
-                dst_index,
-                src,
-                src_index,
-                ..
-            } => {
-                out.extend(root_key(dst));
-                out.extend(root_key(src));
-                mark_operand_var(dst_index, &mut out);
-                mark_operand_var(src_index, &mut out);
-            }
-            MirInst::Dup { place, .. }
-            | MirInst::Drop { place, .. }
-            | MirInst::MakeUnique { place, .. }
-            | MirInst::PromoteAtomic { place, .. }
-            | MirInst::FfiPin { place, .. }
-            | MirInst::FfiUnpin { place, .. } => out.extend(root_key(place)),
-            MirInst::ContractCheck {
-                operand: Some(op), ..
-            } => {
-                mark_operand_var(op, &mut out);
-            }
-            _ => {}
-        }
-        out.into_iter().filter(|k| tracked.contains(k)).collect()
-    };
-    let def = |inst: &MirInst| match inst {
-        MirInst::Assign { place, .. } => exact_key(place).filter(|k| tracked.contains(k)),
-        _ => None,
-    };
-    let term_uses = |term: &crate::cfg::MirTerminator| -> Vec<VarKey> {
-        let mut out = HashSet::new();
-        match term {
-            crate::cfg::MirTerminator::SwitchBool { cond: op, .. }
-            | crate::cfg::MirTerminator::SwitchTry { scrutinee: op, .. }
-            | crate::cfg::MirTerminator::SwitchReuse { token: op, .. }
-            | crate::cfg::MirTerminator::SwitchMatch { scrutinee: op, .. }
-            | crate::cfg::MirTerminator::Return { value: Some(op) } => {
-                mark_operand_var(op, &mut out);
-            }
-            _ => {}
-        }
-        out.into_iter().filter(|k| tracked.contains(k)).collect()
-    };
-    let n = body.blocks.len();
-    let mut live_in: Vec<HashSet<VarKey>> = vec![HashSet::new(); n];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for idx in (0..n).rev() {
-            let bb = &body.blocks[idx];
-            let mut live: HashSet<VarKey> = bb
-                .terminator
-                .successors()
-                .iter()
-                .filter(|s| s.0 < n)
-                .flat_map(|s| live_in[s.0].iter().copied())
-                .collect();
-            live.extend(term_uses(&bb.terminator));
-            for inst in bb.insts.iter().rev() {
-                if let Some(k) = def(inst) {
-                    live.remove(&k);
-                }
-                live.extend(uses(inst));
-            }
-            if live != live_in[idx] {
-                live_in[idx] = live;
-                changed = true;
-            }
-        }
-    }
+fn live_at_updates(
+    body: &MirCfgBody,
+    live: &LiveVars<'_>,
+    tracked: &HashSet<VarKey>,
+) -> HashSet<VarKey> {
     let mut out = HashSet::new();
-    for bb in &body.blocks {
-        let mut live: HashSet<VarKey> = bb
-            .terminator
-            .successors()
-            .iter()
-            .filter(|s| s.0 < n)
-            .flat_map(|s| live_in[s.0].iter().copied())
-            .collect();
-        live.extend(term_uses(&bb.terminator));
-        for inst in bb.insts.iter().rev() {
-            let updates = matches!(
+    if tracked.is_empty() {
+        return out;
+    }
+    for block in 0..body.blocks.len() {
+        live.after_each(block, |inst, live| {
+            if matches!(
                 inst,
                 MirInst::Assign {
                     place: MirPlace::Field { .. } | MirPlace::Index { .. },
@@ -1255,15 +1170,10 @@ fn live_at_updates(body: &MirCfgBody, tracked: &HashSet<VarKey>) -> HashSet<VarK
                     place: MirPlace::Field { .. } | MirPlace::Index { .. },
                     ..
                 }
-            );
-            if updates {
-                out.extend(live.iter().copied());
+            ) {
+                out.extend(live.iter().filter(|key| tracked.contains(key)));
             }
-            if let Some(k) = def(inst) {
-                live.remove(&k);
-            }
-            live.extend(uses(inst));
-        }
+        });
     }
     out
 }
@@ -1302,7 +1212,7 @@ fn mark_mutated_receiver(
 }
 
 /// Marks the root binding of a receiver that CFG MIR spells in the callee (`b.items`).
-fn mark_spelled_receiver(receiver: &str, body: &MirCfgBody, out: &mut HashSet<VarKey>) {
+fn mark_spelled_receiver(receiver: &str, body: &MirCfgBody, out: &mut impl Extend<VarKey>) {
     let root = receiver.split(['.', '[']).next().unwrap_or(receiver);
     out.extend(body.named_place(root).as_ref().and_then(exact_key));
 }
@@ -1320,6 +1230,7 @@ fn mark_spelled_receiver(receiver: &str, body: &MirCfgBody, out: &mut HashSet<Va
 /// still referenced after a suspension point stays on the heap as well.
 fn keep_values_outliving_their_slot_on_heap(
     body: &MirCfgBody,
+    live: &LiveVars<'_>,
     alloc_roots: &HashSet<VarKey>,
     copy_edges: &[(VarKey, VarKey)],
     alias_edges: &[(VarKey, VarKey)],
@@ -1332,7 +1243,8 @@ fn keep_values_outliving_their_slot_on_heap(
     }
 
     // 1. Identify blocks that can reach themselves via >= 1 CFG edges (i.e. inside a loop/cycle).
-    let in_cycle = body.blocks_on_cycles();
+    let flow = body.control_flow();
+    let in_cycle = flow.blocks_on_cycles();
 
     // Collect candidate allocation sites: inside cyclic blocks, or anywhere in a body that
     // suspends.
@@ -1363,130 +1275,15 @@ fn keep_values_outliving_their_slot_on_heap(
         return;
     }
 
-    // 2. Standard backward liveness over all variables in `body`.
-    let inst_uses = |inst: &MirInst| -> HashSet<VarKey> {
-        let mut out = HashSet::new();
-        // A builtin method names its receiver in the callee, not among the arguments.
-        if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
-            && let MirRvalue::Call { callee, .. } = rvalue
-            && let Some((receiver, _)) = callee.rsplit_once('.')
-        {
-            mark_spelled_receiver(receiver, body, &mut out);
-        }
-        match inst {
-            MirInst::Assign { place, rvalue, .. } => {
-                if !matches!(place, MirPlace::Local { .. } | MirPlace::Temp(_))
-                    && let Some(k) = root_key(place)
-                {
-                    out.insert(k);
-                }
-                mark_rvalue_vars(rvalue, &mut out);
-            }
-            MirInst::Eval { rvalue, .. } => mark_rvalue_vars(rvalue, &mut out),
-            MirInst::CompoundAssign { place, operand, .. } => {
-                out.extend(root_key(place));
-                mark_operand_var(operand, &mut out);
-            }
-            MirInst::ListMove {
-                dst,
-                dst_index,
-                src,
-                src_index,
-                ..
-            } => {
-                out.extend(root_key(dst));
-                out.extend(root_key(src));
-                mark_operand_var(dst_index, &mut out);
-                mark_operand_var(src_index, &mut out);
-            }
-            MirInst::Dup { place, .. }
-            | MirInst::Drop { place, .. }
-            | MirInst::MakeUnique { place, .. }
-            | MirInst::PromoteAtomic { place, .. }
-            | MirInst::FfiPin { place, .. }
-            | MirInst::FfiUnpin { place, .. } => {
-                out.extend(root_key(place));
-            }
-            MirInst::ContractCheck {
-                operand: Some(op), ..
-            } => {
-                mark_operand_var(op, &mut out);
-            }
-            _ => {}
-        }
-        out
-    };
-    let inst_def = |inst: &MirInst| match inst {
-        MirInst::Assign { place, .. } => exact_key(place),
-        _ => None,
-    };
-    let term_uses = |term: &crate::cfg::MirTerminator| -> HashSet<VarKey> {
-        let mut out = HashSet::new();
-        match term {
-            crate::cfg::MirTerminator::SwitchBool { cond: op, .. }
-            | crate::cfg::MirTerminator::SwitchTry { scrutinee: op, .. }
-            | crate::cfg::MirTerminator::SwitchReuse { token: op, .. }
-            | crate::cfg::MirTerminator::SwitchMatch { scrutinee: op, .. }
-            | crate::cfg::MirTerminator::Return { value: Some(op) } => {
-                mark_operand_var(op, &mut out);
-            }
-            _ => {}
-        }
-        out
-    };
-
-    let mut live_in: Vec<HashSet<VarKey>> = vec![HashSet::new(); n];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for idx in (0..n).rev() {
-            let bb = &body.blocks[idx];
-            let mut live: HashSet<VarKey> = bb
-                .terminator
-                .successors()
-                .iter()
-                .filter(|s| s.0 < n)
-                .flat_map(|s| live_in[s.0].iter().copied())
-                .collect();
-            live.extend(term_uses(&bb.terminator));
-            for inst in bb.insts.iter().rev() {
-                if let Some(k) = inst_def(inst) {
-                    live.remove(&k);
-                }
-                live.extend(inst_uses(inst));
-            }
-            if live != live_in[idx] {
-                live_in[idx] = live;
-                changed = true;
-            }
-        }
-    }
-
-    // The variables live right before `body.blocks[bb_idx].insts[from]`.
-    let live_before = |bb_idx: usize, from: usize| {
-        let bb = &body.blocks[bb_idx];
-        let mut live: HashSet<VarKey> = bb
-            .terminator
-            .successors()
-            .iter()
-            .filter(|s| s.0 < n)
-            .flat_map(|s| live_in[s.0].iter().copied())
-            .collect();
-        live.extend(term_uses(&bb.terminator));
-        for inst in bb.insts[from..].iter().rev() {
-            if let Some(k) = inst_def(inst) {
-                live.remove(&k);
-            }
-            live.extend(inst_uses(inst));
-        }
-        live
-    };
+    // 2. What a later step of an async body still reads.
     let mut live_after_suspension: HashSet<VarKey> = HashSet::new();
-    for (bb_idx, bb) in body.blocks.iter().enumerate() {
-        for (inst_idx, inst) in bb.insts.iter().enumerate() {
-            if inst.is_suspension_point() {
-                live_after_suspension.extend(live_before(bb_idx, inst_idx + 1));
-            }
+    if suspends {
+        for block in 0..n {
+            live.after_each(block, |inst, live| {
+                if inst.is_suspension_point() {
+                    live_after_suspension.extend(live);
+                }
+            });
         }
     }
 
@@ -1528,7 +1325,7 @@ fn keep_values_outliving_their_slot_on_heap(
         }
 
         let reused = || {
-            let live = live_before(bb_idx, target_inst_idx);
+            let live = live.before(bb_idx, target_inst_idx);
             slot_refs.iter().any(|k| live.contains(k))
         };
         if slot_refs.iter().any(|k| live_after_suspension.contains(k))

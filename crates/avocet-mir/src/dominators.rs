@@ -1,6 +1,8 @@
 //! Dominator tree of a function's CFG, shared by the MLIR verifier, the contract pass and the
 //! Cranelift value slots.
 
+use crate::control_flow::ControlFlow;
+
 /// The dominator tree of a CFG whose entry is block 0.
 ///
 /// Takes linear memory and answers [`dominates`](Self::dominates) in constant time. One set of
@@ -15,9 +17,9 @@ pub struct Dominators {
 }
 
 impl Dominators {
-    pub fn new(preds: &[Vec<usize>]) -> Self {
-        let n = preds.len();
-        let mut postorder = postorder(preds);
+    pub(crate) fn new(flow: &ControlFlow) -> Self {
+        let n = flow.blocks();
+        let mut postorder = postorder(flow);
         let mut number = vec![0; n];
         for (at, &block) in postorder.iter().enumerate() {
             number[block] = at;
@@ -33,7 +35,11 @@ impl Dominators {
         while changed {
             changed = false;
             for &block in postorder.iter().rev().skip(1) {
-                let mut known = preds[block].iter().copied().filter(|&p| idom[p].is_some());
+                let mut known = flow
+                    .predecessors(block)
+                    .iter()
+                    .copied()
+                    .filter(|&p| idom[p].is_some());
                 let Some(first) = known.next() else {
                     continue;
                 };
@@ -110,14 +116,8 @@ impl Dominators {
 }
 
 /// The blocks reachable from the entry, each after its successors outside a cycle.
-fn postorder(preds: &[Vec<usize>]) -> Vec<usize> {
-    let n = preds.len();
-    let mut succs = vec![Vec::new(); n];
-    for (block, preds) in preds.iter().enumerate() {
-        for &pred in preds {
-            succs[pred].push(block);
-        }
-    }
+fn postorder(flow: &ControlFlow) -> Vec<usize> {
+    let n = flow.blocks();
     let mut order = Vec::with_capacity(n);
     let mut seen = vec![false; n];
     let mut stack = Vec::new();
@@ -126,7 +126,7 @@ fn postorder(preds: &[Vec<usize>]) -> Vec<usize> {
         stack.push((0, 0));
     }
     while let Some((block, at)) = stack.pop() {
-        let Some(&succ) = succs[block].get(at) else {
+        let Some(&succ) = flow.successors(block).get(at) else {
             order.push(block);
             continue;
         };
@@ -140,15 +140,7 @@ fn postorder(preds: &[Vec<usize>]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::Dominators;
-
-    fn preds(n: usize, edges: &[(usize, usize)]) -> Vec<Vec<usize>> {
-        let mut preds = vec![Vec::new(); n];
-        for &(from, to) in edges {
-            preds[to].push(from);
-        }
-        preds
-    }
+    use crate::control_flow::ControlFlow;
 
     /// The blocks the entry reaches when no path may enter `removed`.
     fn reached_without(n: usize, edges: &[(usize, usize)], removed: Option<usize>) -> Vec<bool> {
@@ -170,7 +162,8 @@ mod tests {
     /// Compares every pair with the definition: `by` dominates `block` when removing `by` cuts
     /// `block` off from the entry.
     fn check(n: usize, edges: &[(usize, usize)]) {
-        let dom = Dominators::new(&preds(n, edges));
+        let flow = ControlFlow::new(n, edges.iter().copied());
+        let dom = flow.dominators();
         let reachable = reached_without(n, edges, None);
         for by in 0..n {
             let without = reached_without(n, edges, Some(by));
@@ -231,8 +224,8 @@ mod tests {
     #[test]
     fn a_long_chain_takes_linear_memory() {
         let n = 200_000;
-        let edges: Vec<_> = (1..n).map(|block| (block - 1, block)).collect();
-        let dom = Dominators::new(&preds(n, &edges));
+        let flow = ControlFlow::new(n, (1..n).map(|block| (block - 1, block)));
+        let dom = flow.dominators();
         assert!(dom.dominates(0, n - 1) && dom.dominates(n / 2, n - 1));
         assert!(!dom.dominates(n - 1, n / 2));
         assert_eq!(dom.immediate(n - 1), Some(n - 2));

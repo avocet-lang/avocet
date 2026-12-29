@@ -6,7 +6,7 @@ status: active
 implementation: verified
 since: v0.1.0
 last-reviewed: 2026-12-29
-related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005, DESIGN-MIR-002, ADR-0011, RFC-0011, RFC-0013]
+related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005, DESIGN-MIR-002, DESIGN-MIR-006, ADR-0011, RFC-0011, RFC-0013]
 ---
 
 # MIR 검사와 최적화 파이프라인
@@ -68,6 +68,7 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 - 7 이후의 패스는 각 값의 소유 개수를 보존한다. 어떤 실행 경로에서도 소유한 값은 정확히 한 번 소비되거나 해제된다.
 - CFG의 지역 변수 이름은 본문 안에서 하나의 변수만 가리킨다. 내장 메서드 호출은 수신자와 그 안의 첨자를 이름으로 적기 때문이다(`b.items.push`, `t[i].push`). [CFG 생성](../../../crates/avocet-mir/src/cfg_builder.rs)이 매개변수의 이름은 그대로 두고, 이미 쓰인 이름이거나 임시 값처럼 보이는 이름(`_t0`)의 변수는 `이름#번호`로 바꾼다. 계약 식의 이름은 매개변수를 가리킨다. 사용자에게 보이는 메시지에는 `source_callee`로 원래 이름을 쓴다.
 - 패스와 백엔드는 지역 변수를 [`MirCfgLocals`](../../../crates/avocet-mir/src/cfg_locals.rs)의 `by_id`, `by_name`, `position`으로 찾고, callee에 적힌 이름은 `MirCfgBody::named_place`로 해소한다. 명령마다 목록을 훑으면 긴 함수의 컴파일 시간이 길이의 제곱으로 는다. 색인은 첫 조회에서 만들고 목록을 가변으로 빌리면 버리므로, 한 순회 안에서 조회와 변경을 번갈아 하지 않는다. 색인은 직렬화와 동등 비교에 들어가지 않는다.
+- 패스 사이의 분석 결과는 [분석 결과 공유 설계](analysis-sharing.md)의 규칙에 따라 재사용하고 무효화한다.
 - 값을 읽는 모든 위치를 사용으로 센다. 메서드의 수신 객체, 계약 식, `defer`도 포함한다.
 - 5에서 본문이 바뀌면 CFG를 다시 만든 뒤 7로 넘어간다.
 - 백엔드는 소유권 명령을 추가하거나 빼지 않는다.

@@ -23,6 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::control_flow::{block_positions, control_flow};
 use crate::dialect::{
     ArithFloatBinOp, ArithIntBinOp, CmpIPred, MlirAttr, MlirBlock, MlirFunc, MlirModule, MlirOp,
     MlirTerminator, MlirType, MlirValue,
@@ -938,39 +939,14 @@ struct WhileLoopPlan {
 }
 
 fn find_liftable_while_loop(blocks: &[MlirBlock]) -> Option<WhileLoopPlan> {
-    let label_to_idx: HashMap<&str, usize> = blocks
-        .iter()
-        .enumerate()
-        .map(|(i, b)| (b.label.as_str(), i))
-        .collect();
-
-    // Count incoming edges per block.
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
-    for (idx, bb) in blocks.iter().enumerate() {
-        match &bb.terminator {
-            MlirTerminator::Br { target } => {
-                if let Some(&t) = label_to_idx.get(target.as_str()) {
-                    preds[t].push(idx);
-                }
-            }
-            MlirTerminator::CondBr {
-                then_target,
-                else_target,
-                ..
-            } => {
-                if let Some(&t) = label_to_idx.get(then_target.as_str()) {
-                    preds[t].push(idx);
-                }
-                if let Some(&t) = label_to_idx.get(else_target.as_str()) {
-                    preds[t].push(idx);
-                }
-            }
-            MlirTerminator::Return { .. } => {}
-        }
-    }
+    let positions = block_positions(blocks);
+    let flow = control_flow(blocks, &positions);
 
     for (header_idx, header) in blocks.iter().enumerate() {
-        if header_idx == 0 || preds[header_idx].len() != 2 {
+        let &[first, second] = flow.predecessors(header_idx) else {
+            continue;
+        };
+        if header_idx == 0 {
             continue;
         }
         let MlirTerminator::CondBr {
@@ -981,10 +957,10 @@ fn find_liftable_while_loop(blocks: &[MlirBlock]) -> Option<WhileLoopPlan> {
         else {
             continue;
         };
-        let Some(&body_idx) = label_to_idx.get(then_target.as_str()) else {
+        let Some(&body_idx) = positions.get(then_target.as_str()) else {
             continue;
         };
-        if body_idx == header_idx || preds[body_idx].as_slice() != [header_idx] {
+        if body_idx == header_idx || flow.predecessors(body_idx) != [header_idx] {
             continue;
         }
         // Body must unconditionally branch back to `header`.
@@ -995,10 +971,10 @@ fn find_liftable_while_loop(blocks: &[MlirBlock]) -> Option<WhileLoopPlan> {
             continue;
         }
         // Identify the non-body predecessor (`preheader`), which must end with `cf.br ^header`.
-        let preheader_idx = if preds[header_idx][0] == body_idx {
-            preds[header_idx][1]
-        } else if preds[header_idx][1] == body_idx {
-            preds[header_idx][0]
+        let preheader_idx = if first == body_idx {
+            second
+        } else if second == body_idx {
+            first
         } else {
             continue;
         };

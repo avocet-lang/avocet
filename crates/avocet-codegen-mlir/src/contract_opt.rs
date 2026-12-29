@@ -23,10 +23,10 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::control_flow::{block_positions, control_flow};
 use crate::dialect::{
     ArithIntBinOp, CmpIPred, MlirAttr, MlirFunc, MlirModule, MlirOp, MlirTerminator,
 };
-use avocet_mir::Dominators;
 
 /// Symbolic integer term tracked by `avocet.assume` range propagation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -349,7 +349,9 @@ fn optimize_func_contracts(func: &mut MlirFunc) -> ContractOptStats {
     if func.blocks.is_empty() {
         return stats;
     }
-    let redundant = crate::bounds_flow::redundant_checks(func);
+    let positions = block_positions(&func.blocks);
+    let flow = control_flow(&func.blocks, &positions);
+    let redundant = crate::bounds_flow::redundant_checks(func, &flow);
 
     // 1. Build SSA -> SymTerm provenance map across the function.
     let mut ssa_term: HashMap<String, SymTerm> = HashMap::new();
@@ -375,24 +377,9 @@ fn optimize_func_contracts(func: &mut MlirFunc) -> ContractOptStats {
     //    holds across the entire function!
     let monotonic_lbs = discover_monotonic_induction_vars(func, &ssa_term, &slot_name);
 
-    // 3. Compute CFG predecessors and dominator tree.
+    // 3. The dominator tree of the CFG.
     let n = func.blocks.len();
-    let label_to_idx: HashMap<String, usize> = func
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(i, bb)| (bb.label.clone(), i))
-        .collect();
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (bb_idx, bb) in func.blocks.iter().enumerate() {
-        for t in terminator_targets(&bb.terminator) {
-            if let Some(&t_idx) = label_to_idx.get(t) {
-                preds[t_idx].push(bb_idx);
-            }
-        }
-    }
-
-    let dom = Dominators::new(&preds);
+    let dom = flow.dominators();
 
     // 4. Collect per-block facts from `avocet.assume` ops and single-predecessor `cf.cond_br` guards.
     let mut block_local_facts: Vec<Vec<(CmpIPred, SymTerm, SymTerm)>> = vec![Vec::new(); n];
@@ -440,13 +427,13 @@ fn optimize_func_contracts(func: &mut MlirFunc) -> ContractOptStats {
         } = &bb.terminator
             && let Some((pred, l, r)) = cmp_producer.get(&cond.0).cloned()
         {
-            if let Some(&then_idx) = label_to_idx.get(then_target)
-                && preds[then_idx].len() == 1
+            if let Some(&then_idx) = positions.get(then_target.as_str())
+                && flow.predecessors(then_idx).len() == 1
             {
                 block_local_facts[then_idx].push((pred, l.clone(), r.clone()));
             }
-            if let Some(&else_idx) = label_to_idx.get(else_target)
-                && preds[else_idx].len() == 1
+            if let Some(&else_idx) = positions.get(else_target.as_str())
+                && flow.predecessors(else_idx).len() == 1
             {
                 block_local_facts[else_idx].push((negate_cmp_pred(pred), l, r));
             }
@@ -682,18 +669,6 @@ fn discover_monotonic_induction_vars(
 
     init_lb.retain(|k, _| !disqualified.contains(k));
     init_lb
-}
-
-fn terminator_targets(term: &MlirTerminator) -> Vec<&str> {
-    match term {
-        MlirTerminator::Br { target } => vec![target.as_str()],
-        MlirTerminator::CondBr {
-            then_target,
-            else_target,
-            ..
-        } => vec![then_target.as_str(), else_target.as_str()],
-        MlirTerminator::Return { .. } => Vec::new(),
-    }
 }
 
 fn negate_cmp_pred(pred: CmpIPred) -> CmpIPred {

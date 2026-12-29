@@ -8,6 +8,7 @@ mod cfg_builder;
 mod cfg_locals;
 pub mod codegen_support;
 pub mod contracts;
+mod control_flow;
 pub mod cross_module;
 mod dominators;
 pub mod escape;
@@ -17,6 +18,7 @@ pub mod incremental;
 pub mod inline;
 pub mod kernel_safety;
 mod large_functions;
+mod liveness;
 pub mod map_value;
 pub mod mir;
 pub mod monomorph;
@@ -41,6 +43,7 @@ pub use async_lower::{
 };
 pub use cfg::*;
 pub use contracts::{ClauseFn, MirContract};
+pub use control_flow::{ControlFlow, ControlFlowCache};
 pub use cross_module::{CrossModuleGenerics, GenericInstance};
 pub use dominators::Dominators;
 pub use escape::{

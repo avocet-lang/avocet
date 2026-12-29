@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use avocet_diag::ByteSpan;
 use avocet_hir::{FnSig, HirLambdaParam, Ty, ValueLayouts};
 use avocet_mir::{
-    BlockId, MirBlock, MirCallee, MirCfgBody, MirExpr, MirExprKind, MirInst, MirOperand, MirPlace,
+    MirBlock, MirCallee, MirCfgBody, MirExpr, MirExprKind, MirInst, MirOperand, MirPlace,
     MirProgram, MirRvalue, MirStmt, ParamOwnership,
 };
 
@@ -733,12 +733,7 @@ fn lower_cfg_body(
     }
 
     // Check if any block branches back to `bb0` (if so, prepend a tiny entry trampoline).
-    let bb0_has_preds = cfg.blocks.iter().any(|bb| {
-        bb.terminator
-            .successors()
-            .into_iter()
-            .any(|succ| succ == BlockId(0))
-    });
+    let bb0_has_preds = !cfg.blocks.is_empty() && !cfg.control_flow().predecessors(0).is_empty();
 
     // Entry prologue: emit deterministic `avocet.alloca` slots and store slotted parameters.
     let mut entry_prologue: Vec<MlirOp> = Vec::new();

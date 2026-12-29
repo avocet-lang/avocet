@@ -1,12 +1,14 @@
-//! Lookups and cycle detection on a [`MirCfgBody`], and the time a very long function takes.
+//! Lookups and cycle detection on a [`MirCfgBody`], and the time that very long functions and
+//! programs with very many functions take.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use avocet_diag::SourceFile;
 use avocet_hir::{LocalId, Ty};
 use avocet_mir::{
-    BasicBlock, BlockId, MirCfgBody, MirCfgLocal, MirCfgLocals, MirOperand, MirPlace, MirTempInfo,
-    MirTerminator, TempId,
+    BasicBlock, BlockId, MirCfgBody, MirCfgLocal, MirCfgLocals, MirInst, MirOperand, MirPlace,
+    MirTempInfo, MirTerminator, TempId,
 };
 
 fn local(id: usize, name: &str) -> MirCfgLocal {
@@ -49,6 +51,7 @@ fn body(succs: &[Vec<usize>]) -> MirCfgBody {
         temps: Vec::new(),
         blocks,
         elided_rc_pairs: 0,
+        control_flow: Default::default(),
     }
 }
 
@@ -146,7 +149,11 @@ fn reaches_itself(succs: &[Vec<usize>], start: usize) -> bool {
 
 fn check_cycles(succs: &[Vec<usize>]) {
     let expected: Vec<bool> = (0..succs.len()).map(|b| reaches_itself(succs, b)).collect();
-    assert_eq!(body(succs).blocks_on_cycles(), expected, "{succs:?}");
+    assert_eq!(
+        body(succs).control_flow().blocks_on_cycles().to_vec(),
+        expected,
+        "{succs:?}"
+    );
 }
 
 #[test]
@@ -176,22 +183,85 @@ fn blocks_on_cycles_match_the_definition() {
 }
 
 #[test]
+fn control_flow_is_computed_again_only_when_the_edges_change() {
+    let mut body = body(&[vec![1, 2], vec![2], vec![1, 9]]);
+    let flow = body.control_flow();
+    assert_eq!(flow.successors(0), [1, 2]);
+    assert_eq!(flow.predecessors(1), [0, 2]);
+    // Block 9 does not exist.
+    assert_eq!(flow.successors(2), [1]);
+    assert_eq!(flow.blocks_on_cycles(), [false, true, true]);
+    assert_eq!(flow.dominators().immediate(2), Some(0));
+
+    // Instructions, labels and a renumbered equal edge list keep the result, also in a copy.
+    body.blocks[1].insts.push(MirInst::StorageLive {
+        local: LocalId(0),
+        name: "x".to_string(),
+    });
+    body.blocks[1].label = "renamed".to_string();
+    body.blocks[1].terminator = MirTerminator::Goto { target: BlockId(2) };
+    assert!(Arc::ptr_eq(&flow, &body.control_flow()));
+    let mut copy = body.clone();
+    assert!(Arc::ptr_eq(&flow, &copy.control_flow()));
+
+    // A new target, a new block and the order of two targets each give a new result, and only
+    // to the body that changed.
+    copy.blocks[2].terminator = MirTerminator::Return { value: None };
+    assert_eq!(copy.control_flow().blocks_on_cycles(), [false; 3]);
+    assert!(Arc::ptr_eq(&flow, &body.control_flow()));
+    copy.blocks.push(BasicBlock {
+        id: BlockId(3),
+        label: "b3".to_string(),
+        insts: Vec::new(),
+        terminator: MirTerminator::Unreachable,
+    });
+    assert!(!copy.control_flow().dominators().is_reachable(3));
+    body.blocks[0].terminator = MirTerminator::SwitchBool {
+        cond: MirOperand::ConstUnit,
+        then_bb: BlockId(2),
+        else_bb: BlockId(1),
+    };
+    assert_eq!(body.control_flow().successors(0), [2, 1]);
+}
+
+#[test]
+fn a_requested_control_flow_changes_neither_equality_nor_the_stored_form() {
+    let requested = body(&[vec![1], vec![]]);
+    let untouched = requested.clone();
+    requested.control_flow();
+    assert_eq!(requested, untouched);
+    let json = serde_json::to_string(&requested).unwrap();
+    assert_eq!(json, serde_json::to_string(&untouched).unwrap());
+    assert!(!json.contains("control_flow"));
+    let read: MirCfgBody = serde_json::from_str(&json).unwrap();
+    assert_eq!(read.control_flow().successors(0), [1]);
+}
+
+#[test]
 fn a_long_chain_of_blocks_needs_no_deep_recursion() {
     let n = 200_000;
     let mut succs: Vec<_> = (1..n).map(|next| vec![next]).collect();
     succs.push(vec![n / 2]);
-    let on_cycle = body(&succs).blocks_on_cycles();
+    let on_cycle = body(&succs).control_flow().blocks_on_cycles().to_vec();
     assert_eq!(on_cycle.iter().position(|&c| c), Some(n / 2));
     assert!(on_cycle[n / 2..].iter().all(|&c| c));
 }
 
-/// Checks one function made of `count` copies of `statements` (`@` is the copy's number).
-fn check_long_function(statements: &str, count: usize) -> Duration {
-    let copies: String = (0..count)
-        .map(|at| statements.replace('@', &at.to_string()))
-        .collect();
-    let text = format!("fn big(n: i64) -> i64 {{\n    let mut t = n\n{copies}    return t\n}}\n");
-    let source = SourceFile::new("long_function.avo", text);
+/// `count` copies of `text` (`@` is the copy's number).
+fn copies(text: &str, count: usize) -> String {
+    (0..count)
+        .map(|at| text.replace('@', &at.to_string()))
+        .collect()
+}
+
+/// One function made of `count` copies of `statements`.
+fn long_function(statements: &str, count: usize) -> String {
+    let copies = copies(statements, count);
+    format!("fn big(n: i64) -> i64 {{\n    let mut t = n\n{copies}    return t\n}}\n")
+}
+
+fn time_to_lower(text: String) -> Duration {
+    let source = SourceFile::new("long.avo", text);
     let parsed = avocet_parser::parse(&source);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let hir = avocet_hir::lower_and_check(&source, &parsed.program);
@@ -202,16 +272,12 @@ fn check_long_function(statements: &str, count: usize) -> Duration {
     start.elapsed()
 }
 
-/// A pass that scans the whole body once per block or per instruction multiplies its time by 64
+/// A pass that scans the whole body once per block or per instruction, or the whole program
+/// once per function or per call, multiplies its time by 64
 /// here, a linear one by 8. The bound leaves room for a busy machine; the best of three runs
 /// counts.
-fn assert_scales(name: &str, statements: &str) {
-    let best = |count| {
-        (0..3)
-            .map(|_| check_long_function(statements, count))
-            .min()
-            .unwrap()
-    };
+fn assert_scales(name: &str, text: impl Fn(usize) -> String) {
+    let best = |count| (0..3).map(|_| time_to_lower(text(count))).min().unwrap();
     let (short, long) = (best(500), best(4000));
     let ratio = long.as_secs_f64() / short.as_secs_f64();
     println!("{name}: {short:?} -> {long:?} (x{ratio:.1})");
@@ -220,16 +286,31 @@ fn assert_scales(name: &str, statements: &str) {
 
 #[test]
 fn time_follows_the_number_of_loops_in_a_function() {
-    assert_scales(
-        "loops over list literals",
-        "    let x@ = [t, @, 3]\n    for k@ in 0..3 {\n        t += x@[k@]\n    }\n",
-    );
+    let statements = "    let x@ = [t, @, 3]\n    for k@ in 0..3 {\n        t += x@[k@]\n    }\n";
+    assert_scales("loops over list literals", |n| long_function(statements, n));
 }
 
 #[test]
 fn time_follows_the_number_of_method_calls_in_a_function() {
-    assert_scales(
-        "method calls on strings",
-        "    let s@ = \"k{t}\"\n    t += s@.len()\n",
-    );
+    let statements = "    let s@ = \"k{t}\"\n    t += s@.len()\n";
+    assert_scales("method calls on strings", |n| long_function(statements, n));
+}
+
+#[test]
+fn time_follows_the_number_of_functions_in_a_program() {
+    let item = "struct S@ {
+    name: str
+    items: [i64]
+}
+impl S@ {
+    fn score(self) -> i64 {
+        return self.items.len() + self.name.len()
+    }
+}
+fn f@(n: i64) -> i64 {
+    let s = S@ { name: \"x{n}\", items: [n, @] }
+    return s.score() + s.name.len() + s.items.len()
+}
+";
+    assert_scales("records with methods", |n| copies(item, n));
 }

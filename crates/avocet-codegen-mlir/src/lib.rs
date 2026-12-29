@@ -9,6 +9,7 @@
 
 mod bounds_flow;
 pub mod contract_opt;
+mod control_flow;
 pub mod dialect;
 mod fat_binary;
 pub mod gpu_nvptx;
