@@ -151,3 +151,40 @@ fn old_is_allowed_in_every_part_of_a_postcondition() {
         accepts(source);
     }
 }
+
+/// `mut` decides how a call passes the argument, so both directions are errors.
+#[test]
+fn trait_implementations_keep_the_declared_mut() {
+    for (source, code, text) in [
+        (
+            r#"struct S { n: i64 }
+trait T { fn f(mut self) -> i64 }
+impl T for S { fn f(self) -> i64 { return 1 } }"#,
+            "E4001",
+            "self",
+        ),
+        (
+            r#"struct S { n: i64 }
+trait T { fn f(self) -> i64 }
+impl T for S { fn f(mut self) -> i64 { return 1 } }"#,
+            "E4001",
+            "self",
+        ),
+        (
+            r#"struct S { n: i64 }
+trait T { fn f(self, x: i64) -> i64 }
+impl T for S { fn f(self, x: mut i64) -> i64 { return 1 } }"#,
+            "E4001",
+            "'x'",
+        ),
+        (
+            r#"struct S { n: i64 }
+trait T { fn f(self, x: mut i64) -> i64 }
+impl T for S { fn f(self, x: i64) -> i64 { return 1 } }"#,
+            "E4001",
+            "'x'",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

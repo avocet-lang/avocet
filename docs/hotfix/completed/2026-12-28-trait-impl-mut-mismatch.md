@@ -1,6 +1,6 @@
 # Hotfix: 트레이트 구현이 매개변수에 `mut`를 붙여도 통과하고 접근 위반이 발생함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S1` | 진단 항목: `IMP-1` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/trait_impl_mut_mismatch.avo`](../../testset/defects/trait_impl_mut_mismatch.avo)
+케이스: [`testset/defects/trait_impl_mut_mismatch.avo`](../../../testset/defects/trait_impl_mut_mismatch.avo)
 
 ```avocet
 trait Score {
@@ -109,23 +109,23 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/trait_impl_mut_mismatch.avo`](../../testset/defects/trait_impl_mut_mismatch.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/trait_impl_mut_mismatch.avo`](../../../testset/defects/trait_impl_mut_mismatch.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 구현 검사에서 수신자와 매개변수의 `mut`를 선언과 비교한다. `mut self` 선언을 `self`로 구현하는 경우의 허용 여부도 함께 정한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 구현 검사에서 수신자와 매개변수의 `mut`를 선언과 비교한다. `mut self` 선언을 `self`로 구현하는 경우의 허용 여부도 함께 정한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | `E4001`로 컴파일을 거부 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `trait_impl_mut_mismatch` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+구현 검사가 매개변수의 개수와 타입만 비교했다. 이제 수신자와 매개변수의 `mut`도 비교한다. 호출 규약이 달라지므로 `mut self` 선언을 `self`로 구현하는 반대 방향도 거부한다. [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 두 방향을 수신자와 매개변수에서 확인한다.

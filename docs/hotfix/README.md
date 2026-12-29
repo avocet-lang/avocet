@@ -22,7 +22,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 10c | P0 | [불변 리스트를 변경 메서드로 바꿀 수 있음](2026-12-28-immutable-list-mutation.md) | `let` 변수와 읽기 전용 매개변수의 `push`·`pop` 등이 호출자의 값을 바꾸고, 캡처한 리스트에서는 이중 해제 | 초안 |
 | 10d | P0 | [`Result<T?, E>`에 `Ok(value)`를 넣으면 접근 위반이 발생함](2026-12-28-result-optional-payload.md) | `check`를 통과한 `Result<T?, E>` 값을 읽으면 접근 위반 | 초안 |
 | 10e | P0 | [`T?` 값을 `(T?)?` 자리에 넣으면 감싸지 않음](2026-12-28-nested-optional-wrapping.md) | `check`를 통과한 `(T?)?` 값을 읽으면 접근 위반. `none`은 다른 값이 됨 | 초안 |
-| 10f | P0 | [트레이트 구현이 매개변수에 `mut`를 붙여도 통과하고 접근 위반이 발생함](2026-12-28-trait-impl-mut-mismatch.md) | `score(self)`를 `score(mut self)`로 구현해도 `check`를 통과하고, 제네릭 호출에서 접근 위반 | 초안 |
 | 10g | P0 | [좁은 정수가 든 튜플의 JSON 변환이 할당 밖의 메모리를 읽음](2026-12-28-json-tuple-integer-width.md) | 8·16·32비트 정수가 든 튜플을 변환하면 할당 밖의 메모리를 읽어 틀린 값을 냄 | 초안 |
 | 11s | P1 | [`any`·`all`·`find`가 순회 중에 바뀐 원본을 읽음](2026-12-28-predicate-source-mutation.md) | 클로저가 원본을 바꾸면 틀린 답을 내거나 끝나지 않음 | 초안 |
 | 11t | P1 | [실수를 `i64`로 바꿀 때 범위를 검사하지 않음](2026-12-28-float-to-i64-range.md) | 범위 밖의 값과 NaN이 `E3021` 없이 다른 값이 됨 | 초안 |

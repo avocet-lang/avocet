@@ -246,6 +246,7 @@ cases! {
     scope_handle_function_type,
     shift_precedence,
     struct_literal_in_condition_call,
+    trait_impl_mut_mismatch,
     u64_literal_conversion,
     unit_return_value,
 }

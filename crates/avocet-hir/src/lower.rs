@@ -1497,6 +1497,24 @@ impl<'a> Lowerer<'a> {
                     );
                 } else {
                     for (impl_p, req_p) in m.sig.params.iter().zip(req.params.iter()) {
+                        // A call through the trait passes a variable's address exactly where the
+                        // trait says `mut`.
+                        if impl_p.is_mut != req_p.is_mut {
+                            let (found, expected) = if req_p.is_mut {
+                                ("is not 'mut'", "expected 'mut'")
+                            } else {
+                                ("is 'mut'", "expected no 'mut'")
+                            };
+                            self.emit_error(
+                                ErrorCode::E4001,
+                                format!(
+                                    "Parameter '{}' of method '{}' in 'impl {tname} for {target_type}' {found}, unlike its declaration in trait '{tname}'.",
+                                    impl_p.name, m.sig.name
+                                ),
+                                impl_p.span,
+                                expected,
+                            );
+                        }
                         let expected_p_ty = req_p.ty.substitute(&self_subst);
                         if !expected_p_ty.is_assignable_from(&impl_p.ty)
                             || !impl_p.ty.is_assignable_from(&expected_p_ty)
