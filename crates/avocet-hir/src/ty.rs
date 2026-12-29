@@ -163,6 +163,41 @@ impl Ty {
         matches!(self, Self::Error)
     }
 
+    /// Whether the two types agree wherever both are known. Unlike
+    /// [`Self::is_assignable_from`], a `T` does not stand for a `T?` at any depth.
+    pub fn agrees_with(&self, other: &Self) -> bool {
+        let all = |a: &[Self], b: &[Self]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.agrees_with(y))
+        };
+        match (self, other) {
+            (Self::Error, _) | (_, Self::Error) => true,
+            (Self::Optional(a), Self::Optional(b)) | (Self::List(a), Self::List(b)) => {
+                a.agrees_with(b)
+            }
+            (Self::Result { ok: o1, err: e1 }, Self::Result { ok: o2, err: e2 }) => {
+                o1.agrees_with(o2) && e1.agrees_with(e2)
+            }
+            (Self::Map { key: k1, value: v1 }, Self::Map { key: k2, value: v2 }) => {
+                k1.agrees_with(k2) && v1.agrees_with(v2)
+            }
+            (Self::Tuple(a), Self::Tuple(b)) => all(a, b),
+            (
+                Self::Fn {
+                    params: p1,
+                    ret: r1,
+                },
+                Self::Fn {
+                    params: p2,
+                    ret: r2,
+                },
+            ) => all(p1, p2) && r1.agrees_with(r2),
+            (Self::Named { name: n1, args: a1 }, Self::Named { name: n2, args: a2 }) => {
+                n1 == n2 && all(a1, a2)
+            }
+            _ => self == other,
+        }
+    }
+
     /// Strict Avocet type compatibility check (no implicit numeric casting).
     pub fn is_assignable_from(&self, actual: &Self) -> bool {
         if self.is_error() || actual.is_error() {
@@ -292,6 +327,10 @@ impl Ty {
             }
             (Self::List(p), Self::List(a)) | (Self::Optional(p), Self::Optional(a)) => {
                 Self::infer_generic_bindings(p, a, generic_params, bindings);
+            }
+            // A plain value given for a `T?` parameter is boxed, so it is the payload.
+            (Self::Optional(p), _) => {
+                Self::infer_generic_bindings(p, actual, generic_params, bindings);
             }
             (Self::Result { ok: po, err: pe }, Self::Result { ok: ao, err: ae }) => {
                 Self::infer_generic_bindings(po, ao, generic_params, bindings);

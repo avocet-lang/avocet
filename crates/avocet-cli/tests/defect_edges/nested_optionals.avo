@@ -1,0 +1,61 @@
+struct Cell {
+    slot: (i64?)?
+}
+
+fn wrap(value: i64?) -> (i64?)? { return value }
+
+fn pick(first: bool, value: i64?) -> (i64?)? {
+    return if first { value } else { none }
+}
+
+fn depth(value: (i64?)?) -> i64 {
+    return match value {
+        Some(Some(n)) => n
+        Some(none) => -1
+        none => -2
+    }
+}
+
+fn first_of<T>(value: T?, other: T) -> T { return value ?? other }
+
+test "a slot adds one level" {
+    let empty: i64? = none
+    let full: i64? = 4
+    assert depth(empty) == -1
+    assert depth(full) == 4
+    assert depth(none) == -2
+    assert depth(5) == 5
+    assert depth(wrap(empty)) == -1
+}
+
+test "fields, elements and assignments" {
+    let empty: i64? = none
+    let mut cell = Cell { slot: empty }
+    assert depth(cell.slot) == -1
+    cell.slot = none
+    assert depth(cell.slot) == -2
+    cell.slot = 7
+    assert depth(cell.slot) == 7
+    let slots: [(i64?)?] = [empty, none, 3]
+    assert depth(slots[0]) == -1
+    assert depth(slots[1]) == -2
+    assert depth(slots[2]) == 3
+}
+
+test "branches fill the slot on their own" {
+    let empty: i64? = none
+    assert depth(pick(true, empty)) == -1
+    assert depth(pick(true, 6)) == 6
+    assert depth(pick(false, 6)) == -2
+}
+
+test "fallbacks" {
+    let outer: (i64?)? = none
+    assert (outer ?? 4) == Some(4)
+    assert outer.unwrap_or(5) == Some(5)
+}
+
+test "a plain argument is the payload of a generic optional" {
+    assert first_of(2, 3) == 2
+    assert first_of(none, 3) == 3
+}

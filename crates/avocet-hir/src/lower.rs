@@ -2545,6 +2545,9 @@ struct BodyChecker<'a, 'b> {
     /// Whether the closure or `async` block being checked takes `return_type` from its own
     /// `return`s, because its context expects no complete type.
     return_open: bool,
+    /// The right operand of the `==` being checked: a comparison does not box values, unlike
+    /// the other uses of an expected type.
+    compared: Option<ByteSpan>,
     /// Whether that body has a `return` or `?`.
     body_returns: bool,
     /// The type of `result`, in an `ensures` clause.
@@ -2579,6 +2582,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             lowerer,
             return_type,
             return_open: false,
+            compared: None,
             body_returns: false,
             ensures_result: None,
             active_generic_bounds: Vec::new(),
@@ -3717,18 +3721,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             checked.span,
                             "list element",
                         );
-                        if let Ty::Optional(inner) = expected_elem
-                            && **inner == checked.ty
-                        {
-                            checked = HirExpr {
-                                kind: HirExprKind::Call {
-                                    callee: HirCallee::BuiltinSome,
-                                    args: vec![checked],
-                                },
-                                ty: expected_elem.clone(),
-                                span: e.span,
-                            };
-                        }
+                        coerce_optional(&mut checked, expected_elem);
                     } else if !checked.ty.contains_error()
                         || !checked.ty.is_error() && partial_hint.is_none()
                     {
@@ -4107,7 +4100,18 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let was_dead = self.unreachable_bounds;
                 let truth = self.known_integer(&cond);
                 self.unreachable_bounds |= truth == Some(0);
-                let then_hir = self.check_block(then_branch, expect_ty);
+                let mut then_hir = self.check_block(then_branch, expect_ty);
+                // Each branch fills a `T?` slot on its own, so `none` in one branch does not
+                // depend on the depth of the other.
+                if let Some(slot @ Ty::Optional(_)) = expect_ty
+                    && then_hir.tail_expr.is_some()
+                    && !slot.agrees_with(&then_hir.ty)
+                    && slot.is_assignable_from(&then_hir.ty)
+                    && !slot.contains_error()
+                    && self.compared != Some(expr.span)
+                {
+                    refine_block_ty(&mut then_hir, slot);
+                }
                 self.unreachable_bounds = was_dead || truth == Some(1);
                 let else_hir = else_branch.as_ref().map(|eb| match eb {
                     ast::ElseBranch::Block(b) => {
@@ -5407,14 +5411,16 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     Ty::Result { ok, .. } if !ok.is_error() => Some(ok.as_ref()),
                     _ => expect_ty,
                 };
-                let r = self.check_expr(right, inner_expect);
+                let mut r = self.check_expr(right, inner_expect);
                 let ty = match &l.ty {
                     Ty::Optional(inner) if !inner.is_error() => {
                         self.expect_assignable(inner, &r.ty, r.span, "'??' fallback");
+                        coerce_optional(&mut r, inner);
                         inner.as_ref().clone()
                     }
                     Ty::Result { ok, .. } if !ok.is_error() => {
                         self.expect_assignable(ok, &r.ty, r.span, "'??' fallback");
+                        coerce_optional(&mut r, ok);
                         ok.as_ref().clone()
                     }
                     Ty::Optional(_) | Ty::Result { .. } | Ty::Error => r.ty.clone(),
@@ -5442,7 +5448,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::BinaryOp::Eq | ast::BinaryOp::Ne => {
                 let mut l = self.check_expr(left, None);
+                self.compared = Some(right.span);
                 let mut r = self.check_expr(right, Some(&l.ty));
+                self.compared = None;
                 // Assignment permits implicit optional wrapping; equality has no such
                 // conversion. Require compatibility in both directions, while retaining
                 // Error placeholders for `none` and uninferred constructor payloads.
@@ -6819,7 +6827,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         let mut lowered: Vec<HirExpr> =
                             args.iter().map(|a| self.check_expr(a, hint)).collect();
                         if lowered.len() == 1 {
-                            let default = lowered.pop().expect("one default");
+                            let mut default = lowered.pop().expect("one default");
                             if !payload.is_error() {
                                 self.expect_assignable(
                                     &payload,
@@ -6827,6 +6835,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     default.span,
                                     "'unwrap_or' default",
                                 );
+                                coerce_optional(&mut default, &payload);
                             }
                             let ty = if payload.is_error() {
                                 default.ty.clone()
@@ -7926,8 +7935,13 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             });
         }
 
-        let checked_body =
+        let mut checked_body =
             self.check_returning_body(exp_ret, |this, expected| this.check_expr(body, expected));
+        if let Some(ret) = exp_ret
+            && ret.is_assignable_from(&checked_body.ty)
+        {
+            coerce_optional(&mut checked_body, ret);
+        }
         self.pop_scope();
 
         let ret_ty = checked_body.ty.clone();
@@ -8729,7 +8743,7 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
     {
         return;
     }
-    let widened = !matches!(expr.ty, Ty::Optional(_)) && matches!(ty, Ty::Optional(_));
+    let widened = !ty.agrees_with(&expr.ty);
     let plain_ty = expr.ty.clone();
     let diverges = expr_always_returns(expr);
     expr.ty = ty.clone();
@@ -8748,8 +8762,11 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
                 refine_branch_ty(&mut arm.body, ty);
             }
         }
-        // A plain value in a `T?` slot is boxed as `Some(value)` (P13).
+        // A `T` in a `T?` slot is boxed as `Some(value)` (P13), also when `T` is optional.
         _ if widened && !diverges => {
+            let Ty::Optional(inner) = ty else {
+                return;
+            };
             let span = expr.span;
             let mut value = std::mem::replace(
                 expr,
@@ -8760,6 +8777,7 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
                 },
             );
             value.ty = plain_ty;
+            refine_branch_ty(&mut value, inner);
             expr.kind = HirExprKind::Call {
                 callee: HirCallee::BuiltinSome,
                 args: vec![value],
@@ -8769,11 +8787,15 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
     }
 }
 
-/// Boxes `expr` as `Some(expr)` when it is a plain `T` given where `expected` is `T?`,
-/// through the branches of an `if`, `match` or block (P13).
+/// Boxes `expr` as `Some(expr)` when it is a `T` given where `expected` is `T?`, through the
+/// branches of an `if`, `match` or block (P13). `T` can be optional itself: an `i64?` in an
+/// `i64??` slot is boxed once. A bare `none` has no depth of its own and fills the slot itself.
 fn coerce_optional(expr: &mut HirExpr, expected: &Ty) {
-    if matches!(expected, Ty::Optional(_)) && !matches!(expr.ty, Ty::Optional(_)) {
-        refine_branch_ty(expr, expected);
+    if matches!(expected, Ty::Optional(_))
+        && !expected.agrees_with(&expr.ty)
+        && let Some(ty) = unify_branch_types(&expr.ty, expected)
+    {
+        refine_branch_ty(expr, &ty);
     }
 }
 
