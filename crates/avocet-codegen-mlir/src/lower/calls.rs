@@ -2,7 +2,7 @@
 
 use avocet_diag::ByteSpan;
 use avocet_hir::Ty;
-use avocet_mir::{MirCfgArg, MirOperand, MirPlace, clamp_bounds_are_proven_valid};
+use avocet_mir::{MirCfgArg, MirOperand, clamp_bounds_are_proven_valid};
 use avocet_parser::BinaryOp;
 
 use super::descriptors::{fn_value_words, pool_elem, pool_elem_attrs};
@@ -83,43 +83,8 @@ impl FnLowerer<'_> {
             }
             return (res, result_ty);
         }
-        if self.native_release
-            && !self.fn_ret_tys.contains_key(callee)
-            && let Some((receiver, "__slice", [start, end])) =
-                Self::wasm_method(&self.wasm_named_receivers, callee, args)
-        {
-            let receiver_ty = self.place_avo_ty(&receiver);
-            if matches!(receiver_ty, Some(Ty::List(_))) {
-                let list = self.lower_place_read(&receiver, ops);
-                let operands = vec![
-                    list,
-                    self.lower_operand(&start.operand, ops),
-                    self.lower_operand(&end.operand, ops),
-                ];
-                // A list of boxes or of scalars stored at their natural size (`[i64]`,
-                // `[f64]`, `[bool]`): the runtime copies each element by the list's stride.
-                if let Some(list_ty) = match operands.as_slice() {
-                    [
-                        (_, list_ty @ (MlirType::AvocetList | MlirType::TensorDyn(_))),
-                        (_, MlirType::I64),
-                        (_, MlirType::I64),
-                    ] => Some(list_ty.clone()),
-                    _ => None,
-                } {
-                    let result = self.fresh_val();
-                    let dup_elements = matches!(
-                        receiver_ty,
-                        Some(Ty::List(ref elem)) if avocet_mir::needs_rc(elem)
-                    );
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.list_slice".into(),
-                        result: Some((result.clone(), list_ty.clone())),
-                        operands,
-                        attrs: vec![("dup_elements".into(), MlirAttr::Bool(dup_elements))],
-                    });
-                    return (result, list_ty);
-                }
-            }
+        if let Some(value) = self.try_lower_native_slice_call(callee, args, ops) {
+            return value;
         }
         if let Some(value) = self.try_lower_map_call(callee, args, expected_ty, ops) {
             return value;
@@ -238,220 +203,11 @@ impl FnLowerer<'_> {
             });
             return (res, MlirType::AvocetObj);
         }
-        // `xs.push(v)` on every target. The other list mutations and the remaining method
-        // rewrites below are native-specific or WASI-specific.
-        if let Some((receiver, method, method_args)) =
-            Self::wasm_method(&self.wasm_named_receivers, callee, args)
-            && let Some(Ty::List(elem)) = self.place_avo_ty(&receiver)
-            && method == "push"
-            && let [arg] = method_args
-        {
-            let (value, value_ty) = self.lower_operand(&arg.operand, ops);
-            let value = self.coerce_none(&ty_to_mlir(&elem), value, value_ty, ops);
-            // A shared list is copied before the push, as Cranelift's native path does
-            // for `xs.push(v)` (MIR inserts `make_unique` only for a `mut` argument).
-            let list_ty = Ty::List(elem.clone());
-            let list = self.lower_wasm_make_unique(&receiver, &list_ty, ops);
-            if avocet_mir::needs_rc(&elem) {
-                ops.push(MlirOp::AvocetDup {
-                    value: value.0.clone(),
-                    ty: value.1.clone(),
-                    avocet_ty: elem.to_string(),
-                });
-            }
-            let attrs = self.list_push_attrs(&elem);
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.list_push".into(),
-                result: None,
-                operands: vec![list, value],
-                attrs,
-            });
-            return (self.emit_default_value(&MlirType::I64, ops), MlirType::I64);
+        if let Some(value) = self.try_lower_list_mutation_call(callee, args, expected_ty, ops) {
+            return value;
         }
-        if let Some((receiver, method, method_args)) =
-            Self::wasm_method(&self.wasm_named_receivers, callee, args)
-            && let Some(Ty::List(elem)) = self.place_avo_ty(&receiver)
-            && matches!(method, "insert" | "__pop" | "__remove" | "clear")
-        {
-            let list_ty = Ty::List(elem.clone());
-            let list = self.lower_wasm_make_unique(&receiver, &list_ty, ops);
-            let attrs = self.list_mutation_attrs(&elem);
-            let ret_ty = expected_ty.cloned().unwrap_or_else(|| {
-                if matches!(method, "__pop" | "__remove") {
-                    ty_to_mlir(&Ty::Optional(elem.clone()))
-                } else {
-                    MlirType::I64
-                }
-            });
-            let operation = match method {
-                "insert" => {
-                    let [index, value] = method_args else {
-                        return (self.emit_default_value(&ret_ty, ops), ret_ty);
-                    };
-                    let index = self.lower_operand(&index.operand, ops);
-                    let (value, value_ty) = self.lower_operand(&value.operand, ops);
-                    let value = self.coerce_none(&ty_to_mlir(&elem), value, value_ty, ops);
-                    let elem_ty = ty_to_mlir(&elem);
-                    let value = (self.coerce_type(value.0, &value.1, &elem_ty, ops), elem_ty);
-                    if avocet_mir::needs_rc(&elem) {
-                        ops.push(MlirOp::AvocetDup {
-                            value: value.0.clone(),
-                            ty: value.1.clone(),
-                            avocet_ty: elem.to_string(),
-                        });
-                    }
-                    ("avocet.list_insert", vec![list, index, value], None)
-                }
-                "__remove" => {
-                    let [index] = method_args else {
-                        return (self.emit_default_value(&ret_ty, ops), ret_ty);
-                    };
-                    let index = self.lower_operand(&index.operand, ops);
-                    let result = self.fresh_val();
-                    (
-                        "avocet.list_remove",
-                        vec![list, index],
-                        Some((result, ret_ty.clone())),
-                    )
-                }
-                "__pop" => {
-                    let result = self.fresh_val();
-                    (
-                        "avocet.list_pop",
-                        vec![list],
-                        Some((result, ret_ty.clone())),
-                    )
-                }
-                "clear" => ("avocet.list_clear", vec![list], None),
-                _ => unreachable!(),
-            };
-            let (op_name, operands, result) = operation;
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: op_name.into(),
-                result: result.clone(),
-                operands,
-                attrs,
-            });
-            if let Some((value, ty)) = result {
-                return (value, ty);
-            }
-            return (self.emit_default_value(&ret_ty, ops), ret_ty);
-        }
-        // `xs.len()` on a list or map reads its length like the `.len` field (Week 93).
-        if !self.fn_ret_tys.contains_key(callee)
-            && let Some((receiver, "len", [])) =
-                Self::wasm_method(&self.wasm_named_receivers, callee, args)
-            && match self.place_avo_ty(&receiver) {
-                Some(Ty::List(_)) => !self.wasm,
-                Some(Ty::Map { .. }) => true,
-                _ => false,
-            }
-        {
-            let len = MirPlace::Field {
-                base: Box::new(receiver),
-                field: "len".into(),
-            };
-            return self.lower_place_read(&len, ops);
-        }
-        // These compiler-internal operations are reached only after a cursor bounds check.
-        if let (operation @ (".__utf8_byte" | ".__utf8_char"), [text, index]) = (callee, args) {
-            let byte = operation == ".__utf8_byte";
-            let ty = if byte {
-                MlirType::I64
-            } else {
-                MlirType::AvocetStr
-            };
-            let res = self.fresh_val();
-            let text = self.lower_operand(&text.operand, ops);
-            let index = self.lower_operand(&index.operand, ops);
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: if byte {
-                    "avocet.utf8_byte"
-                } else {
-                    "avocet.utf8_char"
-                }
-                .into(),
-                result: Some((res.clone(), ty.clone())),
-                operands: vec![text, index],
-                attrs: vec![],
-            });
-            return (res, ty);
-        }
-        // A built-in `str` method calls the runtime function Cranelift's native path
-        // calls; it borrows its arguments and returns a fresh value (Week 93).
-        if !self.fn_ret_tys.contains_key(callee)
-            && let Some((receiver, method, method_args)) =
-                Self::wasm_method(&self.wasm_named_receivers, callee, args)
-            && self.place_avo_ty(&receiver) == Some(Ty::Str)
-            && let Some((_, _, ret)) = crate::llvm_lower::str_method_sig(method)
-            && (!self.wasm
-                || matches!(
-                    method,
-                    "chars"
-                        | "lines"
-                        | "split"
-                        | "trim"
-                        | "trim_start"
-                        | "trim_end"
-                        | "replace"
-                        | "contains"
-                        | "starts_with"
-                        | "ends_with"
-                        | "__find"
-                        | "repeat"
-                        | "slice"
-                        | "compare"
-                        | "to_upper"
-                        | "to_lower"
-                        | "pad_left"
-                        | "pad_right"
-                        | "__is_int"
-                        | "__to_int"
-                        | "__is_float"
-                        | "__to_float"
-                ))
-        {
-            let mut operands = vec![self.lower_place_read(&receiver, ops)];
-            operands.extend(
-                method_args
-                    .iter()
-                    .map(|arg| self.lower_operand(&arg.operand, ops)),
-            );
-            let res_ty = match ret {
-                "ptr" => MlirType::AvocetStr,
-                "list" => MlirType::AvocetList,
-                "bool" => MlirType::I1,
-                "double" => MlirType::F64,
-                _ => MlirType::I64,
-            };
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.str_method".into(),
-                result: Some((res.clone(), res_ty.clone())),
-                operands,
-                attrs: vec![("method".into(), MlirAttr::Str(method.to_string()))],
-            });
-            return (res, res_ty);
-        }
-        // `parts.join(sep)` over `[str]` calls Cranelift's `avocet_str_join`; it borrows
-        // the list and the separator and returns a fresh string.
-        if !self.fn_ret_tys.contains_key(callee)
-            && let Some((receiver, "__join", [sep])) =
-                Self::wasm_method(&self.wasm_named_receivers, callee, args)
-            && matches!(self.place_avo_ty(&receiver), Some(Ty::List(elem)) if *elem == Ty::Str)
-        {
-            let operands = vec![
-                self.lower_place_read(&receiver, ops),
-                self.lower_operand(&sep.operand, ops),
-            ];
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.str_join".into(),
-                result: Some((res.clone(), MlirType::AvocetStr)),
-                operands,
-                attrs: Vec::new(),
-            });
-            return (res, MlirType::AvocetStr);
+        if let Some(value) = self.try_lower_len_or_str_call(callee, args, ops) {
+            return value;
         }
         // Remaining native synchronous built-in methods, `std.time`, `std.json`, and
         // `CORE_FNS` system module calls (0.1.7-w8, LLVM-1 Stage 1).
