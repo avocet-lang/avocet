@@ -3,6 +3,7 @@
 
 pub mod aliasing;
 pub mod async_lower;
+pub mod capture_table;
 pub mod cfg;
 mod cfg_builder;
 mod cfg_locals;
@@ -43,6 +44,7 @@ pub use async_lower::{
     run_async_and_task_scope_pass, ty_contains_task_capability,
 };
 pub use avocet_hir::source_method_name;
+pub use capture_table::capture_table;
 pub use cfg::*;
 pub use contracts::{ClauseFn, MirContract};
 pub use control_flow::{ControlFlow, ControlFlowCache};

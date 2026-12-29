@@ -1078,7 +1078,7 @@ fn cfg_body_supported(
                 && (kind == "scope"
                     || args.iter().skip(1).all(|arg| {
                         operand_ty(&arg.operand)
-                            .is_some_and(|ty| jit_task::promotable(meta, &ty, 0))
+                            .is_some_and(|ty| jit_task::capture_table(meta, &ty).is_some())
                     }));
         }
         if matches!(callee, "task.__await" | "task.__cancel") {
@@ -1306,7 +1306,7 @@ fn cfg_body_supported(
             | MirInst::FfiPin { place, .. }
             | MirInst::FfiUnpin { place, .. } => place_supported(place),
             MirInst::PromoteAtomic { place, ty, .. } =>
-                place_supported(place) && jit_task::promotable(meta, ty, 0),
+                place_supported(place) && jit_task::capture_table(meta, ty).is_some(),
             // MVS copy-on-write of a record, tuple, list, map or pool binding (or nested
             // field/list path into one) before an update writes into it (`jit_cow`).
             MirInst::MakeUnique { place, .. } => match place {
@@ -1976,6 +1976,15 @@ fn describe_inst(
             span,
         } => (Some(place), rvalue, *span),
         MirInst::Eval { rvalue, span } => (None, rvalue, *span),
+        MirInst::PromoteAtomic { place, ty, .. } => {
+            let reason = jit_task::capture_rejection(meta, ty)
+                .map(|reason| format!(" ({reason})"))
+                .unwrap_or_default();
+            return (
+                format!("a task that captures '{place}' of type '{ty}'{reason}"),
+                None,
+            );
+        }
         _ => return ("this statement".to_string(), None),
     };
     let what = match rvalue {
@@ -3070,6 +3079,8 @@ pub(crate) struct MapDescriptorCache {
     descriptors: HashMap<(Ty, u32), cranelift_module::DataId>,
     /// The `ClosureEnvV1` constants, by capture types.
     closure_envs: HashMap<Vec<Ty>, cranelift_module::DataId>,
+    /// The promotion tables of task captures (`avocet_mir::capture_table`).
+    capture_tables: HashMap<Vec<i64>, cranelift_module::DataId>,
     clone_ptr_callback: Option<FuncId>,
     drop_callbacks: HashMap<(Ty, u32), FuncId>,
     release_fns: HashMap<Ty, FuncId>,
@@ -3171,6 +3182,28 @@ impl MapDescriptorCache {
             .map_err(|e| e.to_string())?;
         self.descriptors.insert(key, data_id);
         Ok((data_id, plan))
+    }
+
+    /// Returns the constant with the promotion table `words`.
+    pub(crate) fn get_or_define_capture_table<M: Module>(
+        &mut self,
+        module: &mut M,
+        words: Vec<i64>,
+    ) -> Result<cranelift_module::DataId, String> {
+        if let Some(&data_id) = self.capture_tables.get(&words) {
+            return Ok(data_id);
+        }
+        let mut data = cranelift_module::DataDescription::new();
+        data.set_align(8);
+        data.define(words.iter().flat_map(|word| word.to_ne_bytes()).collect());
+        let data_id = module
+            .declare_anonymous_data(false, false)
+            .map_err(|e| e.to_string())?;
+        module
+            .define_data(data_id, &data)
+            .map_err(|e| e.to_string())?;
+        self.capture_tables.insert(words, data_id);
+        Ok(data_id)
     }
 
     /// Returns the `ClosureEnvV1` constant of a closure capturing values of types `captures`

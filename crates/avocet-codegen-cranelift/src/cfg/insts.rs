@@ -16,7 +16,7 @@ use crate::checked_ops::{
 use crate::map_ops::emit_map_insert_owned;
 use crate::runtime::TrapTable;
 use crate::strings::LocalStringSource;
-use crate::support::{cow as jit_cow, ownership as jit_ownership, task as jit_task};
+use crate::support::{cow as jit_cow, ownership as jit_ownership};
 use crate::value_ops::{
     float_to_word, list_element_stride, load_layout_value, store_layout_value, zero_value,
 };
@@ -464,15 +464,14 @@ fn emit_non_assign_inst<'a>(
         MirInst::FfiPin { .. } | MirInst::FfiUnpin { .. } => {}
         MirInst::PromoteAtomic { place, ty, .. } => {
             let (val, _) = places::eval_place(builder, config, refs, bindings, strings, place)?;
-            jit_task::promote_capture(
-                meta,
-                builder,
-                val,
-                ty,
-                rt.promote_atomic,
-                core_refs["avocet_promote_list"],
-                ptr_ty,
-            );
+            if let Some(&table) = refs.capture_tables.get(ty) {
+                let table = builder.ins().symbol_value(ptr_ty, table);
+                builder
+                    .ins()
+                    .call(core_refs["avocet_promote_value"], &[val, table]);
+            } else {
+                builder.ins().call(rt.promote_atomic, &[val]);
+            }
         }
         MirInst::Eval {
             rvalue: MirRvalue::NumericConvert { target, operand },

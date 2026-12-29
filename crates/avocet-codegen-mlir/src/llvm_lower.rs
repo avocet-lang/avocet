@@ -2765,6 +2765,31 @@ impl LlvmIrEmitter {
                         );
                     }
                 }
+                MlirOp::AvocetPromoteAtomic { value, table, .. } if !table.is_empty() => {
+                    self.decls
+                        .insert("declare i64 @avocet_promote_value(ptr, ptr)".to_string());
+                    let words: Vec<_> = table.iter().map(|word| format!("i64 {word}")).collect();
+                    let constant = format!(
+                        "internal constant [{} x i64] [{}], align 8",
+                        words.len(),
+                        words.join(", ")
+                    );
+                    let symbol = match self.dtors.get(&constant) {
+                        Some(symbol) => symbol.clone(),
+                        None => {
+                            let symbol = format!("@avocet.capture.{}", self.dtors.len());
+                            self.globals.push(format!("{symbol} = {constant}"));
+                            self.dtors.insert(constant, symbol.clone());
+                            symbol
+                        }
+                    };
+                    let v = self.resolve_val(value, remap);
+                    let promoted = self.fresh("promoted");
+                    let _ = writeln!(
+                        out,
+                        "  {promoted} = call i64 @avocet_promote_value(ptr {v}, ptr {symbol})"
+                    );
+                }
                 MlirOp::AvocetPromoteAtomic { value, .. } => {
                     self.decls
                         .insert("declare void @avocet_promote_atomic(ptr)".to_string());

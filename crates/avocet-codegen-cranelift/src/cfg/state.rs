@@ -155,6 +155,8 @@ pub(super) struct BodyRefs {
     pub(super) c_refs: HashMap<String, ForeignRef>,
     pub(super) closure_refs: HashMap<String, (FuncRef, Option<(GlobalValue, MemoryLayout)>)>,
     pub(super) spawn_refs: HashMap<String, (FuncRef, FuncRef)>,
+    /// The promotion tables of the captured types with more than one object.
+    pub(super) capture_tables: HashMap<Ty, GlobalValue>,
 }
 
 /// Async poll frame resume table bound to `cfg: &'a MirCfgBody`.

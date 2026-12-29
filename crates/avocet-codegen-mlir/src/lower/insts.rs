@@ -321,22 +321,26 @@ impl FnLowerer<'_> {
         self.write_place_with(place, next_v, next_ty, Displaced::Release, ops);
     }
 
-    /// Lowers `promote_atomic`: natively, the promotion of each node of the release plan.
+    /// Lowers `promote_atomic`: natively, with the table of the captured type.
     fn lower_promote_atomic(&mut self, place: &MirPlace, promote_fn: &str, ops: &mut Vec<MlirOp>) {
         let (v, mty) = self.lower_place_read(place, ops);
-        if self.native_release
+        let table = if self.native_release
             && let Some(avo_ty) = self.place_avo_ty(place)
             && let Ok(plan) =
                 avocet_mir::ReleasePlanner::new(self.value_layouts, self.enum_defs.values())
                     .plan(&avo_ty)
+            && let Ok(words) = avocet_mir::capture_table(&plan)
+            && words.len() > 1
         {
-            self.emit_promote_plan_node(&plan, plan.root, v, mty, promote_fn, ops);
+            words
         } else {
-            ops.push(MlirOp::AvocetPromoteAtomic {
-                value: v,
-                ty: mty,
-                promote_fn: promote_fn.to_string(),
-            });
-        }
+            Vec::new()
+        };
+        ops.push(MlirOp::AvocetPromoteAtomic {
+            value: v,
+            ty: mty,
+            promote_fn: promote_fn.to_string(),
+            table,
+        });
     }
 }

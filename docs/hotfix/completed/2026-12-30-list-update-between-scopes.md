@@ -82,7 +82,7 @@ test "a list changes between task scopes" {
 
 ### 제외
 
-- 태스크가 캡처할 수 있는 타입의 확장. [옵션 캡처](../2026-12-26-task-scope-optional-captures.md)에서 다룬다.
+- 태스크가 캡처할 수 있는 타입의 확장. [옵션 캡처](2026-12-26-task-scope-optional-captures.md)에서 다룬다.
 
 ## 관련 계약과 설계
 

@@ -82,7 +82,7 @@ use crate::collections::{
     avocet_list_drop_closures, avocet_list_drop_optional_str_lists, avocet_list_drop_sized,
     avocet_list_drop_str_pairs, avocet_list_drop_with_drop_at, avocet_optional_str_drop,
 };
-use crate::promote::avocet_promote_list;
+use crate::promote::avocet_promote_value;
 use crate::python::{avocet_py_error_drop, avocet_py_object_drop};
 use crate::task::{
     avocet_task_await_words, avocet_task_cancel_siblings, avocet_task_current_cancelled,
@@ -271,7 +271,7 @@ core_fns! {
     avocet_task_cancel_siblings();
     avocet_task_take_trap() -> I64;
     avocet_task_restore_trap(I64);
-    avocet_promote_list(I64, I64) -> I64;
+    avocet_promote_value(I64, I64) -> I64;
     avocet_fs_read_text_async(I64) -> I64;
     avocet_fs_write_text_async(I64, I64) -> I64;
     avocet_str_ends_with(I64, I64) -> I64;

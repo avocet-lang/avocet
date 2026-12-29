@@ -3,77 +3,10 @@
 use avocet_hir::ValueLayouts;
 use avocet_mir::{PromoteFnSpec, PromoteTypeKind};
 
-use super::{FnLowerer, ty_to_mlir};
+use super::ty_to_mlir;
 use crate::dialect::{
     MlirAttr, MlirBlock, MlirFunc, MlirOp, MlirParam, MlirTerminator, MlirType, MlirValue,
 };
-
-impl FnLowerer<'_> {
-    pub(super) fn emit_promote_plan_node(
-        &mut self,
-        plan: &avocet_mir::ReleasePlan,
-        node_id: avocet_mir::ReleaseId,
-        val: MlirValue,
-        mty: MlirType,
-        promote_fn: &str,
-        ops: &mut Vec<MlirOp>,
-    ) {
-        use avocet_mir::{ReleaseClass, RuntimeRelease};
-        let node = &plan.nodes[node_id];
-        match &node.release {
-            ReleaseClass::Trivial => {}
-            ReleaseClass::List(elem)
-                if matches!(
-                    plan.nodes[*elem].release,
-                    ReleaseClass::Runtime(RuntimeRelease::String)
-                ) =>
-            {
-                let null = self.fresh_val();
-                ops.push(MlirOp::ConstInt {
-                    result: null.clone(),
-                    value: 0,
-                    ty: MlirType::I64,
-                });
-                let _ = self.emit_rt_call_op(
-                    "avocet_promote_list",
-                    vec![(val, mty), (null, MlirType::I64)],
-                    Some(MlirType::I64),
-                    false,
-                    ops,
-                );
-            }
-            ReleaseClass::Product { fields } => {
-                ops.push(MlirOp::AvocetPromoteAtomic {
-                    value: val.clone(),
-                    ty: mty.clone(),
-                    promote_fn: promote_fn.to_string(),
-                });
-                for &(offset, child) in fields {
-                    if !matches!(plan.nodes[child].release, ReleaseClass::Trivial) {
-                        let child_ty = ty_to_mlir(&plan.nodes[child].ty);
-                        let child_val = self.fresh_val();
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.field_get".to_string(),
-                            result: Some((child_val.clone(), child_ty.clone())),
-                            operands: vec![(val.clone(), mty.clone())],
-                            attrs: vec![("offset".to_string(), MlirAttr::Int(offset as i64))],
-                        });
-                        self.emit_promote_plan_node(
-                            plan, child, child_val, child_ty, promote_fn, ops,
-                        );
-                    }
-                }
-            }
-            _ => {
-                ops.push(MlirOp::AvocetPromoteAtomic {
-                    value: val,
-                    ty: mty,
-                    promote_fn: promote_fn.to_string(),
-                });
-            }
-        }
-    }
-}
 
 /// Lowers a Week 26 [`PromoteFnSpec`] into a private MLIR helper function in the `avocet` dialect.
 pub(super) fn lower_promote_fn_spec(layouts: &ValueLayouts<'_>, spec: &PromoteFnSpec) -> MlirFunc {
@@ -112,6 +45,7 @@ pub(super) fn lower_promote_fn_spec(layouts: &ValueLayouts<'_>, spec: &PromoteFn
                     value: child_val,
                     ty: child_ty,
                     promote_fn: f.child_promote_fn.clone(),
+                    table: Vec::new(),
                 });
             }
         }

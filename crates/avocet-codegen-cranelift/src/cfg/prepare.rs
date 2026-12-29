@@ -666,6 +666,17 @@ pub(super) fn declare_body_refs<M: Module>(
             (name, (adapter, env))
         })
         .collect();
+    let mut capture_tables = HashMap::new();
+    for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+        if let MirInst::PromoteAtomic { ty, .. } = inst
+            && !capture_tables.contains_key(ty)
+            && let Some(words) = jit_task::capture_table(meta, ty)
+            && words.len() > 1
+        {
+            let table = map_descriptors.get_or_define_capture_table(module, words)?;
+            capture_tables.insert(ty.clone(), module.declare_data_in_func(table, func));
+        }
+    }
     let spawn_refs: HashMap<_, _> = adapters
         .spawn_adapters
         .into_iter()
@@ -722,7 +733,7 @@ pub(super) fn declare_body_refs<M: Module>(
         "avocet_task_timeout_words",
         "avocet_task_timeout_message",
         "avocet_task_restore_trap",
-        "avocet_promote_list",
+        "avocet_promote_value",
     ] {
         let index = avocet_rt::core_fn_index(symbol).unwrap();
         core_refs.insert(
@@ -828,6 +839,7 @@ pub(super) fn declare_body_refs<M: Module>(
         c_refs,
         closure_refs,
         spawn_refs,
+        capture_tables,
     })
 }
 

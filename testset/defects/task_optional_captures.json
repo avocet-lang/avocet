@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "task_optional_captures.avo",
+      "name": "a task captures optional values",
+      "status": "success"
+    }
+  ]
+}

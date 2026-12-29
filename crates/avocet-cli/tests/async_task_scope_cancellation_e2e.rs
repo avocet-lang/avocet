@@ -192,3 +192,43 @@ test "scoped tuple ownership and timeout" {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Values whose references the runtime counts for one thread only stay out of tasks, and the
+/// error names the part that tasks cannot share.
+#[test]
+fn a_task_cannot_capture_maps_functions_and_pools() {
+    let dir = std::env::temp_dir().join(format!("avocet_captures_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (name, ty, value) in [
+        ("map", "{str: i64}", "{\"k\": 1}"),
+        ("function", "fn() -> i64", "|| 1"),
+        (
+            "handles",
+            "std.arena.Pool<i64>",
+            "std.arena.Pool.new<i64>()",
+        ),
+    ] {
+        for (ty, part) in [(ty.to_string(), ty), (format!("({ty})?"), ty)] {
+            let source = dir.join(format!("{name}.avo"));
+            let program = format!(
+                "use std.arena\n\nasync fn work() -> i64 {{\n    let v: {ty} = {value}\n    return await task.scope(|s| async {{\n        let t = s.spawn(|| async {{\n            let copy = v\n            return 1\n        }})\n        return await t\n    }})\n}}\n\npub async fn main() {{ println(await work()) }}\n"
+            );
+            fs::write(&source, program).unwrap();
+            let check = Command::new(env!("CARGO_BIN_EXE_avocet"))
+                .arg("check")
+                .arg(&source)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&check.stdout).into_owned()
+                + &String::from_utf8_lossy(&check.stderr);
+            assert!(!check.status.success(), "{ty}: {text}");
+            assert!(
+                text.contains("E4017")
+                    && text.contains("a task that captures 'v'")
+                    && text.contains(&format!("tasks cannot share a value of type '{part}'")),
+                "{ty}: {text}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

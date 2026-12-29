@@ -881,10 +881,12 @@ fn bufferize_op_types(op: MlirOp) -> MlirOp {
             value,
             ty,
             promote_fn,
+            table,
         } => MlirOp::AvocetPromoteAtomic {
             value,
             ty: bufferize_ty(&ty),
             promote_fn,
+            table,
         },
         MlirOp::AvocetTaskScope { result, args } => MlirOp::AvocetTaskScope {
             result: result.map(|(v, t)| (v, bufferize_ty(&t))),

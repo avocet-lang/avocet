@@ -287,14 +287,13 @@ pub(crate) fn compile_user_fn<M: Module>(
     map_descriptors: &mut MapDescriptorCache,
     ptr_ty: Type,
 ) -> Result<(), String> {
+    let owned = meta.owned_cfg_fns.contains(&func_id);
+    // An async function runs in a poll frame, which only the ownership-aware path builds.
+    if mir_fn.sig.is_async && !owned {
+        return Err(unsupported_fn(mir_fn));
+    }
     // An FBIP method that native bodies may call releases its values like an FBIP function;
     // the tree body counts no references and would leak the receiver it reuses.
-    if mir_fn.sig.is_async && !meta.owned_cfg_fns.contains(&func_id) {
-        return Err(format!(
-            "async function '{}' needs a native poll frame",
-            source_method_name(&mir_fn.sig.name)
-        ));
-    }
     if use_fbip_cfg_path(mir_fn) && meta.cfg_callees.values().any(|(id, _)| *id == func_id) {
         return compile_native_cfg_fn(
             module,
@@ -351,7 +350,7 @@ pub(crate) fn compile_user_fn<M: Module>(
             ptr_ty,
         );
     }
-    if meta.owned_cfg_fns.contains(&func_id) {
+    if owned {
         return compile_native_cfg_fn(
             module,
             ctx,
@@ -366,7 +365,12 @@ pub(crate) fn compile_user_fn<M: Module>(
             ptr_ty,
         );
     }
-    Err(match jit_ownership::rejection(&mir_fn.cfg) {
+    Err(unsupported_fn(mir_fn))
+}
+
+/// What native code generation does not support in `mir_fn`.
+fn unsupported_fn(mir_fn: &MirFn) -> String {
+    match jit_ownership::rejection(&mir_fn.cfg) {
         Some(rejection) => format!(
             "native code generation does not support {} in '{}' yet",
             rejection.what,
@@ -376,5 +380,5 @@ pub(crate) fn compile_user_fn<M: Module>(
             "native code generation does not support '{}' yet",
             source_method_name(&mir_fn.sig.name)
         ),
-    })
+    }
 }
