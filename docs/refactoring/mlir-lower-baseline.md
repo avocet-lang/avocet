@@ -174,3 +174,12 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 | 4d | `b0375d1` | `8a4719a` | 0건 (`manifest.json`: `01ce028b…`) | 통과 (13모듈, `pub(super)` 76) | `lower/py.rs` 이동 (3개 함수, `pub(super)` 1), `ffi_llvm_python_e2e` 5/5 (`AVOCET_TEST_REQUIRE_LLVM=1`) |
 | 4e | `8a4719a` | `fb5cf7b` | 0건 (`manifest.json`: `686151c9…`) | 통과 (14모듈, `pub(super)` 78) | `lower/runtime_calls.rs` 이동 (3개 메서드, `pub(super)` 2), 런타임/JSON/시간/비동기 E2E 19/19 + `None` 경로 단위 테스트 |
 | 4f | `fb5cf7b` | `3d563cf` | 0건 (`manifest.json`: `57cd4926…`) | 통과 (15모듈, `pub(super)` 80) | `lower/promote.rs` 이동 (2개 함수 전부 `pub(super)`), `mlir_dialect_tests` + `async_task_scope_cancellation_e2e` 3/3 |
+| 5a | `59ab0da` (`3d563cf`) | `37475d4` | 0건 (`manifest.json`: `482d9235…`) | 통과 (16모듈, `pub(super)` 81) | `lower/rvalues.rs` 이동 (`lower_rvalue` 원형 유지 + 비공개 도우미 2개), `llvm_values_and_traps_e2e` 20/20 + `wasm_cli_e2e` 95/95 |
+| 5b | `37475d4` | `5dc774f` | 0건 (`manifest.json`: `76ac0ce5…`) | 통과 (17모듈, `pub(super)` 82) | `lower/terminators.rs` 이동 (`lower_switch_match`), `llvm_values_and_traps_e2e` 20/20 + 0b 직접 검증 통과 |
+
+### 중간 검증 시점 (단계 5b `5dc774f`)
+
+- **기준선 연결**: `42943e5` → `1a` → … → `5b` 모든 15개 순수 이동 커밋 0-diff 확인.
+- **성능 (`measure`, 15표본 Release, 단계 0 대비)**: `inspect` 787.397 ms (+2.28%), `wasm` 855.038 ms (+2.54%), `native` 1032.319 ms (+2.91%), 합계 2692.241 ms (+2.96%, 기준 5% 이내), Peak RSS 219.832 MiB (-0.20%, 기준 3% 이내).
+- **객체 캐시 재사용 (`AVOCET_TEST_REQUIRE_LLVM=1`)**: `packages_object_cache_e2e` + `llvm_workspace_records_e2e` 19/19 통과.
+- **모듈 줄 수**: `lower.rs` 1,706줄(원래 ~9,000줄), `rvalues.rs` 2,081줄, `places.rs` 885줄, `runtime_calls.rs` 721줄, `descriptors.rs` 618줄, `layout.rs` 581줄, `par_kernel.rs` 574줄, `contracts.rs` 554줄, `checked_ops.rs` 445줄, `py.rs` 390줄, `ffi.rs` 377줄, `consts.rs` 245줄, `promote.rs` 195줄, `slots.rs` 174줄, `coerce.rs` 155줄, `terminators.rs` 96줄. (전체 CI 회귀 및 WSL ASAN은 사용자 합의에 따라 단계 9 완료 후 최종 검증에서 일괄 실행.)
