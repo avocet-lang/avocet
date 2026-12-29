@@ -109,3 +109,45 @@ fn pattern_literals_reach_the_limits_of_the_type() {
         accepts(source);
     }
 }
+
+/// `old(...)` has a value only where the entry state is kept.
+#[test]
+fn old_reads_entry_values_only_in_ensures() {
+    for (source, code, text) in [
+        (
+            r#"fn f(x: i64) -> i64 { return old(x) }"#,
+            "E1027",
+            "ensures",
+        ),
+        (
+            r#"fn f(x: i64) -> i64 requires old(x) > 0 { return x }"#,
+            "E1027",
+            "ensures",
+        ),
+        (
+            r#"struct S { n: i64
+ invariant old(n) > 0 }"#,
+            "E1027",
+            "ensures",
+        ),
+        (
+            r#"test "t" { let x = 1
+ assert old(x) == 1 }"#,
+            "E1027",
+            "ensures",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
+
+/// Nested in calls and conditions of `ensures`.
+#[test]
+fn old_is_allowed_in_every_part_of_a_postcondition() {
+    for source in [
+        r#"fn f(x: mut i64) -> i64 ensures old(x) == 0 or (if old(x) > 1 { result } else { 1 }) > 0 { x += 1
+ return x }"#,
+    ] {
+        accepts(source);
+    }
+}

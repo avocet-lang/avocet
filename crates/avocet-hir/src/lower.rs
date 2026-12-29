@@ -3803,6 +3803,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 self.check_try_checked(checked, expr.span)
             }
             ast::ExprKind::Old { inner, raw_text } => {
+                // Only a postcondition has entry values to refer to.
+                if self.ensures_result.is_none() {
+                    self.lowerer.emit_error(
+                        ErrorCode::E1027,
+                        "'old(...)' is only allowed in an 'ensures' clause.",
+                        expr.span,
+                        "bind the value to a local before it changes",
+                    );
+                }
                 let checked = self.check_expr(inner, expect_ty);
                 let ty = checked.ty.clone();
                 HirExpr {
