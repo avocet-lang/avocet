@@ -552,3 +552,16 @@ fn clone_takes_no_arguments() {
         rejects(source, code, text);
     }
 }
+
+/// Hotfix 11t: a constant obeys the range of the conversion.
+#[test]
+fn a_constant_float_conversion_is_range_checked() {
+    for (source, code, text) in [(
+        r#"const N: i64 = i64(1.0e19)
+fn main() { println("{N}") }"#,
+        "E3021",
+        "i64",
+    )] {
+        rejects(source, code, text);
+    }
+}

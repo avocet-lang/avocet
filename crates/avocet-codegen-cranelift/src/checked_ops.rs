@@ -165,28 +165,35 @@ pub(crate) fn emit_native_numeric_cast(
         (from, Ty::F32) if from.is_int() => builder.ins().fcvt_from_sint(types::F32, val),
         (Ty::F64, Ty::F32) => builder.ins().fdemote(types::F32, val),
         (Ty::F32, Ty::F64) => builder.ins().fpromote(types::F64, val),
-        (Ty::F32 | Ty::F64, Ty::U64) => {
+        (Ty::F32 | Ty::F64, target) if target.is_int() => {
+            let unsigned = *target == Ty::U64;
             if let Some(operand) = overflow_trap {
-                let (zero, limit) = if *from_ty == Ty::F32 {
-                    (
-                        builder.ins().f32const(0.0_f32),
-                        builder.ins().f32const(18446744073709551616.0_f32),
-                    )
+                // `[0, 2^64)` or `[-2^63, 2^63)`. Both limits are exact in `f32` and `f64`, and
+                // the ordered comparisons are false for NaN.
+                let (low, high) = if unsigned {
+                    (0.0_f32, 18_446_744_073_709_551_616.0_f32)
                 } else {
                     (
-                        builder.ins().f64const(0.0_f64),
-                        builder.ins().f64const(18446744073709551616.0_f64),
+                        -9_223_372_036_854_775_808.0_f32,
+                        9_223_372_036_854_775_808.0_f32,
                     )
                 };
-                // Ordered comparisons yield false on NaN and reject negative or >= 2^64 inputs.
-                let ge_zero = builder.ins().fcmp(FloatCC::GreaterThanOrEqual, val, zero);
-                let lt_limit = builder.ins().fcmp(FloatCC::LessThan, val, limit);
-                let fits = builder.ins().band(ge_zero, lt_limit);
+                let (low, high) = if *from_ty == Ty::F32 {
+                    (builder.ins().f32const(low), builder.ins().f32const(high))
+                } else {
+                    (
+                        builder.ins().f64const(f64::from(low)),
+                        builder.ins().f64const(f64::from(high)),
+                    )
+                };
+                let ge_low = builder.ins().fcmp(FloatCC::GreaterThanOrEqual, val, low);
+                let lt_high = builder.ins().fcmp(FloatCC::LessThan, val, high);
+                let fits = builder.ins().band(ge_low, lt_high);
                 emit_native_check(builder, trap, ret_ty, fits, operand);
             }
-            builder.ins().fcvt_to_uint_sat(types::I64, val)
-        }
-        (Ty::F32 | Ty::F64, target) if target.is_int() => {
+            if unsigned {
+                return builder.ins().fcvt_to_uint_sat(types::I64, val);
+            }
             let converted = builder.ins().fcvt_to_sint_sat(types::I64, val);
             if let (Some((min, max)), Some(operand)) = (target.narrow_int_range(), overflow_trap) {
                 emit_native_narrow_check(builder, trap, ret_ty, converted, (operand, min, max));

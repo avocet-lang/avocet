@@ -1,8 +1,8 @@
 //! The reproductions in `testset/defects` whose defect is fixed. Each case runs in the JIT, in a
 //! Debug and an LLVM Release executable and, unless WASM lacks a feature that it uses, in a WASM
 //! component. The `.json` next to a case states the result that every backend must give. The
-//! programs in `defect_edges` cover the forms that the reproductions leave out; all their tests
-//! pass.
+//! programs in `defect_edges` cover the forms that the reproductions leave out. Their tests
+//! pass, except those after a comment line with the code of the expected trap (`// E3021`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -122,12 +122,14 @@ fn check_edge(name: &str, wasm: bool) {
         .join("tests/defect_edges")
         .join(format!("{name}.avo"));
     let source = fs::read_to_string(&path).unwrap();
-    let names = source
-        .lines()
-        .filter_map(|line| line.strip_prefix("test \""));
-    let tests = names
-        .map(|rest| (rest.split('"').next().unwrap().to_string(), None))
-        .collect();
+    let mut tests = Vec::new();
+    let mut code = None;
+    for line in source.lines() {
+        if let Some(rest) = line.strip_prefix("test \"") {
+            tests.push((rest.split('"').next().unwrap().to_string(), code.take()));
+        }
+        code = line.strip_prefix("// E").map(|code| format!("E{code}"));
+    }
     let expected = Expected {
         error_code: None,
         tests,
@@ -233,6 +235,7 @@ edges! {
     compound_assignment_places,
     const_optionals,
     const_order,
+    float_to_integer,
     integer_text: native,
     json_tuple_widths: native,
     list_search,
@@ -263,6 +266,7 @@ cases! {
     double_optional_type,
     duplicate_impl_method,
     duration_direct_output,
+    float_to_i64_range,
     function_type_argument,
     immutable_list_mutation,
     json_tuple_integer_width: native,

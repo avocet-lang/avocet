@@ -414,7 +414,10 @@ impl FnLowerer<'_> {
                         op_name: "avocet.numeric_convert".to_string(),
                         result: Some((res.clone(), MlirType::I64)),
                         operands: vec![(ns, MlirType::F64)],
-                        attrs: vec![("target".into(), MlirAttr::Type(MlirType::I64))],
+                        attrs: vec![
+                            ("target".into(), MlirAttr::Type(MlirType::I64)),
+                            ("saturating".into(), MlirAttr::Bool(true)),
+                        ],
                     });
                     return Some((res, MlirType::I64));
                 }

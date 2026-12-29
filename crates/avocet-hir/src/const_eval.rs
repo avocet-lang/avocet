@@ -375,31 +375,19 @@ pub fn eval_const_expr(
                 .first()
                 .ok_or_else(|| "cast in contract requires 1 argument".to_string())?;
             let val = eval_const_expr(arg, resolve)?;
-            if *target_ty == Ty::U64 {
-                let value = match val {
-                    ConstVal::Int(n) => Some(const_integer_value(n, &arg.ty)),
-                    ConstVal::F32(f) if (0.0..18446744073709551616.0_f32).contains(&f) => {
-                        Some(i128::from(f as u64))
-                    }
-                    ConstVal::F64(f) if (0.0..18446744073709551616.0_f64).contains(&f) => {
-                        Some(i128::from(f as u64))
-                    }
-                    _ => None,
+            if target_ty.is_int() {
+                let limits = if *target_ty == Ty::U64 {
+                    0.0..18_446_744_073_709_551_616.0
+                } else {
+                    -9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0
                 };
-                return Ok(ConstVal::Int(checked_const_word(value, expr)?));
-            }
-            if *target_ty == Ty::I64 {
-                if let ConstVal::Int(n) = val {
-                    let value = const_integer_value(n, &arg.ty);
-                    return Ok(ConstVal::Int(checked_const_word(Some(value), expr)?));
-                }
-            }
-            if target_ty.narrow_int_range().is_some() {
+                // NaN is in neither range.
+                let float = |value: f64| limits.contains(&value).then_some(value as i128);
                 let value = match val {
                     ConstVal::Int(n) => Some(const_integer_value(n, &arg.ty)),
-                    ConstVal::F32(f) => Some(i128::from(f as i64)),
-                    ConstVal::F64(f) => Some(i128::from(f as i64)),
-                    ConstVal::Str(_) | ConstVal::Optional(_) => None,
+                    ConstVal::F32(f) => float(f64::from(f)),
+                    ConstVal::F64(f) => float(f),
+                    _ => None,
                 };
                 return Ok(ConstVal::Int(checked_const_word(value, expr)?));
             }
@@ -412,8 +400,6 @@ pub fn eval_const_expr(
                 }
                 (ConstVal::Int(n), Ty::F64) => ConstVal::F64(n as f64),
                 (ConstVal::Int(n), Ty::F32) => ConstVal::F32(n as f32),
-                (ConstVal::F64(f), t) if t.is_int() => ConstVal::Int(f as i64),
-                (ConstVal::F32(f), t) if t.is_int() => ConstVal::Int(f as i64),
                 (ConstVal::F32(f), Ty::F64) => ConstVal::F64(f64::from(f)),
                 (ConstVal::F64(f), Ty::F32) => ConstVal::F32(f as f32),
                 (v, _) => v,

@@ -3800,6 +3800,17 @@ impl LlvmIrEmitter {
                             (result, operands.as_slice())
                         {
                             let v = self.resolve_val(value, remap);
+                            // `time.secs_f64` is the one conversion that does not trap.
+                            if attrs.iter().any(|(key, _)| key == "saturating") {
+                                self.decls
+                                    .insert("declare i64 @llvm.fptosi.sat.i64.f64(double)".into());
+                                let _ = writeln!(
+                                    out,
+                                    "  {} = call i64 @llvm.fptosi.sat.i64.f64(double {v})",
+                                    format_llvm_val(res)
+                                );
+                                continue;
+                            }
                             let target =
                                 numeric_cast_target(attrs).expect("validated numeric target");
                             let from_u64 = attrs.iter().any(|(key, value)| {
@@ -7567,24 +7578,24 @@ entry:
                 let op = if from_u64 { "uitofp" } else { "sitofp" };
                 format!("{converted} = {op} i64 {value} to {to}")
             }
-            (src @ ("double" | "float"), "i64") if *target == avocet_hir::Ty::U64 => {
-                // Exact IEEE 754 representation of 2^64 (18446744073709551616.0) in LLVM hex float.
-                let ge_zero = self.fresh("cast_ge0");
-                let lt_max = self.fresh("cast_lt2p64");
+            (src @ ("double" | "float"), "i64") => {
+                // `[0, 2^64)` or `[-2^63, 2^63)` as LLVM hex floats. The ordered comparisons are
+                // false for NaN.
+                let (low, high, op) = if *target == avocet_hir::Ty::U64 {
+                    ("0.0", "0x43F0000000000000", "fptoui")
+                } else {
+                    ("0xC3E0000000000000", "0x43E0000000000000", "fptosi")
+                };
+                let ge_low = self.fresh("cast_ge");
+                let lt_high = self.fresh("cast_lt");
                 let fits = self.fresh("cast_fits");
                 let _ = writeln!(
                     out,
-                    "  {ge_zero} = fcmp oge {src} {value}, 0.0\n  {lt_max} = fcmp olt {src} {value}, 0x43F0000000000000\n  {fits} = and i1 {ge_zero}, {lt_max}"
+                    "  {ge_low} = fcmp oge {src} {value}, {low}\n  {lt_high} = fcmp olt {src} {value}, {high}\n  {fits} = and i1 {ge_low}, {lt_high}"
                 );
                 self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
                 let suffix = if src == "double" { "f64" } else { "f32" };
-                let intrinsic = format!("@llvm.fptoui.sat.i64.{suffix}");
-                self.decls.insert(format!("declare i64 {intrinsic}({src})"));
-                format!("{converted} = call i64 {intrinsic}({src} {value})")
-            }
-            (src @ ("double" | "float"), "i64") => {
-                let suffix = if src == "double" { "f64" } else { "f32" };
-                let intrinsic = format!("@llvm.fptosi.sat.i64.{suffix}");
+                let intrinsic = format!("@llvm.{op}.sat.i64.{suffix}");
                 self.decls.insert(format!("declare i64 {intrinsic}({src})"));
                 format!("{converted} = call i64 {intrinsic}({src} {value})")
             }
