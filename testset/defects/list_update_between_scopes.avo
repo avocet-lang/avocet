@@ -1,0 +1,39 @@
+struct Page {
+    title: str
+    tags: [str]
+}
+
+fn read(page: Page, times: i64) -> i64 {
+    let mut kept: [str] = []
+    let mut total = 0
+    for i in 0..times {
+        kept = [page.title]
+        for j in 0..page.tags.len { kept.push(page.tags[j]) }
+        total += kept.len
+    }
+    return total
+}
+
+async fn reader(page: Page, times: i64) -> i64 {
+    return read(page, times)
+}
+
+async fn read_together(page: Page, times: i64) -> i64 {
+    return await task.scope(|s| async {
+        let a = s.spawn(|| reader(page, times))
+        let b = s.spawn(|| reader(page, times))
+        let c = s.spawn(|| reader(page, times))
+        let d = s.spawn(|| reader(page, times))
+        return await a + await b + await c + await d
+    })
+}
+
+test "a list changes between task scopes" {
+    let mut page = Page { title: "home", tags: [] }
+    for i in 1..13 {
+        page.title = "page {i}"
+        page.tags.push("tag {i}")
+        assert await read_together(page, 10000) == 40000 * (i + 1)
+        assert page.tags[i - 1] == "tag {i}"
+    }
+}

@@ -319,6 +319,7 @@ cases! {
     json_tuple_integer_width: native,
     kernel_function_body: native,
     kernel_generic_function: native,
+    list_update_between_scopes: native,
     main_signature,
     map_literal_first_key,
     mut_handle_argument,

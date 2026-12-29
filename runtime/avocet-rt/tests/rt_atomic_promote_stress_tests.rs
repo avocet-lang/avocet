@@ -752,3 +752,26 @@ fn arena_c_abi_perceus_box_and_atomic_promotion() {
     assert_eq!(unsafe { avocet_arena_len(arena) }, 0);
     assert!(unsafe { avocet_arena_drop(arena) });
 }
+
+/// A list stays atomic after its task scope. Elements stored since then are thread-local until
+/// the list crosses the next boundary.
+#[test]
+fn promoting_an_atomic_list_again_reaches_its_new_elements() {
+    let kind = |ptr: *const u8| HeaderKind::from_bits(unsafe { avocet_header_raw(ptr) });
+    let list = avocet_list_new(4);
+    unsafe {
+        let first = avocet_str_new(b"first".as_ptr(), 5);
+        avocet_list_push(list, first as i64);
+        assert_eq!(avocet_promote_list(list, None), 2);
+        let second = avocet_str_new(b"second".as_ptr(), 6);
+        avocet_list_push(list, second as i64);
+        assert_eq!(kind(list), HeaderKind::SharedAtomic);
+        assert_eq!(kind(second), HeaderKind::ThreadLocal);
+        assert_eq!(avocet_promote_list(list, None), 1);
+        assert_eq!(kind(first), HeaderKind::SharedAtomic);
+        assert_eq!(kind(second), HeaderKind::SharedAtomic);
+        avocet_str_drop(first);
+        avocet_str_drop(second);
+        avocet_list_drop(list);
+    }
+}

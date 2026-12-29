@@ -9,9 +9,10 @@
 //!
 //! - **O(1) stack depth**: Uses a thread-local worklist (`PROMOTE_WORKLIST`) so promoting a
 //!   1,000,000-node linked list or deep tree never overflows the OS call stack.
-//! - **O(1) short-circuiting**: Objects already marked `SharedAtomic` (`01`) or `StaticConst`
-//!   (`10`) are skipped immediately without traversing their subtrees (since promotion is
-//!   monotone and every descendant of a `SharedAtomic` object is already atomic or static).
+//! - **Short-circuiting**: [`avocet_promote_tree`] skips objects already marked `SharedAtomic`
+//!   (`01`) or `StaticConst` (`10`) without traversing their subtrees. An object keeps its kind
+//!   when its task scope ends, and an update in place can then store thread-local children in
+//!   it, so [`avocet_promote_list`] visits the elements of an atomic list again.
 //! - **TSAN-clean**: Every `00 -> 01` transition uses `ObjHeader::promote_to_atomic` with
 //!   `Ordering::AcqRel` before the object is published across the `task.scope` spawn edge.
 
@@ -220,6 +221,9 @@ pub unsafe extern "C" fn avocet_promote_list_shallow(list: *mut u8) -> usize {
 /// Promotes a Perceus heap list (`AvocetList`) holding RC-managed elements (e.g. `[str]`, `[Node]`)
 /// from `00` to `01`, recursively promoting every non-null element with `elem_scan`.
 ///
+/// The elements are visited even when the list is already atomic. A list that a finished task
+/// scope promoted can have received new elements since, and those are still thread-local.
+///
 /// Returns the total number of heap objects transitioned from `00` to `01`.
 ///
 /// # Safety
@@ -230,10 +234,10 @@ pub unsafe extern "C" fn avocet_promote_list(
     list: *mut u8,
     elem_scan: Option<PromoteScanFn>,
 ) -> usize {
-    if !try_promote_header(list) {
+    if list.is_null() {
         return 0;
     }
-    let mut count = 1usize;
+    let mut count = usize::from(try_promote_header(list));
     let elems = unsafe { list_elems_raw(list) };
     for &raw_word in elems {
         let child = raw_word as usize as *mut u8;

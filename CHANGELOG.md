@@ -139,6 +139,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Contracts on methods of generic types in Release.** `impl<T> Box<T>` with a `requires` or `ensures` failed in `--release` with an error from clang.
 - **Conditions of `invariant`.** A condition can now use everything a contract clause can: list lengths, `f32`, string order, options, tuples, nested fields, enums and pure functions. Native builds rejected these with `E4017`, and WASM rejected calls, `and`/`or` and nested fields. A condition with a side effect is `E4030`.
 - **When an `invariant` is checked.** Updating a list or map field in place, changing a nested record, and changing a record in a list or map now check every record that contains the change. Programs that broke an invariant this way now stop with `E3014`.
+- **Lists changed between task scopes.** A string added to a list that an earlier task had captured could be freed while tasks of the next scope still read it, and the program crashed.
 
 ## [0.1.6] - 2026-12-25
 
