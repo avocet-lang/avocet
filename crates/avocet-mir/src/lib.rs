@@ -145,15 +145,15 @@ fn lower_with_imports(
     async_lower::run_async_and_task_scope_pass(source, &mut program, &mut builder.diagnostics);
     ffi_safety::run_ffi_safety_pass(source, &program, &mut builder.diagnostics);
     scoped_storage::run_scoped_storage_pass(source, &program, &mut builder.diagnostics);
+    let roots = cross_module::instance_roots(&program, generics);
+    let generic_fns = scoped_storage::fn_names(&program);
+    monomorphize_with_cfgs(source, &mut program, &roots);
     let e5010_kernels = kernel_safety::run_kernel_safety_pass_with_imports(
         source,
         &program,
         imported_kernels,
         &mut builder.diagnostics,
     );
-    let roots = cross_module::instance_roots(&program, generics);
-    let generic_fns = scoped_storage::fn_names(&program);
-    monomorphize_with_cfgs(source, &mut program, &roots);
     // A generic body can store a scope-bound type argument (RFC-0025 §4).
     scoped_storage::check_instances(source, &program, &generic_fns, &mut builder.diagnostics);
     for failure in &program.value_eq_errors {

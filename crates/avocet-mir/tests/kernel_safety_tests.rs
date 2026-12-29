@@ -201,3 +201,56 @@ pub fn boxed(xs: [i64]) -> [i64?] {
         "{msgs:?}"
     );
 }
+
+/// Hotfix 13s: the type arguments of a call decide, and each kernel is reported once.
+#[test]
+fn generic_functions_are_checked_with_their_type_arguments() {
+    let functions = "fn ident<T>(x: T) -> T { return x }
+fn wrap<T>(x: T) -> i64 {
+    let xs = [x]
+    return xs.len
+}
+fn rec<T>(x: T, n: i64) -> T { return if n > 0 { rec(x, n - 1) } else { x } }
+fn copy<T>(xs: [T]) -> [T] { return std.par.map(xs, |x| ident(x)) }
+";
+    for (body, expected) in [
+        (
+            "fn f(xs: [i64]) -> [i64] { return copy(std.par.map(xs, ident<i64>)) }",
+            None,
+        ),
+        (
+            "fn f(xs: [str], ys: [[i64]]) -> [str] {\n    let copied = copy(ys)\n    return copy(xs)\n}",
+            Some("Parallel kernel parameter 'x' has non-numeric type"),
+        ),
+        (
+            "fn f(xs: [str]) -> [str] { return std.par.map(xs, ident<str>) }",
+            Some(
+                "Parallel kernel calls 'ident', which is not device-safe: parameter 'x' has heap type 'str'",
+            ),
+        ),
+        (
+            "fn f(xs: [i64]) -> [i64] { return std.par.map(xs, |x| wrap(x)) }",
+            Some("Parallel kernel calls 'wrap', which is not device-safe: '[i64]' allocated"),
+        ),
+        (
+            "fn f(xs: [i64]) -> [i64] { return std.par.map(xs, |x| rec(x, 1)) }",
+            Some("Parallel kernel calls 'rec', which is not device-safe"),
+        ),
+        (
+            "fn f<T>(xs: [i64], t: T) -> [i64] { return std.par.map(xs, |x| \"a\".len + x) }",
+            Some("Parallel kernel allocates a heap string"),
+        ),
+    ] {
+        let found =
+            messages(&check("generic.avo", format!("{functions}{body}\n")).to_ai_json_report());
+        let kernels: Vec<&String> = found.iter().filter(|m| m.starts_with("E5010")).collect();
+        match expected {
+            None => assert!(kernels.is_empty(), "{body}: {found:?}"),
+            Some(text) => assert!(
+                kernels.first().is_some_and(|m| m.contains(text)),
+                "{body}: {found:?}"
+            ),
+        }
+        assert!(kernels.len() <= 2, "{body}: {found:?}");
+    }
+}

@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-29
+last-reviewed: 2026-12-30
 related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005, DESIGN-MIR-002, DESIGN-MIR-006, ADR-0011, RFC-0011, RFC-0013]
 ---
 
@@ -41,8 +41,9 @@ Map 항목 안의 필드나 원소는 항목을 임시 변수로 읽어 고친 �
 | 1 | `mvs`, `aliasing` | HIR을 MIR로 하강하고 `E2041`, `E2042`, `E2043`을 검사한다. CFG 만들기 전에 [IterationPlan adapter gate](iteration-plan.md#plan-model)로 증명된 identity `map`만 제거한다. | 사용자가 쓴 구조에서 검사해야 위치가 정확하고, 최적화가 소유권 cleanup 전에 CFG source를 확정한다. |
 | 2 | `inline` | 반복문에서 부르는 작은 비재귀 함수를 펼침 | 뒤의 재사용과 스택 승격이 함수 경계를 넘어 동작한다. |
 | 3 | `async_lower` | `async` 상태 기계, 태스크 탈출 검사 `E2044` | 태스크 핸들의 수명은 소유권 분석 전에 확정한다. |
-| 4 | `ffi_safety`, `kernel_safety` | `E6010`, `E6022`, `W6030`, `E5010` | 변환되지 않은 사용자 코드를 검사한다. |
+| 4 | `ffi_safety` | `E6010`, `E6022`, `W6030` | 변환되지 않은 사용자 코드를 검사한다. |
 | 5 | `monomorph`, `cross_module` | 구체 인스턴스 생성, 모듈 간 요청 | 참조 카운팅이 필요한지는 구체 타입이 있어야 안다. |
+| 5a | `kernel_safety`, `par_kernel` | `E5010` 검사, 커널이 부르는 함수를 펼침 | 제네릭 함수가 스칼라만 쓰는지는 타입 인자가 정한다. |
 | 6 | `task_outline` | 태스크 콜백을 함수로 분리(코드 생성할 때만) | 캡처가 소유권 분석에 보여야 한다. |
 | 7 | [`perceus`](../memory/perceus.md) | `dup`, `drop`, 빌림 추론 | 뒤의 패스는 명시된 소유권을 바꾼다. |
 | 8 | [`fbip`](../memory/fbip.md) | 재사용과 `dup`/`drop` 상쇄 | `drop` 위치가 정해진 뒤에 짝을 찾는다. |

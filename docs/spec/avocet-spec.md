@@ -415,7 +415,7 @@ pub async fn fetch_pair(u1: str, u2: str) -> Result<(str, str), str> {
 Use `std.par` (`map`, `zip_map`, `reduce`) for compute kernels. The MLIR backend lowers these to CPU SIMD (AVX/NEON) or GPU kernels.
 
 - **GPU Kernel Safety Rule (`E5010: dynamic_rc_in_kernel`):** Closures passed to `std.par.*` must remain pure and allocation-free (no dynamic heap RC or string formatting).
-  - **Allowed:** numeric list elements, captured scalars, scalar arithmetic, and calls to functions that follow the same rules.
+  - **Allowed:** numeric list elements, captured scalars, scalar arithmetic, and calls to functions that follow the same rules. A generic function follows them for the type arguments of the call.
   - **Rejected:** strings, list/map/struct/tuple/closure/`Some`/`Ok` construction, captured heap values, `print` or `println`, C/Python calls, closure calls, and nested `std.par`.
   - **Fix for captured heap reads:** read the scalar on the host first (`let g_scale = g.scale`); the `E5010` patch does this automatically.
 - **GPU Outlining:** `avocet emit-mlir --gpu` moves element-wise kernels into a `gpu.module` and emits:

@@ -41,9 +41,43 @@ pub fn is_host_std_module(module: &str) -> bool {
 /// expanded into a `std.par` kernel in the same module or an importing module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KernelFnTemplate {
+    /// The type parameters of a generic function: the types below name them, and a call
+    /// replaces them.
+    pub generic_params: Vec<String>,
     pub params: Vec<LocalInfo>,
     pub extra_locals: Vec<LocalInfo>,
     pub body: MirExpr,
+}
+
+impl KernelFnTemplate {
+    /// The type arguments of a call with these argument types and this result.
+    fn type_args<'t>(&self, args: impl Iterator<Item = &'t Ty>, ret: &Ty) -> HashMap<String, Ty> {
+        let mut subst = HashMap::new();
+        let mut unify = |pattern: &Ty, ty: &Ty| {
+            crate::monomorph::unify_param_ty(pattern, ty, &self.generic_params, &mut subst);
+        };
+        for (param, arg) in self.params.iter().zip(args) {
+            unify(&param.ty, arg);
+        }
+        unify(&self.body.ty, ret);
+        subst
+    }
+
+    /// Why a call with these types cannot run on the device: a type argument lives on the heap.
+    /// `is_scalar` tells the types that do not.
+    pub(crate) fn unsafe_type_arg<'t>(
+        &self,
+        args: impl Iterator<Item = &'t Ty>,
+        ret: &Ty,
+        is_scalar: impl Fn(&Ty) -> bool,
+    ) -> Option<String> {
+        let subst = self.type_args(args, ret);
+        let mut params = self.generic_params.iter();
+        params.find_map(|name| {
+            let ty = subst.get(name).filter(|ty| !is_scalar(ty))?;
+            Some(format!("type argument '{name}' is the heap type '{ty}'"))
+        })
+    }
 }
 
 /// Why a user function cannot be expanded into a `std.par` kernel.
@@ -56,7 +90,7 @@ pub enum KernelFnRejection {
     Unsupported(String),
 }
 
-/// Exported kernel-expansion summary for concrete `pub fn` items of dependency modules,
+/// Exported kernel-expansion summary for `pub fn` items of dependency modules,
 /// keyed by `(module_name, fn_name)`.
 pub type ImportedKernelFns = HashMap<(String, String), Result<KernelFnTemplate, KernelFnRejection>>;
 
@@ -520,7 +554,7 @@ pub fn expand_par_kernels(
     result
 }
 
-/// Exports kernel-expansion templates (or rejection reasons) for every concrete `pub fn` in
+/// Exports kernel-expansion templates (or rejection reasons) for every `pub fn` in
 /// `program`, so importing modules can validate and expand calls to this module inside `std.par`.
 pub fn export_kernel_fns(
     module_name: &str,
@@ -537,7 +571,7 @@ pub fn export_kernel_fns(
     };
     let mut out = ImportedKernelFns::new();
     for f in &program.functions {
-        if (!f.sig.is_pub && !f.sig.is_synthesized()) || !f.sig.generic_params.is_empty() {
+        if !f.sig.is_pub && !f.sig.is_synthesized() {
             continue;
         }
         let entry = cx.template_for(f.sig.id);
@@ -593,11 +627,6 @@ impl<'a> TemplateBuilder<'a> {
                 "calling an 'async' function".to_string(),
             ));
         }
-        if !f.sig.generic_params.is_empty() {
-            return Err(KernelFnRejection::Unsupported(
-                "calling a generic function".to_string(),
-            ));
-        }
         if !f.contracts.is_empty() {
             return Err(KernelFnRejection::Unsupported(
                 "calling a function with 'requires'/'ensures' contracts".to_string(),
@@ -608,13 +637,18 @@ impl<'a> TemplateBuilder<'a> {
                 "calling a function with a 'mut' parameter".to_string(),
             ));
         }
-        if let Some(p) = f.sig.params.iter().find(|p| !is_kernel_scalar(&p.ty)) {
+        // Every type parameter stands for a scalar: each call checks its type arguments.
+        let generics = &f.sig.generic_params;
+        let as_scalars: HashMap<String, Ty> =
+            generics.iter().map(|g| (g.clone(), Ty::I64)).collect();
+        let is_scalar = |ty: &Ty| is_kernel_scalar(&crate::monomorph::subst_ty(ty, &as_scalars));
+        if let Some(p) = f.sig.params.iter().find(|p| !is_scalar(&p.ty)) {
             return Err(KernelFnRejection::Unsafe(format!(
                 "parameter '{}' has non-scalar type '{}'",
                 p.name, p.ty
             )));
         }
-        if !is_kernel_scalar(&f.sig.return_type) {
+        if !is_scalar(&f.sig.return_type) {
             return Err(KernelFnRejection::Unsafe(format!(
                 "returns non-scalar type '{}'",
                 f.sig.return_type
@@ -623,7 +657,9 @@ impl<'a> TemplateBuilder<'a> {
 
         let mut locals = f.locals.clone();
         let mut body = f.body.clone();
-        if let Some((_, reason)) = first_kernel_safety_violation_in_block(&body) {
+        let mut scalar_body = body.clone();
+        crate::monomorph::subst_block(&mut scalar_body, &as_scalars);
+        if let Some((_, reason)) = first_kernel_safety_violation_in_block(&scalar_body) {
             return Err(KernelFnRejection::Unsafe(reason));
         }
         let mut const_env = self.base_consts.clone();
@@ -641,7 +677,10 @@ impl<'a> TemplateBuilder<'a> {
 
         self.expand_in_template_expr(&mut expr, &mut locals, &mut budget)?;
 
-        if let Some(err) = first_kernel_support_error(&expr, &HashMap::new()) {
+        // Operators depend on the types: a call of a generic function checks its instance.
+        if generics.is_empty()
+            && let Some(err) = first_kernel_support_error(&expr, &HashMap::new())
+        {
             return Err(KernelFnRejection::Unsupported(err.what));
         }
 
@@ -663,6 +702,7 @@ impl<'a> TemplateBuilder<'a> {
             .collect();
 
         Ok(KernelFnTemplate {
+            generic_params: generics.clone(),
             params,
             extra_locals,
             body: expr,
@@ -727,13 +767,8 @@ impl<'a> TemplateBuilder<'a> {
                         }
                         let callee_id = *callee_id;
                         let tpl = self.template_for(callee_id)?;
-                        let expanded = instantiate_template(&tpl, args, call_span, locals, None)
-                            .ok_or_else(|| {
-                                KernelFnRejection::Unsupported(
-                                    "argument count mismatch".to_string(),
-                                )
-                            })?;
-                        *expr = expanded;
+                        *expr =
+                            instantiate_template(&tpl, args, &expr.ty, call_span, locals, None)?;
                     }
                     MirCallee::ImportedFunction { module, name } => {
                         if kernel_arg_index(module, name).is_some()
@@ -759,14 +794,14 @@ impl<'a> TemplateBuilder<'a> {
                                 )));
                             }
                         };
-                        let expanded =
-                            instantiate_template(&tpl, args, call_span, locals, Some(call_span))
-                                .ok_or_else(|| {
-                                    KernelFnRejection::Unsupported(
-                                        "argument count mismatch".to_string(),
-                                    )
-                                })?;
-                        *expr = expanded;
+                        *expr = instantiate_template(
+                            &tpl,
+                            args,
+                            &expr.ty,
+                            call_span,
+                            locals,
+                            Some(call_span),
+                        )?;
                     }
                     _ => {}
                 }
@@ -1109,11 +1144,14 @@ fn expand_kernel_arg(
             let fn_id = *fn_id;
             match cx.template_for(fn_id) {
                 Ok(tpl) if tpl.params.len() == expected_params => {
-                    if let Some(lambda) =
-                        wrap_template_as_lambda(&tpl, arg_span, &arg.ty, caller_locals, None)
-                    {
-                        *arg = lambda;
-                        *changed = true;
+                    match wrap_template_as_lambda(&tpl, arg_span, &arg.ty, caller_locals, None) {
+                        Ok(lambda) => {
+                            *arg = lambda;
+                            *changed = true;
+                        }
+                        Err(rej) => {
+                            rejections.insert(arg_span, rej);
+                        }
                     }
                 }
                 Ok(_) => {
@@ -1135,15 +1173,20 @@ fn expand_kernel_arg(
                 let key = (module.to_string(), fn_name.to_string());
                 match cx.imported.get(&key).cloned() {
                     Some(Ok(tpl)) if tpl.params.len() == expected_params => {
-                        if let Some(lambda) = wrap_template_as_lambda(
+                        match wrap_template_as_lambda(
                             &tpl,
                             arg_span,
                             &arg.ty,
                             caller_locals,
                             Some(arg_span),
                         ) {
-                            *arg = lambda;
-                            *changed = true;
+                            Ok(lambda) => {
+                                *arg = lambda;
+                                *changed = true;
+                            }
+                            Err(rej) => {
+                                rejections.insert(arg_span, rej);
+                            }
                         }
                     }
                     Some(Ok(_)) => {
@@ -1178,15 +1221,23 @@ fn wrap_template_as_lambda(
     fn_ty: &Ty,
     caller_locals: &mut Vec<LocalInfo>,
     span_override: Option<ByteSpan>,
-) -> Option<MirExpr> {
+) -> Result<MirExpr, KernelFnRejection> {
+    let types: Vec<Ty> = match fn_ty {
+        Ty::Fn { params, .. } if params.len() == tpl.params.len() => params.clone(),
+        _ => tpl.params.iter().map(|p| p.ty.clone()).collect(),
+    };
+    let ret_ty = match fn_ty {
+        Ty::Fn { ret, .. } => ret.as_ref(),
+        _ => &tpl.body.ty,
+    };
     let mut lambda_params = Vec::with_capacity(tpl.params.len());
     let mut call_args = Vec::with_capacity(tpl.params.len());
-    for p in &tpl.params {
+    for (p, ty) in tpl.params.iter().zip(types) {
         let local_id = LocalId(caller_locals.len());
         caller_locals.push(LocalInfo {
             id: local_id,
             name: format!("__par_arg_{}_{}", p.name, local_id.0),
-            ty: p.ty.clone(),
+            ty: ty.clone(),
             is_mut: false,
             origin: BindingOrigin::Param {
                 insert_mut_at: span.start,
@@ -1199,21 +1250,21 @@ fn wrap_template_as_lambda(
             local_id,
             name: p.name.clone(),
             is_mut: false,
-            ty: p.ty.clone(),
+            ty: ty.clone(),
             span,
         });
         call_args.push(MirCallArg {
             expr: MirExpr {
                 kind: MirExprKind::Local(local_id),
-                ty: p.ty.clone(),
+                ty: ty.clone(),
                 span,
             },
             pass_by_mut: false,
             span,
         });
     }
-    let body = instantiate_template(tpl, &call_args, span, caller_locals, span_override)?;
-    Some(MirExpr {
+    let body = instantiate_template(tpl, &call_args, ret_ty, span, caller_locals, span_override)?;
+    Ok(MirExpr {
         kind: MirExprKind::Lambda {
             params: lambda_params,
             body: Box::new(body),
@@ -1292,18 +1343,21 @@ fn expand_kernel_expr(
                     let callee_id = *callee_id;
                     match cx.template_for(callee_id) {
                         Ok(tpl) => {
-                            if let Some(expanded) =
-                                instantiate_template(&tpl, args, call_span, caller_locals, None)
-                            {
-                                *expr = expanded;
-                                *changed = true;
-                            } else {
-                                rejections.insert(
-                                    call_span,
-                                    KernelFnRejection::Unsupported(
-                                        "argument count mismatch".to_string(),
-                                    ),
-                                );
+                            match instantiate_template(
+                                &tpl,
+                                args,
+                                &expr.ty,
+                                call_span,
+                                caller_locals,
+                                None,
+                            ) {
+                                Ok(expanded) => {
+                                    *expr = expanded;
+                                    *changed = true;
+                                }
+                                Err(rej) => {
+                                    rejections.insert(call_span, rej);
+                                }
                             }
                         }
                         Err(rej) => {
@@ -1321,22 +1375,21 @@ fn expand_kernel_expr(
                     let key = (module.clone(), name.clone());
                     match cx.imported.get(&key).cloned() {
                         Some(Ok(tpl)) => {
-                            if let Some(expanded) = instantiate_template(
+                            match instantiate_template(
                                 &tpl,
                                 args,
+                                &expr.ty,
                                 call_span,
                                 caller_locals,
                                 Some(call_span),
                             ) {
-                                *expr = expanded;
-                                *changed = true;
-                            } else {
-                                rejections.insert(
-                                    call_span,
-                                    KernelFnRejection::Unsupported(
-                                        "argument count mismatch".to_string(),
-                                    ),
-                                );
+                                Ok(expanded) => {
+                                    *expr = expanded;
+                                    *changed = true;
+                                }
+                                Err(rej) => {
+                                    rejections.insert(call_span, rej);
+                                }
                             }
                         }
                         Some(Err(rej)) => {
@@ -1359,16 +1412,55 @@ fn expand_kernel_expr(
     }
 }
 
+/// The template of a generic function with the types of one call.
+fn template_instance(
+    tpl: &KernelFnTemplate,
+    args: &[MirCallArg],
+    ret_ty: &Ty,
+) -> Result<KernelFnTemplate, KernelFnRejection> {
+    let types = || args.iter().map(|a| &a.expr.ty);
+    // A type parameter of an enclosing generic function is checked where that one is called.
+    let is_open = |ty: &Ty| matches!(ty, Ty::Named { args, .. } if args.is_empty());
+    if let Some(reason) =
+        tpl.unsafe_type_arg(types(), ret_ty, |ty| is_kernel_scalar(ty) || is_open(ty))
+    {
+        return Err(KernelFnRejection::Unsafe(reason));
+    }
+    let subst = tpl.type_args(types(), ret_ty);
+    let mut instance = tpl.clone();
+    instance.generic_params.clear();
+    for local in instance.params.iter_mut().chain(&mut instance.extra_locals) {
+        local.ty = crate::monomorph::subst_ty(&local.ty, &subst);
+    }
+    crate::monomorph::subst_expr(&mut instance.body, &subst);
+    if !subst.values().any(is_open)
+        && let Some(err) = first_kernel_support_error(&instance.body, &HashMap::new())
+    {
+        return Err(KernelFnRejection::Unsupported(err.what));
+    }
+    Ok(instance)
+}
+
 fn instantiate_template(
     tpl: &KernelFnTemplate,
     args: &[MirCallArg],
+    ret_ty: &Ty,
     call_span: ByteSpan,
     caller_locals: &mut Vec<LocalInfo>,
     span_override: Option<ByteSpan>,
-) -> Option<MirExpr> {
+) -> Result<MirExpr, KernelFnRejection> {
     if args.len() != tpl.params.len() {
-        return None;
+        return Err(KernelFnRejection::Unsupported(
+            "argument count mismatch".to_string(),
+        ));
     }
+    let instance;
+    let tpl = if tpl.generic_params.is_empty() {
+        tpl
+    } else {
+        instance = template_instance(tpl, args, ret_ty)?;
+        &instance
+    };
     let mut local_remap: HashMap<usize, LocalId> = HashMap::new();
     let mut stmts: Vec<MirStmt> = Vec::with_capacity(tpl.params.len());
 
@@ -1414,10 +1506,10 @@ fn instantiate_template(
 
     let expanded = remap_expr(&tpl.body, &local_remap, span_override);
     if stmts.is_empty() {
-        return Some(expanded);
+        return Ok(expanded);
     }
     let ty = expanded.ty.clone();
-    Some(match expanded.kind {
+    Ok(match expanded.kind {
         MirExprKind::Block(mut block) => {
             stmts.extend(block.stmts);
             block.stmts = stmts;

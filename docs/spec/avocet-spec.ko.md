@@ -414,7 +414,7 @@ pub async fn fetch_pair(u1: str, u2: str) -> Result<(str, str), str> {
 계산 커널에는 `std.par` (`map`, `zip_map`, `reduce`)를 사용한다. MLIR 백엔드가 이를 CPU SIMD(AVX/NEON) 또는 GPU 커널로 하강한다.
 
 - **GPU 커널 안전 규칙 (`E5010: dynamic_rc_in_kernel`):** `std.par.*` 클로저 내부에서는 동적 힙 할당·RC 연산·문자열 생성을 금지하고 순수 스칼라 연산만 허용한다.
-  - **허용:** 수치 리스트 원소, 캡처된 스칼라, 스칼라 연산, 같은 규칙을 지키는 함수 호출.
+  - **허용:** 수치 리스트 원소, 캡처된 스칼라, 스칼라 연산, 같은 규칙을 지키는 함수 호출. 제네릭 함수는 호출의 타입 인자를 적용해 판단한다.
   - **거부:** 문자열, 리스트·맵·구조체·튜플·클로저·`Some`·`Ok` 생성, 힙 값 캡처, `print`·`println`, C·Python 호출, 클로저 호출, 중첩 `std.par`.
   - **힙 값 캡처 해결:** 스칼라를 호스트에서 먼저 읽는다(`let g_scale = g.scale`). `E5010` 패치가 이를 자동으로 적용한다.
 - **GPU 아웃라이닝:** `avocet emit-mlir --gpu`는 원소별 커널을 `gpu.module`로 분리하고 다음 코드를 생성한다.

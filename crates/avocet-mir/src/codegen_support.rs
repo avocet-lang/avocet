@@ -52,14 +52,19 @@ pub(crate) fn run_codegen_support_pass_with_kernels(
         kernel_rejections,
         async_frame: false,
         in_defer: false,
+        generic: false,
     };
-    let fns = program
-        .functions
-        .iter()
-        .chain(program.impls.iter().flat_map(|i| i.methods.iter()));
-    for f in fns {
+    for f in &program.functions {
+        v.generic = !f.sig.generic_params.is_empty();
         v.visit_fn(f);
     }
+    for imp in &program.impls {
+        for m in &imp.methods {
+            v.generic = !imp.generic_params.is_empty() || !m.sig.generic_params.is_empty();
+            v.visit_fn(m);
+        }
+    }
+    v.generic = false;
     for t in &program.tests {
         // Outside a task, `await` waits for the call and has nothing to suspend.
         v.async_frame = true;
@@ -78,6 +83,8 @@ struct Visitor<'a, 'd> {
     kernel_rejections: &'a HashMap<ByteSpan, KernelFnRejection>,
     async_frame: bool,
     in_defer: bool,
+    /// The function has type parameters. Its kernels are checked in its instances.
+    generic: bool,
 }
 
 impl Visitor<'_, '_> {
@@ -193,7 +200,7 @@ impl Visitor<'_, '_> {
                     let already_e5010 = args
                         .get(kernel_idx)
                         .is_some_and(|a| self.e5010_kernels.contains(&a.expr.span));
-                    if !already_e5010 {
+                    if !already_e5010 && !self.generic {
                         let mut errors = Vec::new();
                         validate_kernel_call(
                             name,

@@ -563,7 +563,7 @@ fn infer_call_subst(
     subst
 }
 
-fn unify_param_ty(
+pub(crate) fn unify_param_ty(
     pattern: &Ty,
     concrete: &Ty,
     gparams: &[String],
@@ -706,7 +706,7 @@ fn instantiate_fn(
     spec
 }
 
-fn subst_ty(ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
+pub(crate) fn subst_ty(ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
     match ty {
         Ty::Named { name, args } => {
             if args.is_empty()
@@ -764,7 +764,7 @@ pub fn subst_hir_expr(expr: &mut HirExpr, subst: &HashMap<String, Ty>) {
     }
 }
 
-fn subst_block(block: &mut MirBlock, subst: &HashMap<String, Ty>) {
+pub(crate) fn subst_block(block: &mut MirBlock, subst: &HashMap<String, Ty>) {
     block.ty = subst_ty(&block.ty, subst);
     for stmt in &mut block.stmts {
         subst_stmt(stmt, subst);
@@ -836,7 +836,7 @@ fn subst_pattern(pat: &mut HirPattern, subst: &HashMap<String, Ty>) {
     }
 }
 
-fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
+pub(crate) fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
     expr.ty = subst_ty(&expr.ty, subst);
     match &mut expr.kind {
         MirExprKind::Call { callee, args } => {
@@ -875,8 +875,13 @@ fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
                 subst_expr(&mut f.value, subst);
             }
         }
-        MirExprKind::Lambda { body, .. }
-        | MirExprKind::Unary { operand: body, .. }
+        MirExprKind::Lambda { params, body } => {
+            for p in params {
+                p.ty = subst_ty(&p.ty, subst);
+            }
+            subst_expr(body, subst);
+        }
+        MirExprKind::Unary { operand: body, .. }
         | MirExprKind::Try(body)
         | MirExprKind::Old { inner: body, .. } => subst_expr(body, subst),
         MirExprKind::Binary {

@@ -1,0 +1,17 @@
+fn ident<T>(x: T) -> T { return x }
+
+pub fn pick<T>(first: T, second: T, use_first: bool) -> T {
+    return if use_first { first } else { second }
+}
+
+pub fn same<T>(x: T) -> T { return ident(x) }
+
+pub fn chain<A, B>(a: A, b: B, flag: bool) -> A {
+    if flag { return same(a) }
+    let other = pick(a, a, flag)
+    return pick(a, other, true)
+}
+
+pub fn equal<T>(x: T, y: T) -> bool { return x == y }
+
+pub fn next(x: i64) -> i64 { return ident(x) + 1 }

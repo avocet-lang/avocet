@@ -1,6 +1,6 @@
 # Hotfix: 커널에서 제네릭 함수를 호출하면 힙 타입으로 잘못 판단함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-30`
 
 심각도: `S4` | 진단 항목: `IMP-10` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/kernel_generic_function.avo`](../../testset/defects/kernel_generic_function.avo)
+케이스: [`testset/defects/kernel_generic_function.avo`](../../../testset/defects/kernel_generic_function.avo)
 
 ```avocet
 fn pick<T>(first: T, second: T, use_first: bool) -> T {
@@ -85,23 +85,28 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/kernel_generic_function.avo`](../../testset/defects/kernel_generic_function.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/kernel_generic_function.avo`](../../../testset/defects/kernel_generic_function.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 호출의 타입 인자로 시그니처와 본문을 치환한 뒤 검사한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 호출의 타입 인자로 시그니처와 본문을 치환한 뒤 검사한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a kernel calls a generic function with scalars” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `kernel_generic_function` | JIT, Debug, LLVM Release에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-mir`의 `kernel_safety_tests`, `avocet-mcp`의 `mcp_sibling_modules_tests`, `language_defect_cases_e2e`의 `edges::kernel_generics`(네이티브) | 모두 통과 | 통과 |
+| 관련 회귀 | `avocet-mir`, `avocet-mcp`의 전체 테스트, `avocet-codegen-mlir`의 GPU·`par` 테스트, `avocet-cli`에서 이름에 `par`, `kernel`, `generic`이 있는 테스트 | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+문서에 적은 원인이 맞았다. 검사가 특수화보다 먼저 실행되어 타입 매개변수를 힙 타입으로 보았다. 검사를 특수화 뒤로 옮겨 인스턴스를 검사한다. 특수화되지 않은 제네릭 함수의 본문은 타입 매개변수를 스칼라로 보고 문자열 생성 같은 위반만 찾는다.
+
+같은 원인으로 거부되던 두 형태도 고쳤다. `fn copy<T>(xs: [T])` 안의 커널은 인스턴스마다 검사하고 같은 커널의 오류는 한 번만 알린다. 다른 모듈의 제네릭 함수는 커널에 펼칠 본문을 내보내지 않아 `E4017`이었다. 이제 타입 매개변수를 남긴 본문을 내보내고 호출하는 쪽에서 타입을 채운다. MCP와 LSP의 검사도 같은 경로를 쓴다.
+
+WASM은 `std.par` 커널 자체를 지원하지 않는다. 명세에 있는 제한이며 바꾸지 않았다.
