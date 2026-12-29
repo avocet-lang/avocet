@@ -1,6 +1,6 @@
 # Hotfix: `Result<T?, E>`에 `Ok(value)`를 넣으면 접근 위반이 발생함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S1` | 진단 항목: `TYP-2` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/result_optional_payload.avo`](../../testset/defects/result_optional_payload.avo)
+케이스: [`testset/defects/result_optional_payload.avo`](../../../testset/defects/result_optional_payload.avo)
 
 ```avocet
 fn lookup(found: bool) -> Result<i64?, str> {
@@ -78,23 +78,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/result_optional_payload.avo`](../../testset/defects/result_optional_payload.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/result_optional_payload.avo`](../../../testset/defects/result_optional_payload.avo)
 
 ## 수정 계획
 
-1. [ ] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] `Ok`·`Err`의 인자를 payload의 기대 타입으로 검사하고 감싼다. 이미 만들어진 `Result<T, E>` 변수처럼 감쌀 수 없는 경우는 `E4001`로 거부한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] `Ok`·`Err`의 인자를 payload의 기대 타입으로 검사하고 감싼다. 이미 만들어진 `Result<T, E>` 변수처럼 감쌀 수 없는 경우는 `E4001`로 거부한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a plain value becomes an optional ok payload” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `result_optional_payload` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::result_payload_wrapping` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+원인은 가설대로였다. 대입 가능 여부는 payload 안쪽까지 `T`를 `T?`에 허용했지만 변환은 가장 바깥에서만 했다. 직접 쓴 `Ok`, `Err`, `Some`은 인자를 payload의 기대 타입으로 바꾼다.
+
+이미 만들어진 값은 안쪽을 바꿀 수 없으므로 `is_assignable_from`이 가장 바깥 단계에서만 감싸기를 허용한다. 그 밖의 안쪽 차이는 `E4001`이다. 같은 방식으로 메모리를 잘못 읽던 리스트, 튜플, 맵도 이제 거부한다. [`result_payload_wrapping.avo`](../../../crates/avocet-cli/tests/defect_edges/result_payload_wrapping.avo)가 네 백엔드에서, [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 거부하는 형태를 확인한다.

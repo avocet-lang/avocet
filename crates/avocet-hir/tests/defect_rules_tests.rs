@@ -423,3 +423,28 @@ fn returns_of_a_closure_agree() {
         rejects(source, code, text);
     }
 }
+
+/// Only a new value can be wrapped below the top level: the parts of an existing one have a layout.
+#[test]
+fn existing_values_are_not_wrapped_inside() {
+    for (source, code, text) in [
+        (
+            r#"fn f(r: Result<i64, str>) -> Result<i64?, str> { return r }"#,
+            "E4001",
+            "",
+        ),
+        (r#"fn f(xs: [i64]) -> [i64?] { return xs }"#, "E4001", ""),
+        (
+            r#"fn f(p: (i64, i64)) -> (i64?, i64) { return p }"#,
+            "E4001",
+            "",
+        ),
+        (
+            r#"fn f(m: {str: i64}) -> {str: i64?} { return m }"#,
+            "E4001",
+            "",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

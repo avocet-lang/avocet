@@ -100,6 +100,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`+=` on `str` and `Duration`.** `text += "b"` and `total -= time.ms(5)` work on variables, fields, elements, and map entries.
 - **`return` in closures and `async` blocks.** `return` and `?` use the block's own result type. They were checked against the enclosing function, so a block with another type was `E4001`.
 - **Nested optionals.** An `i64?` given where an `(i64?)?` is expected is wrapped once. It was stored as it was, so a stored `none` was read as an absent value and a present one crashed.
+- **`Ok(1)` for a `Result<i64?, E>`.** The payload is wrapped as `Ok(Some(1))`. It was stored unwrapped, and reading it crashed. An existing `Result<i64, E>`, `[i64]`, tuple or map given where the parts are optional is now `E4001` instead of memory corruption.
 
 ## [0.1.6] - 2026-12-25
 

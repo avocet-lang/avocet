@@ -198,60 +198,12 @@ impl Ty {
         }
     }
 
-    /// Strict Avocet type compatibility check (no implicit numeric casting).
+    /// Strict Avocet type compatibility check (no implicit numeric casting). A `T?` slot takes a
+    /// `T`, which is boxed there. The parts of a value that exists already cannot be boxed, so
+    /// a `Result<T, E>` is no `Result<T?, E>` and a `[T]` is no `[T?]`.
     pub fn is_assignable_from(&self, actual: &Self) -> bool {
-        if self.is_error() || actual.is_error() {
-            return true;
-        }
-        if self == actual {
-            return true;
-        }
-        match (self, actual) {
-            // `T?` accepts `U?` when `T` accepts `U`, as well as bare `T`
-            (Self::Optional(inner1), Self::Optional(inner2)) => inner1.is_assignable_from(inner2),
-            (Self::Optional(inner), other) => inner.is_assignable_from(other),
-            (Self::Result { ok: o1, err: e1 }, Self::Result { ok: o2, err: e2 }) => {
-                o1.is_assignable_from(o2) && e1.is_assignable_from(e2)
-            }
-            // A list already stores its element words. It cannot box a plain element
-            // as Some without rebuilding the list.
-            (Self::List(a), Self::List(b))
-                if matches!(a.as_ref(), Self::Optional(_))
-                    && !matches!(b.as_ref(), Self::Optional(_) | Self::Error) =>
-            {
-                false
-            }
-            (Self::List(a), Self::List(b)) => a.is_assignable_from(b),
-            (Self::Map { key: k1, value: v1 }, Self::Map { key: k2, value: v2 }) => {
-                k1.is_assignable_from(k2) && v1.is_assignable_from(v2)
-            }
-            (Self::Tuple(a), Self::Tuple(b)) if a.len() == b.len() => {
-                a.iter().zip(b.iter()).all(|(x, y)| x.is_assignable_from(y))
-            }
-            (
-                Self::Fn {
-                    params: p1,
-                    ret: r1,
-                },
-                Self::Fn {
-                    params: p2,
-                    ret: r2,
-                },
-            ) if p1.len() == p2.len() => {
-                p1.iter()
-                    .zip(p2.iter())
-                    .all(|(x, y)| x.is_assignable_from(y))
-                    && r1.is_assignable_from(r2)
-            }
-            (Self::Named { name: n1, args: a1 }, Self::Named { name: n2, args: a2 })
-                if n1 == n2 && a1.len() == a2.len() =>
-            {
-                a1.iter()
-                    .zip(a2.iter())
-                    .all(|(x, y)| x.is_assignable_from(y))
-            }
-            _ => false,
-        }
+        self.agrees_with(actual)
+            || matches!(self, Self::Optional(inner) if inner.is_assignable_from(actual))
     }
 
     /// Returns the base type name if this is a `Ty::Named`.

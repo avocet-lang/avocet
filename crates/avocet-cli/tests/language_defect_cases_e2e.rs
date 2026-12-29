@@ -233,6 +233,7 @@ edges! {
     nested_optionals,
     predicate_receivers,
     receiver_snapshots: native,
+    result_payload_wrapping,
     unit_returns,
     variant_instances,
 }
@@ -255,6 +256,7 @@ cases! {
     old_outside_ensures,
     pattern_literal_range,
     predicate_source_mutation,
+    result_optional_payload,
     scope_handle_function_type,
     shift_precedence,
     std_io_print,

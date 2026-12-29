@@ -7142,8 +7142,13 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     _ => None,
                 };
                 let mut lowered_args = Vec::with_capacity(args.len());
+                // A constructor in a comparison compares its payload as it is written.
+                let compares = self.compared == Some(span);
                 for (i, a) in args.iter().enumerate() {
-                    let checked = self.check_expr(a, if i == 0 { inner_hint } else { None });
+                    if compares {
+                        self.compared = Some(a.span);
+                    }
+                    let mut checked = self.check_expr(a, if i == 0 { inner_hint } else { None });
                     if i == 0
                         && let Some(exp) = inner_hint
                     {
@@ -7153,6 +7158,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             checked.span,
                             &format!("argument to '{}'", id.name),
                         );
+                        if !compares {
+                            coerce_optional(&mut checked, exp);
+                        }
                     }
                     lowered_args.push(checked);
                 }
