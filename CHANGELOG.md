@@ -116,6 +116,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Float to integer.** `i64(1e19)`, `i64(nan)` and `i8(nan)` raise `E3021` on every backend and in constants. They gave the nearest limit or `0`. WASM also checks `u64`.
 - **`Duration` arithmetic.** `+`, `-`, `mul`, `abs`, `Instant.plus` and `since` raise `E3021` when the result is outside 64-bit nanoseconds. They wrapped in the JIT and in Debug builds, and `mul` wrapped in Release too.
 - **`time.sec(n)` out of range.** A count that 64-bit nanoseconds cannot hold raises `E3021`. `time.sec(9223372036854775807)` was `-1s`.
+- **`impl<T: Score> Ranked<T>`.** Every method of the impl can use the bound, and calling one checks it. The bound was ignored, and using it was `E4008`.
 
 ## [0.1.6] - 2026-12-25
 

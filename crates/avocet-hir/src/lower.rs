@@ -916,8 +916,10 @@ impl<'a> Lowerer<'a> {
                     };
                     self.check_duplicate_impl(&impl_blocks, &block);
                     impl_blocks.push(block);
+                    let bounds = self.impl_bounds(imp);
                     for (idx, m) in imp.methods.iter().enumerate() {
-                        let sig = self.build_fn_sig(FnId(idx), m);
+                        let mut sig = self.build_fn_sig(FnId(idx), m);
+                        sig.generic_bounds.extend(bounds.iter().cloned());
                         let is_pub = imp.trait_path.is_some() || sig.is_pub;
                         self.type_methods
                             .entry(type_name.clone())
@@ -1277,6 +1279,12 @@ impl<'a> Lowerer<'a> {
         out
     }
 
+    /// The bounds that the type parameters of `imp` satisfy in each of its methods. They are part
+    /// of the method signatures, so a call checks them against the receiver's type arguments.
+    fn impl_bounds(&self, imp: &ast::ImplDecl) -> Vec<(String, String)> {
+        self.collect_generic_bounds(&imp.generic_bounds)
+    }
+
     fn lookup_trait_methods(&self, canonical_trait_name: &str) -> Option<Vec<FnSig>> {
         if let Some(&tid) = self.trait_map.get(canonical_trait_name) {
             return Some(self.traits[tid.0].methods.clone());
@@ -1516,6 +1524,12 @@ impl<'a> Lowerer<'a> {
             trait_methods = Some(tmethods);
         }
 
+        for bound in &imp.generic_bounds {
+            for tpath in &bound.traits {
+                let _ = self.resolve_trait_path(tpath);
+            }
+        }
+        let bounds = self.impl_bounds(imp);
         let mut methods = Vec::with_capacity(imp.methods.len());
         let mut seen_methods: HashMap<String, ByteSpan> = HashMap::new();
         for (idx, m) in imp.methods.iter().enumerate() {
@@ -1524,7 +1538,8 @@ impl<'a> Lowerer<'a> {
             } else {
                 seen_methods.insert(m.name.name.clone(), m.name.span);
             }
-            let sig = self.build_fn_sig(FnId(idx), m);
+            let mut sig = self.build_fn_sig(FnId(idx), m);
+            sig.generic_bounds.extend(bounds.iter().cloned());
             methods.push(self.lower_fn(m, sig));
         }
 

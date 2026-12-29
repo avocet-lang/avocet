@@ -565,3 +565,24 @@ fn main() { println("{N}") }"#,
         rejects(source, code, text);
     }
 }
+
+/// Hotfix 13b: a method of `impl<T: Score> Box<T>` needs `T: Score`.
+#[test]
+fn a_call_satisfies_the_bounds_of_the_impl() {
+    for (source, code, text) in [(
+        r#"trait Score {
+    fn score(self) -> i64
+}
+struct Box<T> {
+    item: T
+}
+impl<T: Score> Box<T> {
+    fn rank(self) -> i64 { return self.item.score() }
+}
+fn main() { println("{Box { item: 1 }.rank()}") }"#,
+        "E4014",
+        "Score",
+    )] {
+        rejects(source, code, text);
+    }
+}
