@@ -11,6 +11,8 @@
 
 use std::collections::HashMap;
 
+use avocet_diag::ByteSpan;
+
 use crate::contracts::MirContract;
 use crate::cross_module::{InstanceRoot, RootTemplate};
 use crate::mir::{
@@ -26,12 +28,49 @@ use avocet_hir::{
 /// a self-contained [`MirProgram`] where every concrete call targets a concrete `FnId`.
 /// A program that is already monomorphized comes back unchanged.
 pub fn monomorphize_program(program: &MirProgram) -> MirProgram {
-    monomorphize_with_roots(program, &[])
+    monomorphize_with_roots(program, &[]).0
+}
+
+/// How deep a type argument may be nested, and how many types it may consist of. A program can
+/// only exceed this with a generic function that reaches itself with an ever larger type, such
+/// as `f<[T]>` in `f<T>`, which needs endless instances.
+const MAX_TYPE_ARG_DEPTH: usize = 64;
+const MAX_TYPE_ARG_NODES: usize = 1024;
+
+/// A call whose type arguments exceed the limits (`E4031`).
+#[derive(Clone, Debug)]
+pub(crate) struct EndlessInstances {
+    pub(crate) function: String,
+    pub(crate) span: ByteSpan,
+}
+
+/// Whether one of the type arguments exceeds the limits.
+pub(crate) fn exceeds_limits(type_args: &[Ty]) -> bool {
+    /// Counts the types in `ty`, and stops at the first limit.
+    fn count(ty: &Ty, depth: usize, nodes: &mut usize) -> bool {
+        *nodes += 1;
+        if depth > MAX_TYPE_ARG_DEPTH || *nodes > MAX_TYPE_ARG_NODES {
+            return true;
+        }
+        let mut inner = |ty: &Ty| count(ty, depth + 1, nodes);
+        match ty {
+            Ty::Named { args: tys, .. } | Ty::Tuple(tys) => tys.iter().any(inner),
+            Ty::List(ty) | Ty::Optional(ty) | Ty::Mut(ty) => inner(ty),
+            Ty::Result { ok: a, err: b } | Ty::Map { key: a, value: b } => inner(a) || inner(b),
+            Ty::Fn { params, ret } => params.iter().any(&mut inner) || inner(ret),
+            _ => false,
+        }
+    }
+    type_args.iter().any(|ty| count(ty, 1, &mut 0))
 }
 
 /// [`monomorphize_program`], also instantiating each root as a public function or method under
-/// its name, for other modules to call (Week 85).
-pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoot]) -> MirProgram {
+/// its name, for other modules to call (Week 85). It stops at the first call that needs endless
+/// instances, which it returns; the program is incomplete then.
+pub(crate) fn monomorphize_with_roots(
+    program: &MirProgram,
+    roots: &[InstanceRoot],
+) -> (MirProgram, Option<EndlessInstances>) {
     let mut out = program.clone();
     let mut equality_structs = program.structs.clone();
     equality_structs.extend(program.imported_structs.iter().cloned());
@@ -50,6 +89,7 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
         concrete_impls: HashMap::new(),
         worklist: Vec::new(),
         value_eq_errors: Vec::new(),
+        endless: None,
     };
 
     for root in roots {
@@ -110,7 +150,9 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
     }
 
     // Drain worklist to monomorphize transitive generic calls inside specialized bodies.
-    while let Some(work) = st.worklist.pop() {
+    while st.endless.is_none()
+        && let Some(work) = st.worklist.pop()
+    {
         match work {
             Work::Function(idx) => st.rewrite_function(idx),
             Work::Method(imp, meth) => st.rewrite_method(imp, meth),
@@ -120,7 +162,7 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
     out.functions = st.functions;
     out.impls = st.impls;
     out.value_eq_errors = st.value_eq_errors;
-    out
+    (out, st.endless)
 }
 
 /// A body that still has generic calls to rewrite.
@@ -146,9 +188,22 @@ struct Mono<'a> {
     concrete_impls: HashMap<(usize, Vec<Ty>), usize>,
     worklist: Vec<Work>,
     value_eq_errors: Vec<ValueEqInstantiationError>,
+    endless: Option<EndlessInstances>,
 }
 
 impl Mono<'_> {
+    /// Whether a call of `function` with these type arguments gets an instance. No call does
+    /// after the first one that exceeds the limits.
+    fn accepts(&mut self, function: &str, type_args: &[Ty], span: ByteSpan) -> bool {
+        if self.endless.is_none() && exceeds_limits(type_args) {
+            self.endless = Some(EndlessInstances {
+                function: crate::source_method_name(function).to_string(),
+                span,
+            });
+        }
+        self.endless.is_none()
+    }
+
     fn rewrite_function(&mut self, idx: usize) {
         let mut body = self.functions[idx].body.clone();
         rewrite_block(&mut body, self);
@@ -401,7 +456,9 @@ fn rewrite_expr(expr: &mut MirExpr, st: &mut Mono<'_>) {
                                 })
                             })
                             .collect();
-                        *method = st.method_instance(imp, meth, &concrete_args, None);
+                        if st.accepts(method, &concrete_args, expr.span) {
+                            *method = st.method_instance(imp, meth, &concrete_args, None);
+                        }
                     }
                 }
                 MirCallee::Dynamic(inner) => {
@@ -423,7 +480,9 @@ fn rewrite_expr(expr: &mut MirExpr, st: &mut Mono<'_>) {
                                 })
                             })
                             .collect();
-                        *fn_id = st.function_instance(*fn_id, &concrete_args, &subst);
+                        if st.accepts(&tmpl.sig.name, &concrete_args, expr.span) {
+                            *fn_id = st.function_instance(*fn_id, &concrete_args, &subst);
+                        }
                     }
                 }
                 _ => {}

@@ -1,6 +1,6 @@
 # Hotfix: 다형 재귀 함수에서 컴파일이 끝나지 않고 메모리를 소진함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-30`
 
 심각도: `S1` | 진단 항목: `GEN-3` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -58,23 +58,28 @@ avocet check --offline nest.avo
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
 - 기존 회귀 케이스: 없음. 메모리를 소진하므로 회귀 케이스로 만들지 않았다.
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 특수화할 때 타입의 깊이나 개수를 제한하고 진단을 낸다. 오류 코드를 명세에 추가한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 특수화할 때 타입의 깊이나 개수를 제한하고 진단을 낸다. 오류 코드를 명세에 추가한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | 메모리 한도를 건 상태에서 `avocet check --offline nest.avo` | 몇 초 안에 위치가 있는 진단으로 끝남 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `polymorphic_recursion` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `language_defect_cases_e2e`의 `edges::generic_recursion`, `packages_modules_and_imported_invariants_e2e`의 `endless_generic_instances_are_rejected_at_the_call`과 `generic_calls_pass_through_many_modules` | 모두 통과 | 통과 |
+| 관련 회귀 | `avocet-mir`와 `avocet-mcp`의 전체 테스트, `avocet-cli`에서 이름에 `generic`, `mono`가 있거나 `packages_*`인 테스트 | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+문서에 적은 원인이 맞았다. 한 모듈 안의 특수화에는 한도가 없었다. 인스턴스가 끝없이 생기려면 타입 인자가 끝없이 커져야 하므로 타입의 깊이와 크기를 제한한다. `(value, value)`처럼 한 번에 두 배가 되는 타입은 깊이 64에 이르기 전에 메모리를 소진하므로 타입의 수도 함께 제한한다. 한도를 넘는 첫 호출에서 멈추고 새 코드 `E4031`을 그 호출에 표시한다.
+
+모듈 사이의 요청은 16회 반복으로 제한되어 있었고 진단에 위치와 코드가 없었다. 같은 타입 한도를 적용해 호출 위치에 `E4031`을 낸다. 이 16회 제한은 제네릭 호출이 17개 이상의 모듈을 차례로 거치는 정상 프로그램도 거부했다. 이제 거부하지 않으며, 반복 횟수의 상한 256회는 안전장치로만 남는다.
+
+진단은 MIR에서 내므로 모든 타깃과 `check`, MCP, LSP에 똑같이 적용된다.

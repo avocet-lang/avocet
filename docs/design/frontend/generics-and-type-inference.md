@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.1
-last-reviewed: 2026-12-24
+last-reviewed: 2026-12-30
 related: [ARCH-COMP-001, DESIGN-MIR-001, DESIGN-CG-002]
 ---
 
@@ -28,6 +28,8 @@ related: [ARCH-COMP-001, DESIGN-MIR-001, DESIGN-CG-002]
 ### 단형화
 
 MIR에서 구체 타입이 정해진 호출을 모아 인스턴스를 만들고, 인스턴스 안의 제네릭 호출도 반복해 처리한다. 그 뒤 CFG를 다시 만들어 소유권 패스가 구체 타입을 보게 한다.
+
+타입 인자가 한도(중첩 64단계, 타입 1,024개)를 넘는 첫 호출에서 단형화를 멈추고 그 호출에 `E4031`을 낸다. 인스턴스의 수가 끝없이 늘려면 타입도 끝없이 커져야 하므로 타입의 크기만 제한한다. 다른 모듈에 요청하는 인스턴스에도 같은 한도를 적용한다.
 
 MIR에서 트레이트 메서드의 이름은 트레이트를 포함한다(`lib--Named-label`, [`trait_method_name`](../../../crates/avocet-mir/src/mvs.rs)). HIR의 호출은 어느 트레이트의 메서드인지 `HirCallee::Method::trait_name`에 기록하고, MIR이 모듈 이름까지 붙여 호출과 구현에 같은 이름을 쓴다. 따라서 한 타입이 같은 이름의 메서드를 가진 트레이트를 여럿 구현해도 단형화, 모듈 간 연결, 모든 백엔드가 이름만으로 구현을 정한다. 식별자에 없는 `-`를 쓰므로 내장 메서드와 겹치지 않는다. 진단에는 `source_method_name`이 준 원래 이름을 쓴다.
 

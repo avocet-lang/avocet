@@ -107,6 +107,8 @@ pub enum ErrorCode {
     E4029,
     /// A call or operation that a contract clause may not contain.
     E4030,
+    /// A generic function that needs instances for ever larger types.
+    E4031,
 
     // E5xxx: GPU / Parallel
     E5010,
@@ -194,6 +196,7 @@ impl ErrorCode {
             Self::E4028 => "E4028",
             Self::E4029 => "E4029",
             Self::E4030 => "E4030",
+            Self::E4031 => "E4031",
             Self::W4025 => "W4025",
             Self::W4026 => "W4026",
             Self::E5010 => "E5010",
@@ -282,6 +285,7 @@ impl ErrorCode {
             Self::E4028 => "private_type_in_public_signature",
             Self::E4029 => "missing_await",
             Self::E4030 => "invalid_contract_call",
+            Self::E4031 => "endless_generic_instances",
             Self::W4025 => "deprecated_use",
             Self::W4026 => "experimental_use",
             Self::E5010 => "dynamic_rc_in_kernel",

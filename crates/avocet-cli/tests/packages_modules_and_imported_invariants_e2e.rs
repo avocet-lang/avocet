@@ -535,6 +535,99 @@ test "ok with another module" {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Hotfix 11y: `E4031` for a generic function that needs endless instances, with the call.
+#[test]
+fn endless_generic_instances_are_rejected_at_the_call() {
+    let dir = scratch("endless_instances");
+    let source = dir.join("main.avo");
+    let check = |args: &[&str]| {
+        let output = avocet()
+            .args(["check", "--error-format", "ai-json"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let errors = report["diagnostics"].as_array().unwrap().clone();
+        assert_eq!(errors.len(), 1, "{report}");
+        assert_eq!(errors[0]["code"], "E4031", "{report}");
+        let span = &errors[0]["spans"][0];
+        assert_eq!(span["line"], 5, "{report}");
+        span["file"].as_str().unwrap().to_string()
+    };
+    // The type grows by one level, doubles, or grows through a method.
+    for body in [
+        "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 {\n        return 0\n    }\n    return f([x], n - 1)\n}\n",
+        "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 {\n        return 0\n    }\n    return f((x, x), n - 1)\n}\n",
+        "struct Box<T> { v: T }\nfn f<T>(x: T, n: i64) -> i64 { return Box { v: x }.go(n) }\nimpl<T> Box<T> {\n    fn go(self, n: i64) -> i64 {\n        return Box { v: self }.go(n - 1)\n    }\n}\n",
+    ] {
+        fs::write(
+            &source,
+            format!("{body}pub fn main() {{\n    println(f(1, 3))\n}}\n"),
+        )
+        .unwrap();
+        check(&["main.avo"]);
+    }
+
+    // Two modules that call each other through a trait.
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"endless\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/util.avo"),
+        "pub trait Step {\n    fn go(self, n: i64) -> i64\n}\npub fn walk<T: Step>(x: T, n: i64) -> i64 {\n    return x.go(n)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.avo"),
+        "use util\nstruct W<T> { v: T }\nimpl<T> util.Step for W<T> {\n    fn go(self, n: i64) -> i64 {\n        return util.walk(W { v: self }, n - 1)\n    }\n}\npub fn main() {\n    println(util.walk(W { v: 1 }, 3))\n}\n",
+    )
+    .unwrap();
+    let file = check(&["--manifest-path", "Avocet.toml"]);
+    assert!(file.ends_with("main.avo"), "{file}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Hotfix 11y: the number of modules a generic call passes through is not limited.
+#[test]
+fn generic_calls_pass_through_many_modules() {
+    let dir = scratch("generic_chain");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"chain\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/m0.avo"),
+        "pub fn f<T>(x: T) -> i64 {\n    return 1\n}\n",
+    )
+    .unwrap();
+    for i in 1..=20 {
+        let before = i - 1;
+        let text = format!(
+            "use m{before}\npub fn f<T>(x: T) -> i64 {{\n    return m{before}.f([x]) + 1\n}}\n"
+        );
+        fs::write(dir.join(format!("src/m{i}.avo")), text).unwrap();
+    }
+    fs::write(
+        dir.join("src/main.avo"),
+        "use m20\npub fn main() {\n    println(m20.f(\"a\"))\n}\n",
+    )
+    .unwrap();
+    let run = avocet()
+        .args(["run", "--manifest-path", "Avocet.toml"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "21");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 const INVARIANT_LIB: &str = r#"// The definition sits after some text, so its offsets differ from the importer's.
 pub struct Plain {
     pub n: i64

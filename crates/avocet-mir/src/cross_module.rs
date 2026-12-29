@@ -19,6 +19,7 @@ use avocet_hir::{
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirImplFn, MirProgram, MirStmt, MirStringPart,
 };
+use crate::monomorph::{EndlessInstances, exceeds_limits};
 use crate::mvs::trait_method_name;
 
 /// A concrete instance of a generic function that another module calls.
@@ -504,14 +505,15 @@ pub(crate) struct InstanceRoot {
 }
 
 /// Renames calls to other modules' generic functions in concrete bodies to their instances and
-/// returns the instances they need.
+/// returns the instances they need, and the first call that needs endless ones.
 pub(crate) fn rewrite_imported_generic_calls(
     program: &mut MirProgram,
     cx: &CrossModuleGenerics,
-) -> Vec<GenericInstance> {
+) -> (Vec<GenericInstance>, Option<EndlessInstances>) {
     let mut requests = Vec::new();
+    let mut endless = None;
     if cx.imported.is_empty() && cx.imported_methods.is_empty() {
-        return requests;
+        return (requests, endless);
     }
     let mut visit = |expr: &mut MirExpr| {
         let ret = expr.ty.clone();
@@ -532,6 +534,13 @@ pub(crate) fn rewrite_imported_generic_calls(
             _ => return,
         };
         if let Some(instance) = instance {
+            if exceeds_limits(&instance.type_args) {
+                endless.get_or_insert_with(|| EndlessInstances {
+                    function: crate::source_method_name(name).to_string(),
+                    span: expr.span,
+                });
+                return;
+            }
             *name = instance.export_name();
             if !requests.contains(&instance) {
                 requests.push(instance);
@@ -556,7 +565,7 @@ pub(crate) fn rewrite_imported_generic_calls(
     for t in &mut program.tests {
         walk_block(&mut t.body, &mut visit);
     }
-    requests
+    (requests, endless)
 }
 
 /// Visits every expression in `block`, operands first.

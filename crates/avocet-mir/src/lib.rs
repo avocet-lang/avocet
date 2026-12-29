@@ -147,7 +147,7 @@ fn lower_with_imports(
     scoped_storage::run_scoped_storage_pass(source, &program, &mut builder.diagnostics);
     let roots = cross_module::instance_roots(&program, generics);
     let generic_fns = scoped_storage::fn_names(&program);
-    monomorphize_with_cfgs(source, &mut program, &roots);
+    let mut endless = monomorphize_with_cfgs(source, &mut program, &roots);
     let e5010_kernels = kernel_safety::run_kernel_safety_pass_with_imports(
         source,
         &program,
@@ -186,7 +186,14 @@ fn lower_with_imports(
     // Every plan is concrete now: generate the equality function of each compared type before
     // ownership analysis infers their borrowed parameters (DESIGN-FE-003).
     value_eq_glue::run_value_eq_glue_pass(source, &mut program);
-    let requests = cross_module::rewrite_imported_generic_calls(&mut program, generics);
+    let (requests, endless_import) =
+        cross_module::rewrite_imported_generic_calls(&mut program, generics);
+    endless = endless.or(endless_import);
+    if let Some(endless) = &endless {
+        builder
+            .diagnostics
+            .push(endless_instances_diagnostic(source, endless));
+    }
     if (!requests.is_empty() || kernel_expansion.changed) && !for_codegen {
         rebuild_cfgs(source, &mut program, false);
     }
@@ -218,21 +225,46 @@ fn lower_with_imports(
 
 /// Specializes generic calls, then rebuilds every CFG body from its tree body so callers name
 /// the specializations and each specialization is analysed with its concrete types.
-/// Programs without generic calls are left untouched.
+/// Programs without generic calls are left untouched, and so is one that needs endless instances,
+/// which returns the call that does.
 fn monomorphize_with_cfgs(
     source: &SourceFile,
     program: &mut MirProgram,
     roots: &[cross_module::InstanceRoot],
-) {
+) -> Option<monomorph::EndlessInstances> {
     let count =
         |p: &MirProgram| p.functions.len() + p.impls.iter().map(|i| i.methods.len()).sum::<usize>();
     let before = count(program);
-    let mono = monomorph::monomorphize_with_roots(program, roots);
-    if count(&mono) == before {
-        return;
+    let (mono, endless) = monomorph::monomorphize_with_roots(program, roots);
+    if endless.is_some() || count(&mono) == before {
+        return endless;
     }
     *program = mono;
     rebuild_cfgs(source, program, false);
+    None
+}
+
+/// `E4031`: a generic function reaches itself with an ever larger type.
+fn endless_instances_diagnostic(
+    source: &SourceFile,
+    endless: &monomorph::EndlessInstances,
+) -> Diagnostic {
+    let function = &endless.function;
+    Diagnostic::builder(
+        ErrorCode::E4031,
+        format!(
+            "Generic function '{function}' needs endless instances: its type argument grows with each call."
+        ),
+    )
+    .with_span(source.diagnostic_span(
+        endless.span,
+        SpanRole::Primary,
+        Some(format!(
+            "this call of '{function}' uses a larger type each time the generic function is compiled"
+        )),
+        true,
+    ))
+    .build()
 }
 
 fn rebuild_cfgs(source: &SourceFile, program: &mut MirProgram, native_tasks: bool) {

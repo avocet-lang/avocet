@@ -1584,9 +1584,9 @@ fn lower_workspace_rounds(
 ) -> Result<(Vec<avocet_diag::Diagnostic>, Vec<avocet_mir::MirProgram>), ExitCode> {
     // A module that calls another module's generic function requests a concrete instance of it,
     // which the defining module (lowered earlier) exports. Lower again until no module requests
-    // an instance it was not lowered with. Instances can request further instances, so the
-    // round count is bounded to stop runaway polymorphic recursion.
-    const MAX_GENERIC_ROUNDS: usize = 16;
+    // an instance it was not lowered with. Instances can request further instances: `E4031` stops
+    // those whose types grow without end, and the round count bounds everything else.
+    const MAX_GENERIC_ROUNDS: usize = 256;
     let mut instances: Vec<avocet_mir::GenericInstance> = Vec::new();
     let mut lowered: Vec<Option<LoweredModule>> = inputs.iter().map(|_| None).collect();
     let mut round = 0;
