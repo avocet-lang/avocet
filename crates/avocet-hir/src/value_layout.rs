@@ -93,6 +93,8 @@ pub fn needs_rc(ty: &Ty) -> bool {
         // `Some`/`Ok`/`Err` allocate a tagged box whatever the payload is. The box is owned
         // separately from its payload: a payload Perceus does not count (`Duration?`) still
         // leaves a box to release. Only a niche optional has no box.
+        // The address of a variable that its owner keeps.
+        Ty::Mut(_) => false,
         Ty::Optional(_) => !is_niche_optional(ty),
         Ty::Result { .. } => true,
         // Code generation allocates every non-empty tuple, even one of scalars.
@@ -159,7 +161,9 @@ impl<'a> ValueLayouts<'a> {
             Ty::Named { name, .. } if self.structs.contains_key(name.as_str()) => {
                 ValueRepresentation::Indirect
             }
-            Ty::List(_) | Ty::Map { .. } | Ty::Str | Ty::Fn { .. } => ValueRepresentation::Word,
+            Ty::List(_) | Ty::Map { .. } | Ty::Str | Ty::Fn { .. } | Ty::Mut(_) => {
+                ValueRepresentation::Word
+            }
             Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
                 ValueRepresentation::TwoWords
             }
@@ -206,7 +210,8 @@ impl<'a> ValueLayouts<'a> {
             | Ty::Str
             | Ty::List(_)
             | Ty::Map { .. }
-            | Ty::Fn { .. } => scalar(8, 8),
+            | Ty::Fn { .. }
+            | Ty::Mut(_) => scalar(8, 8),
             Ty::Named { name, .. } if name == "std.arena.Id" => scalar(16, 8),
             Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
                 self.value_memory_layout(inner)?

@@ -1,0 +1,141 @@
+struct Page {
+    n: i64
+    tags: [str]
+    next: str?
+}
+
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+enum Tree {
+    Leaf(str)
+    Node(Tree, Tree)
+}
+
+enum Event {
+    Stop
+    Text(str, i64)
+    Move { x: f64, label: str? }
+}
+
+fn build(depth: i64) -> Tree {
+    if depth == 0 { return Tree.Leaf("leaf {depth}") }
+    return Tree.Node(build(depth - 1), build(depth - 1))
+}
+
+fn count(tree: Tree) -> i64 {
+    return match tree {
+        Tree.Leaf(s) => s.len(),
+        Tree.Node(a, b) => count(a) + count(b),
+    }
+}
+
+fn describe(event: Event) -> str {
+    return match event {
+        Event.Stop => "stop",
+        Event.Text(s, n) => "{s}{n}",
+        Event.Move { x, label } => "{x}{label ?? "-"}",
+    }
+}
+
+// Every kind of value a task can capture, present and missing.
+async fn captures(n: i64) -> str {
+    let number: i64? = if n > 0 { n } else { none }
+    let deep: i64?? = Some(number)
+    let flag: bool? = n > 0
+    let page: Page? = if n > 0 { Page { n: n, tags: ["t{n}"], next: none } } else { none }
+    let result: Result<[str], str> = if n > 0 { Ok(["r{n}", "s"]) } else { Err("bad{n}") }
+    let pair: (i64, str?) = (n, if n > 0 { "p{n}" } else { none })
+    let generic = Pair { a: "a{n}", b: "b" }
+    let numbers: [[i64]] = [[n], []]
+    let options: [str?] = ["o{n}", none]
+    let event = if n > 0 { Event.Move { x: 1.5, label: "m{n}" } } else { Event.Stop }
+    let text = Event.Text("e", n)
+    return await task.scope(|s| async {
+        let first = s.spawn(|| async {
+            await task.sleep_ms(1)
+            let tags = match page { Some(p) => p.tags[0], none => "no page" }
+            let words = match result { Ok(xs) => xs[0], Err(e) => e }
+            return "{number ?? -1} {tags} {words} {pair.1 ?? "no pair"} {flag ?? false}"
+        })
+        let second = s.spawn(|| async {
+            let inner = match deep { Some(Some(x)) => x, Some(none) => -5, none => -6 }
+            return "{inner} {generic.a}{generic.b} {numbers[0][0]} {options[0] ?? "-"}{options[1] ?? "-"} {describe(event)} {describe(text)}"
+        })
+        let third = await task.timeout(5000, || async {
+            return Ok("{number ?? 0}{page == none}")
+        })
+        let a = await first
+        let b = await second
+        return "{a} | {b} | {third ?? "late"} | {number ?? 0}"
+    })
+}
+
+fn read(page: Page?, tree: Tree, pages: Result<[Page], str>, times: i64) -> i64 {
+    let mut total = 0
+    for i in 0..times {
+        let mut kept: [Page?] = [page, none]
+        match pages {
+            Ok(ps) => { for p in ps { kept.push(Some(p)) } },
+            Err(e) => { total += e.len() },
+        }
+        total += kept.len + count(tree)
+        match page {
+            Some(p) => {
+                let mut mine = p
+                mine.tags.push("local")
+                total += mine.tags.len + (p.next ?? "").len()
+            },
+            none => { total += 1 },
+        }
+    }
+    return total
+}
+
+async fn reader(page: Page?, tree: Tree, pages: Result<[Page], str>, times: i64) -> Page? {
+    let total = read(page, tree, pages, times)
+    match page {
+        Some(p) => {
+            let mut mine = p
+            mine.n = total
+            return mine
+        },
+        none => { return Page { n: total, tags: [], next: none } },
+    }
+}
+
+async fn read_together(page: Page?, tree: Tree, pages: Result<[Page], str>, times: i64) -> i64 {
+    return await task.scope(|s| async {
+        let a = s.spawn(|| reader(page, tree, pages, times))
+        let b = s.spawn(|| reader(page, tree, pages, times))
+        let c = s.spawn(|| reader(page, tree, pages, times))
+        let mut sum = 0
+        match await a { Some(p) => { sum += p.n }, none => {} }
+        match await b { Some(p) => { sum += p.n }, none => {} }
+        match await c { Some(p) => { sum += p.n }, none => {} }
+        return sum
+    })
+}
+
+test "tasks capture options, results, enums, tuples and generic records" {
+    assert await captures(3) == "3 t3 r3 p3 true | 3 a3b 3 o3- 1.5m3 e3 | 3false | 3"
+    assert await captures(0) == "-1 no page bad0 no pair false | -5 a0b 0 o0- stop e0 | 0true | 0"
+}
+
+test "captured values change between scopes" {
+    let mut pages: [Page] = []
+    let mut tags: [str] = []
+    let tree = build(5)
+    for i in 1..9 {
+        pages.push(Page { n: i, tags: ["a{i}"], next: "n{i}" })
+        tags.push("t{i}")
+        let page = Page { n: i, tags: tags, next: "x{i}" }
+        // kept, leaves, tags with the local one, the length of `next`
+        let each = (2 + i) + 32 * 6 + (i + 1) + 2
+        assert await read_together(page, tree, Ok(pages), 200) == 3 * 200 * each
+        assert page.tags.len == i and pages[i - 1].tags[0] == "a{i}"
+    }
+    assert await read_together(none, tree, Err("bad"), 10) == 3 * 10 * (3 + 2 + 32 * 6 + 1)
+}

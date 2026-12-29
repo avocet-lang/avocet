@@ -209,7 +209,7 @@ fn mir_cfg_dump_verifies_lifo_defer_and_invariant_across_all_branches() {
     settings.set_snapshot_path(workspace_root().join("tests").join("ui").join("snapshots"));
     settings.set_prepend_module_to_snapshot(false);
 
-    // 1. defer LIFO (normal exit + `?` early return) & struct invariant (entry/construct/field_assign/exit)
+    // 1. defer LIFO (normal exit + `?` early return) & struct invariant (construct/field_assign)
     let defer_path = pass_dir.join("defer_and_invariant_cfg.avo");
     let defer_src = SourceFile::new(
         "tests/ui/pass/defer_and_invariant_cfg.avo",
@@ -250,24 +250,21 @@ fn mir_cfg_dump_verifies_lifo_defer_and_invariant_across_all_branches() {
             ret_bb.label,
             defer_order
         );
-        let has_exit_inv = ret_bb.insts.iter().any(|inst| {
-            matches!(
-                inst,
-                avocet_mir::MirInst::ContractCheck {
-                    kind: avocet_mir::ContractCheckKind::Invariant {
-                        phase: avocet_mir::InvariantPhase::Exit,
-                        ..
-                    },
-                    ..
-                }
-            )
-        });
-        assert!(
-            has_exit_inv,
-            "expected exit invariant check on return block {}",
-            ret_bb.label
-        );
     }
+    // `self` is checked where `self.celsius` changes, not again at the returns.
+    let phases: Vec<_> = adjust_cfg
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .filter_map(|inst| match inst {
+            avocet_mir::MirInst::ContractCheck {
+                kind: avocet_mir::ContractCheckKind::Invariant { phase, .. },
+                ..
+            } => Some(*phase),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(phases, [avocet_mir::InvariantPhase::FieldAssign; 2]);
 
     let defer_dump = mir.program.dump_cfg();
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use avocet_diag::{
     ByteSpan, Diagnostic, DiagnosticSpan, ErrorCode, SourceFile, SpanRole, build_type_mismatch,
@@ -8,28 +8,33 @@ use avocet_parser as ast;
 use crate::exhaustiveness::{EnumShape, VariantPatternShape, check_match_exhaustiveness};
 
 use crate::attributes::{self, ApiKey, ApiStatusTable, ApiUse, ApiUseKind};
-use crate::const_eval::{ConstVal, eval_const_expr};
+use crate::const_eval::{ConstVal, const_order, eval_const_expr};
 use crate::hir::{
     BindingOrigin, EnumId, FnId, FnSig, HirBlock, HirCallee, HirConst, HirContract, HirEnum,
-    HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirInvariant,
-    HirIterationPlan, HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern,
-    HirPatternKind, HirProgram, HirRange, HirStmt, HirStringPart, HirStruct, HirStructField,
-    HirStructLitField, HirTest, HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId,
+    HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirIterationPlan,
+    HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern, HirPatternKind, HirProgram,
+    HirRange, HirStmt, HirStringPart, HirStruct, HirStructField, HirStructLitField, HirTest,
+    HirTrait, HirUse, IMPL_FN, ImplFn, LocalId, LocalInfo, StructId, TraitId, TraitMethodContracts,
+    TypeBound,
 };
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
-use crate::modules::{ModuleExport, ModuleRegistry};
-use crate::ty::Ty;
+use crate::modules::{ExportedTraitImpl, ModuleExport, ModuleRegistry};
+use crate::ty::{Ty, encode_symbol, is_std_type};
 use avocet_parser::attributes::AttrTarget;
 
 mod async_calls;
 pub(crate) mod contract_calls;
 mod core_methods;
 mod ffi;
+mod invariants;
 mod public_api;
 mod py;
 mod std_json;
 mod std_sys;
 mod std_tensor;
+mod trait_contracts;
+
+use trait_contracts::ConditionFns;
 
 #[derive(Clone, Debug)]
 struct ConstSymbol {
@@ -106,7 +111,16 @@ struct TraitMeta {
     name: String,
     generic_params: Vec<String>,
     methods: Vec<FnSig>,
+    contracts: Vec<TraitMethodContracts>,
     span: ByteSpan,
+}
+
+#[derive(Clone, Debug)]
+struct TypeUse {
+    ty: Ty,
+    span: ByteSpan,
+    /// The type of a constructed value instead of a written one.
+    is_value: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +132,62 @@ struct MethodMeta {
     impl_generic_params: Vec<String>,
     target_type: Ty,
     sig: FnSig,
+    /// The function that a call uses instead of a method of the type (see
+    /// [`HirImpl::functions`]).
+    function: Option<HirCallee>,
+}
+
+impl MethodMeta {
+    fn has_self(&self) -> bool {
+        self.sig.params.first().is_some_and(|p| p.is_self)
+    }
+
+    /// The owner of the functions for the defaults of the parameters, as `module` exports them.
+    fn defaults_in(&self, module: &str) -> DefaultSource {
+        let ty = self.target_type.method_owner();
+        DefaultSource::Imported {
+            owner: match &self.function {
+                Some(HirCallee::ImportedFunction { name, .. }) => name.clone(),
+                _ => format!(
+                    "{}${}",
+                    ty.strip_prefix(&format!("{module}.")).unwrap_or(&ty),
+                    self.sig.name
+                ),
+            },
+            module: module.to_string(),
+        }
+    }
+
+    /// Whether the method belongs to values of type `ty`.
+    fn applies_to(&self, ty: &Ty) -> bool {
+        Ty::match_target(&self.target_type, &self.impl_generic_params, ty).is_some()
+    }
+
+    /// The callee and arguments of `receiver.method(args)`.
+    fn call(
+        &self,
+        receiver: HirExpr,
+        param_muts: Vec<bool>,
+        mut args: Vec<HirExpr>,
+    ) -> (HirCallee, Vec<HirExpr>) {
+        if let Some(function) = &self.function {
+            args.insert(0, receiver);
+            return (function.clone(), args);
+        }
+        let is_mut_self = self
+            .sig
+            .params
+            .first()
+            .is_some_and(|p| p.is_self && p.is_mut);
+        let callee = HirCallee::Method {
+            receiver: Box::new(receiver),
+            method: self.sig.name.clone(),
+            trait_name: self.trait_name.clone(),
+            is_mut_self,
+            param_muts,
+        };
+        (callee, args)
+    }
 }
 
 pub(crate) struct Lowerer<'a> {
@@ -139,7 +209,9 @@ pub(crate) struct Lowerer<'a> {
     traits: Vec<TraitMeta>,
     trait_map: HashMap<String, TraitId>,
     type_methods: HashMap<String, Vec<MethodMeta>>,
-    trait_impls: HashSet<(String, String)>,
+    trait_impls: Vec<ExportedTraitImpl>,
+    /// The functions of each `impl` block in source order (see [`HirImpl::functions`]).
+    impl_functions: Vec<Vec<Option<FnId>>>,
     current_self_ty: Option<Ty>,
     /// RFC-0004 scanned C headers keyed by foreign module path (`c:sqlite3.h`).
     foreign_headers: HashMap<String, avocet_ffi::CHeader>,
@@ -169,6 +241,13 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) definitions: Option<Vec<crate::Definition>>,
     type_definitions: HashMap<String, ByteSpan>,
     generic_scopes: Vec<(ByteSpan, Vec<ast::Ident>)>,
+    /// See [`HirProgram::type_bounds`].
+    type_bounds: BTreeMap<String, Vec<TypeBound>>,
+    /// The generic types this module writes, and those of the values it constructs, checked
+    /// against their declared bounds once every implementation is known.
+    type_uses: Vec<TypeUse>,
+    /// How many type parameters each struct and enum of this module declares.
+    type_arities: HashMap<String, usize>,
     /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
     api_status: ApiStatusTable,
     /// Spans of function and method declarations with a valid `@inline`.
@@ -202,7 +281,8 @@ impl<'a> Lowerer<'a> {
             traits: Vec::new(),
             trait_map: HashMap::new(),
             type_methods: HashMap::new(),
-            trait_impls: HashSet::new(),
+            trait_impls: Vec::new(),
+            impl_functions: Vec::new(),
             current_self_ty: None,
             foreign_headers: HashMap::new(),
             c_include_dirs: Vec::new(),
@@ -219,6 +299,9 @@ impl<'a> Lowerer<'a> {
             definitions: None,
             type_definitions: HashMap::new(),
             generic_scopes: Vec::new(),
+            type_bounds: BTreeMap::new(),
+            type_uses: Vec::new(),
+            type_arities: HashMap::new(),
             api_status: ApiStatusTable::new(),
             inline_decls: HashSet::new(),
             api_uses: Vec::new(),
@@ -571,6 +654,14 @@ impl<'a> Lowerer<'a> {
     pub(crate) fn lower_program(&mut self, program: &ast::Program) -> HirProgram {
         self.collect_generic_scopes(program);
         self.collect_attributes(program);
+        for item in &program.items {
+            let (name, generics) = match item {
+                ast::Item::Struct(s) => (&s.name.name, &s.generic_params),
+                ast::Item::Enum(e) => (&e.name.name, &e.generic_params),
+                _ => continue,
+            };
+            self.type_arities.insert(name.clone(), generics.len());
+        }
         // Pass 0: process `use` imports first so qualified types resolve in Pass 1.
         for item in &program.items {
             if let ast::Item::Use(u) = item {
@@ -674,13 +765,35 @@ impl<'a> Lowerer<'a> {
             .map(|(_, export)| export.clone())
             .collect();
         for export in reachable {
-            for (ty_name, trait_name) in export.trait_impls {
-                self.trait_impls.insert((ty_name, trait_name));
+            for imported in export.trait_impls {
+                // Neither module sees the other's implementation; this one sees both.
+                if let Some(first) = self.trait_impls.iter().find(|i| i.overlaps(&imported)) {
+                    let modules = format!("'{}' and '{}'", first.module, imported.module);
+                    let direct = |u: &&HirUse| u.path.join(".") == imported.module;
+                    let span = self.imports.iter().find(direct).or(self.imports.first());
+                    let span = span.map_or_else(ByteSpan::default, |u| u.span);
+                    self.emit_error(
+                        ErrorCode::E4004,
+                        format!(
+                            "Modules {modules} both implement '{}' for '{}'.",
+                            imported.trait_name, imported.target_type
+                        ),
+                        span,
+                        "a type has one implementation of each trait",
+                    );
+                }
+                self.trait_impls.push(imported);
             }
             for (ty_name, methods) in export.methods_by_type {
                 let entry = self.type_methods.entry(ty_name).or_default();
                 for m in methods {
+                    let function = m.function.map(|name| HirCallee::ImportedFunction {
+                        module: export.module_path.clone(),
+                        name,
+                        param_muts: m.sig.params.iter().map(|p| p.is_mut).collect(),
+                    });
                     entry.push(MethodMeta {
+                        function,
                         is_pub: m.is_pub,
                         module: Some(export.module_path.clone()),
                         trait_name: m.trait_name,
@@ -852,6 +965,7 @@ impl<'a> Lowerer<'a> {
                         name: t.name.name.clone(),
                         generic_params: t.generic_params.iter().map(|g| g.name.clone()).collect(),
                         methods,
+                        contracts: Vec::new(),
                         span: t.name.span,
                     });
                 }
@@ -859,14 +973,20 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        self.collect_type_bounds(program);
+
         // Pass 1b: collect impl method signatures and trait impl relationships.
+        let mut impl_blocks: Vec<ImplBlock> = Vec::new();
         for item in &program.items {
             if let ast::Item::Impl(imp) = item {
                 let target_type = self.resolve_impl_target(&imp.target_type);
                 self.current_self_ty = Some(target_type.clone());
                 let impl_generics: Vec<String> =
                     imp.generic_params.iter().map(|g| g.name.clone()).collect();
-                if let Some(type_name) = target_type.named_type_name().map(str::to_string) {
+                let mut functions = Vec::new();
+                if self.check_impl_target(imp, &target_type, &impl_generics) {
+                    let type_name = target_type.method_owner();
+                    let bounds = self.impl_bounds(imp);
                     // D1: `a.f(x)` names either a method or a function value field of `a`,
                     // never both. A trait implementation also brings the trait's methods.
                     let mut method_names: Vec<(String, ByteSpan)> = imp
@@ -889,12 +1009,67 @@ impl<'a> Lowerer<'a> {
                                 method_names.push((tm.name.clone(), tpath.span));
                             }
                         }
-                        self.trait_impls
-                            .insert((type_name.clone(), canonical_trait));
+                        let own = ExportedTraitImpl {
+                            module: String::new(),
+                            trait_name: canonical_trait,
+                            target_type: target_type.clone(),
+                            generic_params: impl_generics.clone(),
+                            generic_bounds: bounds.clone(),
+                        };
+                        // `check_duplicate_impl` compares the blocks of this module.
+                        let imported = |i: &&ExportedTraitImpl| !i.module.is_empty();
+                        let mut imported = self.trait_impls.iter().filter(imported);
+                        if let Some(first) = imported.find(|i| i.overlaps(&own)) {
+                            let module = first.module.clone();
+                            self.emit_error(
+                                ErrorCode::E4004,
+                                format!(
+                                    "Module '{module}' already implements '{}' for '{target_type}'.",
+                                    own.trait_name
+                                ),
+                                tpath.span,
+                                "a type has one implementation of each trait",
+                            );
+                        }
+                        self.trait_impls.push(own);
                     }
                     self.check_field_method_clash(&type_name, &method_names);
+                    let block = ImplBlock {
+                        target: target_type.erase_params(&impl_generics),
+                        trait_impl: imp
+                            .trait_path
+                            .as_ref()
+                            .zip(impl_trait.clone())
+                            .map(|(tpath, name)| (name, tpath.span)),
+                        methods: imp.methods.iter().map(|m| m.name.clone()).collect(),
+                    };
+                    self.check_duplicate_impl(&impl_blocks, &block);
+                    impl_blocks.push(block);
+                    let as_functions = self.implements_by_type(
+                        &target_type,
+                        &impl_generics,
+                        imp.trait_path.is_some(),
+                    );
                     for (idx, m) in imp.methods.iter().enumerate() {
-                        let sig = self.build_fn_sig(FnId(idx), m);
+                        let mut sig = self.build_fn_sig(FnId(idx), m);
+                        sig.generic_bounds.extend(bounds.iter().cloned());
+                        let has_self = sig.params.first().is_some_and(|p| p.is_self);
+                        if !has_self {
+                            self.check_variant_clash(&type_name, &m.name);
+                        }
+                        let function = (as_functions || !has_self).then(|| {
+                            let id = FnId(self.fn_sigs.len());
+                            self.fn_sigs.push(impl_fn_sig(
+                                id,
+                                &sig,
+                                impl_trait.as_deref(),
+                                &target_type,
+                                &impl_generics,
+                            ));
+                            id
+                        });
+                        functions.push(function);
+                        let function = function.map(HirCallee::Function);
                         let is_pub = imp.trait_path.is_some() || sig.is_pub;
                         self.type_methods
                             .entry(type_name.clone())
@@ -906,17 +1081,22 @@ impl<'a> Lowerer<'a> {
                                 impl_generic_params: impl_generics.clone(),
                                 target_type: target_type.clone(),
                                 sig,
+                                function,
                             });
                     }
                 }
+                self.impl_functions.push(functions);
                 self.current_self_ty = None;
             }
         }
 
         self.check_public_signatures(program);
 
-        // Check globals in declaration order before any body can refer to them.
+        // Check globals before any body can refer to them. A constant can read one that is
+        // declared later, so their values are computed in dependency order, and the later
+        // stages receive them in that order.
         let mut consts = Vec::new();
+        let mut const_names = Vec::new();
         for item in &program.items {
             let ast::Item::Const(c) = item else {
                 continue;
@@ -926,7 +1106,8 @@ impl<'a> Lowerer<'a> {
             let mut value = ctx.check_expr(&c.value, Some(&expected_ty));
             ctx.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
             coerce_optional(&mut value, &expected_ty);
-            ctx.validate_const_initializer(c.name.span, &value);
+            ctx.validate_const_expr(&value);
+            const_names.push(c.name.span);
             consts.push(HirConst {
                 is_pub: c.is_pub,
                 name: c.name.name.clone(),
@@ -935,6 +1116,21 @@ impl<'a> Lowerer<'a> {
                 span: c.span,
             });
         }
+
+        let order = const_order(&consts);
+        for &at in &order.sorted {
+            BodyChecker::new(self, Ty::Unit).evaluate_const(const_names[at], &consts[at].value);
+        }
+        self.report_const_cycles(&order.cycles, &consts, &const_names);
+        let consts: Vec<HirConst> = order
+            .sorted
+            .iter()
+            .chain(&order.unresolved)
+            .map(|&at| consts[at].clone())
+            .collect();
+
+        // Implementations inherit these, so they come before every body.
+        let mut conditions = self.lower_trait_contracts(program);
 
         // Pass 2: type-check structs/invariants, enums, traits, impls, functions, and tests.
         let mut structs = Vec::new();
@@ -953,7 +1149,7 @@ impl<'a> Lowerer<'a> {
                 ast::Item::Struct(s) => {
                     let id = self.structs[struct_idx].id;
                     struct_idx += 1;
-                    structs.push(self.lower_struct(s, id));
+                    structs.push(self.lower_struct(s, id, &mut conditions));
                 }
                 ast::Item::Enum(e) => {
                     let id = self.enums[enum_idx].id;
@@ -969,11 +1165,21 @@ impl<'a> Lowerer<'a> {
                         name: tmeta.name,
                         generic_params: tmeta.generic_params,
                         methods: tmeta.methods,
+                        contracts: tmeta.contracts,
                         span: t.span,
                     });
                 }
                 ast::Item::Impl(imp) => {
-                    impls.push(self.lower_impl(imp));
+                    let mut lowered = self.lower_impl(imp);
+                    lowered.functions = std::mem::take(&mut self.impl_functions[impls.len()]);
+                    for (id, m) in lowered.functions.iter().zip(&lowered.methods) {
+                        if let Some(id) = id {
+                            self.fn_sigs[id.0]
+                                .contract_texts
+                                .clone_from(&m.sig.contract_texts);
+                        }
+                    }
+                    impls.push(lowered);
                 }
                 ast::Item::Fn(f) => {
                     let sig = self.fn_sigs[fn_idx].clone();
@@ -1005,8 +1211,20 @@ impl<'a> Lowerer<'a> {
         if self.uses_process_output {
             imported_structs.push(std_sys::process_output_struct());
         }
+        for imp in &impls {
+            for (id, m) in imp.functions.iter().zip(&imp.methods) {
+                let Some(id) = id else {
+                    continue;
+                };
+                let mut f = m.clone();
+                f.sig = self.fn_sigs[id.0].clone();
+                functions.push(f);
+            }
+        }
+        functions.extend(conditions.functions);
         functions.extend(self.default_thunks(program, &impls, &structs, &enums));
-        self.check_contract_calls(&mut functions, &mut impls);
+        self.check_contract_calls(&mut functions, &mut impls, &conditions.owners);
+        self.check_type_bounds(program);
         // A default is checked at its declaration and again wherever it fills an omitted
         // argument or field; report each problem in it once.
         let mut reported = HashSet::new();
@@ -1017,7 +1235,9 @@ impl<'a> Lowerer<'a> {
         self.diagnostics
             .extend(attributes::api_use_diagnostics(self.source, api_uses));
         HirProgram {
+            impl_fns: self.impl_fns(),
             imported_consts: self.imported_consts(),
+            type_bounds: std::mem::take(&mut self.type_bounds),
             api_status: self.api_status.clone(),
             imports: self.imports.clone(),
             consts,
@@ -1032,6 +1252,75 @@ impl<'a> Lowerer<'a> {
             value_eq_plans: std::mem::take(&mut self.value_eq_plans),
             value_eq_requirements: std::mem::take(&mut self.value_eq_requirements),
         }
+    }
+
+    /// The trait methods that functions implement, in a deterministic order.
+    fn impl_fns(&self) -> Vec<ImplFn> {
+        let mut out: Vec<ImplFn> = self
+            .type_methods
+            .values()
+            .flatten()
+            .filter(|m| m.has_self())
+            .filter_map(|m| {
+                let (module, function) = match m.function.as_ref()? {
+                    HirCallee::Function(id) => (None, self.fn_sigs[id.0].name.clone()),
+                    HirCallee::ImportedFunction { module, name, .. } => {
+                        (Some(module.clone()), name.clone())
+                    }
+                    _ => return None,
+                };
+                Some(ImplFn {
+                    trait_name: m.trait_name.clone()?,
+                    method: m.sig.name.clone(),
+                    generic_params: m.impl_generic_params.clone(),
+                    target_type: m.target_type.clone(),
+                    module,
+                    function,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| (&a.module, &a.function).cmp(&(&b.module, &b.function)));
+        out
+    }
+
+    /// Whether the type parameters of `target` are those of its declaration in this module, so
+    /// its name is enough to find a method.
+    fn implements_by_type(&self, target: &Ty, generics: &[String], is_trait: bool) -> bool {
+        let Ty::Named { name, args } = target else {
+            return true;
+        };
+        if !self.struct_map.contains_key(name) && !self.enum_map.contains_key(name) {
+            return is_trait;
+        }
+        let mut open = HashSet::new();
+        !args.iter().all(|arg| match arg {
+            Ty::Named { name, args } => {
+                args.is_empty() && generics.contains(name) && open.insert(name)
+            }
+            _ => false,
+        })
+    }
+
+    /// Reports an `impl` block whose target cannot have it: any type at all, or a built-in type
+    /// without a trait.
+    fn check_impl_target(&mut self, imp: &ast::ImplDecl, target: &Ty, generics: &[String]) -> bool {
+        let own =
+            |name: &String| self.struct_map.contains_key(name) || self.enum_map.contains_key(name);
+        let (message, label) = match target {
+            Ty::Error => return false,
+            Ty::Named { name, .. } if generics.contains(name) => (
+                format!("An implementation cannot target every type '{name}'."),
+                "name a type such as a struct, 'i64' or '[T]'",
+            ),
+            Ty::Named { name, .. } if own(name) || !is_std_type(name) => return true,
+            _ if imp.trait_path.is_some() => return true,
+            _ => (
+                format!("Methods of the built-in type '{target}' need a trait."),
+                "declare a trait with these methods and implement it for the type",
+            ),
+        };
+        self.emit_error(ErrorCode::E4001, message, imp.target_type.span, label);
+        false
     }
 
     /// Exports of modules directly or transitively imported by this module, following
@@ -1089,6 +1378,32 @@ impl<'a> Lowerer<'a> {
             }
         }
         (structs, enums)
+    }
+
+    /// A cycle of constants gives none of them a value.
+    fn report_const_cycles(
+        &mut self,
+        cycles: &[Vec<usize>],
+        consts: &[HirConst],
+        names: &[ByteSpan],
+    ) {
+        for cycle in cycles {
+            let first = &consts[cycle[0]].name;
+            let path: Vec<&str> = cycle
+                .iter()
+                .chain(&cycle[..1])
+                .map(|&at| consts[at].name.as_str())
+                .collect();
+            self.emit_error(
+                ErrorCode::E4007,
+                format!(
+                    "The value of constant '{first}' depends on itself: {}.",
+                    path.join(" -> ")
+                ),
+                names[cycle[0]],
+                "a constant cannot read itself",
+            );
+        }
     }
 
     /// The public constants of the modules this program imports, under the names
@@ -1210,6 +1525,161 @@ impl<'a> Lowerer<'a> {
             }
         }
         out
+    }
+
+    /// The bounds that the type parameters of `imp` satisfy in each of its methods. They are part
+    /// of the method signatures, so a call checks them against the receiver's type arguments.
+    ///
+    /// In `impl<T> Ranked<T>`, `T` also satisfies the bounds that `Ranked` declares.
+    fn impl_bounds(&self, imp: &ast::ImplDecl) -> Vec<(String, String)> {
+        let mut bounds = self.collect_generic_bounds(&imp.generic_bounds);
+        if let ast::TypeKind::Named { path, generic_args } = &imp.target_type.kind {
+            let name = self.canonicalize_trait_path_name(path);
+            for bound in self.declared_type_bounds(&name) {
+                if let Some(ast::TypeKind::Named { path, .. }) =
+                    generic_args.get(bound.index).map(|arg| &arg.kind)
+                    && let [param] = path.segments.as_slice()
+                    && imp.generic_params.iter().any(|p| p.name == param.name)
+                {
+                    let implied = (param.name.clone(), bound.trait_name);
+                    if !bounds.contains(&implied) {
+                        bounds.push(implied);
+                    }
+                }
+            }
+        }
+        bounds
+    }
+
+    fn collect_type_bounds(&mut self, program: &ast::Program) {
+        for item in &program.items {
+            let (name, params, declared) = match item {
+                ast::Item::Struct(s) => (&s.name, &s.generic_params, &s.generic_bounds),
+                ast::Item::Enum(e) => (&e.name, &e.generic_params, &e.generic_bounds),
+                _ => continue,
+            };
+            self.check_bound_traits(declared);
+            let bounds: Vec<TypeBound> = self
+                .collect_generic_bounds(declared)
+                .into_iter()
+                .filter_map(|(param, trait_name)| {
+                    let index = params.iter().position(|p| p.name == param)?;
+                    Some(TypeBound {
+                        index,
+                        param,
+                        trait_name,
+                    })
+                })
+                .collect();
+            if !bounds.is_empty() {
+                self.type_bounds.entry(name.name.clone()).or_insert(bounds);
+            }
+        }
+    }
+
+    /// The bounds that the declaration of `type_name` puts on its type parameters. A bound of
+    /// another module names its trait as this module does (`lib.Named`).
+    fn declared_type_bounds(&self, type_name: &str) -> Vec<TypeBound> {
+        if let Some(bounds) = self.type_bounds.get(type_name) {
+            return bounds.clone();
+        }
+        let Some((module, local)) = type_name.rsplit_once('.') else {
+            return Vec::new();
+        };
+        let Some(export) = self.registry.and_then(|registry| registry.get(module)) else {
+            return Vec::new();
+        };
+        let mut bounds = export.type_bounds.get(local).cloned().unwrap_or_default();
+        for bound in &mut bounds {
+            if export.traits.contains_key(&bound.trait_name) {
+                bound.trait_name = format!("{module}.{}", bound.trait_name);
+            }
+        }
+        bounds
+    }
+
+    /// The bounds of the type parameters in scope at `span`.
+    fn bounds_in_scope(&self, program: &ast::Program, span: ByteSpan) -> Vec<(String, String)> {
+        let within = |scope: ByteSpan| scope.start <= span.start && span.end <= scope.end;
+        let of_methods = |methods: &mut dyn Iterator<Item = (ByteSpan, &[ast::GenericBound])>| {
+            methods
+                .filter(|(scope, _)| within(*scope))
+                .flat_map(|(_, bounds)| self.collect_generic_bounds(bounds))
+                .collect::<Vec<_>>()
+        };
+        let mut found = Vec::new();
+        for item in &program.items {
+            match item {
+                ast::Item::Fn(f) if within(f.span) => {
+                    found.extend(self.collect_generic_bounds(&f.generic_bounds));
+                }
+                ast::Item::Struct(s) if within(s.span) => {
+                    found.extend(self.collect_generic_bounds(&s.generic_bounds));
+                }
+                ast::Item::Enum(e) if within(e.span) => {
+                    found.extend(self.collect_generic_bounds(&e.generic_bounds));
+                }
+                ast::Item::Impl(imp) if within(imp.span) => {
+                    found.extend(self.impl_bounds(imp));
+                    found.extend(of_methods(
+                        &mut imp.methods.iter().map(|m| (m.span, &m.generic_bounds[..])),
+                    ));
+                }
+                ast::Item::Trait(t) if within(t.span) => {
+                    found.extend(of_methods(
+                        &mut t.methods.iter().map(|m| (m.span, &m.generic_bounds[..])),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// `E4014` for each generic type whose arguments do not satisfy the bounds of its
+    /// declaration. A value is reported only when its type is not already reported where it is
+    /// written.
+    fn check_type_bounds(&mut self, program: &ast::Program) {
+        let mut uses = std::mem::take(&mut self.type_uses);
+        uses.sort_by_key(|type_use| type_use.is_value);
+        let mut checked = HashSet::new();
+        let mut written = HashSet::new();
+        for TypeUse { ty, span, is_value } in uses {
+            let Ty::Named { name, args } = &ty else {
+                continue;
+            };
+            let bounds = self.declared_type_bounds(name);
+            let text = ty.to_string();
+            if bounds.is_empty()
+                || is_value && written.contains(&text)
+                || !checked.insert((span.start, span.end, text.clone()))
+            {
+                continue;
+            }
+            let active = self.bounds_in_scope(program, span);
+            for bound in bounds {
+                let Some(arg) = args.get(bound.index).filter(|arg| !arg.contains_error()) else {
+                    continue;
+                };
+                let mut checker = BodyChecker::new(self, Ty::Unit);
+                checker.active_generic_bounds.clone_from(&active);
+                if checker.satisfies_bound(arg, &bound.trait_name) {
+                    continue;
+                }
+                if !is_value {
+                    written.insert(text.clone());
+                }
+                self.emit_error(
+                    ErrorCode::E4014,
+                    format!(
+                        "Type '{arg}' does not implement trait '{}' required by type parameter '{}' of '{name}'.",
+                        bound.trait_name, bound.param
+                    ),
+                    span,
+                    format!("'{arg}' does not implement '{}'", bound.trait_name),
+                );
+            }
+        }
     }
 
     fn lookup_trait_methods(&self, canonical_trait_name: &str) -> Option<Vec<FnSig>> {
@@ -1341,19 +1811,52 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn resolve_trait_path(
-        &mut self,
-        path: &ast::Path,
-    ) -> Option<(Option<TraitId>, String, Vec<FnSig>)> {
+    /// Validates that every trait in `bounds` exists and is visible. A bound has no place for
+    /// type arguments, so it cannot name a generic trait.
+    fn check_bound_traits(&mut self, bounds: &[ast::GenericBound]) {
+        for tpath in bounds.iter().flat_map(|bound| &bound.traits) {
+            let Some(found) = self.resolve_trait_path(tpath) else {
+                continue;
+            };
+            if !found.generic_params.is_empty() {
+                self.emit_error(
+                    ErrorCode::E4003,
+                    format!(
+                        "Trait '{}' takes {} type argument(s), so it cannot be a bound.",
+                        found.name,
+                        found.generic_params.len()
+                    ),
+                    tpath.span,
+                    "a bound names a trait without type parameters",
+                );
+            }
+        }
+    }
+
+    fn resolve_trait_path(&mut self, path: &ast::Path) -> Option<ResolvedTrait> {
         let name = self.canonicalize_trait_path_name(path);
         if std_json::is_trait(&name) {
-            return Some((None, name, Vec::new()));
+            return Some(ResolvedTrait {
+                id: None,
+                name,
+                generic_params: Vec::new(),
+                methods: Vec::new(),
+                module: None,
+                contracts: Vec::new(),
+            });
         }
         match path.segments.as_slice() {
             [single] => {
                 if let Some(&tid) = self.trait_map.get(&single.name) {
                     let tmeta = &self.traits[tid.0];
-                    let result = (Some(tid), tmeta.name.clone(), tmeta.methods.clone());
+                    let result = ResolvedTrait {
+                        id: Some(tid),
+                        name: tmeta.name.clone(),
+                        generic_params: tmeta.generic_params.clone(),
+                        methods: tmeta.methods.clone(),
+                        module: None,
+                        contracts: tmeta.contracts.clone(),
+                    };
                     self.record_definition(single.span, None, tmeta.span);
                     self.record_api_use(single.span, None, &ApiKey::Trait(single.name.clone()));
                     Some(result)
@@ -1407,7 +1910,14 @@ impl<'a> Lowerer<'a> {
                                 &ApiKey::Trait(trait_seg.name.clone()),
                             );
                         }
-                        Some((None, format!("{mod_path}.{}", t.name), t.methods.clone()))
+                        Some(ResolvedTrait {
+                            id: None,
+                            name: format!("{mod_path}.{}", t.name),
+                            generic_params: t.generic_params.clone(),
+                            methods: t.methods.clone(),
+                            contracts: t.contracts.clone(),
+                            module: Some(mod_path),
+                        })
                     }
                     None => {
                         self.emit_error(
@@ -1441,16 +1951,40 @@ impl<'a> Lowerer<'a> {
 
         let mut trait_id = None;
         let mut trait_name = None;
-        let mut trait_methods: Option<Vec<FnSig>> = None;
+        let mut inherited: Option<ResolvedTrait> = None;
+        // The trait's own parameters stand for the type arguments of this implementation.
+        let mut trait_subst = HashMap::from([("Self".to_string(), target_type.clone())]);
 
         if let Some(tpath) = &imp.trait_path
-            && let Some((tid, tname, tmethods)) = self.resolve_trait_path(tpath)
+            && let Some(found) = self.resolve_trait_path(tpath)
         {
-            trait_id = tid;
-            trait_name = Some(tname);
-            trait_methods = Some(tmethods);
+            let args: Vec<Ty> = imp
+                .trait_generic_args
+                .iter()
+                .map(|arg| self.resolve_type(arg))
+                .collect();
+            let expected = found.generic_params.len();
+            if args.len() == expected {
+                trait_subst.extend(found.generic_params.iter().cloned().zip(args));
+                inherited = Some(found.clone());
+            } else {
+                self.emit_error(
+                    ErrorCode::E4003,
+                    format!(
+                        "Trait '{}' expects {expected} type argument(s), found {}.",
+                        found.name,
+                        args.len()
+                    ),
+                    tpath.span,
+                    format!("expected {expected} type argument(s)"),
+                );
+            }
+            trait_id = found.id;
+            trait_name = Some(found.name);
         }
 
+        self.check_bound_traits(&imp.generic_bounds);
+        let bounds = self.impl_bounds(imp);
         let mut methods = Vec::with_capacity(imp.methods.len());
         let mut seen_methods: HashMap<String, ByteSpan> = HashMap::new();
         for (idx, m) in imp.methods.iter().enumerate() {
@@ -1459,16 +1993,20 @@ impl<'a> Lowerer<'a> {
             } else {
                 seen_methods.insert(m.name.name.clone(), m.name.span);
             }
-            let sig = self.build_fn_sig(FnId(idx), m);
-            methods.push(self.lower_fn(m, sig));
+            let mut sig = self.build_fn_sig(FnId(idx), m);
+            sig.generic_bounds.extend(bounds.iter().cloned());
+            let mut method = self.lower_fn(m, sig);
+            if let Some(found) = &inherited {
+                self.inherit_contracts(m, &mut method, found, &trait_subst);
+            }
+            methods.push(method);
         }
 
         // Validate trait conformance: missing required methods (E4010), unknown methods (E4008),
         // and signature compatibility (E4003 / E4001).
-        if let (Some(tname), Some(req_methods)) = (&trait_name, &trait_methods) {
-            let mut self_subst = HashMap::new();
-            self_subst.insert("Self".to_string(), target_type.clone());
-
+        if let (Some(tname), Some(req_methods)) =
+            (&trait_name, inherited.as_ref().map(|found| &found.methods))
+        {
             for m in &methods {
                 let Some(req) = req_methods.iter().find(|rm| rm.name == m.sig.name) else {
                     self.emit_error(
@@ -1497,7 +2035,25 @@ impl<'a> Lowerer<'a> {
                     );
                 } else {
                     for (impl_p, req_p) in m.sig.params.iter().zip(req.params.iter()) {
-                        let expected_p_ty = req_p.ty.substitute(&self_subst);
+                        // A call through the trait passes a variable's address exactly where the
+                        // trait says `mut`.
+                        if impl_p.is_mut != req_p.is_mut {
+                            let (found, expected) = if req_p.is_mut {
+                                ("is not 'mut'", "expected 'mut'")
+                            } else {
+                                ("is 'mut'", "expected no 'mut'")
+                            };
+                            self.emit_error(
+                                ErrorCode::E4001,
+                                format!(
+                                    "Parameter '{}' of method '{}' in 'impl {tname} for {target_type}' {found}, unlike its declaration in trait '{tname}'.",
+                                    impl_p.name, m.sig.name
+                                ),
+                                impl_p.span,
+                                expected,
+                            );
+                        }
+                        let expected_p_ty = req_p.ty.substitute(&trait_subst);
                         if !expected_p_ty.is_assignable_from(&impl_p.ty)
                             || !impl_p.ty.is_assignable_from(&expected_p_ty)
                         {
@@ -1514,7 +2070,7 @@ impl<'a> Lowerer<'a> {
                     }
                 }
 
-                let expected_ret = req.return_type.substitute(&self_subst);
+                let expected_ret = req.return_type.substitute(&trait_subst);
                 if !expected_ret.is_assignable_from(&m.sig.return_type)
                     || !m.sig.return_type.is_assignable_from(&expected_ret)
                 {
@@ -1571,11 +2127,18 @@ impl<'a> Lowerer<'a> {
             trait_name,
             target_type,
             methods,
+            generic_bounds: bounds,
+            functions: Vec::new(),
             span: imp.span,
         }
     }
 
-    fn lower_struct(&mut self, s: &ast::StructDecl, id: StructId) -> HirStruct {
+    fn lower_struct(
+        &mut self,
+        s: &ast::StructDecl,
+        id: StructId,
+        functions: &mut ConditionFns,
+    ) -> HirStruct {
         let mut hir_fields = Vec::with_capacity(s.fields.len());
         for f in &s.fields {
             let field_ty = self.resolve_type(&f.ty);
@@ -1595,30 +2158,8 @@ impl<'a> Lowerer<'a> {
             });
         }
 
-        let mut invariants = Vec::with_capacity(s.invariants.len());
-        for inv in &s.invariants {
-            let mut ctx = BodyChecker::new(self, Ty::Unit);
-            ctx.push_scope();
-            for field in &hir_fields {
-                ctx.add_local(
-                    field.name.clone(),
-                    false,
-                    field.ty.clone(),
-                    field.span,
-                    BindingOrigin::Let {
-                        insert_mut_at: field.span.start,
-                    },
-                );
-            }
-            let cond = ctx.check_expr(&inv.condition, Some(&Ty::Bool));
-            ctx.expect_assignable(&Ty::Bool, &cond.ty, cond.span, "struct invariant");
-            ctx.pop_scope();
-            invariants.push(HirInvariant {
-                condition: cond,
-                raw_text: inv.raw_text.clone(),
-                span: inv.span,
-            });
-        }
+        let generic_params = s.generic_params.iter().map(|g| g.name.clone()).collect();
+        let invariants = self.lower_invariants(s, &hir_fields, generic_params, functions);
 
         HirStruct {
             id,
@@ -1684,27 +2225,8 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_fn(&mut self, f: &ast::FnDecl, sig: FnSig) -> HirFn {
-        // Validate that every trait referenced in generic bounds exists and is visible.
-        for b in &f.generic_bounds {
-            for tpath in &b.traits {
-                let _ = self.resolve_trait_path(tpath);
-            }
-        }
-        let mut ctx = BodyChecker::new(self, sig.return_type.clone());
-        ctx.active_generic_bounds = sig.generic_bounds.clone();
-        ctx.async_depth = usize::from(sig.is_async);
-        ctx.push_scope();
-        for p in &sig.params {
-            ctx.add_local(
-                p.name.clone(),
-                p.is_mut,
-                p.ty.clone(),
-                p.span,
-                BindingOrigin::Param {
-                    insert_mut_at: p.insert_mut_at,
-                },
-            );
-        }
+        self.check_bound_traits(&f.generic_bounds);
+        let mut ctx = BodyChecker::for_signature(self, &sig);
 
         for (ast_p, hir_p) in f.params.iter().zip(sig.params.iter()) {
             if let Some(default) = &ast_p.default {
@@ -1728,23 +2250,11 @@ impl<'a> Lowerer<'a> {
         }
 
         // Check contracts (`requires` / `ensures`)
-        let mut contracts = Vec::with_capacity(f.contracts.len());
-        // A clause has no function to return from: `return` and `?` are `E4030`.
-        let return_type = std::mem::replace(&mut ctx.return_type, Ty::Error);
-        for clause in &f.contracts {
-            ctx.ensures_result =
-                (clause.kind == ast::ContractKind::Ensures).then(|| return_type.clone());
-            let cond = ctx.check_expr(&clause.condition, Some(&Ty::Bool));
-            ctx.expect_assignable(&Ty::Bool, &cond.ty, cond.span, "contract condition");
-            contracts.push(HirContract {
-                kind: clause.kind,
-                condition: cond,
-                raw_text: clause.raw_text.clone(),
-                span: clause.span,
-            });
-        }
-        ctx.ensures_result = None;
-        ctx.return_type = return_type;
+        let contracts = f
+            .contracts
+            .iter()
+            .map(|clause| ctx.check_clause(clause))
+            .collect();
 
         let expected_body_ty = if sig.return_type == Ty::Unit {
             None
@@ -1808,12 +2318,13 @@ impl<'a> Lowerer<'a> {
                 ast::Item::Impl(imp) => {
                     let hir_imp = &impls[impl_idx];
                     impl_idx += 1;
-                    let Some(type_name) = hir_imp.target_type.named_type_name() else {
-                        continue;
-                    };
-                    for (m, hir_m) in imp.methods.iter().zip(&hir_imp.methods) {
+                    let type_name = hir_imp.target_type.method_owner();
+                    for (i, (m, hir_m)) in imp.methods.iter().zip(&hir_imp.methods).enumerate() {
                         if hir_m.sig.is_pub || hir_imp.trait_name.is_some() {
-                            let owner = format!("{type_name}${}", hir_m.sig.name);
+                            let owner = match hir_imp.functions.get(i).copied().flatten() {
+                                Some(id) => self.fn_sigs[id.0].name.clone(),
+                                None => format!("{type_name}${}", hir_m.sig.name),
+                            };
                             requests.extend(param_default_thunks(
                                 m,
                                 &hir_m.sig,
@@ -1953,6 +2464,52 @@ impl<'a> Lowerer<'a> {
     }
 
     fn resolve_type(&mut self, ty: &ast::TypeExpr) -> Ty {
+        let resolved = self.resolve_type_kind(ty);
+        if matches!(&resolved, Ty::Named { args, .. } if !args.is_empty()) {
+            self.type_uses.push(TypeUse {
+                ty: resolved.clone(),
+                span: ty.span,
+                is_value: false,
+            });
+        }
+        resolved
+    }
+
+    /// Records the use of the struct or enum `name` of the module `export` in the path at `path`,
+    /// or reports that it is private. `false` when the module has no such type.
+    fn use_imported_type(
+        &mut self,
+        export: &ModuleExport,
+        name: &ast::Ident,
+        path: ByteSpan,
+    ) -> bool {
+        let structs = export.structs.get(&name.name);
+        let enums = export.enums.get(&name.name);
+        let (kind, is_pub, declaration) = match (structs, enums) {
+            (Some((is_pub, s)), _) => ("struct", *is_pub, s.span),
+            (None, Some((is_pub, e))) => ("enum", *is_pub, e.span),
+            (None, None) => return false,
+        };
+        let module = export.module_path.as_str();
+        if is_pub {
+            self.record_definition(name.span, Some(module), declaration);
+            self.record_api_use(path, Some(module), &ApiKey::Type(name.name.clone()));
+        } else {
+            let title = if kind == "struct" { "Struct" } else { "Enum" };
+            self.emit_error(
+                ErrorCode::E4011,
+                format!(
+                    "{title} '{}' from module '{module}' is private; mark it 'pub {kind}' to access it here.",
+                    name.name
+                ),
+                name.span,
+                format!("private {kind} cannot be accessed outside its module"),
+            );
+        }
+        true
+    }
+
+    fn resolve_type_kind(&mut self, ty: &ast::TypeExpr) -> Ty {
         match &ty.kind {
             ast::TypeKind::SelfType => self.current_self_ty.clone().unwrap_or_else(|| Ty::Named {
                 name: "Self".to_string(),
@@ -1961,6 +2518,20 @@ impl<'a> Lowerer<'a> {
             ast::TypeKind::Named { path, generic_args } => {
                 let args: Vec<Ty> = generic_args.iter().map(|a| self.resolve_type(a)).collect();
                 let canonical_name = self.canonicalize_trait_path_name(path);
+                if let Some(expected) = self.type_arity(&canonical_name, ty.span)
+                    && expected != args.len()
+                {
+                    self.emit_error(
+                        ErrorCode::E4003,
+                        format!(
+                            "Type '{canonical_name}' expects {expected} type argument(s), found {}.",
+                            args.len()
+                        ),
+                        ty.span,
+                        format!("expected {expected} type argument(s)"),
+                    );
+                    return Ty::Error;
+                }
                 if canonical_name == crate::ty::TENSOR {
                     return self.resolve_tensor_type(args, ty.span);
                 }
@@ -2003,55 +2574,7 @@ impl<'a> Lowerer<'a> {
                             Some(&mod_path),
                             ByteSpan::default(),
                         );
-                        if let Some((is_pub, declaration)) = export.structs.get(sym_name) {
-                            if !*is_pub {
-                                self.emit_error(
-                                    ErrorCode::E4011,
-                                    format!(
-                                        "Struct '{sym_name}' from module '{mod_path}' is private; mark it 'pub struct' to access it here."
-                                    ),
-                                    path.segments[1].span,
-                                    "private struct cannot be accessed outside its module",
-                                );
-                            } else {
-                                self.record_definition(
-                                    path.segments[1].span,
-                                    Some(&mod_path),
-                                    declaration.span,
-                                );
-                                self.record_api_use(
-                                    path.span,
-                                    Some(&mod_path),
-                                    &ApiKey::Type(sym_name.clone()),
-                                );
-                            }
-                            return Ty::Named {
-                                name: format!("{mod_path}.{sym_name}"),
-                                args,
-                            };
-                        }
-                        if let Some((is_pub, declaration)) = export.enums.get(sym_name) {
-                            if !*is_pub {
-                                self.emit_error(
-                                    ErrorCode::E4011,
-                                    format!(
-                                        "Enum '{sym_name}' from module '{mod_path}' is private; mark it 'pub enum' to access it here."
-                                    ),
-                                    path.segments[1].span,
-                                    "private enum cannot be accessed outside its module",
-                                );
-                            } else {
-                                self.record_definition(
-                                    path.segments[1].span,
-                                    Some(&mod_path),
-                                    declaration.span,
-                                );
-                                self.record_api_use(
-                                    path.span,
-                                    Some(&mod_path),
-                                    &ApiKey::Type(sym_name.clone()),
-                                );
-                            }
+                        if self.use_imported_type(export, &path.segments[1], path.span) {
                             return Ty::Named {
                                 name: format!("{mod_path}.{sym_name}"),
                                 args,
@@ -2155,6 +2678,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             ast::TypeKind::Optional(inner) => Ty::Optional(Box::new(self.resolve_type(inner))),
+            ast::TypeKind::Mut(inner) => Ty::Mut(Box::new(self.resolve_type(inner))),
             ast::TypeKind::Fn {
                 params,
                 return_type,
@@ -2167,6 +2691,39 @@ impl<'a> Lowerer<'a> {
                 ),
             },
             ast::TypeKind::Error => Ty::Error,
+        }
+    }
+
+    /// How many type arguments the type `name` takes, or `None` when `name` is not a type this
+    /// module can name or the type has its own check.
+    fn type_arity(&self, name: &str, span: ByteSpan) -> Option<usize> {
+        // A type parameter hides a type of the same name and takes no arguments.
+        let is_parameter = self.generic_scopes.iter().any(|(scope, params)| {
+            scope.start <= span.start
+                && span.end <= scope.end
+                && params.iter().any(|param| param.name == name)
+        });
+        if is_parameter {
+            return Some(0);
+        }
+        if let Some(arity) = self.type_arities.get(name) {
+            return Some(*arity);
+        }
+        if let Some((module, local)) = name.rsplit_once('.')
+            && let Some(export) = self.registry.and_then(|r| r.get(module))
+        {
+            return export
+                .structs
+                .get(local)
+                .map(|(_, s)| s.generic_params.len())
+                .or_else(|| export.enums.get(local).map(|(_, e)| e.generic_params.len()));
+        }
+        match name {
+            "Option" | "Pool" | "std.arena.Pool" | "Id" | "std.arena.Id" | "TaskHandle" => Some(1),
+            "Result" => Some(2),
+            "Duration" | std_sys::DURATION | "Instant" | std_sys::INSTANT | "TaskScope" => Some(0),
+            _ if Ty::from_primitive_name(name).is_some() => Some(0),
+            _ => None,
         }
     }
 
@@ -2249,7 +2806,7 @@ impl<'a> Lowerer<'a> {
                 Ty::Named { name, args } => {
                     names.contains(name.as_str()) || args.iter().any(|arg| contains(arg, names))
                 }
-                Ty::List(item) | Ty::Optional(item) => contains(item, names),
+                Ty::List(item) | Ty::Optional(item) | Ty::Mut(item) => contains(item, names),
                 Ty::Map { key, value } => contains(key, names) || contains(value, names),
                 Ty::Tuple(items) => items.iter().any(|item| contains(item, names)),
                 Ty::Result { ok, err } => contains(ok, names) || contains(err, names),
@@ -2361,6 +2918,57 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Reports a function without `self` of the enum `type_name` named like one of its variants:
+    /// `Type.name(...)` means one of them.
+    fn check_variant_clash(&mut self, type_name: &str, function: &ast::Ident) {
+        let Some(&id) = self.enum_map.get(type_name) else {
+            return;
+        };
+        let mut variants = self.enums[id.0].variants.iter();
+        if let Some(variant) = variants.find(|v| v.name == function.name) {
+            let span = variant.span;
+            self.emit_duplicate(
+                &format!("{type_name}.{}", function.name),
+                function.span,
+                span,
+            );
+        }
+    }
+
+    /// Reports a trait that `block` implements for a type a second time, and methods that an
+    /// earlier block without a trait defines too. Blocks for different type arguments
+    /// (`impl Box<i64>` and `impl Box<str>`) do not repeat each other.
+    fn check_duplicate_impl(&mut self, earlier: &[ImplBlock], block: &ImplBlock) {
+        let repeated: Vec<&ImplBlock> = earlier
+            .iter()
+            .filter(|other| {
+                other.target.is_assignable_from(&block.target)
+                    && block.target.is_assignable_from(&other.target)
+            })
+            .collect();
+        if let Some((name, span)) = &block.trait_impl {
+            let first = repeated
+                .iter()
+                .filter_map(|other| other.trait_impl.as_ref())
+                .find(|(prev, _)| prev == name);
+            if let Some((_, prev_span)) = first {
+                let target = block.target.method_owner();
+                self.emit_duplicate(&format!("impl {name} for {target}"), *span, *prev_span);
+            }
+            return;
+        }
+        for method in &block.methods {
+            let first = repeated
+                .iter()
+                .filter(|other| other.trait_impl.is_none())
+                .flat_map(|other| &other.methods)
+                .find(|prev| prev.name == method.name);
+            if let Some(prev) = first {
+                self.emit_duplicate(&method.name, method.span, prev.span);
+            }
+        }
+    }
+
     fn emit_duplicate(&mut self, name: &str, span: ByteSpan, prev_span: ByteSpan) {
         self.diagnostics.push(
             Diagnostic::builder(
@@ -2403,6 +3011,27 @@ impl<'a> Lowerer<'a> {
     }
 }
 
+/// The trait that a path names.
+#[derive(Clone)]
+struct ResolvedTrait {
+    /// `None` for a trait of another module and for a compiler-owned trait.
+    id: Option<TraitId>,
+    name: String,
+    generic_params: Vec<String>,
+    methods: Vec<FnSig>,
+    /// The other module that declares it.
+    module: Option<String>,
+    contracts: Vec<TraitMethodContracts>,
+}
+
+/// An `impl` block, for finding definitions that another block repeats.
+struct ImplBlock {
+    /// The target type with the block's type parameters open.
+    target: Ty,
+    trait_impl: Option<(String, ByteSpan)>,
+    methods: Vec<ast::Ident>,
+}
+
 // Share nested facts across aliases without copying the elements of flat lists.
 struct ListShape {
     len: usize,
@@ -2412,8 +3041,20 @@ struct ListShape {
 struct BodyChecker<'a, 'b> {
     lowerer: &'b mut Lowerer<'a>,
     return_type: Ty,
+    /// Whether the closure or `async` block being checked takes `return_type` from its own
+    /// `return`s, because its context expects no complete type.
+    return_open: bool,
+    /// The target of the assignment being checked.
+    assigned: Option<ByteSpan>,
+    /// The right operand of the `==` being checked: a comparison does not box values, unlike
+    /// the other uses of an expected type.
+    compared: Option<ByteSpan>,
+    /// Whether that body has a `return` or `?`.
+    body_returns: bool,
     /// The type of `result`, in an `ensures` clause.
     ensures_result: Option<Ty>,
+    /// Set while checking a condition that becomes a function.
+    clause_parts: Option<trait_contracts::ClauseParts>,
     active_generic_bounds: Vec<(String, String)>,
     locals: Vec<LocalInfo>,
     scopes: Vec<HashMap<String, LocalId>>,
@@ -2443,7 +3084,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         Self {
             lowerer,
             return_type,
+            return_open: false,
+            assigned: None,
+            compared: None,
+            body_returns: false,
             ensures_result: None,
+            clause_parts: None,
             active_generic_bounds: Vec::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -2458,6 +3104,50 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             integer_values: HashMap::new(),
             unreachable_bounds: false,
             open_copies: Vec::new(),
+        }
+    }
+
+    /// A checker for the contracts and the body of a function, with its parameters in scope.
+    fn for_signature(lowerer: &'b mut Lowerer<'a>, sig: &FnSig) -> Self {
+        let mut ctx = Self::new(lowerer, sig.return_type.clone());
+        ctx.active_generic_bounds = sig.generic_bounds.clone();
+        ctx.async_depth = usize::from(sig.is_async);
+        ctx.push_scope();
+        for p in &sig.params {
+            ctx.add_local(
+                p.name.clone(),
+                p.is_mut,
+                p.ty.clone(),
+                p.span,
+                BindingOrigin::Param {
+                    insert_mut_at: p.insert_mut_at,
+                },
+            );
+        }
+        ctx
+    }
+
+    /// Checks a `requires` or `ensures` clause of the function whose parameters are in scope.
+    fn check_clause(&mut self, clause: &ast::ContractClause) -> HirContract {
+        // A clause has no function to return from: `return` and `?` are `E4030`.
+        let return_type = std::mem::replace(&mut self.return_type, Ty::Error);
+        self.ensures_result =
+            (clause.kind == ast::ContractKind::Ensures).then(|| return_type.clone());
+        let condition = self.check_expr(&clause.condition, Some(&Ty::Bool));
+        self.expect_assignable(
+            &Ty::Bool,
+            &condition.ty,
+            condition.span,
+            "contract condition",
+        );
+        self.ensures_result = None;
+        self.return_type = return_type;
+        HirContract {
+            kind: clause.kind,
+            condition,
+            raw_text: clause.raw_text.clone(),
+            span: clause.span,
+            inherited: None,
         }
     }
 
@@ -2553,6 +3243,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
     fn validate_const_initializer(&mut self, decl_span: ByteSpan, expr: &HirExpr) {
         self.validate_const_expr(expr);
+        self.evaluate_const(decl_span, expr);
+    }
+
+    fn evaluate_const(&mut self, decl_span: ByteSpan, expr: &HirExpr) {
         match eval_const_expr(expr, &|name, span| self.lowerer.const_value(name, span)) {
             Ok(value) => {
                 self.lowerer.const_values.insert(decl_span, value);
@@ -2591,7 +3285,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 self.validate_const_expr(right);
             }
             HirExprKind::Call {
-                callee: HirCallee::BuiltinCast(_),
+                callee: HirCallee::BuiltinCast(_) | HirCallee::BuiltinSome,
                 args,
             } => {
                 for a in args {
@@ -2707,49 +3401,362 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         None
     }
 
-    fn display_show_call(&self, value: HirExpr) -> Option<HirExpr> {
-        let type_name = value.ty.named_type_name()?;
-        let has_display = self.lowerer.trait_impls.iter().any(|(target, trait_name)| {
-            target == type_name
-                && trait_name.rsplit('.').next() == Some("Display")
-                && self
-                    .lowerer
-                    .lookup_trait_methods(trait_name)
-                    .is_some_and(|methods| {
-                        methods.iter().any(|method| {
-                            method.name == "show"
-                                && method.params.len() == 1
-                                && method.params[0].is_self
-                                && method.return_type == Ty::Str
-                        })
-                    })
-        });
-        if !has_display {
+    /// `E4008` for `value.method(args)` when several traits of the type `name` declare `method`.
+    fn report_ambiguous_method(
+        &mut self,
+        name: &str,
+        method: &ast::Ident,
+        traits: &BTreeSet<&str>,
+        args: &[ast::Expr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let traits: Vec<String> = traits.iter().map(|t| format!("'{t}'")).collect();
+        self.lowerer.emit_error(
+            ErrorCode::E4008,
+            format!(
+                "Method '{}' of '{name}' is ambiguous: traits {} declare it.",
+                method.name,
+                traits.join(" and ")
+            ),
+            method.span,
+            "call it in a generic function whose bound names one of the traits",
+        );
+        for arg in args {
+            self.check_expr(arg, None);
+        }
+        HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        }
+    }
+
+    /// The struct or enum that `expr` names (`Point`, `lib.Point`), and whether it is an enum
+    /// with the variant `member`.
+    fn named_type(&self, expr: &ast::Expr, member: &str) -> Option<(String, bool)> {
+        match &expr.kind {
+            ast::ExprKind::Ident(id) => {
+                let lowerer = &self.lowerer;
+                if self.lookup_local(&id.name).is_some()
+                    || lowerer.const_map.contains_key(&id.name)
+                    || lowerer.fn_map.contains_key(&id.name)
+                {
+                    return None;
+                }
+                let variant = match lowerer.enum_map.get(&id.name) {
+                    Some(id) => {
+                        let mut variants = lowerer.enums[id.0].variants.iter();
+                        variants.any(|v| v.name == member)
+                    }
+                    None => {
+                        lowerer.struct_map.get(&id.name)?;
+                        false
+                    }
+                };
+                Some((id.name.clone(), variant))
+            }
+            ast::ExprKind::Field { base, field } => {
+                let ast::ExprKind::Ident(alias) = &base.kind else {
+                    return None;
+                };
+                if self.lookup_local(&alias.name).is_some() {
+                    return None;
+                }
+                let (module, _) = self.lowerer.import_aliases.get(&alias.name)?;
+                let export = self.lowerer.registry?.get(module)?;
+                let variant = match export.enums.get(&field.name) {
+                    Some((_, e)) => e.variants.iter().any(|v| v.name == member),
+                    None => {
+                        export.structs.get(&field.name)?;
+                        false
+                    }
+                };
+                Some((format!("{module}.{}", field.name), variant))
+            }
+            _ => None,
+        }
+    }
+
+    /// Records the use of the type that `expr` names (see [`Self::named_type`]).
+    fn use_type(&mut self, expr: &ast::Expr) {
+        match &expr.kind {
+            ast::ExprKind::Ident(id) => {
+                let lowerer = &mut *self.lowerer;
+                let declaration = match lowerer.struct_map.get(&id.name) {
+                    Some(id) => Some(lowerer.structs[id.0].span),
+                    None => lowerer
+                        .enum_map
+                        .get(&id.name)
+                        .map(|id| lowerer.enums[id.0].span),
+                };
+                if let Some(declaration) = declaration {
+                    lowerer.record_definition(id.span, None, declaration);
+                    lowerer.record_api_use(id.span, None, &ApiKey::Type(id.name.clone()));
+                }
+            }
+            ast::ExprKind::Field { base, field } => {
+                if let ast::ExprKind::Ident(alias) = &base.kind
+                    && let Some((module, _)) = self.lowerer.import_aliases.get(&alias.name)
+                    && let Some(export) = self.lowerer.registry.and_then(|r| r.get(module))
+                {
+                    let module = module.clone();
+                    self.lowerer
+                        .record_definition(alias.span, Some(&module), ByteSpan::default());
+                    self.lowerer.use_imported_type(export, field, expr.span);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `Type.name(args)`: a call of a function without `self` that an `impl` of `Type` declares
+    /// (ADR-0029). `None` when `base` names no type, or the call constructs an enum variant.
+    fn check_associated_call(
+        &mut self,
+        base: &ast::Expr,
+        field: &ast::Ident,
+        generic_args: &[Ty],
+        args: &[ast::Expr],
+        span: ByteSpan,
+        expect_ty: Option<&Ty>,
+    ) -> Option<HirExpr> {
+        let (name, is_variant) = self.named_type(base, &field.name)?;
+        if is_variant {
             return None;
         }
-        let method = self
+        let candidates: Vec<MethodMeta> = self
             .lowerer
             .type_methods
-            .get(type_name)?
+            .get(&name)
+            .into_iter()
+            .flatten()
+            .filter(|m| m.sig.name == field.name)
+            .cloned()
+            .collect();
+        let own: Vec<&MethodMeta> = candidates
             .iter()
-            .find(|method| {
-                method.sig.name == "show"
-                    && method.sig.params.len() == 1
-                    && method.sig.params[0].is_self
-                    && method.sig.return_type == Ty::Str
-            })?;
-        let is_mut_self = method.sig.params[0].is_mut;
-        let span = value.span;
+            .filter(|m| m.trait_name.is_none())
+            .collect();
+        let found: Vec<&MethodMeta> = if own.is_empty() {
+            candidates.iter().collect()
+        } else {
+            own
+        };
+        let (message, label) = match found.as_slice() {
+            // An unknown name after an enum is reported as an unknown variant.
+            [] if self.lowerer.lookup_enum_shape(&name).is_some() => {
+                return None;
+            }
+            [] => (
+                format!("Unknown function '{}' of type '{name}'.", field.name),
+                format!("no 'impl' of '{name}' declares '{}'", field.name),
+            ),
+            [method] if method.has_self() => (
+                format!("Method '{}' of '{name}' needs a value.", field.name),
+                format!("call it on a value: 'value.{}(...)'", field.name),
+            ),
+            [method] => {
+                self.use_type(base);
+                return Some(self.call_associated(
+                    method,
+                    &name,
+                    field,
+                    generic_args,
+                    args,
+                    span,
+                    expect_ty,
+                ));
+            }
+            _ => (
+                format!("Function '{}' of '{name}' is ambiguous.", field.name),
+                format!("{} 'impl' blocks of '{name}' declare it", found.len()),
+            ),
+        };
+        self.lowerer
+            .emit_error(ErrorCode::E4008, message, field.span, label);
+        for arg in args {
+            self.check_expr(arg, None);
+        }
         Some(HirExpr {
-            kind: HirExprKind::Call {
-                callee: HirCallee::Method {
-                    receiver: Box::new(value),
-                    method: "show".into(),
-                    is_mut_self,
-                    param_muts: Vec::new(),
-                },
-                args: Vec::new(),
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_associated(
+        &mut self,
+        method: &MethodMeta,
+        type_name: &str,
+        field: &ast::Ident,
+        generic_args: &[Ty],
+        args: &[ast::Expr],
+        span: ByteSpan,
+        expect_ty: Option<&Ty>,
+    ) -> HirExpr {
+        self.record_method_use(method, type_name, field);
+        // The type's parameters come before the function's own.
+        let mut sig = method.sig.clone();
+        sig.generic_params
+            .splice(0..0, method.impl_generic_params.iter().cloned());
+        let defaults = match &method.module {
+            Some(module) => method.defaults_in(module),
+            None => DefaultSource::Local,
+        };
+        let (args, ty, param_muts) = self.check_sig_call_args(
+            &sig,
+            generic_args,
+            args,
+            span,
+            HashMap::new(),
+            defaults,
+            expect_ty,
+            field.span,
+        );
+        let callee = match method.function.clone() {
+            Some(HirCallee::ImportedFunction { module, name, .. }) => HirCallee::ImportedFunction {
+                module,
+                name,
+                param_muts,
             },
+            Some(callee) => callee,
+            None => unreachable!("a method without 'self' is a function"),
+        };
+        HirExpr {
+            kind: HirExprKind::Call { callee, args },
+            ty,
+            span,
+        }
+    }
+
+    /// Records the use of `method` of `type_name` at `field`, or reports that it is private.
+    fn record_method_use(&mut self, method: &MethodMeta, type_name: &str, field: &ast::Ident) {
+        if method.module.is_some() && !method.is_pub {
+            self.lowerer.emit_error(
+                ErrorCode::E4011,
+                format!(
+                    "Method '{}' on '{type_name}' is private; mark it 'pub fn' to call it here.",
+                    field.name
+                ),
+                field.span,
+                "private method cannot be called outside its defining module",
+            );
+            return;
+        }
+        self.lowerer
+            .record_definition(field.span, method.module.as_deref(), method.sig.span);
+        self.lowerer.record_method_api_use(field.span, method);
+    }
+
+    /// `value.name(args)` where `name` has no `self`.
+    fn report_receiver(
+        &mut self,
+        owner: &str,
+        base: &ast::Expr,
+        field: &ast::Ident,
+        args: &[ast::Expr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let source = self.lowerer.source;
+        // `lib.Point` is spelled with the alias of the import.
+        let alias = owner.rsplit_once('.').and_then(|(module, ty)| {
+            let aliases = &self.lowerer.import_aliases;
+            let (alias, _) = aliases.iter().find(|(_, (path, _))| path == module)?;
+            Some(format!("{alias}.{ty}"))
+        });
+        let ty = alias.unwrap_or_else(|| owner.to_string());
+        let name = &field.name;
+        let is_param = self.active_generic_bounds.iter().any(|(p, _)| p == owner);
+        let label = if is_param {
+            "a type parameter has no functions; call it on a type that implements the trait".into()
+        } else {
+            format!("write '{ty}.{name}(...)'")
+        };
+        let mut diagnostic = Diagnostic::builder(
+            ErrorCode::E4008,
+            format!("Function '{name}' of '{owner}' has no 'self'; call it on the type."),
+        )
+        .with_span(source.diagnostic_span(
+            field.span,
+            SpanRole::Primary,
+            Some(label),
+            true,
+        ));
+        if !is_param {
+            diagnostic = diagnostic.with_patch(avocet_diag::Patch {
+                patch_id: "p1".into(),
+                title: format!("Call '{ty}.{name}'"),
+                strategy: "call_on_type".into(),
+                confidence: 0.9,
+                // The receiver expression is not evaluated any more.
+                safe_auto_apply: false,
+                hint: None,
+                edits: vec![source.text_edit(base.span, &ty)],
+            });
+        }
+        self.lowerer.diagnostics.push(diagnostic.build());
+        for arg in args {
+            self.check_expr(arg, None);
+        }
+        HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        }
+    }
+
+    /// The methods named `name` that `impl` blocks declare for values of type `ty`.
+    fn declared_methods(&self, ty: &Ty, name: &str) -> Vec<&MethodMeta> {
+        self.lowerer
+            .type_methods
+            .get(&ty.method_owner())
+            .into_iter()
+            .flatten()
+            .filter(|m| m.sig.name == name && m.applies_to(ty))
+            .collect()
+    }
+
+    fn display_show_call(&self, value: HirExpr) -> Option<HirExpr> {
+        let is_show = |sig: &FnSig| {
+            sig.name == "show"
+                && sig.params.len() == 1
+                && sig.params[0].is_self
+                && sig.return_type == Ty::Str
+        };
+        let is_display = |trait_name: &str| trait_name.rsplit('.').next() == Some("Display");
+        // A type parameter prints when one of its bounds is `Display`.
+        let bounds = self
+            .active_generic_bounds
+            .iter()
+            .filter(|(param, bound)| {
+                value.ty.named_type_name() == Some(param.as_str()) && is_display(bound)
+            })
+            .filter_map(|(_, bound)| {
+                let methods = self.lowerer.lookup_trait_methods(bound)?;
+                Some(MethodMeta {
+                    is_pub: true,
+                    module: None,
+                    trait_name: Some(bound.clone()),
+                    impl_generic_params: Vec::new(),
+                    target_type: value.ty.clone(),
+                    sig: methods.into_iter().find(is_show)?,
+                    function: None,
+                })
+            });
+        let impls = self
+            .declared_methods(&value.ty, "show")
+            .into_iter()
+            .filter(|m| m.trait_name.as_deref().is_some_and(is_display) && is_show(&m.sig))
+            .cloned();
+        // The first by name when several modules' `Display` traits apply.
+        let show = bounds
+            .chain(impls)
+            .min_by(|a, b| a.trait_name.cmp(&b.trait_name))?;
+        let span = value.span;
+        let (callee, args) = show.call(value, Vec::new(), Vec::new());
+        Some(HirExpr {
+            kind: HirExprKind::Call { callee, args },
             ty: Ty::Str,
             span,
         })
@@ -2758,6 +3765,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
     fn check_printable_value(&mut self, value: HirExpr, context: &str) -> HirExpr {
         if value.ty.is_error() || value.ty.is_numeric() || matches!(value.ty, Ty::Str | Ty::Bool) {
             return value;
+        }
+        // A `Duration` prints as `d.to_str()` (`1.5s`, `250ms`).
+        if value.ty == std_sys::duration_ty() {
+            let b = core_methods::B { span: value.span };
+            return b.method(value, "to_str", Vec::new(), Ty::Str);
         }
         if let Some(formatted) = self.display_show_call(value.clone()) {
             return formatted;
@@ -2775,6 +3787,162 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             kind: HirExprKind::Error,
             ty: Ty::Error,
             span: value.span,
+        }
+    }
+
+    /// `print(value)` and `println(value)`, also spelled `std.io.print` and `std.io.println`.
+    pub(super) fn check_print_call(
+        &mut self,
+        name: &str,
+        args: &[ast::Expr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let mut lowered_args: Vec<HirExpr> =
+            args.iter().map(|a| self.check_expr(a, None)).collect();
+        if lowered_args.len() != 1 {
+            self.lowerer.emit_error(
+                ErrorCode::E4003,
+                format!(
+                    "'{}' expects 1 argument, found {}.",
+                    name,
+                    lowered_args.len()
+                ),
+                span,
+                "expected 1 argument",
+            );
+        } else {
+            lowered_args[0] = self.check_printable_value(lowered_args[0].clone(), "print output");
+            if lowered_args[0].ty == Ty::U64 {
+                lowered_args[0] = Self::u64_to_string(lowered_args[0].clone());
+            }
+        }
+        HirExpr {
+            kind: HirExprKind::Call {
+                callee: HirCallee::BuiltinPrint {
+                    newline: name == "println",
+                },
+                args: lowered_args,
+            },
+            ty: Ty::Unit,
+            span,
+        }
+    }
+
+    /// A use of a constant. The backends keep constants as single words, so an optional one is
+    /// built from its value where it is used. The target of an assignment stays a constant,
+    /// which reports the assignment.
+    fn const_ref(&self, name: String, decl_span: ByteSpan, ty: Ty, span: ByteSpan) -> HirExpr {
+        if matches!(ty, Ty::Optional(_))
+            && self.assigned != Some(span)
+            && let Some(value) = self.lowerer.const_value(&name, decl_span)
+            && let Some(mut literal) = crate::const_eval::const_literal(&value, &ty)
+        {
+            set_literal_span(&mut literal, span);
+            return literal;
+        }
+        HirExpr {
+            kind: HirExprKind::ConstRef { name, decl_span },
+            ty,
+            span,
+        }
+    }
+
+    /// Records how the `==` or `!=` at `span` compares two values of type `ty`, or reports at
+    /// `err_span` that the type has no equality.
+    fn plan_equality(
+        &mut self,
+        op: ast::BinaryOp,
+        ty: &Ty,
+        span: ByteSpan,
+        compares_none: bool,
+        err_span: ByteSpan,
+    ) {
+        let generic = self.lowerer.has_generic_type_param(ty, span);
+        self.lowerer.value_eq_requirements.insert(
+            span,
+            crate::value_eq::ValueEqRequirement {
+                op,
+                operand_ty: ty.clone(),
+                span,
+                // A comparison with `none` reads only the tag, so a generic one asks nothing of
+                // its payload type, like the concrete case below.
+                deferred: generic && !compares_none,
+            },
+        );
+        if generic || compares_none {
+            return;
+        }
+        let (structs, enums) = self.lowerer.equality_type_definitions();
+        match crate::value_eq::ValueEqPlan::build(ty, &structs, &enums).and_then(|plan| {
+            plan.validate_current_lowering()?;
+            Ok(plan)
+        }) {
+            Ok(plan) => {
+                self.lowerer.value_eq_plans.insert(span, plan);
+            }
+            Err(error) => {
+                let op = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!("Equality operator '{op}' is not supported: {error}."),
+                    err_span,
+                    error.to_string(),
+                );
+            }
+        }
+    }
+
+    /// Whether an `impl` of `ty`, or a bound of the type parameter `ty`, declares `method`.
+    fn declares_method(&self, ty: &Ty, method: &str) -> bool {
+        let Some(name) = ty.named_type_name() else {
+            return false;
+        };
+        self.lowerer
+            .type_methods
+            .get(name)
+            .is_some_and(|methods| methods.iter().any(|m| m.sig.name == method))
+            || self.active_generic_bounds.iter().any(|(param, bound)| {
+                param == name
+                    && self
+                        .lowerer
+                        .lookup_trait_methods(bound)
+                        .is_some_and(|methods| methods.iter().any(|m| m.name == method))
+            })
+    }
+
+    /// `x.clone()`: values are independent already, so the copy is the value itself. The block
+    /// makes it a temporary, which a `mut` parameter does not accept in place of `x`.
+    fn check_clone(
+        &mut self,
+        value: HirExpr,
+        method: &ast::Ident,
+        args: &[ast::Expr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        self.check_args(method, args, &[]);
+        if value.ty.named_type_name().is_some_and(|name| {
+            matches!(
+                name,
+                avocet_ffi::FFI_VIEW | avocet_ffi::FFI_PIN_GUARD | "TaskHandle" | "TaskScope"
+            )
+        }) {
+            self.lowerer.emit_error(
+                ErrorCode::E4008,
+                format!("A value of type '{}' cannot be cloned.", value.ty),
+                method.span,
+                "it belongs to its scope",
+            );
+        }
+        let ty = value.ty.clone();
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                stmts: Vec::new(),
+                tail_expr: Some(Box::new(value)),
+                ty: ty.clone(),
+                span,
+            }),
+            ty,
+            span,
         }
     }
 
@@ -2805,6 +3973,95 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             fix,
         );
         self.lowerer.diagnostics.push(diag);
+    }
+
+    /// The type a `return` or `?` leaves the enclosing body with: a body without an expected
+    /// type takes it from the first one, and later ones fill what it left open (`Ok(1)`, then
+    /// `Err("x")`).
+    fn learn_return(&mut self, ty: &Ty) {
+        self.body_returns = true;
+        if self.return_open
+            && let Some(unified) = unify_branch_types(&self.return_type, ty)
+        {
+            self.return_type = unified;
+        }
+    }
+
+    /// Checks the body of a closure or an `async` block. Its `return` and `?` leave the body, not
+    /// the enclosing function, so they have the body's type: the one the context expects, or
+    /// the one the body itself decides.
+    fn check_returning_body(
+        &mut self,
+        expect_ty: Option<&Ty>,
+        check: impl Fn(&mut Self, Option<&Ty>) -> HirExpr,
+    ) -> HirExpr {
+        let outer = (
+            self.return_type.clone(),
+            self.return_open,
+            self.body_returns,
+        );
+        let open = expect_ty.is_none_or(Ty::contains_error);
+        self.return_type = expect_ty.cloned().unwrap_or(Ty::Error);
+        self.return_open = open;
+        self.body_returns = false;
+        let reported = self.lowerer.diagnostics.len();
+        let mut body = check(self, expect_ty);
+        if self.body_returns && open {
+            let falls_through = !expr_always_returns(&body)
+                && !matches!(&body.kind, HirExprKind::Block(b) | HirExprKind::AsyncBlock(b)
+                    if b.tail_expr.is_none() || block_always_returns(b));
+            if falls_through {
+                self.learn_return(&body.ty.clone());
+            }
+            // `return Ok(1)` alone leaves the error type open. The body's value usually leaves
+            // the enclosing function too, so its return type fills the gap when it fits.
+            if self.return_type.contains_error()
+                && let Some(filled) = unify_branch_types(&self.return_type, &outer.0)
+                && !matches!(self.return_type, Ty::Error)
+            {
+                self.return_type = filled;
+            }
+            // Every `return` is checked again with the type they have together, so each one
+            // builds a value of that type.
+            if !self.return_type.contains_error() {
+                self.lowerer.diagnostics.truncate(reported);
+                self.return_open = false;
+                let ty = self.return_type.clone();
+                body = check(self, Some(&ty));
+            }
+        }
+        if self.body_returns {
+            self.finish_returning_body(&mut body);
+        }
+        (self.return_type, self.return_open, self.body_returns) = outer;
+        body
+    }
+
+    /// Gives a body that contains a `return` the type it returns.
+    fn finish_returning_body(&mut self, body: &mut HirExpr) {
+        let ty = self.return_type.clone();
+        match &mut body.kind {
+            HirExprKind::Block(block) | HirExprKind::AsyncBlock(block) => {
+                if block_always_returns(block) || ty == Ty::Unit {
+                } else if let Some(tail) = block.tail_expr.as_deref_mut() {
+                    self.expect_assignable(&ty, &tail.ty, tail.span, "return value");
+                    coerce_optional(tail, &ty);
+                    block.ty = tail.ty.clone();
+                } else {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4006,
+                        format!("The body must return a value of type '{ty}' on every path."),
+                        block.span,
+                        format!("missing return value of type '{ty}'"),
+                    );
+                }
+                body.ty = ty;
+            }
+            _ => {
+                self.expect_assignable(&ty, &body.ty, body.span, "return value");
+                coerce_optional(body, &ty);
+            }
+        }
     }
 
     fn check_block(&mut self, block: &ast::Block, expect_ty: Option<&Ty>) -> HirBlock {
@@ -2994,8 +4251,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::Stmt::Const(c) => {
                 let expected_ty = self.lowerer.resolve_type(&c.ty);
-                let value = self.check_expr(&c.value, Some(&expected_ty));
+                let mut value = self.check_expr(&c.value, Some(&expected_ty));
                 self.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
+                coerce_optional(&mut value, &expected_ty);
                 self.validate_const_initializer(c.name.span, &value);
                 if let Some(scope) = self.local_consts.last_mut() {
                     scope.insert(
@@ -3027,7 +4285,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let value = match &r.value {
                     Some(expr) => {
                         let checked = self.check_expr(expr, Some(&expected));
-                        if expected == Ty::Unit {
+                        self.learn_return(&checked.ty);
+                        if expected == Ty::Unit && checked.ty != Ty::Unit {
                             self.lowerer.emit_error(
                                 ErrorCode::E4001,
                                 format!(
@@ -3050,6 +4309,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         Some(checked)
                     }
                     None => {
+                        self.learn_return(&Ty::Unit);
                         if expected != Ty::Unit && !expected.is_error() {
                             self.lowerer.emit_error(
                                 ErrorCode::E4001,
@@ -3192,7 +4452,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 HirStmt::Defer { body, span: d.span }
             }
             ast::Stmt::Assign(a) => {
+                self.assigned = Some(a.target.span);
                 let target = self.check_expr(&a.target, None);
+                self.assigned = None;
                 let rhs_hint =
                     if matches!(a.op, ast::AssignOp::ShlAssign | ast::AssignOp::ShrAssign) {
                         None
@@ -3239,7 +4501,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 | ast::AssignOp::ShlAssign
                                 | ast::AssignOp::ShrAssign
                         );
+                        // `+` also joins strings, and `+` and `-` take durations.
+                        let duration = target.ty == std_sys::duration_ty();
+                        let other_operator = match a.op {
+                            ast::AssignOp::AddAssign => target.ty == Ty::Str || duration,
+                            ast::AssignOp::SubAssign => duration,
+                            _ => false,
+                        };
                         if !target.ty.is_error()
+                            && !other_operator
                             && if integer_op {
                                 !target.ty.is_int()
                             } else {
@@ -3301,8 +4571,18 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             Some(t) if t.is_int() => t.clone(),
             _ => Ty::I64,
         };
+        self.check_int_literal_range(&raw, &ty, span);
+        HirExpr {
+            kind: HirExprKind::IntLit(raw),
+            ty,
+            span,
+        }
+    }
+
+    /// An integer literal, in an expression or a pattern, must fit its type.
+    fn check_int_literal_range(&mut self, raw: &str, ty: &Ty, span: ByteSpan) {
         if let Some((lo, hi)) = ty.int_range()
-            && !crate::ty::int_literal_value(&raw).is_some_and(|v| (lo..=hi).contains(&v))
+            && !crate::ty::int_literal_value(raw).is_some_and(|v| (lo..=hi).contains(&v))
         {
             self.lowerer.emit_error(
                 ErrorCode::E4001,
@@ -3311,14 +4591,51 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 format!("out of range for '{ty}'"),
             );
         }
-        HirExpr {
-            kind: HirExprKind::IntLit(raw),
-            ty,
-            span,
-        }
     }
 
     fn check_expr(&mut self, expr: &ast::Expr, expect_ty: Option<&Ty>) -> HirExpr {
+        let checked = self.check_expr_kind(expr, expect_ty);
+        let builds_value = match &checked.kind {
+            HirExprKind::StructLit { .. } | HirExprKind::EnumVariant { .. } => true,
+            HirExprKind::Call {
+                callee: HirCallee::Dynamic(callee),
+                ..
+            } => matches!(callee.kind, HirExprKind::EnumVariant { .. }),
+            _ => false,
+        };
+        if builds_value && matches!(&checked.ty, Ty::Named { args, .. } if !args.is_empty()) {
+            self.lowerer.type_uses.push(TypeUse {
+                ty: checked.ty.clone(),
+                span: checked.span,
+                is_value: true,
+            });
+        }
+        // Reported here: a method that calls the function expands before its type is compared.
+        if let (Some(Ty::Fn { params: passed, .. }), Ty::Fn { params, .. }) =
+            (expect_ty, &checked.ty)
+            && params
+                .iter()
+                .zip(passed)
+                .any(|(p, value)| matches!(p, Ty::Mut(_)) && !matches!(value, Ty::Mut(_)))
+        {
+            let message = format!(
+                "Function value of type '{}' has a 'mut' parameter, but it is called with a value.",
+                checked.ty
+            );
+            let label = "expected a function without a 'mut' parameter here";
+            self.lowerer
+                .emit_error(ErrorCode::E4001, message, checked.span, label);
+            return HirExpr {
+                kind: HirExprKind::Error,
+                ty: Ty::Error,
+                span: checked.span,
+            };
+        }
+        checked
+    }
+
+    fn check_expr_kind(&mut self, expr: &ast::Expr, expect_ty: Option<&Ty>) -> HirExpr {
+        let expect_ty = expect_ty.map(|ty| slot_payload(expr, ty));
         match &expr.kind {
             ast::ExprKind::IntLit(s) => self.int_literal(s.clone(), expect_ty, expr.span),
             ast::ExprKind::FloatLit(s) => {
@@ -3349,12 +4666,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             format_spec,
                             span: pspan,
                         } => {
-                            let mut checked = self.check_expr(inner, None);
-                            // `{d}` on a `Duration` renders as `d.to_str()` (`1.5s`, `250ms`).
-                            if checked.ty == std_sys::duration_ty() {
-                                let b = core_methods::B { span: *pspan };
-                                checked = b.method(checked, "to_str", Vec::new(), Ty::Str);
-                            }
+                            let checked = self.check_expr(inner, None);
                             let checked =
                                 self.check_printable_value(checked, "string interpolation");
                             // `{x:.2}` becomes `{x.__fmt(".2")}` (Week 49 formatting).
@@ -3438,18 +4750,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             checked.span,
                             "list element",
                         );
-                        if let Ty::Optional(inner) = expected_elem
-                            && **inner == checked.ty
-                        {
-                            checked = HirExpr {
-                                kind: HirExprKind::Call {
-                                    callee: HirCallee::BuiltinSome,
-                                    args: vec![checked],
-                                },
-                                ty: expected_elem.clone(),
-                                span: e.span,
-                            };
-                        }
+                        coerce_optional(&mut checked, expected_elem);
                     } else if !checked.ty.contains_error()
                         || !checked.ty.is_error() && partial_hint.is_none()
                     {
@@ -3604,7 +4905,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     }
                 }
                 ast::UnaryOp::BitNot => {
-                    let inner = self.check_expr(operand, None);
+                    let inner = self.check_expr(operand, expect_ty);
                     if !inner.ty.is_error() && !inner.ty.is_int() {
                         self.lowerer.emit_error(
                             ErrorCode::E4001,
@@ -3798,6 +5099,18 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 self.check_try_checked(checked, expr.span)
             }
             ast::ExprKind::Old { inner, raw_text } => {
+                // Only a postcondition has entry values to refer to.
+                if self.ensures_result.is_none() {
+                    self.lowerer.emit_error(
+                        ErrorCode::E1027,
+                        "'old(...)' is only allowed in an 'ensures' clause.",
+                        expr.span,
+                        "bind the value to a local before it changes",
+                    );
+                }
+                if self.clause_parts.is_some() {
+                    return self.old_as_parameter(inner, raw_text, expect_ty, expr.span);
+                }
                 let checked = self.check_expr(inner, expect_ty);
                 let ty = checked.ty.clone();
                 HirExpr {
@@ -3819,7 +5132,18 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let was_dead = self.unreachable_bounds;
                 let truth = self.known_integer(&cond);
                 self.unreachable_bounds |= truth == Some(0);
-                let then_hir = self.check_block(then_branch, expect_ty);
+                let mut then_hir = self.check_block(then_branch, expect_ty);
+                // Each branch fills a `T?` slot on its own, so `none` in one branch does not
+                // depend on the depth of the other.
+                if let Some(slot @ Ty::Optional(_)) = expect_ty
+                    && then_hir.tail_expr.is_some()
+                    && !slot.agrees_with(&then_hir.ty)
+                    && slot.is_assignable_from(&then_hir.ty)
+                    && !slot.contains_error()
+                    && self.compared != Some(expr.span)
+                {
+                    refine_block_ty(&mut then_hir, slot);
+                }
                 self.unreachable_bounds = was_dead || truth == Some(1);
                 let else_hir = else_branch.as_ref().map(|eb| match eb {
                     ast::ElseBranch::Block(b) => {
@@ -3856,7 +5180,6 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 } else {
                     Ty::Unit
                 };
-                let mut then_hir = then_hir;
                 let mut else_hir = else_hir;
                 if else_hir.is_some() {
                     refine_block_ty(&mut then_hir, &ty);
@@ -3902,23 +5225,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::ExprKind::AsyncBlock(b) => {
                 self.async_depth += 1;
-                let blk = self.check_block(b, expect_ty);
+                let body = self.check_returning_body(expect_ty, |this, expected| {
+                    let block = this.check_block(b, expected);
+                    let ty = block.ty.clone();
+                    HirExpr {
+                        kind: HirExprKind::AsyncBlock(block),
+                        ty,
+                        span: expr.span,
+                    }
+                });
                 self.async_depth -= 1;
-                let ty = if blk.tail_expr.is_some() {
-                    blk.ty.clone()
-                } else if let Some(ret_ty) = blk.stmts.iter().rev().find_map(|s| match s {
-                    HirStmt::Return { value: Some(v), .. } => Some(v.ty.clone()),
-                    _ => None,
-                }) {
-                    ret_ty
-                } else {
-                    blk.ty.clone()
-                };
-                HirExpr {
-                    kind: HirExprKind::AsyncBlock(blk),
-                    ty,
-                    span: expr.span,
-                }
+                body
             }
             // RFC-0004 `ffi { ... }`: typed like an ordinary block; foreign calls inside carry
             // `c:` / `py:` module paths that the MIR pinning and FFI safety passes key on.
@@ -3959,6 +5276,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         if let Some(local) = self.lookup_local(&id.name).cloned() {
             self.lowerer
                 .record_definition(id.span, None, local.decl_span);
+            if let Some(parts) = &mut self.clause_parts {
+                parts.read(local.id);
+            }
             return HirExpr {
                 kind: HirExprKind::Local(local.id),
                 ty: local.ty,
@@ -3967,18 +5287,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
         if let Some(c) = self.lookup_local_const(&id.name).cloned() {
             self.lowerer.record_definition(id.span, None, c.decl_span);
-            return HirExpr {
-                kind: HirExprKind::ConstRef {
-                    name: id.name.clone(),
-                    decl_span: c.decl_span,
-                },
-                ty: c.ty,
-                span: id.span,
-            };
+            return self.const_ref(id.name.clone(), c.decl_span, c.ty, id.span);
         }
         if id.name == "result"
             && let Some(ty) = &self.ensures_result
         {
+            if self.clause_parts.is_some() {
+                return self.result_as_parameter(ty.clone(), id.span);
+            }
             return HirExpr {
                 kind: HirExprKind::ResultRef,
                 ty: ty.clone(),
@@ -3989,21 +5305,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             self.lowerer.record_definition(id.span, None, c.decl_span);
             self.lowerer
                 .record_api_use(id.span, None, &ApiKey::Const(id.name.clone()));
-            return HirExpr {
-                kind: HirExprKind::ConstRef {
-                    name: id.name.clone(),
-                    decl_span: c.decl_span,
-                },
-                ty: c.ty,
-                span: id.span,
-            };
+            return self.const_ref(id.name.clone(), c.decl_span, c.ty, id.span);
         }
         if let Some(&fn_id) = self.lowerer.fn_map.get(&id.name) {
             let sig = &self.lowerer.fn_sigs[fn_id.0];
-            let fn_ty = Ty::Fn {
-                params: sig.params.iter().map(|p| p.ty.clone()).collect(),
-                ret: Box::new(sig.return_type.clone()),
-            };
+            let fn_ty = sig.value_ty();
             let decl_span = sig.span;
             if sig.is_async {
                 self.report_async_value(&id.name, id.span);
@@ -4040,6 +5346,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         expect_ty: Option<&Ty>,
         span: ByteSpan,
     ) -> HirExpr {
+        if let Some(function) = self.std_function_value(base, field, expect_ty, span) {
+            return function;
+        }
+
         // Case A: Imported module enum variant access (`alias.Enum.Variant`)
         if let ast::ExprKind::Field {
             base: mod_expr,
@@ -4161,14 +5471,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             &ApiKey::Const(field.name.clone()),
                         );
                     }
-                    return HirExpr {
-                        kind: HirExprKind::ConstRef {
-                            name: format!("{mod_path}.{}", field.name),
-                            decl_span,
-                        },
+                    return self.const_ref(
+                        format!("{mod_path}.{}", field.name),
+                        decl_span,
                         ty,
                         span,
-                    };
+                    );
                 }
                 if let Some((is_pub, sig)) = export.functions.get(&field.name).cloned() {
                     if !is_pub {
@@ -4190,10 +5498,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             &ApiKey::Fn(field.name.clone()),
                         );
                     }
-                    let fn_ty = Ty::Fn {
-                        params: sig.params.iter().map(|p| p.ty.clone()).collect(),
-                        ret: Box::new(sig.return_type),
-                    };
+                    let fn_ty = sig.value_ty();
                     return HirExpr {
                         kind: HirExprKind::ConstRef {
                             name: format!("{mod_path}.{}", field.name),
@@ -4343,6 +5648,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: "len".into(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: Vec::new(),
                                 },
@@ -4471,10 +5777,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             return seeded;
         }
-        let expect_ty = match expect_ty {
-            Some(Ty::Optional(inner)) => Some(inner.as_ref()),
-            other => other,
-        };
+        let mut expect_ty = expect_ty;
+        while let Some(Ty::Optional(inner)) = expect_ty {
+            expect_ty = Some(inner.as_ref());
+        }
         if let Some(Ty::Named { name, args }) = expect_ty
             && name == type_name
             && args.len() == generic_params.len()
@@ -5015,6 +6321,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 "early return from a default argument",
             );
         }
+        match &checked.ty {
+            Ty::Optional(_) => self.learn_return(&Ty::Optional(Box::new(Ty::Error))),
+            Ty::Result { err, .. } => self.learn_return(&Ty::Result {
+                ok: Box::new(Ty::Error),
+                err: err.clone(),
+            }),
+            _ => {}
+        }
         let fn_ret = self.return_type.clone();
         let ty = match &checked.ty {
             Ty::Optional(t) => {
@@ -5111,20 +6425,22 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
             ast::BinaryOp::Coalesce => {
-                let l = self.check_expr(left, None);
+                let mut l = self.check_expr(left, None);
                 let inner_expect = match &l.ty {
                     Ty::Optional(inner) if !inner.is_error() => Some(inner.as_ref()),
                     Ty::Result { ok, .. } if !ok.is_error() => Some(ok.as_ref()),
                     _ => expect_ty,
                 };
-                let r = self.check_expr(right, inner_expect);
+                let mut r = self.check_expr(right, inner_expect);
                 let ty = match &l.ty {
                     Ty::Optional(inner) if !inner.is_error() => {
                         self.expect_assignable(inner, &r.ty, r.span, "'??' fallback");
+                        coerce_optional(&mut r, inner);
                         inner.as_ref().clone()
                     }
                     Ty::Result { ok, .. } if !ok.is_error() => {
                         self.expect_assignable(ok, &r.ty, r.span, "'??' fallback");
+                        coerce_optional(&mut r, ok);
                         ok.as_ref().clone()
                     }
                     Ty::Optional(_) | Ty::Result { .. } | Ty::Error => r.ty.clone(),
@@ -5140,6 +6456,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         r.ty.clone()
                     }
                 };
+                // `none ?? 3` takes the type of the optional from the fallback.
+                if matches!(l.kind, HirExprKind::NoneLit) {
+                    refine_branch_ty(&mut l, &Ty::Optional(Box::new(ty.clone())));
+                }
                 HirExpr {
                     kind: HirExprKind::Binary {
                         op,
@@ -5152,7 +6472,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::BinaryOp::Eq | ast::BinaryOp::Ne => {
                 let mut l = self.check_expr(left, None);
+                self.compared = Some(right.span);
                 let mut r = self.check_expr(right, Some(&l.ty));
+                self.compared = None;
                 // Assignment permits implicit optional wrapping; equality has no such
                 // conversion. Require compatibility in both directions, while retaining
                 // Error placeholders for `none` and uninferred constructor payloads.
@@ -5166,64 +6488,26 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         l.span
                     };
                     let mut compared_ty = merge_eq_ty(&l.ty, &r.ty);
-                    // When only `Ok(...)` or only `Err(...)` appears on both sides with no
-                    // expected type, the unreachable opposite variant defaults to `()`.
+                    // With no expected type, `Ok(none) == Ok(none)` leaves the error type and the
+                    // optional's payload open. Neither is read, so they default to `()`.
                     if !compares_none && !expr_has_error_leaf(&l) && !expr_has_error_leaf(&r) {
-                        compared_ty = default_uninferred_result_half(&compared_ty);
+                        compared_ty = default_uninferred_parts(&compared_ty);
                     }
                     if !contains_error_ty(&compared_ty) {
                         refine_expr_ty(&mut l, &compared_ty);
                         refine_expr_ty(&mut r, &compared_ty);
                     }
                     if !contains_error_ty(&compared_ty) {
-                        // A comparison with `none` reads only the tag, so a generic one asks
-                        // nothing of its payload type, like the concrete case below.
-                        let deferred = !compares_none
-                            && self.lowerer.has_generic_type_param(&compared_ty, span);
-                        self.lowerer.value_eq_requirements.insert(
-                            span,
-                            crate::value_eq::ValueEqRequirement {
-                                op,
-                                operand_ty: compared_ty.clone(),
-                                span,
-                                deferred,
-                            },
-                        );
-                    }
-                    if !contains_error_ty(&compared_ty)
-                        && !self.lowerer.has_generic_type_param(&compared_ty, span)
-                        && !compares_none
-                    {
-                        let (structs, enums) = self.lowerer.equality_type_definitions();
-                        match crate::value_eq::ValueEqPlan::build(&compared_ty, &structs, &enums)
-                            .and_then(|plan| {
-                                plan.validate_current_lowering()?;
-                                Ok(plan)
-                            }) {
-                            Ok(plan) => {
-                                self.lowerer.value_eq_plans.insert(span, plan);
-                            }
-                            Err(error) => {
-                                let op_str = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
-                                self.lowerer.emit_error(
-                                    ErrorCode::E4001,
-                                    format!(
-                                        "Equality operator '{op_str}' is not supported: {error}."
-                                    ),
-                                    err_span,
-                                    error.to_string(),
-                                );
-                            }
-                        }
+                        self.plan_equality(op, &compared_ty, span, compares_none, err_span);
                     }
                 }
                 let expected_ty = if !expr_has_error_leaf(&l) {
-                    default_uninferred_result_half(&l.ty)
+                    default_uninferred_parts(&l.ty)
                 } else {
                     l.ty.clone()
                 };
                 let actual_ty = if !expr_has_error_leaf(&r) {
-                    default_uninferred_result_half(&r.ty)
+                    default_uninferred_parts(&r.ty)
                 } else {
                     r.ty.clone()
                 };
@@ -5285,7 +6569,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             | ast::BinaryOp::BitOr
             | ast::BinaryOp::Shl
             | ast::BinaryOp::Shr => {
-                let l = self.check_expr(left, None);
+                // The operands have the type of the result, as in arithmetic. A shift count
+                // has its own type.
+                let l = self.check_expr(left, expect_ty);
                 let rhs_hint = if matches!(op, ast::BinaryOp::Shl | ast::BinaryOp::Shr) {
                     None
                 } else {
@@ -5941,7 +7227,29 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     params: Vec::new(),
                                     ret: Box::new(Ty::Error),
                                 };
-                                let checked = self.check_task_body(arg, Some(&fn_hint));
+                                let reported = self.lowerer.diagnostics.len();
+                                let mut checked = self.check_task_body(arg, Some(&fn_hint));
+                                // A timeout is an `Err(str)`, so a body that only returns
+                                // `Ok(...)` has that error type.
+                                let timed_out = Ty::Result {
+                                    ok: Box::new(Ty::Error),
+                                    err: Box::new(Ty::Str),
+                                };
+                                if let Ty::Fn { ret, .. } = &checked.ty
+                                    && matches!(**ret, Ty::Result { .. })
+                                    && ret.contains_error()
+                                    && let Some(ret) = unify_branch_types(ret, &timed_out)
+                                {
+                                    let ret = expect_ty
+                                        .and_then(|ty| unify_branch_types(&ret, ty))
+                                        .unwrap_or(ret);
+                                    self.lowerer.diagnostics.truncate(reported);
+                                    let hint = Ty::Fn {
+                                        params: Vec::new(),
+                                        ret: Box::new(ret),
+                                    };
+                                    checked = self.check_task_body(arg, Some(&hint));
+                                }
                                 match &checked.ty {
                                     Ty::Fn { ret, .. } => inner_ret = ret.as_ref().clone(),
                                     other => inner_ret = other.clone(),
@@ -6013,6 +7321,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
 
+            if let Some(call) = self.check_associated_call(
+                base,
+                field,
+                &resolved_generic_args,
+                args,
+                span,
+                expect_ty,
+            ) {
+                return call;
+            }
+
             // 1b. Skip enum tuple variant constructors (`Enum.Variant(x)` or `alias.Enum.Variant(x)`)
             let is_local_enum = matches!(&base.kind, ast::ExprKind::Ident(id)
                 if self.lookup_local(&id.name).is_none() && self.lowerer.enum_map.contains_key(&id.name));
@@ -6052,6 +7371,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     return self.check_range_enumerate(range, span);
                 }
                 let checked_base = self.check_expr(base, None);
+                if field.name == "clone" && !self.declares_method(&checked_base.ty, "clone") {
+                    return self.check_clone(checked_base, field, args, span);
+                }
                 if let Some(sig) = Self::ffi_method_sig(&checked_base.ty, &field.name) {
                     return self.finish_ffi_method_call(checked_base, field, sig, args, span);
                 }
@@ -6060,6 +7382,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     Ok(lowered) => return lowered,
                     Err(base) => base,
                 };
+                // The methods of a built-in type come before those of the traits it implements.
+                let has_trait_method = !self
+                    .declared_methods(&checked_base.ty, &field.name)
+                    .is_empty();
                 // Built-in combinator methods on `Result<T, E>`, `Option<T>` (`T?`), and `TaskScope`
                 match &checked_base.ty {
                     Ty::Map { key, value }
@@ -6093,6 +7419,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: field.name == "remove",
                                     param_muts: vec![false],
                                 },
@@ -6122,6 +7449,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: "keys".into(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: Vec::new(),
                                 },
@@ -6136,7 +7464,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         args: pool_args,
                     } if name == "std.arena.Pool"
                         && pool_args.len() == 1
-                        && self.lowerer.lookup_struct_info(name).is_none() =>
+                        && self.lowerer.lookup_struct_info(name).is_none()
+                        && !(has_trait_method && !POOL_METHODS.contains(&field.name.as_str())) =>
                     {
                         let elem_ty = pool_args[0].clone();
                         let id_ty = Ty::Named {
@@ -6170,6 +7499,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                             callee: HirCallee::Method {
                                                 receiver: Box::new(checked_base),
                                                 method: field.name.clone(),
+                                                trait_name: None,
                                                 is_mut_self: false,
                                                 param_muts: vec![false; args.len()],
                                             },
@@ -6196,7 +7526,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         let mut lowered_args = Vec::with_capacity(args.len());
                         for (i, arg) in args.iter().enumerate() {
                             let hint = expected_params.get(i);
-                            let checked = self.check_expr(arg, hint);
+                            let mut checked = self.check_expr(arg, hint);
                             if let Some(exp) = hint {
                                 self.expect_assignable(
                                     exp,
@@ -6204,6 +7534,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     checked.span,
                                     "arena pool method argument",
                                 );
+                                coerce_optional(&mut checked, exp);
                             }
                             lowered_args.push(checked);
                         }
@@ -6212,6 +7543,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self,
                                     param_muts: vec![false; lowered_args.len()],
                                 },
@@ -6255,6 +7587,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: "spawn".to_string(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: vec![false],
                                 },
@@ -6275,6 +7608,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: "cancel".into(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: Vec::new(),
                                 },
@@ -6342,6 +7676,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: vec![false],
                                 },
@@ -6411,6 +7746,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: vec![false],
                                 },
@@ -6476,6 +7812,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: vec![false],
                                 },
@@ -6505,7 +7842,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         let mut lowered: Vec<HirExpr> =
                             args.iter().map(|a| self.check_expr(a, hint)).collect();
                         if lowered.len() == 1 {
-                            let default = lowered.pop().expect("one default");
+                            let mut default = lowered.pop().expect("one default");
                             if !payload.is_error() {
                                 self.expect_assignable(
                                     &payload,
@@ -6513,6 +7850,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     default.span,
                                     "'unwrap_or' default",
                                 );
+                                coerce_optional(&mut default, &payload);
                             }
                             let ty = if payload.is_error() {
                                 default.ty.clone()
@@ -6535,7 +7873,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             span,
                         };
                     }
-                    Ty::Optional(_) | Ty::Result { .. } => {
+                    Ty::Optional(_) | Ty::Result { .. } if !has_trait_method => {
                         let available = if matches!(checked_base.ty, Ty::Result { .. }) {
                             "map, map_err, unwrap_or"
                         } else {
@@ -6563,28 +7901,28 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     }
                     _ => {}
                 }
-                if let Ty::Named { name, .. } = &checked_base.ty {
-                    if let Some(methods) = self.lowerer.type_methods.get(name).cloned()
-                        && let Some(mmeta) = methods.iter().find(|m| m.sig.name == field.name)
-                    {
-                        if mmeta.module.is_some() && !mmeta.is_pub {
-                            self.lowerer.emit_error(
-                                ErrorCode::E4011,
-                                format!(
-                                    "Method '{}' on '{}' is private; mark it 'pub fn' to call it here.",
-                                    field.name, name
-                                ),
-                                field.span,
-                                "private method cannot be called outside its defining module",
-                            );
-                        } else {
-                            self.lowerer.record_definition(
-                                field.span,
-                                mmeta.module.as_deref(),
-                                mmeta.sig.span,
-                            );
-                            self.lowerer.record_method_api_use(field.span, mmeta);
+                let owner_name = checked_base.ty.method_owner();
+                let candidates: Vec<MethodMeta> = self
+                    .declared_methods(&checked_base.ty, &field.name)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                if !candidates.is_empty() {
+                    let name = &owner_name;
+                    // A method of the type itself comes before the methods of its traits.
+                    let own = candidates.iter().find(|m| m.trait_name.is_none());
+                    let declaring: BTreeSet<&str> = candidates
+                        .iter()
+                        .filter_map(|m| m.trait_name.as_deref())
+                        .collect();
+                    if own.is_none() && declaring.len() > 1 {
+                        return self.report_ambiguous_method(name, field, &declaring, args, span);
+                    }
+                    if let Some(mmeta) = own.or(candidates.first()) {
+                        if !mmeta.has_self() {
+                            return self.report_receiver(name, base, field, args, span);
                         }
+                        self.record_method_use(mmeta, name, field);
 
                         // Bind impl generic parameters from receiver type (e.g. `Box<T>` vs `Box<i64>`)
                         let mut initial_subst = HashMap::new();
@@ -6597,22 +7935,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
                         // Strip leading `self` receiver from callable argument signature
                         let mut call_sig = mmeta.sig.clone();
-                        let is_mut_self = call_sig
-                            .params
-                            .first()
-                            .is_some_and(|p| p.is_self && p.is_mut);
                         if call_sig.params.first().is_some_and(|p| p.is_self) {
                             call_sig.params.remove(0);
                         }
                         let defaults = match &mmeta.module {
-                            Some(module) => DefaultSource::Imported {
-                                owner: format!(
-                                    "{}${}",
-                                    name.strip_prefix(&format!("{module}.")).unwrap_or(name),
-                                    field.name
-                                ),
-                                module: module.clone(),
-                            },
+                            Some(module) => mmeta.defaults_in(module),
                             None => DefaultSource::Local,
                         };
 
@@ -6627,32 +7954,38 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             field.span,
                         );
 
+                        let (callee, args) = mmeta.call(checked_base, param_muts, lowered_args);
                         return HirExpr {
-                            kind: HirExprKind::Call {
-                                callee: HirCallee::Method {
-                                    receiver: Box::new(checked_base),
-                                    method: field.name.clone(),
-                                    is_mut_self,
-                                    param_muts,
-                                },
-                                args: lowered_args,
-                            },
+                            kind: HirExprKind::Call { callee, args },
                             ty: ret_ty,
                             span,
                         };
                     }
-
+                }
+                if let Ty::Named { name, .. } = &checked_base.ty {
                     // Check methods from active generic trait bounds (e.g. `x.format()` where `T: Printable`)
-                    let bound_traits: Vec<String> = self
+                    let bound_traits: BTreeSet<String> = self
                         .active_generic_bounds
                         .iter()
-                        .filter(|(p, _)| p == name)
+                        .filter(|(p, t)| {
+                            p == name
+                                && self.lowerer.lookup_trait_methods(t).is_some_and(|methods| {
+                                    methods.iter().any(|m| m.name == field.name)
+                                })
+                        })
                         .map(|(_, t)| t.clone())
                         .collect();
+                    if bound_traits.len() > 1 {
+                        let declaring = bound_traits.iter().map(String::as_str).collect();
+                        return self.report_ambiguous_method(name, field, &declaring, args, span);
+                    }
                     for trait_name in bound_traits {
                         if let Some(tmethods) = self.lowerer.lookup_trait_methods(&trait_name)
                             && let Some(tmethod) = tmethods.iter().find(|m| m.name == field.name)
                         {
+                            if !tmethod.params.first().is_some_and(|p| p.is_self) {
+                                return self.report_receiver(name, base, field, args, span);
+                            }
                             let module = trait_name.rsplit_once('.').map(|(module, _)| module);
                             self.lowerer
                                 .record_definition(field.span, module, tmethod.span);
@@ -6692,6 +8025,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     callee: HirCallee::Method {
                                         receiver: Box::new(checked_base),
                                         method: field.name.clone(),
+                                        trait_name: Some(trait_name),
                                         is_mut_self,
                                         param_muts,
                                     },
@@ -6721,6 +8055,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: Vec::new(),
                                 },
@@ -6741,8 +8076,22 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 && self.lookup_local(&id.name).is_none()
                 && !self.lowerer.fn_map.contains_key(&id.name)
             {
-                let lowered_args: Vec<HirExpr> =
-                    args.iter().map(|a| self.check_expr(a, None)).collect();
+                // A literal above the `i64` range is a `u64`, the only type that holds it.
+                let lowered_args: Vec<HirExpr> = args
+                    .iter()
+                    .map(|a| {
+                        let hint = match &a.kind {
+                            ast::ExprKind::IntLit(raw)
+                                if crate::ty::int_literal_value(raw)
+                                    .is_some_and(|v| v > i128::from(i64::MAX)) =>
+                            {
+                                Some(&Ty::U64)
+                            }
+                            _ => None,
+                        };
+                        self.check_expr(a, hint)
+                    })
+                    .collect();
                 if lowered_args.len() != 1 {
                     self.lowerer.emit_error(
                         ErrorCode::E4003,
@@ -6779,36 +8128,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 && self.lookup_local(&id.name).is_none()
                 && !self.lowerer.fn_map.contains_key(&id.name)
             {
-                let mut lowered_args: Vec<HirExpr> =
-                    args.iter().map(|a| self.check_expr(a, None)).collect();
-                if lowered_args.len() != 1 {
-                    self.lowerer.emit_error(
-                        ErrorCode::E4003,
-                        format!(
-                            "'{}' expects 1 argument, found {}.",
-                            id.name,
-                            lowered_args.len()
-                        ),
-                        span,
-                        "expected 1 argument",
-                    );
-                } else {
-                    lowered_args[0] =
-                        self.check_printable_value(lowered_args[0].clone(), "print output");
-                    if lowered_args[0].ty == Ty::U64 {
-                        lowered_args[0] = Self::u64_to_string(lowered_args[0].clone());
-                    }
-                }
-                return HirExpr {
-                    kind: HirExprKind::Call {
-                        callee: HirCallee::BuiltinPrint {
-                            newline: id.name == "println",
-                        },
-                        args: lowered_args,
-                    },
-                    ty: Ty::Unit,
-                    span,
-                };
+                return self.check_print_call(&id.name, args, span);
             }
 
             if matches!(id.name.as_str(), "Ok" | "Err" | "Some")
@@ -6834,8 +8154,13 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     _ => None,
                 };
                 let mut lowered_args = Vec::with_capacity(args.len());
+                // A constructor in a comparison compares its payload as it is written.
+                let compares = self.compared == Some(span);
                 for (i, a) in args.iter().enumerate() {
-                    let checked = self.check_expr(a, if i == 0 { inner_hint } else { None });
+                    if compares {
+                        self.compared = Some(a.span);
+                    }
+                    let mut checked = self.check_expr(a, if i == 0 { inner_hint } else { None });
                     if i == 0
                         && let Some(exp) = inner_hint
                     {
@@ -6845,6 +8170,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             checked.span,
                             &format!("argument to '{}'", id.name),
                         );
+                        if !compares {
+                            coerce_optional(&mut checked, exp);
+                        }
                     }
                     lowered_args.push(checked);
                 }
@@ -6951,7 +8279,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     );
                 }
                 for (i, arg) in args.iter().enumerate() {
-                    let expected = params.get(i);
+                    let expected = params.get(i).map(Ty::param_value);
                     let mut checked = self.check_expr(arg, expected);
                     if let Some(exp) = expected {
                         self.expect_assignable(exp, &checked.ty, checked.span, "call argument");
@@ -7200,28 +8528,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             };
             if let Some(concrete_ty) = subst.get(param_name)
                 && !concrete_ty.is_error()
+                && !self.satisfies_bound(concrete_ty, req_trait)
             {
-                let satisfied = if std_json::is_trait(req_trait) {
-                    self.supports_json(concrete_ty, req_trait, &mut Vec::new())
-                } else {
-                    match concrete_ty.named_type_name() {
-                        Some(tname) => {
-                            self.lowerer
-                                .trait_impls
-                                .contains(&(tname.to_string(), req_trait.clone()))
-                                || self
-                                    .active_generic_bounds
-                                    .iter()
-                                    .any(|(p, tr)| p == tname && tr == req_trait)
-                        }
-                        None => self
-                            .lowerer
-                            .trait_impls
-                            .contains(&(concrete_ty.to_string(), req_trait.clone())),
-                    }
-                };
-                if !satisfied {
-                    self.lowerer.emit_error(
+                self.lowerer.emit_error(
                         ErrorCode::E4014,
                         format!(
                             "Type '{concrete_ty}' does not implement trait '{req_trait}' required by generic parameter '{param_name}' of '{}'.",
@@ -7230,13 +8539,33 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         span,
                         format!("'{concrete_ty}' does not implement '{req_trait}'"),
                     );
-                }
             }
         }
 
         let ret_ty = sig.return_type.substitute(&subst);
         let param_muts = sig.params.iter().map(|p| p.is_mut).collect();
         (lowered_args, ret_ty, param_muts)
+    }
+
+    /// Whether `ty` implements `req_trait`, or is a type parameter with that bound.
+    fn satisfies_bound(&self, ty: &Ty, req_trait: &str) -> bool {
+        if std_json::is_trait(req_trait) {
+            return self.supports_json(ty, req_trait, &mut Vec::new());
+        }
+        self.active_generic_bounds
+            .iter()
+            .any(|(param, bound)| ty.named_type_name() == Some(param) && bound == req_trait)
+            || self.lowerer.trait_impls.iter().any(|imp| {
+                imp.trait_name == req_trait
+                    && Ty::match_target(&imp.target_type, &imp.generic_params, ty).is_some_and(
+                        |args| {
+                            imp.generic_bounds.iter().all(|(param, bound)| {
+                                args.get(param)
+                                    .is_none_or(|arg| self.satisfies_bound(arg, bound))
+                            })
+                        },
+                    )
+            })
     }
 
     /// GEN-4: a type parameter of the return type that neither the arguments nor the expected
@@ -7424,6 +8753,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             span,
         };
         let Some(sig) = self.generic_fn_sig(base) else {
+            if let Some((name, variant)) = self.enum_variant_ref(base) {
+                return self.check_variant_instance(base, &name, &variant, generic_args, span);
+            }
             self.lowerer.emit_error(
                 ErrorCode::E4001,
                 "Only a generic function can take type arguments as a value.".to_string(),
@@ -7451,12 +8783,102 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             .cloned()
             .zip(generic_args.iter().map(|t| self.lowerer.resolve_type(t)))
             .collect();
-        let fn_ty = Ty::Fn {
-            params: sig.params.iter().map(|p| p.ty.substitute(&subst)).collect(),
-            ret: Box::new(sig.return_type.substitute(&subst)),
+        let fn_ty = sig.value_ty().substitute(&subst);
+        self.instantiated_call(base, generic_args, sig.params.len(), &fn_ty, span)
+    }
+
+    /// The enum and variant that `base` names, `Slot.Empty` or `shapes.Slot.Empty`.
+    fn enum_variant_ref(&self, base: &ast::Expr) -> Option<(String, EnumVariantMetaKind)> {
+        let ast::ExprKind::Field { base, field } = &base.kind else {
+            return None;
         };
+        match &base.kind {
+            ast::ExprKind::Ident(id) if self.lookup_local(&id.name).is_none() => {
+                let meta = &self.lowerer.enums[self.lowerer.enum_map.get(&id.name)?.0];
+                let variant = meta.variants.iter().find(|v| v.name == field.name)?;
+                Some((meta.name.clone(), variant.kind.clone()))
+            }
+            ast::ExprKind::Field {
+                base: module,
+                field: name,
+            } => {
+                let ast::ExprKind::Ident(alias) = &module.kind else {
+                    return None;
+                };
+                if self.lookup_local(&alias.name).is_some() {
+                    return None;
+                }
+                let (module, _) = self.lowerer.import_aliases.get(&alias.name)?;
+                let (_, def) = self.lowerer.registry?.get(module)?.enums.get(&name.name)?;
+                let variant = def.variants.iter().find(|v| v.name == field.name)?;
+                let kind = match &variant.kind {
+                    HirEnumVariantKind::Tuple(params) => EnumVariantMetaKind::Tuple(params.clone()),
+                    // A struct variant is reported where the variant itself is checked.
+                    _ => EnumVariantMetaKind::Unit,
+                };
+                Some((format!("{module}.{}", def.name), kind))
+            }
+            _ => None,
+        }
+    }
+
+    /// `Slot.Empty<i64>` is a value of `Slot<i64>`, and `Slot.Full<i64>` a function value.
+    fn check_variant_instance(
+        &mut self,
+        base: &ast::Expr,
+        enum_name: &str,
+        variant: &EnumVariantMetaKind,
+        generic_args: &[ast::TypeExpr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let generics = self.enum_generic_params(enum_name);
+        if generics.len() != generic_args.len() {
+            self.lowerer.emit_error(
+                ErrorCode::E4003,
+                format!(
+                    "Expected {} type argument(s), found {}.",
+                    generics.len(),
+                    generic_args.len()
+                ),
+                span,
+                format!("expected {} type argument(s)", generics.len()),
+            );
+            return HirExpr {
+                kind: HirExprKind::Error,
+                ty: Ty::Error,
+                span,
+            };
+        }
+        let args: Vec<Ty> = generic_args
+            .iter()
+            .map(|t| self.lowerer.resolve_type(t))
+            .collect();
+        let instance = Ty::Named {
+            name: enum_name.to_string(),
+            args: args.clone(),
+        };
+        let EnumVariantMetaKind::Tuple(params) = variant else {
+            return self.check_expr(base, Some(&instance));
+        };
+        let subst: HashMap<String, Ty> = generics.into_iter().zip(args).collect();
+        let fn_ty = Ty::Fn {
+            params: params.iter().map(|p| p.substitute(&subst)).collect(),
+            ret: Box::new(instance),
+        };
+        self.instantiated_call(base, generic_args, params.len(), &fn_ty, span)
+    }
+
+    /// The lambda `|$0, ...| base<generic_args>($0, ...)` of type `fn_ty`.
+    fn instantiated_call(
+        &mut self,
+        base: &ast::Expr,
+        generic_args: &[ast::TypeExpr],
+        arity: usize,
+        fn_ty: &Ty,
+        span: ByteSpan,
+    ) -> HirExpr {
         // `$` keeps the parameter names apart from every name a program can spell.
-        let names: Vec<ast::Ident> = (0..sig.params.len())
+        let names: Vec<ast::Ident> = (0..arity)
             .map(|i| ast::Ident {
                 name: format!("${i}"),
                 span,
@@ -7485,7 +8907,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             },
             span,
         };
-        self.check_lambda(&params, &body, Some(&fn_ty), span)
+        self.check_lambda(&params, &body, Some(fn_ty), span)
     }
 
     fn check_lambda(
@@ -7505,40 +8927,41 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         let mut param_tys = Vec::with_capacity(params.len());
 
         for (i, p) in params.iter().enumerate() {
-            let ty = if let Some(t) = &p.ty {
-                self.lowerer.resolve_type(t)
-            } else if let Some(ep) = exp_params.and_then(|ps| ps.get(i)) {
-                ep.clone()
-            } else {
-                Ty::Error
+            let expected = exp_params.and_then(|ps| ps.get(i));
+            // Without a type, the parameter has the expected one, with its `mut`.
+            let (ty, is_mut) = match (&p.ty, expected) {
+                (Some(t), _) => (self.lowerer.resolve_type(t), p.is_mut),
+                (None, Some(ep)) => (ep.param_value().clone(), matches!(ep, Ty::Mut(_))),
+                (None, None) => (Ty::Error, false),
             };
+            // Called with a value, the closure changes its own copy (ADR-0011).
+            let by_ref = is_mut && expected.is_none_or(|ep| matches!(ep, Ty::Mut(_)));
             let local_id = self.add_local(
                 p.name.name.clone(),
-                p.is_mut,
+                is_mut,
                 ty.clone(),
                 p.span,
                 BindingOrigin::Param {
                     insert_mut_at: p.ty.as_ref().map_or(p.name.span.start, |t| t.span.start),
                 },
             );
-            param_tys.push(ty.clone());
+            param_tys.push(Ty::of_param(ty.clone(), by_ref));
             hir_params.push(HirLambdaParam {
                 local_id,
                 name: p.name.name.clone(),
-                is_mut: p.is_mut,
+                is_mut: by_ref,
                 ty,
                 span: p.span,
             });
         }
 
-        let prev_ret = self.return_type.clone();
-        if let Some(er) = exp_ret
-            && !er.is_error()
+        let mut checked_body =
+            self.check_returning_body(exp_ret, |this, expected| this.check_expr(body, expected));
+        if let Some(ret) = exp_ret
+            && ret.is_assignable_from(&checked_body.ty)
         {
-            self.return_type = er.clone();
+            coerce_optional(&mut checked_body, ret);
         }
-        let checked_body = self.check_expr(body, exp_ret);
-        self.return_type = prev_ret;
         self.pop_scope();
 
         let ret_ty = checked_body.ty.clone();
@@ -7643,6 +9066,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     Ty::I64
                 };
                 self.expect_assignable(expected, &lit_ty, pat.span, "integer pattern");
+                self.check_int_literal_range(v, &lit_ty, pat.span);
                 HirPattern {
                     kind: HirPatternKind::IntLit(v.clone()),
                     ty: lit_ty,
@@ -8339,7 +9763,7 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
     {
         return;
     }
-    let widened = !matches!(expr.ty, Ty::Optional(_)) && matches!(ty, Ty::Optional(_));
+    let widened = !ty.agrees_with(&expr.ty);
     let plain_ty = expr.ty.clone();
     let diverges = expr_always_returns(expr);
     expr.ty = ty.clone();
@@ -8358,8 +9782,11 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
                 refine_branch_ty(&mut arm.body, ty);
             }
         }
-        // A plain value in a `T?` slot is boxed as `Some(value)` (P13).
+        // A `T` in a `T?` slot is boxed as `Some(value)` (P13), also when `T` is optional.
         _ if widened && !diverges => {
+            let Ty::Optional(inner) = ty else {
+                return;
+            };
             let span = expr.span;
             let mut value = std::mem::replace(
                 expr,
@@ -8370,6 +9797,7 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
                 },
             );
             value.ty = plain_ty;
+            refine_branch_ty(&mut value, inner);
             expr.kind = HirExprKind::Call {
                 callee: HirCallee::BuiltinSome,
                 args: vec![value],
@@ -8379,11 +9807,55 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
     }
 }
 
-/// Boxes `expr` as `Some(expr)` when it is a plain `T` given where `expected` is `T?`,
-/// through the branches of an `if`, `match` or block (P13).
+/// Places the literal of a constant where the constant is used.
+fn set_literal_span(literal: &mut HirExpr, span: ByteSpan) {
+    literal.span = span;
+    if let HirExprKind::Call { args, .. } = &mut literal.kind {
+        args.iter_mut().for_each(|arg| set_literal_span(arg, span));
+    }
+}
+
+/// The type `expr` itself has in a slot of type `ty`. An expression that never makes an
+/// optional, such as a literal, is checked as the `T` of a `T?` and boxed by the slot.
+fn slot_payload<'t>(expr: &ast::Expr, mut ty: &'t Ty) -> &'t Ty {
+    use ast::{BinaryOp, ExprKind};
+    let plain = match &expr.kind {
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::ListLit(_)
+        | ExprKind::MapLit(_)
+        | ExprKind::TupleLit(_)
+        | ExprKind::StructLit { .. }
+        | ExprKind::Lambda { .. }
+        | ExprKind::Unary {
+            op: ast::UnaryOp::Neg | ast::UnaryOp::BitNot,
+            ..
+        } => true,
+        ExprKind::Binary { op, .. } => !matches!(op, BinaryOp::Coalesce),
+        ExprKind::Call { callee, .. } => {
+            matches!(&callee.kind, ExprKind::Ident(id) if matches!(id.name.as_str(), "Ok" | "Err"))
+        }
+        // `{}` is an empty map where a map is expected.
+        ExprKind::Block(block) => block.stmts.is_empty() && block.tail_expr.is_none(),
+        _ => false,
+    };
+    if plain {
+        while let Ty::Optional(inner) = ty {
+            ty = inner;
+        }
+    }
+    ty
+}
+
+/// Boxes `expr` as `Some(expr)` when it is a `T` given where `expected` is `T?`, through the
+/// branches of an `if`, `match` or block (P13). `T` can be optional itself: an `i64?` in an
+/// `i64??` slot is boxed once. A bare `none` has no depth of its own and fills the slot itself.
 fn coerce_optional(expr: &mut HirExpr, expected: &Ty) {
-    if matches!(expected, Ty::Optional(_)) && !matches!(expr.ty, Ty::Optional(_)) {
-        refine_branch_ty(expr, expected);
+    if matches!(expected, Ty::Optional(_))
+        && !expected.agrees_with(&expr.ty)
+        && let Some(ty) = unify_branch_types(&expr.ty, expected)
+    {
+        refine_branch_ty(expr, &ty);
     }
 }
 
@@ -8413,6 +9885,39 @@ struct DefaultThunk {
     bounds: Vec<(String, String)>,
     ty: Ty,
     expr: ast::Expr,
+}
+
+/// The methods of `std.arena.Pool`.
+const POOL_METHODS: &[&str] = &[
+    "insert", "get", "set", "remove", "contains", "len", "is_empty", "clear",
+];
+
+/// The function for a method with signature `sig` of an implementation for `target` (see
+/// [`HirImpl::functions`]).
+fn impl_fn_sig(
+    id: FnId,
+    sig: &FnSig,
+    trait_name: Option<&str>,
+    target: &Ty,
+    impl_generics: &[String],
+) -> FnSig {
+    let mut sig = sig.clone();
+    sig.id = id;
+    let owner = trait_name.map_or_else(String::new, |t| format!("{}-", t.replace('.', "--")));
+    sig.name = format!(
+        "{owner}{}{IMPL_FN}{}",
+        sig.name,
+        encode_symbol(&target.to_string())
+    );
+    // A method of a type of this module that can be a WIT export stays one.
+    sig.is_pub &= !sig.params.first().is_some_and(|p| p.is_self)
+        && matches!(target, Ty::Named { name, args } if args.is_empty() && !name.contains('.'));
+    sig.generic_params
+        .splice(0..0, impl_generics.iter().cloned());
+    if let Some(receiver) = sig.params.first_mut() {
+        receiver.is_self = false;
+    }
+    sig
 }
 
 fn param_default_thunks(
@@ -8514,30 +10019,29 @@ fn merge_eq_ty(lhs: &Ty, rhs: &Ty) -> Ty {
     }
 }
 
-/// Replaces an unreachable uninferred `Result` half (`Ok(a) == Ok(b)` -> `Result<T, ()>`,
-/// `Err(a) == Err(b)` -> `Result<(), E>`) with `()` while leaving genuine double-error
-/// types untouched.
-fn default_uninferred_result_half(ty: &Ty) -> Ty {
+/// Fills the parts of a compared type that neither operand decides: the other half of
+/// `Ok(a) == Ok(b)` and the element of `Ok(none) == Ok(none)` or `[] == []`. No value of such a
+/// part exists, so it is `()`, or `i64` for the key of an empty map. A type that is unknown as
+/// a whole comes from an error and stays.
+fn default_uninferred_parts(ty: &Ty) -> Ty {
+    let part = |ty: &Ty| match ty {
+        Ty::Error => Ty::Unit,
+        ty => default_uninferred_parts(ty),
+    };
     match ty {
-        Ty::Result { ok, err } => {
-            let ok = default_uninferred_result_half(ok);
-            let err = default_uninferred_result_half(err);
-            let (ok, err) = match (ok.is_error(), err.is_error()) {
-                (false, true) => (ok, Ty::Unit),
-                (true, false) => (Ty::Unit, err),
-                _ => (ok, err),
-            };
-            Ty::Result {
-                ok: Box::new(ok),
-                err: Box::new(err),
-            }
-        }
-        Ty::Optional(inner) => Ty::Optional(Box::new(default_uninferred_result_half(inner))),
-        Ty::List(elem) => Ty::List(Box::new(default_uninferred_result_half(elem))),
-        Ty::Tuple(elems) => Ty::Tuple(elems.iter().map(default_uninferred_result_half).collect()),
+        Ty::Result { ok, err } => Ty::Result {
+            ok: Box::new(part(ok)),
+            err: Box::new(part(err)),
+        },
+        Ty::Optional(inner) => Ty::Optional(Box::new(part(inner))),
+        Ty::List(elem) => Ty::List(Box::new(part(elem))),
+        Ty::Tuple(elems) => Ty::Tuple(elems.iter().map(part).collect()),
         Ty::Map { key, value } => Ty::Map {
-            key: Box::new(default_uninferred_result_half(key)),
-            value: Box::new(default_uninferred_result_half(value)),
+            key: Box::new(match key.as_ref() {
+                Ty::Error => Ty::I64,
+                key => default_uninferred_parts(key),
+            }),
+            value: Box::new(part(value)),
         },
         _ => ty.clone(),
     }
@@ -8563,7 +10067,7 @@ fn expr_has_error_leaf(expr: &HirExpr) -> bool {
 fn contains_error_ty(ty: &Ty) -> bool {
     match ty {
         Ty::Error => true,
-        Ty::Optional(inner) | Ty::List(inner) => contains_error_ty(inner),
+        Ty::Optional(inner) | Ty::List(inner) | Ty::Mut(inner) => contains_error_ty(inner),
         Ty::Result { ok, err } => contains_error_ty(ok) || contains_error_ty(err),
         Ty::Tuple(elems) => elems.iter().any(contains_error_ty),
         Ty::Map { key, value } => contains_error_ty(key) || contains_error_ty(value),

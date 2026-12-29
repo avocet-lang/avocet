@@ -748,3 +748,40 @@ fn contract_clause_calls_with_side_effects_are_diagnosed() {
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn completion_lists_functions_on_the_type_and_methods_on_a_value() {
+    let mut server = LspServer::new();
+    let mut complete = |name: &str, source: &str| -> Vec<String> {
+        let uri = format!("file:///workspace/src/{name}.avo");
+        let _ = server.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": uri, "languageId": "avocet", "version": 1, "text": source } }
+        }));
+        let Some(offset) = source.find("@") else {
+            return Vec::new();
+        };
+        let line = source[..offset].matches('\n').count();
+        let character = offset - source[..offset].rfind('\n').map_or(0, |n| n + 1);
+        let found = server.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "textDocument/completion",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": line, "character": character } }
+        }));
+        let items = found[0]["result"]["items"].as_array().unwrap();
+        items
+            .iter()
+            .map(|i| i["label"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let point = "pub struct Point { x: i64 }\nimpl Point {\n    pub fn origin() -> Point { return Point { x: 0 } }\n    pub fn moved(self) -> Point { return self }\n}\n";
+    complete("shapes", point);
+    let own = format!("{point}fn f(p: Point) {{\n    let a = Point.@\n}}\n");
+    assert_eq!(complete("own", &own), ["origin"]);
+    let value = format!("{point}fn f(p: Point) {{\n    let a = p.@\n}}\n");
+    assert_eq!(complete("value", &value), ["x", "moved"]);
+    let other = "use shapes as sh\nfn f() {\n    let a = sh.Point.@\n}\n";
+    assert_eq!(complete("other", other), ["origin"]);
+}

@@ -439,7 +439,7 @@ fn compile_project_objects(
         let local_types = jit_project::local_types(&mir);
         let qualify = |ty: &avocet_hir::Ty| jit_project::qualify_ty(ty, mod_name, &local_types);
         for f in &mir.functions {
-            if f.sig.generic_params.is_empty() && (f.sig.is_pub || f.sig.is_default_thunk()) {
+            if f.sig.generic_params.is_empty() && (f.sig.is_pub || f.sig.is_synthesized()) {
                 native_exports.insert(
                     format!("{mod_name}.{}", f.sig.name),
                     NativeExport {

@@ -4,7 +4,6 @@ use avocet_diag::{
     ByteSpan, Diagnostic, ImmutableBindingPatchSite, SourceFile, build_aliasing_violation,
     build_immutability_violation, build_path_aliasing_violation, build_reference_escape_violation,
 };
-use avocet_hir::const_eval::{eval_consts, inline_invariant_consts};
 use avocet_hir::{
     BindingOrigin, FnSig, HirBlock, HirCallee, HirEnumVariantKind, HirExpr, HirExprKind, HirFn,
     HirImpl, HirIterationSource, HirProgram, HirStmt, HirStringPart, HirStruct, LocalInfo,
@@ -17,17 +16,22 @@ use crate::aliasing::{
 use crate::cfg_builder::CfgLoweringContext;
 use crate::contracts::{ClauseBody, ClauseBuilder, MirContract};
 use crate::mir::{
-    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImpl, MirIterationPlan,
-    MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt, MirStringPart,
-    MirStructLitField, MirTest, RootPlace,
+    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImpl, MirImplFn,
+    MirIterationPlan, MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt,
+    MirStringPart, MirStructLitField, MirTest, RootPlace,
 };
 
-/// The CFG name of a method, unique among the bodies of its module.
-fn method_name(imp: &HirImpl, m: &HirFn) -> String {
-    match &imp.trait_name {
-        Some(tr) => format!("<{} as {}>.{}", imp.target_type, tr, m.sig.name),
-        None => format!("{}.{}", imp.target_type, m.sig.name),
-    }
+/// The name of method `method` of trait `trait_name` in MIR (`lib--Named-label`). `trait_name` is
+/// as module `module` spells it. The trait is part of the name because a type can implement
+/// several traits that declare the same method. The name has no `.`, which ends the receiver in
+/// a callee, and no identifier has a `-`, so it is never the name of a built-in method.
+pub(crate) fn trait_method_name(module: &str, trait_name: &str, method: &str) -> String {
+    let owner = if module.is_empty() || trait_name.contains('.') {
+        trait_name.replace('.', "--")
+    } else {
+        format!("{module}.{trait_name}").replace('.', "--")
+    };
+    format!("{owner}-{method}")
 }
 
 pub(crate) struct MirBuilder<'a> {
@@ -38,11 +42,13 @@ pub(crate) struct MirBuilder<'a> {
     structs: &'a [HirStruct],
     const_indices: HashMap<String, String>,
     current_fn_ret_has_ref: bool,
+    /// The module being lowered; empty for a single file.
+    module: &'a str,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
 impl<'a> MirBuilder<'a> {
-    pub(crate) fn new(source: &'a SourceFile, hir: &'a HirProgram) -> Self {
+    pub(crate) fn new(source: &'a SourceFile, hir: &'a HirProgram, module: &'a str) -> Self {
         let fn_sigs = hir.functions.iter().map(|f| f.sig.clone()).collect();
         let const_indices =
             collect_const_index_values(hir.imported_consts.iter().chain(&hir.consts));
@@ -54,8 +60,23 @@ impl<'a> MirBuilder<'a> {
             structs: &hir.structs,
             const_indices,
             current_fn_ret_has_ref: false,
+            module,
             diagnostics: Vec::new(),
         }
+    }
+
+    /// The signature of method `m` of `imp`, under the name that calls use.
+    fn method_sig(&self, imp: &HirImpl, m: &HirFn) -> FnSig {
+        let mut sig = m.sig.clone();
+        if let Some(trait_name) = &imp.trait_name {
+            sig.name = trait_method_name(self.module, trait_name, &sig.name);
+        }
+        sig
+    }
+
+    /// The CFG name of a method, unique among the bodies of its module.
+    fn method_body_name(&self, imp: &HirImpl, m: &HirFn) -> String {
+        format!("{}.{}", imp.target_type, self.method_sig(imp, m).name)
     }
 
     /// Generates the functions of the contract clauses of `f` into `clauses`.
@@ -84,10 +105,7 @@ impl<'a> MirBuilder<'a> {
         f.contracts
             .iter()
             .zip(conditions)
-            .map(|(clause, condition)| {
-                let head = (clause.kind, clause.raw_text.as_str(), clause.span);
-                builder.clause(head, &clause.condition, condition)
-            })
+            .map(|(clause, condition)| builder.clause(clause, condition))
             .collect()
     }
 
@@ -104,21 +122,24 @@ impl<'a> MirBuilder<'a> {
         let methods: Vec<Vec<MirContract>> = hir
             .impls
             .iter()
-            .flat_map(|imp| imp.methods.iter().map(move |m| (imp, m)))
+            .flat_map(|imp| imp.type_methods().map(move |m| (imp, m)))
             .map(|(imp, m)| {
-                self.lower_contracts(m, method_name(imp, m), &imp.generic_params, &mut clauses)
+                let owner = self.method_body_name(imp, m);
+                self.lower_contracts(m, owner, &imp.generic_params, &mut clauses)
             })
             .collect();
         self.fn_sigs.extend(clauses.iter().map(|f| f.sig.clone()));
         let (mut fn_contracts, mut method_contracts) = (functions.into_iter(), methods.into_iter());
 
         let fn_sigs = self.fn_sigs.clone();
+        let invariant_fns = Default::default();
         let cfg_ctx = CfgLoweringContext::new(
             self.source,
             &fn_sigs,
             &hir.structs,
             &hir.enums,
             (&hir.imported_structs, &hir.imported_enums),
+            &invariant_fns,
         );
 
         let mut functions = Vec::with_capacity(hir.functions.len());
@@ -155,16 +176,16 @@ impl<'a> MirBuilder<'a> {
         let mut impls = Vec::with_capacity(hir.impls.len());
         for imp in &hir.impls {
             let mut methods = Vec::with_capacity(imp.methods.len());
-            for m in &imp.methods {
+            for m in imp.type_methods() {
                 self.current_fn_ret_has_ref = self.check_fn_return_type_escape(&m.sig);
                 let body = self.lower_block(&m.body, &m.locals);
                 self.check_escaping_tail_expr(&body, &m.locals);
                 self.current_fn_ret_has_ref = false;
                 let contracts = method_contracts.next().unwrap_or_default();
-                let name = method_name(imp, m);
+                let name = self.method_body_name(imp, m);
                 let cfg = cfg_ctx.build_fn_cfg(name, &m.sig, &m.locals, &contracts, &body);
                 methods.push(MirFn {
-                    sig: m.sig.clone(),
+                    sig: self.method_sig(imp, m),
                     locals: m.locals.clone(),
                     contracts,
                     body,
@@ -195,16 +216,10 @@ impl<'a> MirBuilder<'a> {
             });
         }
 
-        let const_values = eval_consts(hir.imported_consts.iter().chain(&hir.consts));
-        let mut structs = hir.structs.clone();
-        for def in &mut structs {
-            inline_invariant_consts(def, &const_values);
-        }
-
         MirProgram {
             imports: hir.imports.clone(),
             consts: hir.consts.clone(),
-            structs,
+            structs: hir.structs.clone(),
             enums: hir.enums.clone(),
             traits: hir.traits.clone(),
             impls,
@@ -217,7 +232,19 @@ impl<'a> MirBuilder<'a> {
             imported_enums: hir.imported_enums.clone(),
             imported_consts: hir.imported_consts.clone(),
             owned_imports: Default::default(),
+            impl_fns: hir
+                .impl_fns
+                .iter()
+                .map(|f| MirImplFn {
+                    method: trait_method_name(self.module, &f.trait_name, &f.method),
+                    generic_params: f.generic_params.clone(),
+                    target_type: f.target_type.clone(),
+                    module: f.module.clone(),
+                    function: f.function.clone(),
+                })
+                .collect(),
             value_eq_errors: Vec::new(),
+            invariant_fns: Default::default(),
         }
     }
 
@@ -496,6 +523,66 @@ impl<'a> MirBuilder<'a> {
         }
     }
 
+    /// Checks that the receiver of a method that changes it is a mutable place, and returns the
+    /// place the call holds for itself while its arguments are checked.
+    fn check_mut_receiver(
+        &mut self,
+        mir_recv: &MirExpr,
+        method: &str,
+        locals: &[LocalInfo],
+    ) -> Option<(AccessPath, ByteSpan)> {
+        match mir_recv.root_place() {
+            RootPlace::Local(local_id) => {
+                let local = &locals[local_id.0];
+                if !local.is_mut {
+                    let patch_site = origin_to_patch_site(local.origin);
+                    self.diagnostics.push(build_immutability_violation(
+                        self.source,
+                        &local.name,
+                        mir_recv.span,
+                        format!(
+                            "cannot call 'mut self' method '{method}' on immutable variable '{}'",
+                            local.name
+                        ),
+                        Some(local.decl_span),
+                        patch_site,
+                        None,
+                    ));
+                }
+                return AccessPath::extract(mir_recv, locals, &self.const_indices)
+                    .map(|path| (path, mir_recv.span));
+            }
+            RootPlace::Const { name, decl_span } => {
+                self.diagnostics.push(build_immutability_violation(
+                    self.source,
+                    &name,
+                    mir_recv.span,
+                    format!(
+                        "cannot call 'mut self' method '{method}' on compile-time constant '{name}'"
+                    ),
+                    Some(decl_span),
+                    ImmutableBindingPatchSite::NotPatchable,
+                    None,
+                ));
+            }
+            RootPlace::NonPlace => {
+                if !matches!(mir_recv.kind, MirExprKind::Error) {
+                    let raw = self.source.slice(mir_recv.span).trim();
+                    self.diagnostics.push(build_immutability_violation(
+                        self.source,
+                        raw,
+                        mir_recv.span,
+                        format!("cannot call 'mut self' method '{method}' on a temporary value"),
+                        None,
+                        ImmutableBindingPatchSite::NotPatchable,
+                        None,
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     fn lower_call(
         &mut self,
         callee: &HirCallee,
@@ -505,6 +592,9 @@ impl<'a> MirBuilder<'a> {
         locals: &[LocalInfo],
     ) -> MirExpr {
         let mut seen_mut_paths: Vec<(AccessPath, ByteSpan)> = Vec::new();
+
+        // The `mut` parameters in the type of a called function value.
+        let mut fn_value_muts: Vec<bool> = Vec::new();
 
         let (mir_callee, param_muts_override): (MirCallee, Option<&[bool]>) = match callee {
             HirCallee::Function(fn_id) => (MirCallee::Function(*fn_id), None),
@@ -522,70 +612,21 @@ impl<'a> MirBuilder<'a> {
             HirCallee::Method {
                 receiver,
                 method,
+                trait_name,
                 is_mut_self,
                 param_muts,
             } => {
                 let mir_recv = self.lower_expr(receiver, locals);
                 if *is_mut_self {
-                    match mir_recv.root_place() {
-                        RootPlace::Local(local_id) => {
-                            let local = &locals[local_id.0];
-                            if !local.is_mut {
-                                let patch_site = origin_to_patch_site(local.origin);
-                                self.diagnostics.push(build_immutability_violation(
-                                    self.source,
-                                    &local.name,
-                                    mir_recv.span,
-                                    format!(
-                                        "cannot call 'mut self' method '{method}' on immutable variable '{}'",
-                                        local.name
-                                    ),
-                                    Some(local.decl_span),
-                                    patch_site,
-                                    None,
-                                ));
-                            }
-                            if let Some(path) =
-                                AccessPath::extract(&mir_recv, locals, &self.const_indices)
-                            {
-                                seen_mut_paths.push((path, mir_recv.span));
-                            }
-                        }
-                        RootPlace::Const { name, decl_span } => {
-                            self.diagnostics.push(build_immutability_violation(
-                                self.source,
-                                &name,
-                                mir_recv.span,
-                                format!(
-                                    "cannot call 'mut self' method '{method}' on compile-time constant '{name}'"
-                                ),
-                                Some(decl_span),
-                                ImmutableBindingPatchSite::NotPatchable,
-                                None,
-                            ));
-                        }
-                        RootPlace::NonPlace => {
-                            if !matches!(mir_recv.kind, MirExprKind::Error) {
-                                let raw = self.source.slice(mir_recv.span).trim();
-                                self.diagnostics.push(build_immutability_violation(
-                                    self.source,
-                                    raw,
-                                    mir_recv.span,
-                                    format!(
-                                        "cannot call 'mut self' method '{method}' on a temporary value"
-                                    ),
-                                    None,
-                                    ImmutableBindingPatchSite::NotPatchable,
-                                    None,
-                                ));
-                            }
-                        }
-                    }
+                    seen_mut_paths.extend(self.check_mut_receiver(&mir_recv, method, locals));
                 }
                 (
                     MirCallee::Method {
                         receiver: Box::new(mir_recv),
-                        method: method.clone(),
+                        method: match trait_name {
+                            Some(trait_name) => trait_method_name(self.module, trait_name, method),
+                            None => method.clone(),
+                        },
                         is_mut_self: *is_mut_self,
                     },
                     Some(param_muts.as_slice()),
@@ -617,10 +658,27 @@ impl<'a> MirBuilder<'a> {
             HirCallee::BuiltinOk => (MirCallee::BuiltinOk, None),
             HirCallee::BuiltinErr => (MirCallee::BuiltinErr, None),
             HirCallee::BuiltinSome => (MirCallee::BuiltinSome, None),
-            HirCallee::Dynamic(expr) => (
-                MirCallee::Dynamic(Box::new(self.lower_expr(expr, locals))),
-                None,
-            ),
+            HirCallee::Dynamic(expr) => {
+                let mir_callee = self.lower_expr(expr, locals);
+                // The core methods of a list arrive in this form, without a `mut self` mark.
+                if let MirExprKind::Field { base, field } = &mir_callee.kind
+                    && matches!(base.ty, avocet_hir::Ty::List(_))
+                    && crate::mir::MUTATING_METHODS.contains(&field.as_str())
+                {
+                    let shown = field.trim_start_matches("__");
+                    seen_mut_paths.extend(self.check_mut_receiver(base, shown, locals));
+                }
+                if let avocet_hir::Ty::Fn { params, .. } = &mir_callee.ty {
+                    fn_value_muts = params
+                        .iter()
+                        .map(|p| matches!(p, avocet_hir::Ty::Mut(_)))
+                        .collect();
+                }
+                (
+                    MirCallee::Dynamic(Box::new(mir_callee)),
+                    Some(fn_value_muts.as_slice()),
+                )
+            }
         };
 
         let callee_sig = match callee {
@@ -852,7 +910,7 @@ impl<'a> MirBuilder<'a> {
                 self.source,
                 format!(
                     "Function '{}' cannot return second-class reference type '{ref_ty}'.",
-                    sig.name
+                    crate::source_method_name(&sig.name)
                 ),
                 sig.span,
                 format!("second-class reference '{ref_ty}' cannot escape via function return"),

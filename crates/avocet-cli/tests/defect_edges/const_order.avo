@@ -1,0 +1,22 @@
+const TOTAL: i64 = PART * COUNT + OFFSET
+const LABEL: str = NAME
+const PART: i64 = BASE + 1
+const BASE: i64 = 4
+const COUNT: i64 = 3
+const OFFSET: i64 = -BASE
+const NAME: str = "late"
+const MASK: u8 = u8(BASE) << 1
+const READY: bool = TOTAL > BASE
+
+fn scaled(value: i64) -> i64 { return value * TOTAL }
+
+const LAST: i64 = TOTAL - 1
+
+test "constants use later constants" {
+    assert TOTAL == 11
+    assert LABEL == "late"
+    assert MASK == 8
+    assert READY
+    assert LAST == 10
+    assert scaled(2) == 22
+}

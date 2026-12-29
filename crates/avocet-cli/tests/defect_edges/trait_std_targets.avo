@@ -1,0 +1,84 @@
+use std.time as time
+
+trait Named {
+    fn label(self, prefix: str = "<") -> str
+}
+
+trait Loaded {
+    async fn load(self) -> i64
+}
+
+trait Keyed {
+    fn show_all(self) -> str
+}
+
+impl Named for time.Duration {
+    fn label(self, prefix: str = "<") -> str { return "{prefix}{self.to_str()}" }
+}
+
+impl Loaded for i64 {
+    async fn load(self) -> i64 { return self + 1 }
+}
+
+impl<T: Named> Named for [T] {
+    fn label(self, prefix: str = "<") -> str {
+        let mut out = prefix
+        for item in self {
+            out += item.label()
+        }
+        return out
+    }
+}
+
+impl Keyed for {str: i64} {
+    fn show_all(self) -> str {
+        let mut out = ""
+        for (k, v) in self {
+            out += "{k}={v};"
+        }
+        return out
+    }
+}
+
+impl Named for Result<i64, str> {
+    fn label(self, prefix: str = "<") -> str {
+        return match self {
+            Ok(v) => "ok {v}",
+            Err(e) => "err {e}",
+        }
+    }
+}
+
+impl Named for fn(i64) -> i64 {
+    fn label(self, prefix: str = "<") -> str { return "fn {self(1)}" }
+}
+
+fn name_of<T: Named>(v: T) -> str { return v.label("[") }
+
+fn check(v: i64) -> Result<i64, str> {
+    if v > 0 { return Ok(v) }
+    return Err("neg")
+}
+
+async fn work() -> i64 {
+    let n = 4
+    return await n.load()
+}
+
+test "types of the standard library" {
+    assert time.sec(2).label() == "<2s"
+    assert name_of(time.ms(5)) == "[5ms"
+    assert name_of([time.sec(1), time.sec(2)]) == "[<1s<2s"
+    assert [[time.sec(1)]].label() == "<<<1s"
+}
+
+test "maps, results and functions" {
+    assert {"a": 1}.show_all() == "a=1;"
+    assert check(1).label() == "ok 1"
+    assert name_of(check(-1)) == "err neg"
+    assert name_of(|x: i64| x + 1) == "fn 2"
+}
+
+test "an async method" {
+    assert await work() == 5
+}

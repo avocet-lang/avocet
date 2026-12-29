@@ -1,0 +1,37 @@
+use std.json
+
+fn widths(a: i8, b: u16, c: i32, d: u32) -> str {
+    return json.encode((a, b, c, d))
+}
+
+test "every narrow width encodes its value" {
+    assert widths(-128, 65535, -2147483648, 4294967295) == "[-128,65535,-2147483648,4294967295]"
+    assert widths(127, 0, 2147483647, 0) == "[127,0,2147483647,0]"
+}
+
+test "every narrow width decodes" {
+    let back = match json.decode<(i8, u16, i32, u32)>("[-5,40000,-70000,4000000000]") {
+        Ok(row) => json.encode(row)
+        Err(e) => e.msg
+    }
+    assert back == "[-5,40000,-70000,4000000000]"
+}
+
+test "narrow parts next to words and strings" {
+    let level: u8 = 200
+    let text = json.encode((true, level, "x", 9000000000, 1.5, level))
+    assert text == "[true,200,\"x\",9000000000,1.5,200]"
+    let part = match json.decode<(u8, str, i16)>("[255,\"ab\",-300]") {
+        Ok(row) => "{row.0} {row.1} {row.2}"
+        Err(e) => e.msg
+    }
+    assert part == "255 ab -300"
+}
+
+test "a value outside the declared width is an error" {
+    let small = match json.decode<(u8, u8)>("[1,256]") {
+        Ok(row) => i64(row.1)
+        Err(_) => -1
+    }
+    assert small == -1
+}

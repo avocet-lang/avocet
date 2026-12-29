@@ -907,46 +907,19 @@ fn wasm_invariant_checks_construction_assignment_and_mut_arguments() {
     }
 }
 
+/// Short circuiting, calls and nested fields: `check` and `build` agree.
 #[test]
-fn wasm_invariant_rejects_conditions_without_safe_lowering() {
-    let temp = TestTempDir::new("wasm_invariant_unsupported");
-    for (name, condition) in [
-        ("short_circuit", "v != 0 and 10 / v > 0"),
-        ("call", "positive(v)"),
-    ] {
-        let source = temp.join(format!("{name}.avo"));
-        fs::write(&source, format!("fn positive(v: i64) -> bool {{ return v > 0 }}\nstruct A {{ v: i64\n invariant {condition}\n}}\npub fn main() {{ let a = A {{ v: 1 }}\n println(a.v) }}\n")).unwrap();
-        let mut reports = Vec::new();
-        for command in ["check", "build"] {
-            let output = Command::new(avocet_bin())
-                .args([command, "--target=wasm32-wasip2", "--error-format=ai-json"])
-                .arg(&source)
-                .output()
-                .unwrap();
-            assert!(!output.status.success(), "{name} {command}: {output:?}");
-            assert!(
-                String::from_utf8_lossy(&output.stdout).contains("E4017"),
-                "{name} {command}: {output:?}"
-            );
-            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            reports.push(report["diagnostics"].clone());
-        }
-        assert_eq!(reports[0], reports[1], "{name}");
-        assert!(!source.with_extension("wasm").exists());
-    }
-    let source = temp.join("nested_field.avo");
-    fs::write(&source, "struct Inner { v: i64 }\nstruct A { inner: Inner\n invariant inner.v > 0\n}\npub fn main() { let a = A { inner: Inner { v: 1 } }\n println(a.inner.v) }\n").unwrap();
+fn wasm_invariant_accepts_the_conditions_of_contract_clauses() {
+    let temp = TestTempDir::new("wasm_invariant_conditions");
+    let source = temp.join("conditions.avo");
+    fs::write(&source, "fn positive(v: i64) -> bool { return v > 0 }\nstruct Inner { v: i64 }\nstruct A { v: i64\n inner: Inner\n invariant v != 0 and 10 / v > 0\n invariant positive(v)\n invariant inner.v > 0\n}\npub fn main() { let a = A { v: 1, inner: Inner { v: 1 } }\n println(a.inner.v) }\n").unwrap();
     for command in ["check", "build"] {
         let output = Command::new(avocet_bin())
-            .args([command, "--target=wasm32-wasip2", "--error-format=ai-json"])
+            .args([command, "--target=wasm32-wasip2"])
             .arg(&source)
             .output()
             .unwrap();
-        assert!(!output.status.success(), "{command}: {output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stdout).contains("E4017"),
-            "{command}: {output:?}"
-        );
+        assert!(output.status.success(), "{command}: {output:?}");
     }
 }
 

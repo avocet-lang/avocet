@@ -3,7 +3,7 @@
 //! Each function, method, and inline `test` is lowered into a deterministic CFG of
 //! basic blocks (`bb0`, `bb1`, ...) with explicit:
 //! - `requires` precondition checks and `old(...)` snapshots at entry
-//! - `struct invariant` checks at construction, field mutation, and method/function exit
+//! - `struct invariant` checks at construction and after a change of a field
 //! - Scoped `defer` LIFO cleanup blocks along every exit path (normal return, block exit,
 //!   `if`/`match` branches, loop exits, and `?` early-return propagation)
 //! - `ensures` postcondition checks immediately before returning
@@ -447,10 +447,12 @@ pub enum ContractCheckKind {
 /// Program point where a struct `invariant` is verified.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InvariantPhase {
+    /// After a record is built.
     Construct,
+    /// At the start of a function that the host of a WASM component calls.
     Entry,
+    /// After an assignment, a `mut` argument or a mutating method changed a part of a record.
     FieldAssign,
-    Exit,
 }
 
 impl fmt::Display for InvariantPhase {
@@ -459,7 +461,6 @@ impl fmt::Display for InvariantPhase {
             InvariantPhase::Construct => write!(f, "construct"),
             InvariantPhase::Entry => write!(f, "entry"),
             InvariantPhase::FieldAssign => write!(f, "field_assign"),
-            InvariantPhase::Exit => write!(f, "exit"),
         }
     }
 }
@@ -504,16 +505,13 @@ pub enum MirInst {
         kind: ContractCheckKind,
         condition: String,
         target: Option<String>,
-        /// The lowered condition of `assert`, `requires` and `ensures`, and the literal message
-        /// of an `assert`, if any. A `requires` of a built-in function is checked at the call,
-        /// and `target` names the function. An `invariant` keeps only the source text in
-        /// `condition`.
+        /// The lowered condition, and the literal message of an `assert`, if any. A `requires`
+        /// of a built-in function is checked at the call, and `target` names the function.
         #[serde(default)]
         operand: Option<MirOperand>,
         #[serde(default)]
         message: Option<String>,
-        /// For a `field_assign` invariant: the assignment target, whose span names the trap
-        /// site. `operand` then holds the record whose field changed.
+        /// For an `invariant`, the expression that builds the record or names the changed part.
         #[serde(default)]
         site: Option<ByteSpan>,
         span: ByteSpan,
@@ -611,14 +609,7 @@ impl fmt::Display for MirInst {
                 },
                 ContractCheckKind::Ensures => write!(f, "check_ensures({condition})"),
                 ContractCheckKind::Invariant { struct_name, phase } => {
-                    if let Some(t) = target {
-                        write!(
-                            f,
-                            "check_invariant[{struct_name}@{phase}]({t}: {condition})"
-                        )
-                    } else {
-                        write!(f, "check_invariant[{struct_name}@{phase}]({condition})")
-                    }
+                    write!(f, "check_invariant[{struct_name}@{phase}]({condition})")
                 }
                 ContractCheckKind::Assert => write!(f, "assert({condition})"),
             },
@@ -804,8 +795,12 @@ impl RcStats {
     }
 }
 
-/// A callee as the source spells it, for messages: `b#2.items.push` is `b.items.push`.
+/// A callee as the source spells it, for messages: `b#2.items.push` is `b.items.push`, and the
+/// trait method `.lib--Named-label` is `.label`.
 pub fn source_callee(callee: &str) -> String {
+    if let Some(method) = callee.strip_prefix('.') {
+        return format!(".{}", crate::source_method_name(method));
+    }
     let mut parts = callee.split('#');
     let mut out = parts.next().unwrap_or_default().to_string();
     for part in parts {

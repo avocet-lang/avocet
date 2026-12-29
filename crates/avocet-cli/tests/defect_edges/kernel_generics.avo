@@ -1,0 +1,65 @@
+use kernel_generics.lib as lib
+use std.par as par
+
+struct Box<T> {
+    items: [T]
+}
+
+impl<T> Box<T> {
+    fn picked(self, other: T, first: bool) -> [T] {
+        return par.map(self.items, |x| pick(x, other, first))
+    }
+}
+
+fn pick<T>(first: T, second: T, use_first: bool) -> T {
+    return if use_first { first } else { second }
+}
+
+fn ident<T>(x: T) -> T { return x }
+
+fn chain<A, B>(a: A, b: B, flag: bool) -> A {
+    if flag { return ident(a) }
+    let other = pick(a, a, flag)
+    return pick(a, other, true)
+}
+
+fn equal<T>(x: T, y: T) -> bool { return x == y }
+
+fn copy<T>(xs: [T]) -> [T] { return par.map(xs, |x| ident(x)) }
+
+fn choose<T>(xs: [T], ys: [T], first: bool) -> [T] {
+    return par.zip_map(xs, ys, |x, y| lib.pick(x, y, first))
+}
+
+fn last<T>(xs: [T], start: T) -> T {
+    return par.reduce(xs, start, |kept, x| chain(x, kept, true))
+}
+
+test "generic functions of this module" {
+    let xs = [1, 5, 9]
+    let limit = 5
+    assert par.map(xs, |x| pick(x, limit, x < limit)) == [1, 5, 5]
+    assert par.map(xs, |x| chain(x, 1.5, x > 1)) == xs
+    assert par.map(xs, |x| equal(x, 5)) == [false, true, false]
+    assert par.map([1.5, 2.5], |x| equal(x, 1.5)) == [true, false]
+    assert par.map(xs, ident<i64>) == xs
+}
+
+test "generic functions of another module" {
+    let xs = [1, 5, 9]
+    let limit = 5
+    assert par.map(xs, |x| lib.pick(lib.next(x), limit, x < limit)) == [2, 5, 5]
+    assert par.map(xs, |x| lib.chain(x, 1.5, x > 1)) == xs
+    assert par.map(xs, |x| lib.equal(x, 5)) == [false, true, false]
+    assert par.map([true, false], lib.same<bool>) == [true, false]
+}
+
+test "kernels in generic functions" {
+    let small: [u8] = [250, 3]
+    assert copy(small) == small
+    assert copy([1.5]) == [1.5]
+    assert choose([1, 2], [3, 4], false) == [3, 4]
+    assert choose([1.5], [2.5], true) == [1.5]
+    assert last([1, 2, 3], 0) == 3
+    assert Box { items: [1, 2] }.picked(9, false) == [9, 9]
+}

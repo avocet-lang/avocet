@@ -28,6 +28,19 @@ pub(super) fn direct_list_params(bodies: &[&MirCfgBody]) -> DirectListParams {
                 .map(|(i, _)| (cfg.name.clone(), i))
         })
         .collect();
+    // A function value is called by its type, which passes every `mut` argument by slot.
+    for rvalue in bodies
+        .iter()
+        .flat_map(|cfg| &cfg.blocks)
+        .flat_map(|bb| &bb.insts)
+    {
+        if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = rvalue
+            && let MirRvalue::Call { callee, .. } = rvalue
+            && let Some(target) = callee.strip_prefix("value.__closure$")
+        {
+            direct.retain(|(name, _)| name != target);
+        }
+    }
     loop {
         let replaced: Vec<_> = bodies
             .iter()

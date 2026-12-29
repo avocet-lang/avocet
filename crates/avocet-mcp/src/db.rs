@@ -507,6 +507,11 @@ pub fn check_virtual_file(
         diagnostics.extend(analyzed.hir_diagnostics);
 
         let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+        // Like `avocet check FILE`, a check of one file takes it as the program's entry.
+        diagnostics.extend(avocet_hir::entry_point_diagnostic(
+            &source,
+            &analyzed.hir_program,
+        ));
         let imported_kernels = if avocet_mir::hir_uses_std_par(&analyzed.hir_program)
             && !deps.imports(db).is_empty()
         {
@@ -573,7 +578,7 @@ fn native_selection_interface_eq(a: &MirProgram, b: &MirProgram) -> bool {
         && a.functions.iter().zip(&b.functions).all(|(a, b)| {
             a.sig.name == b.sig.name
                 && a.sig.is_pub == b.sig.is_pub
-                && a.sig.is_default_thunk() == b.sig.is_default_thunk()
+                && a.sig.is_synthesized() == b.sig.is_synthesized()
                 && a.sig.generic_params == b.sig.generic_params
         })
         && a.impls.len() == b.impls.len()

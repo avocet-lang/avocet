@@ -316,12 +316,25 @@ fn front_end_storage_rule_and_release_plan_reject_the_same_types() {
         for ty in &storing {
             assert_eq!(stored_scoped_capability(ty), Some(cap), "{ty}");
             assert!(planner.plan(ty).is_err(), "release plan accepted {ty}");
+            // Calls of these functions would pass or return a value that stores the capability.
+            for function in [
+                Ty::Fn {
+                    params: vec![Ty::I64, ty.clone()],
+                    ret: boxed(Ty::Unit),
+                },
+                Ty::Fn {
+                    params: vec![],
+                    ret: boxed(ty.clone()),
+                },
+            ] {
+                assert_eq!(stored_scoped_capability(&function), Some(cap), "{function}");
+            }
         }
     }
     let allowed = [
         Ty::Optional(Box::new(named(avocet_ffi::FFI_PTR, vec![Ty::U8]))),
         Ty::Fn {
-            params: vec![Ty::Optional(Box::new(scoped[0].clone()))],
+            params: vec![scoped[0].clone()],
             ret: Box::new(Ty::I64),
         },
         named("TaskHandle", vec![Ty::Optional(Box::new(Ty::I64))]),

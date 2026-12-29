@@ -8,7 +8,10 @@
 use std::collections::HashSet;
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{FnId, FnSig, HirExpr, HirExprKind, HirParam, LocalId, LocalInfo, Ty};
+use avocet_hir::{
+    FnId, FnSig, HirContract, HirExpr, HirExprKind, HirParam, InheritedClause, LocalId, LocalInfo,
+    Ty,
+};
 use avocet_parser::{BinaryOp, ContractKind};
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +23,9 @@ pub struct MirContract {
     pub kind: ContractKind,
     pub raw_text: String,
     pub span: ByteSpan,
+    /// Set for a clause of the trait method that the method implements (ADR-0030).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<InheritedClause>,
     /// Evaluates the condition. After the parameters it takes [`Self::olds`] and, if
     /// [`Self::reads_result`], the returned value.
     pub check: ClauseFn,
@@ -40,6 +46,26 @@ pub struct ClauseFn {
 }
 
 impl MirContract {
+    /// The text of the condition in the CFG, which identifies the clause among those of its
+    /// function. LLVM takes facts about parameters from the text of a `requires`, so names
+    /// that mean something else where the clause was written are kept from looking like them.
+    pub fn condition(&self) -> String {
+        let keyword = match self.kind {
+            ContractKind::Requires => "requires",
+            ContractKind::Ensures => "ensures",
+        };
+        let text = crate::cfg_builder::strip_contract_keyword(&self.raw_text, keyword);
+        match &self.inherited {
+            Some(clause)
+                if self.kind == ContractKind::Requires && !clause.names_parameters_only =>
+            {
+                let words: Vec<&str> = text.split_whitespace().collect();
+                format!("'{}'", words.join("_"))
+            }
+            _ => text,
+        }
+    }
+
     pub(crate) fn functions_mut(&mut self) -> impl Iterator<Item = &mut ClauseFn> {
         self.olds.iter_mut().chain(std::iter::once(&mut self.check))
     }
@@ -61,6 +87,9 @@ const NAMES: [(&str, &str); 4] = [
     ("$read$", "old"),
 ];
 
+/// Precedes the code of a character that a symbol cannot have, as in the type `Box<T>`.
+const ESCAPE: &str = "$-";
+
 /// Whether `callee` is a function generated for a part of a clause.
 pub fn is_clause_fn(callee: &str) -> bool {
     NAMES.iter().any(|(prefix, _)| callee.starts_with(prefix))
@@ -75,13 +104,31 @@ pub fn is_clause_symbol(symbol: &str) -> bool {
 
 /// A function's name for messages: `requires of f` for a function that a clause of `f` became.
 pub fn source_function(name: &str) -> String {
+    if let Some((owner, _)) = name.split_once(avocet_hir::INVARIANT_FN) {
+        return format!("invariant of {owner}");
+    }
     NAMES
         .iter()
         .find_map(|(prefix, part)| {
             let (owner, _) = name.strip_prefix(prefix)?.rsplit_once('$')?;
+            let mut parts = owner.split(ESCAPE);
+            let mut owner = parts.next()?.to_string();
+            for part in parts {
+                let (code, rest) = part.split_at_checked(2)?;
+                owner.push(char::from(u8::from_str_radix(code, 16).ok()?));
+                owner.push_str(rest);
+            }
+            // `Item.lib--Named-label` is `Item.label`.
+            let owner = match owner.rsplit_once('-') {
+                Some((owner, method)) => {
+                    let (ty, _) = owner.rsplit_once('.').unwrap_or((owner, ""));
+                    format!("{ty}.{method}")
+                }
+                None => owner,
+            };
             Some(format!("{part} of {}", owner.replace('$', ".")))
         })
-        .unwrap_or_else(|| name.to_string())
+        .unwrap_or_else(|| crate::source_method_name(name).to_string())
 }
 
 /// Whether a call of `callee` leaves the reference counts of its arguments as they were: the
@@ -90,6 +137,7 @@ pub(crate) fn shares_nothing(callee: &str) -> bool {
     ["$requires$", "$ensures$", "$read$"]
         .iter()
         .any(|prefix| callee.starts_with(prefix))
+        || callee.contains(avocet_hir::INVARIANT_FN)
 }
 
 /// Generates the functions of the clauses of one function or method.
@@ -109,13 +157,9 @@ pub(crate) struct ClauseBuilder<'a> {
 }
 
 impl ClauseBuilder<'_> {
-    /// `condition` is the lowered form of `hir`.
-    pub(crate) fn clause(
-        &mut self,
-        (kind, raw_text, span): (ContractKind, &str, ByteSpan),
-        hir: &HirExpr,
-        mut condition: MirExpr,
-    ) -> MirContract {
+    /// `condition` is the lowered form of the condition of `clause`.
+    pub(crate) fn clause(&mut self, clause: &HirContract, mut condition: MirExpr) -> MirContract {
+        let kind = clause.kind;
         let mut locals = self.clause_locals();
         let mut olds = Vec::new();
         let mut old_locals = Vec::new();
@@ -189,12 +233,13 @@ impl ClauseBuilder<'_> {
         let check = self.function(name, condition, Ty::Bool, locals, &extra);
         let mut equal_lengths = Vec::new();
         if kind == ContractKind::Requires {
-            equal_list_lengths(hir, &mut equal_lengths);
+            equal_list_lengths(&clause.condition, &mut equal_lengths);
         }
         MirContract {
             kind,
-            raw_text: raw_text.to_string(),
-            span,
+            raw_text: clause.raw_text.clone(),
+            span: clause.span,
+            inherited: clause.inherited.clone(),
             check,
             olds: generated,
             reads_result: result.is_some(),
@@ -205,6 +250,13 @@ impl ClauseBuilder<'_> {
     fn name(&self, word: &str) -> String {
         // A `.` in the name of a callee separates a module or a type from it.
         let owner = self.owner.replace(" as ", "$").replace('.', "$");
+        let owner: String = owner
+            .bytes()
+            .map(|b| match b {
+                b if b.is_ascii_alphanumeric() || b"_$-".contains(&b) => char::from(b).to_string(),
+                b => format!("{ESCAPE}{b:02x}"),
+            })
+            .collect();
         format!("${word}${owner}${}", self.out.len() - self.first_out)
     }
 

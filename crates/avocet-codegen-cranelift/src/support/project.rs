@@ -213,7 +213,7 @@ fn native_project_selection(
                 module_diagnostics.push(previous.diagnostics.clone());
                 for (function, id) in mir.functions.iter().zip(fn_ids) {
                     if let Some(id) = id
-                        && (function.sig.is_pub || function.sig.is_default_thunk())
+                        && (function.sig.is_pub || function.sig.is_synthesized())
                     {
                         imported_fns.insert((name.to_string(), function.sig.name.clone()), id);
                     }
@@ -287,7 +287,7 @@ fn native_project_selection(
             });
             for (function, id) in mir.functions.iter().zip(meta.fn_ids) {
                 if let Some(id) = id
-                    && (function.sig.is_pub || function.sig.is_default_thunk())
+                    && (function.sig.is_pub || function.sig.is_synthesized())
                 {
                     imported_fns.insert((name.to_string(), function.sig.name.clone()), id);
                 }
@@ -369,7 +369,7 @@ fn native_module_selection_once(
         } else {
             for (function, id) in program.functions.iter().zip(fn_ids) {
                 if let Some(id) = id
-                    && (function.sig.is_pub || function.sig.is_default_thunk())
+                    && (function.sig.is_pub || function.sig.is_synthesized())
                 {
                     imported_fns.insert((module.to_string(), function.sig.name.clone()), id);
                 }

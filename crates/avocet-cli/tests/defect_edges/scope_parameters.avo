@@ -1,0 +1,114 @@
+use std.time as time
+
+struct Row {
+    name: str
+    items: [i64]
+}
+
+async fn double(n: i64) -> i64 {
+    return n * 2
+}
+
+async fn later(xs: [str], n: i64) -> str {
+    await time.sleep(time.ms(n))
+    return xs.join("-")
+}
+
+async fn sum_doubles(s: TaskScope, a: i64, b: i64) -> i64 {
+    let left = s.spawn(|| double(a))
+    let right = s.spawn(|| double(b))
+    return await left + await right
+}
+
+fn start(s: TaskScope, n: i64) {
+    let xs = ["a{n}", "b"]
+    let row = Row { name: "r{n}", items: [n, n] }
+    s.spawn(|| async {
+        await time.sleep(time.ms(20))
+        assert xs[0] == "a{n}"
+        assert row.name == "r{n}" and row.items.len() == 2
+    })
+}
+
+async fn nested(s: TaskScope, depth: i64) -> i64 {
+    if depth == 0 { return 1 }
+    let mut total = 0
+    for i in 0..2 {
+        let h = s.spawn(|| double(i))
+        total += await h
+    }
+    return total + await nested(s, depth - 1)
+}
+
+async fn both(s: TaskScope, n: i64) -> i64 {
+    let mine = s.spawn(|| double(n))
+    let inner = await task.scope(|t| async {
+        await sum_doubles(t, n, n)
+    })
+    return inner + await mine
+}
+
+async fn text(s: TaskScope, prefix: str) -> str {
+    let words = [prefix, prefix + "!"]
+    let h = s.spawn(|| later(words, 5))
+    return await h
+}
+
+test "a helper awaits its tasks" {
+    let total = await task.scope(|s| sum_doubles(s, 2, 3))
+    assert total == 10
+}
+
+test "tasks outlive the helper that starts them" {
+    let done = await task.scope(|s| async {
+        for i in 0..5 {
+            start(s, i)
+        }
+        await time.sleep(time.ms(60))
+        let xs = ["z", "y"]
+        let junk = xs.join(",")
+        junk.len()
+    })
+    assert done == 3
+}
+
+test "recursion and heap results" {
+    let n = await task.scope(|s| nested(s, 3))
+    assert n == 7
+    let t = await task.scope(|s| async {
+        let a = await text(s, "p")
+        let b = await text(s, "q")
+        a + b
+    })
+    assert t == "p-p!q-q!"
+}
+
+test "the outer scope in an inner one" {
+    let n = await task.scope(|s| async {
+        let inner = await task.scope(|t| async {
+            start(s, 1)
+            await sum_doubles(t, 1, 1) + await sum_doubles(s, 2, 2)
+        })
+        inner
+    })
+    assert n == 12
+}
+
+test "an inner scope uses the outer one" {
+    let words = ["a", "b"]
+    let n = await task.scope(|s| async {
+        let first = s.spawn(|| double(4))
+        await task.scope(|t| async {
+            let h = s.spawn(|| later(words, 1))
+            let k = t.spawn(|| double(1))
+            let text = await h
+            text.len() + await k + await first
+        })
+    })
+    assert n == 13
+}
+
+test "a helper opens its own scope" {
+    let n = await task.scope(|s| both(s, 3))
+    assert n == 18
+}

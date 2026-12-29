@@ -264,9 +264,10 @@ impl Formatter<'_> {
                     .chars()
                     .all(|c| matches!(c, ' ' | '?'))
             });
+            // Nothing follows the list at `last`, so the lists before it are the rest.
             last.and_then(|i| self.pick_list(&inside[i..], line.clone()))
                 .or_else(|| self.only_item_fits(list).then_some(list.region))
-                .or_else(|| self.pick_list(inside, line.clone()))
+                .or_else(|| self.pick_list(&inside[..last.unwrap_or(inside.len())], line.clone()))
         })
     }
 
@@ -1193,6 +1194,10 @@ impl Formatter<'_> {
                     self.fmt_type(ret);
                 }
             }
+            TypeKind::Mut(inner) => {
+                self.push("mut ");
+                self.fmt_type(inner);
+            }
             TypeKind::Error => self.push("<error>"),
         }
     }
@@ -1334,7 +1339,7 @@ impl Formatter<'_> {
     }
 
     fn fmt_expr(&mut self, expr: &Expr) {
-        // Parentheses, literals, closures and match arms allow struct literals again.
+        // Delimiters, closures and match arms allow struct literals again.
         if self.before_block {
             match &expr.kind {
                 ExprKind::StructLit { .. } => {
@@ -1342,7 +1347,10 @@ impl Formatter<'_> {
                     self.fmt_before_block(false, |f| f.fmt_expr(expr));
                     return self.push_char(')');
                 }
-                ExprKind::TupleLit(_) | ExprKind::MapLit(_) | ExprKind::Lambda { .. } => {
+                ExprKind::ListLit(_)
+                | ExprKind::TupleLit(_)
+                | ExprKind::MapLit(_)
+                | ExprKind::Lambda { .. } => {
                     return self.fmt_before_block(false, |f| f.fmt_expr(expr));
                 }
                 _ => {}
@@ -1503,7 +1511,9 @@ impl Formatter<'_> {
                 }
                 let from = generic_args.last().map_or(callee.span.end, |g| g.span.end);
                 let region = from..expr.span.end;
-                self.fmt_items(args, PARENS, region, |a| a.span, Self::fmt_expr);
+                self.fmt_before_block(false, |f| {
+                    f.fmt_items(args, PARENS, region, |a| a.span, Self::fmt_expr);
+                });
             }
             ExprKind::NamedArg { name, value } => {
                 self.push(&name.name);
@@ -1543,7 +1553,7 @@ impl Formatter<'_> {
                     self.push_char(')');
                 }
                 self.push_char('[');
-                self.fmt_expr(index);
+                self.fmt_before_block(false, |f| f.fmt_expr(index));
                 self.push_char(']');
             }
             ExprKind::Try(inner) => {
@@ -1559,7 +1569,7 @@ impl Formatter<'_> {
             }
             ExprKind::Old { inner, .. } => {
                 self.push("old(");
-                self.fmt_expr(inner);
+                self.fmt_before_block(false, |f| f.fmt_expr(inner));
                 self.push_char(')');
             }
             ExprKind::If {

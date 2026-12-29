@@ -1,0 +1,155 @@
+use mut_closures.lib as lib
+
+struct Op {
+    apply: fn(mut i64, i64) -> bool
+}
+
+struct Point {
+    x: i64
+    tags: [str]
+}
+
+enum Shape {
+    Dot
+    Line(i64)
+}
+
+fn pick(up: bool) -> fn(mut i64) {
+    if up { return |x: mut i64| { x += 1 } }
+    return |x| { x -= 1 }
+}
+
+fn run(step: fn(mut i64), n: i64) -> i64 {
+    let mut value = n
+    step(value)
+    return value
+}
+
+fn both<A, B>(a: mut A, b: mut B, f: fn(mut A, mut B)) { f(a, b) }
+
+test "a parameter with and without its type" {
+    let bump = |x: mut i64| { x += 1 }
+    let mut n = 1
+    bump(n)
+    bump(n)
+    assert n == 3
+    assert run(bump, 4) == 5
+    assert run(|x| { x *= 3 }, 4) == 12
+}
+
+test "chosen and stored closures" {
+    let mut n = 5
+    pick(true)(n)
+    pick(true)(n)
+    pick(false)(n)
+    assert n == 6
+    let op = Op { apply: |x, by| {
+        x += by
+        x > 10
+    } }
+    let apply = op.apply
+    assert not apply(n, 2)
+    assert apply(n, 5)
+    assert n == 13
+    let steps = [|x: mut i64| { x += 1 }, |x: mut i64| { x *= 2 }]
+    for step in steps { step(n) }
+    assert n == 28
+}
+
+test "values on the heap" {
+    let mut name = "a"
+    let grow = |s: mut str, more: str| { s += more }
+    let before = name
+    grow(name, "bc")
+    assert name == "abc" and before == "a"
+    let mut xs = [1, 2]
+    let kept = xs
+    let push = |list: mut [i64]| { list.push(9) }
+    push(xs)
+    assert xs == [1, 2, 9] and kept == [1, 2]
+    let set = |list: mut [i64]| {
+        for i in 0..list.len() {
+            list[i] = 7
+        }
+    }
+    let copy = xs
+    set(xs)
+    assert xs == [7, 7, 7] and copy == [1, 2, 9]
+}
+
+test "fields, elements and map entries" {
+    let mut p = Point { x: 1, tags: ["a"] }
+    let q = p
+    let step = |x: mut i64| { x += 1 }
+    step(p.x)
+    let tag = |t: mut str| { t += "!" }
+    tag(p.tags[0])
+    let push = |ts: mut [str]| { ts.push("z") }
+    push(p.tags)
+    assert p.x == 2 and p.tags == ["a!", "z"]
+    assert q.x == 1 and q.tags == ["a"]
+    let mut xs = [1, 2, 3]
+    step(xs[1])
+    assert xs == [1, 3, 3]
+    let mut m = {"k": 1}
+    step(m["k"])
+    assert m["k"] == 2
+}
+
+test "small, optional and enum values" {
+    let mut b: u8 = 250
+    let raise = |v: mut u8| { v += 5 }
+    raise(b)
+    assert b == u8(255)
+    let mut ok = false
+    let flip = |v: mut bool| { v = not v }
+    flip(ok)
+    assert ok
+    let mut f = 1.5
+    let half = |v: mut f64| { v /= 2.0 }
+    half(f)
+    assert f == 0.75
+    let mut o: i64? = none
+    let some = |v: mut i64?| { v = 4 }
+    some(o)
+    assert (o ?? 0) == 4
+    let mut s = Shape.Dot
+    let line = |v: mut Shape| { v = Shape.Line(3) }
+    line(s)
+    assert s == Shape.Line(3)
+}
+
+test "generic functions" {
+    let mut n = 3
+    lib.twice(n, |x| { x *= 2 })
+    assert n == 12
+    let mut s = "a"
+    lib.twice(s, |x| { x += "b" })
+    assert s == "abb"
+    both(n, s, |x, y| {
+        x += 1
+        y = "{x}"
+    })
+    assert n == 13 and s == "13"
+}
+
+test "captures" {
+    let by = 10
+    let words = ["p", "q"]
+    let mut n = 1
+    let mut s = ""
+    let step = |x: mut i64, t: mut str| {
+        x += by
+        t += words[1]
+    }
+    step(n, s)
+    step(n, s)
+    assert n == 21 and s == "qq"
+}
+
+test "a value read for another argument" {
+    let add = |x: mut i64, by: i64| { x += by }
+    let mut n = 2
+    add(n, n)
+    assert n == 4
+}

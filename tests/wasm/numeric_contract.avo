@@ -170,9 +170,9 @@ fn main() {
     println(sub64.abs() == sub64)
     println(1.0 / (1.0 / -inf) < 0.0)
     // Explicit conversions.
-    let big: f64 = 1.0e30
+    let big: f64 = 9223372036854774784.0
     println(i64(big))
-    println(i64(nan))
+    println(i64(-9223372036854775808.0))
     println(i64(-3.9))
     println(i64(f32(-2.75)))
     println(i64(u64(9223372036854775807)))

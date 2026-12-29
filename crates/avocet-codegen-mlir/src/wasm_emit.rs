@@ -19,7 +19,7 @@ use crate::dialect::{
 };
 use crate::wasm_runtime::*;
 use crate::wasm_system::{self, Operation, Return as SystemReturn, Value as SystemValue};
-use crate::wit::{WitGenerationReport, to_wit_ident};
+use crate::wit::{WitGenerationReport, wit_fn_ident};
 
 // ============================================================================
 // WebAssembly Binary Constants (Core 1.0 & Component Model 0.2)
@@ -313,8 +313,7 @@ pub(crate) fn emit_wasm_module(
         })
     };
     let has_stdout = heap_stats || uses(|name| matches!(name, "$print" | "$println"));
-    let has_system =
-        uses(|name| wasm_system::operation(name).is_some() || name == "std.time.Instant.elapsed");
+    let has_system = uses(|name| wasm_system::operation(name).is_some());
     let sys_index = has_system.then_some(u32::from(has_stdout));
     let imports = u32::from(has_stdout) + u32::from(has_system);
     let fd_write_sig = has_stdout.then(|| {
@@ -591,7 +590,7 @@ pub(crate) fn emit_wasm_module(
             exports.push((f.name.clone(), EXPORT_FUNC, fn_idx));
             exported_functions.push(f.name.clone());
         }
-        let kebab = to_wit_ident(&f.name);
+        let kebab = wit_fn_ident(&f.name);
         if kebab != f.name && seen_export_names.insert(kebab.clone()) {
             exports.push((kebab.clone(), EXPORT_FUNC, fn_idx));
             exported_functions.push(kebab);
@@ -3801,10 +3800,7 @@ impl<'a> WasmFnCompiler<'a> {
     ) -> Option<WasmValType> {
         let (first, _) = args.first()?;
         let (scale, op) = match callee {
-            "std.time.ns" | "std.time.Duration.as_nanos" => (1, None),
-            "std.time.us" => (1_000, Some(0x7E)),
-            "std.time.ms" => (1_000_000, Some(0x7E)),
-            "std.time.sec" => (1_000_000_000, Some(0x7E)),
+            "std.time.Duration.as_nanos" => (1, None),
             "std.time.Duration.as_micros" => (1_000, Some(0x7F)),
             "std.time.Duration.as_millis" => (1_000_000, Some(0x7F)),
             "std.time.Duration.as_secs" => (1_000_000_000, Some(0x7F)),
@@ -3821,32 +3817,6 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.extend(1_000_000_000_f64.to_le_bytes());
                 self.code.push(0xA3);
                 return Some(WasmValType::F64);
-            }
-            "std.time.Duration.abs" => {
-                self.code.extend([0x42, 0]);
-                self.emit_get(first, WasmValType::I64);
-                self.code.push(0x7D);
-                self.emit_get(first, WasmValType::I64);
-                self.emit_get(first, WasmValType::I64);
-                self.code.extend([0x42, 0, 0x53, 0x1B]);
-                return Some(WasmValType::I64);
-            }
-            "std.time.Instant.elapsed" => {
-                self.emit_system_call(wasm_system::operation("std.time.now")?, &[])?;
-                self.emit_get(first, WasmValType::I64);
-                self.code.push(0x7D);
-                return Some(WasmValType::I64);
-            }
-            "std.time.Duration.mul" | "std.time.Instant.since" | "std.time.Instant.plus" => {
-                let (second, _) = args.get(1)?;
-                self.emit_get(first, WasmValType::I64);
-                self.emit_get(second, WasmValType::I64);
-                self.code.push(match callee {
-                    "std.time.Duration.mul" => 0x7E,
-                    "std.time.Instant.since" => 0x7D,
-                    _ => 0x7C,
-                });
-                return Some(WasmValType::I64);
             }
             _ => return None,
         };

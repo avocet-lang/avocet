@@ -3,9 +3,9 @@ title: 트레이트 메서드의 계약을 구현 메서드가 물려받는다
 id: ADR-0030
 type: adr
 status: active
-implementation: not-started
+implementation: complete
 since: v0.1.10
-last-reviewed: 2026-12-28
+last-reviewed: 2026-12-30
 related: [ADR-0028, DESIGN-MIR-005]
 ---
 
@@ -13,7 +13,7 @@ related: [ADR-0028, DESIGN-MIR-005]
 
 ## Context
 
-[문법](../spec/grammar-ebnf.md)은 트레이트 메서드에 `requires`와 `ensures`를 허용하지만, 컴파일러는 이를 진단 없이 무시한다. 구현체를 직접 부를 때도, 제네릭 함수에서 트레이트 메서드로 부를 때도 위반이 드러나지 않는다. [압축 명세](../spec/avocet-spec.ko.md)는 구현이 계약을 물려받는지 정하지 않는다.
+[문법](../spec/grammar-ebnf.md)은 트레이트 메서드에 `requires`와 `ensures`를 허용하지만, 이 결정 전의 컴파일러는 이를 진단 없이 무시했다. 구현체를 직접 부를 때도, 제네릭 함수에서 트레이트 메서드로 부를 때도 위반이 드러나지 않았고, [압축 명세](../spec/avocet-spec.ko.md)는 구현이 계약을 물려받는지 정하지 않았다.
 
 ## Decision
 
@@ -47,7 +47,7 @@ related: [ADR-0028, DESIGN-MIR-005]
 
 컴파일 오류와 실행 중의 계약 위반은 원인과 책임이 다르므로 주 위치도 다르게 정한다.
 
-**컴파일 오류.** 잘못은 구현체의 선언에 있다. 구현체의 `requires`는 새 오류 코드로 거부한다. 코드는 구현할 때 `E40xx`에서 하나 할당하고 [진단 레퍼런스](../reference/diagnostics.md)에 추가한다.
+**컴파일 오류.** 잘못은 구현체의 선언에 있다. 구현체의 `requires`는 [`E4032`](../reference/diagnostics.md)로 거부한다.
 
 | 위치 | 가리키는 곳 |
 | --- | --- |
@@ -60,16 +60,16 @@ related: [ADR-0028, DESIGN-MIR-005]
 
 ## Alternatives
 
-- **계약을 무시한다.** 현재 동작이다. 선언한 조건이 검사된다고 믿게 하므로 채택하지 않는다.
+- **계약을 무시한다.** 이전 동작이다. 선언한 조건이 검사된다고 믿게 하므로 채택하지 않는다.
 - **트레이트의 계약 선언을 거부한다.** 구현은 간단하지만 구현마다 같은 계약을 반복해야 하고 빠뜨려도 알 수 없다.
 - **구현체의 `requires`를 AND로 결합한다.** 트레이트의 계약을 지킨 호출이 구현체의 추가 조건 때문에 실패할 수 있다.
 - **구현체의 `requires`를 OR로 결합해 완화만 허용한다.** 안전하지만 결합 규칙이 `ensures`와 달라지고, 적은 조건이 왜 검사되지 않는지 알기 어렵다.
 
 ## Consequences
 
-지금까지 위반을 무시하고 실행되던 프로그램이 트랩할 수 있고, 트레이트 구현에 `requires`를 적은 프로그램은 컴파일되지 않는다. 두 변경을 `CHANGELOG`에 알린다. 트레이트의 계약을 바꾸면 구현 모듈을 다시 검사해야 하며, 다른 모듈의 구현이 쓸 수 있게 모듈 export에 계약을 담아야 한다. 구현과 검증은 [hotfix 계획](../hotfix/2026-12-28-trait-method-contract.md)에서 추적하며, 압축 명세의 규칙은 구현과 같은 커밋에서 추가한다.
+지금까지 위반을 무시하고 실행되던 프로그램이 트랩할 수 있고, 트레이트 구현에 `requires`를 적은 프로그램은 컴파일되지 않는다. 두 변경을 `CHANGELOG`에 알린다. 트레이트의 계약을 바꾸면 구현 모듈을 다시 검사해야 하며, 다른 모듈의 구현이 쓸 수 있게 모듈 export에 계약을 담아야 한다. 구현과 검증 결과는 [hotfix 기록](../hotfix/completed/2026-12-28-trait-method-contract.md)에 있다.
 
 ## Related Documents
 
-- [트레이트 메서드 계약 hotfix](../hotfix/2026-12-28-trait-method-contract.md)
+- [트레이트 메서드 계약 hotfix](../hotfix/completed/2026-12-28-trait-method-contract.md)
 - [계약식 하강 설계](../design/mir/contract-clauses.md)

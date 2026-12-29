@@ -74,3 +74,32 @@ fn generated_equality_functions_follow_the_compared_structure() {
         "names and objects are deterministic"
     );
 }
+
+/// An invariant is a function of its own, and the functions that build the record call it.
+#[test]
+fn a_new_invariant_recompiles_the_functions_that_check_it() {
+    let source = |invariants: &str| {
+        format!(
+            "pub struct P {{\n    a: i64\n{invariants}}}\n\n\
+             pub fn make(x: i64) -> i64 {{\n    let p = P {{ a: x }}\n    return p.a\n}}\n\n\
+             pub fn other(x: i64) -> i64 {{\n    return x + 1\n}}\n"
+        )
+    };
+    let mut project = IncrementalProject::new();
+    project.add_module("app", "src/app.avo", source("    invariant a > 0\n"));
+    let cold = project.rebuild().unwrap();
+    assert!(!cold.has_errors(), "{:?}", cold.diagnostics);
+    assert_eq!(cold.total_functions, 3, "make, other and the invariant");
+
+    // Another condition: only the invariant's function changes.
+    project.update_module("app", source("    invariant a > 1\n"));
+    let changed = project.rebuild().unwrap();
+    assert!(!changed.has_errors(), "{:?}", changed.diagnostics);
+    assert_eq!(changed.functions_cached, 1, "{changed:?}");
+
+    // One more invariant: its function and `make`, which calls it.
+    project.update_module("app", source("    invariant a > 1\n    invariant a < 9\n"));
+    let added = project.rebuild().unwrap();
+    assert_eq!(added.functions_recompiled, 2, "{added:?}");
+    assert_eq!(added.functions_cached, 2);
+}

@@ -48,7 +48,7 @@
 
 ### 결과물 비교
 
-`tests`, `examples`, `testset`의 `.avo` 660개를 두 컴파일러로 처리했다. `check --dump-mir` 출력, Debug 오브젝트 508개, Release LLVM IR 491개가 같다. [`deep_block_nesting.avo`](../../hotfix/2026-12-28-deep-block-nesting.md)는 두 컴파일러 모두 스택 오버플로로 끝난다.
+`tests`, `examples`, `testset`의 `.avo` 660개를 두 컴파일러로 처리했다. `check --dump-mir` 출력, Debug 오브젝트 508개, Release LLVM IR 491개가 같다. [`deep_block_nesting.avo`](../../hotfix/completed/2026-12-28-deep-block-nesting.md)는 두 컴파일러 모두 스택 오버플로로 끝난다.
 
 ## 재현 방법
 

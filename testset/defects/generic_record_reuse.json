@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "generic_record_reuse.avo",
+      "name": "records with different type arguments do not share memory",
+      "status": "success"
+    }
+  ]
+}

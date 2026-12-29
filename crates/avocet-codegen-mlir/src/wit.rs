@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use avocet_hir::{HirEnum, HirEnumVariantKind, HirStruct, Ty};
-use avocet_mir::{MirFn, MirProgram};
+use avocet_hir::{HirEnum, HirEnumVariantKind, HirStruct, IMPL_FN, Ty, decode_symbol};
+use avocet_mir::{MirFn, MirProgram, source_method_name};
 
 /// Options controlling WIT package/interface/world generation.
 #[derive(Clone, Debug)]
@@ -98,6 +98,22 @@ const WIT_KEYWORDS: &[&str] = &[
     "with",
 ];
 
+/// The WIT identifier of the function or method that MIR calls `name`: `Item.lib--Named-label`
+/// is `item-label`, and so is `lib--Named-label$impl$Item`.
+pub(crate) fn wit_fn_ident(name: &str) -> String {
+    if let Some((method, target)) = name.split_once(IMPL_FN) {
+        let target = decode_symbol(target);
+        return to_wit_ident(&format!("{target}.{}", source_method_name(method)));
+    }
+    match name.rsplit_once('-') {
+        Some((owner, method)) => {
+            let target = owner.rsplit_once('.').map_or("", |(target, _)| target);
+            to_wit_ident(&format!("{target}.{method}"))
+        }
+        None => to_wit_ident(name),
+    }
+}
+
 /// Converts an Avocet identifier (`PascalCase`, `snake_case`, or dotted) into a canonical
 /// WIT `kebab-case` identifier, escaping WIT keywords with `%` if necessary.
 pub fn to_wit_ident(raw: &str) -> String {
@@ -182,7 +198,7 @@ pub fn ty_to_wit(ty: &Ty) -> String {
             (o, e) => format!("result<{}, {}>", ty_to_wit(o), ty_to_wit(e)),
         },
         Ty::Named { name, .. } => to_wit_ident(name),
-        Ty::Unit | Ty::Error | Ty::Fn { .. } => "s64".to_string(),
+        Ty::Unit | Ty::Error | Ty::Fn { .. } | Ty::Mut(_) => "s64".to_string(),
     }
 }
 
@@ -282,7 +298,7 @@ impl<'a> WitInterface<'a> {
             .filter(|f| {
                 f.sig.is_pub
                     && f.sig.generic_params.is_empty()
-                    && !f.sig.is_default_thunk()
+                    && !f.sig.is_synthesized()
                     && f.sig.name != "main"
             })
             .collect();
@@ -306,6 +322,15 @@ impl<'a> WitInterface<'a> {
                 if m.sig.is_pub && m.sig.generic_params.is_empty() {
                     methods.push((name.as_str(), m));
                 }
+            }
+        }
+
+        for f in program.functions.iter().filter(|f| f.sig.is_pub) {
+            if let Some((_, target)) = f.sig.name.split_once(IMPL_FN)
+                && let Some(name) = pub_type_names.get(decode_symbol(target).as_str())
+                && f.sig.generic_params.is_empty()
+            {
+                methods.push((name, f));
             }
         }
 
@@ -576,7 +601,7 @@ impl<'a> WitInterface<'a> {
                 .into_iter()
                 .try_for_each(|ty| self.validate_ty(ty, &mut stack, &invalid_local, false))
             {
-                let decl = format!("{target}.{}", m.sig.name);
+                let decl = format!("{target}.{}", source_method_name(&m.sig.name));
                 errors.push(WitExportError {
                     declaration: decl.clone(),
                     span: m.sig.span,
@@ -638,7 +663,9 @@ impl<'a> WitInterface<'a> {
             | Ty::F32
             | Ty::F64
             | Ty::Str => Ok(()),
-            Ty::Map { .. } | Ty::Fn { .. } | Ty::Unit | Ty::Error => Err(format!("type '{ty}'")),
+            Ty::Map { .. } | Ty::Fn { .. } | Ty::Mut(_) | Ty::Unit | Ty::Error => {
+                Err(format!("type '{ty}'"))
+            }
             Ty::Tuple(elems) if elems.is_empty() => Err(format!("type '{ty}'")),
             Ty::Tuple(elems) => elems.iter().try_for_each(|e| {
                 self.validate_ty(e, stack, invalid_local, skip_other_local_errors)
@@ -879,7 +906,8 @@ pub fn wit_name_collisions(program: &MirProgram) -> Vec<WitNameCollision> {
         collect_collisions(variants, &mut out);
     }
     let mut add_function = |f: &MirFn, target: Option<&str>| {
-        let name = target.map_or_else(|| f.sig.name.clone(), |t| format!("{t}_{}", f.sig.name));
+        let source_name = source_method_name(&f.sig.name);
+        let name = target.map_or_else(|| source_name.to_owned(), |t| format!("{t}_{source_name}"));
         let original = program
             .functions
             .iter()
@@ -887,7 +915,9 @@ pub fn wit_name_collisions(program: &MirProgram) -> Vec<WitNameCollision> {
             .find(|template| {
                 template.sig.span == f.sig.span && !template.sig.generic_params.is_empty()
             })
-            .map_or(f.sig.name.as_str(), |template| template.sig.name.as_str());
+            .map_or(source_name, |template| {
+                source_method_name(&template.sig.name)
+            });
         let declaration = target.map_or_else(|| original.to_owned(), |t| format!("{t}.{original}"));
         add_name(
             &mut interface,
@@ -1137,7 +1167,10 @@ fn emit_wit_func(out: &mut String, f: &MirFn) -> String {
 }
 
 fn emit_wit_method(out: &mut String, target_name: &str, m: &MirFn) -> String {
-    let wname = to_wit_ident(&format!("{target_name}_{}", m.sig.name));
+    let wname = to_wit_ident(&format!(
+        "{target_name}_{}",
+        source_method_name(&m.sig.name)
+    ));
     for ct in &m.sig.contract_texts {
         let _ = writeln!(out, "    /// {}", ct.trim());
     }

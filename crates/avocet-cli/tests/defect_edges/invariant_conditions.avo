@@ -1,0 +1,217 @@
+const LIMIT: i64 = 3
+
+struct Range {
+    low: i64
+    high: i64
+}
+
+struct Batch {
+    items: [i64]
+    invariant items.len <= LIMIT
+    invariant items.len == 0 or items[0] > 0
+}
+
+struct Window {
+    range: Range
+    name: str
+    invariant range.low <= range.high
+    invariant name.len() > 0 and name < "z"
+}
+
+enum Kind {
+    Small
+    Big(i64)
+}
+
+fn size_of(kind: Kind) -> i64 {
+    return match kind {
+        Kind.Small => 1,
+        Kind.Big(n) => n,
+    }
+}
+
+struct Mixed {
+    ratio: f32
+    small: u8
+    pair: (i64, str)
+    maybe: i64?
+    kind: Kind
+    table: {str: i64}
+    invariant ratio < 1.5
+    invariant small < 200
+    invariant pair.0 > 0 and pair.1 != ""
+    invariant maybe == none or (maybe ?? 0) > 2
+    invariant size_of(kind) < 10
+    invariant table.len < 3 and (table.get("a") ?? 1) > 0
+    invariant match kind { Kind.Small => true, Kind.Big(n) => n != 5 }
+}
+
+struct Box<T> {
+    value: T
+    items: [T]
+    count: i64
+    invariant items.len == count
+    invariant count >= 0
+}
+
+impl<T> Box<T> {
+    fn add(mut self, item: T) {
+        self.items = self.items.concat([item])
+    }
+}
+
+struct Outer {
+    window: Window
+    rows: [Batch]
+    map: {str: Batch}
+    invariant rows.len + map.len < 4
+    invariant window.range.high < 100
+}
+
+fn range(low: i64, high: i64) -> Range { return Range { low: low, high: high } }
+fn window() -> Window { return Window { range: range(1, 3), name: "w" } }
+fn mixed() -> Mixed {
+    return Mixed { ratio: 0.5, small: 3, pair: (1, "p"), maybe: none, kind: Kind.Small, table: {"a": 1} }
+}
+fn outer() -> Outer {
+    return Outer { window: window(), rows: [Batch { items: [1] }], map: {"k": Batch { items: [2] }} }
+}
+fn grow(n: mut i64) { n += 100 }
+fn push(xs: mut [i64], x: i64) { xs.push(x) }
+fn drop_high(r: mut Range) { r.high = 0 }
+
+test "valid values" {
+    let mut b = Batch { items: [1, 2] }
+    b.items.push(3)
+    b.items[1] = 9
+    b.items = [4]
+    push(b.items, 5)
+    assert b.items.len == 2
+    let mut w = window()
+    w.range.high = 7
+    w.range = range(0, 0)
+    w.name = "abc"
+    let mut m = mixed()
+    m.ratio = 1.25
+    m.small += 10
+    m.pair = (4, "q")
+    m.maybe = 3
+    m.kind = Kind.Big(9)
+    m.table["b"] = 4
+    let mut o = outer()
+    o.window.range.high += 50
+    o.rows[0].items.push(4)
+    o.map["k"].items.push(4)
+    o.map["z"] = Batch { items: [1, 2, 3] }
+    assert o.map["k"].items.len == 2
+    let c = Box { value: "s", items: ["a", "b"], count: 2 }
+    assert c.count == 2
+    println("{w.range.high} {m.small} {o.window.range.high} {b.items.len}")
+}
+
+// E3014
+test "a list that is too long" {
+    let b = Batch { items: [1, 2, 3, 4] }
+    println("{b.items.len}")
+}
+
+// E3014
+test "push to a field" {
+    let mut b = Batch { items: [1, 2, 3] }
+    b.items.push(4)
+}
+
+// E3014
+test "an element of a field" {
+    let mut b = Batch { items: [1, 2, 3] }
+    b.items[0] = -1
+}
+
+// E3014
+test "a mut argument" {
+    let mut b = Batch { items: [1, 2, 3] }
+    push(b.items, 4)
+}
+
+// E3014
+test "a nested field" {
+    let mut w = window()
+    w.range.low = 5
+}
+
+// E3014
+test "a nested mut argument" {
+    let mut w = window()
+    drop_high(w.range)
+}
+
+// E3014
+test "a scalar in a nested record" {
+    let mut o = outer()
+    grow(o.window.range.high)
+}
+
+// E3014
+test "text order" {
+    let mut w = window()
+    w.name = "zz"
+}
+
+// E3014
+test "f32" {
+    let mut m = mixed()
+    m.ratio += 1.0
+}
+
+// E3014
+test "an optional" {
+    let mut m = mixed()
+    m.maybe = 2
+}
+
+// E3014
+test "an enum through a function" {
+    let mut m = mixed()
+    m.kind = Kind.Big(10)
+}
+
+// E3014
+test "an enum through a match" {
+    let mut m = mixed()
+    m.kind = Kind.Big(5)
+}
+
+// E3014
+test "a map entry" {
+    let mut m = mixed()
+    m.table["a"] = -1
+}
+
+// E3014
+test "a record in a list" {
+    let mut o = outer()
+    o.rows[0].items = [1, 2, 3, 4]
+}
+
+// E3014
+test "a record in a map" {
+    let mut o = outer()
+    o.map["k"].items.push(3)
+    o.map["k"].items.push(3)
+    o.map["k"].items.push(3)
+}
+
+// E3014
+test "the record around a map" {
+    let mut o = outer()
+    o.map["a"] = Batch { items: [] }
+    o.map["b"] = Batch { items: [] }
+    o.map["c"] = Batch { items: [] }
+}
+
+// E3014
+test "a generic record" {
+    let c = Box { value: "s", items: ["a"], count: 2 }
+    println("{c.count}")
+}
+

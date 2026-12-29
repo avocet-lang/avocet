@@ -1,0 +1,25 @@
+test "signed widths" {
+    let a: [i8] = [5, -128, 127]
+    let b: [i16] = [300, -300, 0]
+    assert a.sorted() == [-128, 5, 127]
+    assert b.sorted() == [-300, 0, 300]
+}
+
+test "unsigned widths keep their order above the signed range" {
+    let a: [u16] = [65535, 1, 32768]
+    let b: [u32] = [4294967295, 7, 2147483648]
+    let c: [u64] = [18446744073709551615, 2, 9223372036854775808]
+    assert a.sorted() == [1, 32768, 65535]
+    assert b.sorted() == [7, 2147483648, 4294967295]
+    assert c.sorted() == [2, 9223372036854775808, 18446744073709551615]
+}
+
+test "the receiver keeps its order" {
+    let flags = [true, false]
+    let ratios: [f32] = [2.5, -1.0, 0.0]
+    assert flags.sorted() == [false, true]
+    assert flags == [true, false]
+    assert ratios.sorted() == [-1.0, 0.0, 2.5]
+    let empty: [u8] = []
+    assert empty.sorted().len == 0
+}

@@ -1,7 +1,7 @@
 use avocet_diag::{ByteSpan, ContextSymbol, DiagnosticSpan};
 use avocet_parser::{AssignOp, BinaryOp, ContractKind, UnaryOp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::ty::Ty;
 
@@ -62,8 +62,58 @@ pub struct HirParam {
 pub struct HirContract {
     pub kind: ContractKind,
     pub condition: HirExpr,
+    /// The clause as written; an inherited one names the parameters of the implementation.
     pub raw_text: String,
     pub span: ByteSpan,
+    /// Set for a clause of the trait method that this method implements (ADR-0030).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<InheritedClause>,
+}
+
+/// Where a method's inherited clause is written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InheritedClause {
+    /// The module of the trait; `None` for the module of the implementation.
+    pub module: Option<String>,
+    pub span: ByteSpan,
+    /// Whether the text names nothing but parameters, so that it means the same in the
+    /// implementation.
+    pub names_parameters_only: bool,
+}
+
+/// The contracts of a trait method. The module of the trait generates a function for each
+/// condition and each `old(...)` operand, and implementations call them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitMethodContracts {
+    pub clauses: Vec<TraitClause>,
+    /// The declaration of the method, for diagnostics in other modules. Exports compared for
+    /// early cutoff leave out the sites (see [`ContractBlocker::origin`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<DiagnosticSpan>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitClause {
+    pub kind: ContractKind,
+    pub raw_text: String,
+    pub span: ByteSpan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<DiagnosticSpan>,
+    /// After the parameters it takes the values of `olds` and, if `reads_result`, the result.
+    pub check: TraitClauseFn,
+    pub olds: Vec<TraitClauseFn>,
+    pub reads_result: bool,
+}
+
+/// A function that the module of a trait generates for a part of a clause.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitClauseFn {
+    pub name: String,
+    /// The parameters of the method that it takes, by position.
+    pub params: Vec<usize>,
+    pub ty: Ty,
+    /// The text of an `old(...)`.
+    pub raw_text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,11 +149,32 @@ pub struct ContractBlocker {
 }
 
 impl FnSig {
-    /// Whether the compiler synthesized this function for a declared parameter or field
-    /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`). Other modules call it
-    /// although it is not `pub`; it has no source declaration of its own.
-    pub fn is_default_thunk(&self) -> bool {
-        self.name.contains("$default$") || self.name.contains("$field$")
+    /// Whether the compiler synthesized this function: for a declared parameter or field
+    /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`), for a clause of a trait
+    /// method (`Trait$contract$m$0`), for an `invariant` (`Struct$invariant$0`), or for a method
+    /// ([`HirImpl::functions`]). Other modules call it although it is not `pub`.
+    pub fn is_synthesized(&self) -> bool {
+        [
+            "$default$",
+            "$field$",
+            TRAIT_CLAUSE_FN,
+            INVARIANT_FN,
+            IMPL_FN,
+        ]
+        .iter()
+        .any(|part| self.name.contains(part))
+    }
+
+    /// The type of this function as a value.
+    pub fn value_ty(&self) -> Ty {
+        Ty::Fn {
+            params: self
+                .params
+                .iter()
+                .map(|p| Ty::of_param(p.ty.clone(), p.is_mut))
+                .collect(),
+            ret: Box::new(self.return_type.clone()),
+        }
     }
 
     pub fn format_signature(&self) -> String {
@@ -217,7 +288,9 @@ pub struct HirStructField {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HirInvariant {
-    pub condition: HirExpr,
+    /// The positions of the fields that the condition reads. The function
+    /// named by [`invariant_fn`] takes these fields.
+    pub reads: Vec<usize>,
     pub raw_text: String,
     pub span: ByteSpan,
 }
@@ -324,6 +397,9 @@ pub struct HirTrait {
     pub name: String,
     pub generic_params: Vec<String>,
     pub methods: Vec<FnSig>,
+    /// The contracts of each method.
+    #[serde(default)]
+    pub contracts: Vec<TraitMethodContracts>,
     pub span: ByteSpan,
 }
 
@@ -334,7 +410,60 @@ pub struct HirImpl {
     pub trait_name: Option<String>,
     pub target_type: Ty,
     pub methods: Vec<HirFn>,
+    /// The bounds on `generic_params`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generic_bounds: Vec<(String, String)>,
+    /// The function that calls of each of `methods` use instead: for one without `self`, and for
+    /// all when the name of the target type does not tell its implementations apart
+    /// (`impl Tr for i64`, `[T]`, `Box<str>`) or belongs to another module. It takes a receiver
+    /// as its first argument.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<Option<FnId>>,
     pub span: ByteSpan,
+}
+
+/// The part before the target type in the name of a function in [`HirImpl::functions`].
+pub const IMPL_FN: &str = "$impl$";
+
+/// The part of the name of a function for a clause of a trait method.
+pub(crate) const TRAIT_CLAUSE_FN: &str = "$contract$";
+
+/// The part of the name of a function that evaluates an `invariant` of a struct.
+pub const INVARIANT_FN: &str = "$invariant$";
+
+/// The name of the function that evaluates invariant `index` of `struct_name`. For a struct of
+/// another module, `module.Struct`, it is the name that calls use (`module.Struct$invariant$0`).
+pub fn invariant_fn(struct_name: &str, index: usize) -> String {
+    format!("{struct_name}{INVARIANT_FN}{index}")
+}
+
+/// The name in the source of a function or method that MIR calls `name`: `label` for
+/// `lib--Named-label` and for `lib--Named-label$impl$i64`.
+pub fn source_method_name(name: &str) -> &str {
+    let name = name.split(IMPL_FN).next().unwrap_or(name);
+    name.rsplit('-').next().unwrap_or(name)
+}
+
+/// A trait method that a function implements, for calls whose receiver has a type parameter's
+/// type until monomorphization.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImplFn {
+    pub trait_name: String,
+    pub method: String,
+    pub generic_params: Vec<String>,
+    pub target_type: Ty,
+    /// The module that defines `function`; `None` for this one.
+    pub module: Option<String>,
+    pub function: String,
+}
+
+/// `T: Trait` on a type parameter of a struct or enum.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeBound {
+    /// The position of the type parameter.
+    pub index: usize,
+    pub param: String,
+    pub trait_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,6 +488,12 @@ pub struct HirProgram {
     /// scalar or `str` value is left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imported_consts: Vec<HirConst>,
+    /// The trait bounds on the type parameters of this module's structs and enums, by type name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub type_bounds: BTreeMap<String, Vec<TypeBound>>,
+    /// The trait methods that functions of this module and of those it imports implement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impl_fns: Vec<ImplFn>,
     /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
     #[serde(default)]
     pub api_status: crate::attributes::ApiStatusTable,
@@ -370,6 +505,16 @@ pub struct HirProgram {
     #[serde(default)]
     pub value_eq_requirements:
         std::collections::HashMap<ByteSpan, crate::value_eq::ValueEqRequirement>,
+}
+
+impl HirImpl {
+    /// The methods that belong to the type, without those that are functions.
+    pub fn type_methods(&self) -> impl Iterator<Item = &HirFn> {
+        let mut functions = self.functions.iter();
+        self.methods
+            .iter()
+            .filter(move |_| functions.next().is_none_or(Option::is_none))
+    }
 }
 
 impl HirProgram {
@@ -745,7 +890,7 @@ impl IterationEffectSummary {
         }
     }
 
-    fn for_expression_source() -> Self {
+    pub fn for_expression_source() -> Self {
         Self {
             side_effects: IterationFact::Unknown,
             traps: IterationFact::Unknown,
@@ -758,7 +903,7 @@ impl IterationEffectSummary {
         }
     }
 
-    fn for_range_source() -> Self {
+    pub fn for_range_source() -> Self {
         Self {
             side_effects: IterationFact::Unknown,
             traps: IterationFact::Unknown,
@@ -887,6 +1032,8 @@ pub enum HirCallee {
     Method {
         receiver: Box<HirExpr>,
         method: String,
+        /// The trait whose implementation is called, named as [`HirImpl::trait_name`].
+        trait_name: Option<String>,
         is_mut_self: bool,
         param_muts: Vec<bool>,
     },
@@ -936,6 +1083,8 @@ pub struct HirMapEntry {
 pub struct HirLambdaParam {
     pub local_id: LocalId,
     pub name: String,
+    /// The parameter is a variable of the caller. A closure called with a value can still change
+    /// its own copy: `LocalInfo::is_mut` tells that.
     pub is_mut: bool,
     pub ty: Ty,
     pub span: ByteSpan,

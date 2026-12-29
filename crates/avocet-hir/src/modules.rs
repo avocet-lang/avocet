@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, Severity};
 
-use crate::const_eval::{const_literal, eval_consts, inline_invariant_consts};
+use crate::const_eval::{const_literal, eval_consts};
 use crate::hir::{FnSig, HirConst, HirEnum, HirExprKind, HirProgram, HirStruct, HirTrait};
 use crate::ty::Ty;
 
@@ -10,10 +10,35 @@ use crate::ty::Ty;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportedMethod {
     pub is_pub: bool,
+    /// The trait of the implementation, qualified by its module.
     pub trait_name: Option<String>,
     pub impl_generic_params: Vec<String>,
     pub target_type: Ty,
     pub sig: FnSig,
+    /// See [`crate::hir::HirImpl::functions`].
+    pub function: Option<String>,
+}
+
+/// A trait implementation of a module, with its type and traits qualified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportedTraitImpl {
+    /// The module with the implementation.
+    pub module: String,
+    pub trait_name: String,
+    pub target_type: Ty,
+    pub generic_params: Vec<String>,
+    pub generic_bounds: Vec<(String, String)>,
+}
+
+impl ExportedTraitImpl {
+    /// Whether both implement one trait for a common type.
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.trait_name == other.trait_name
+            && self
+                .target_type
+                .erase_params(&self.generic_params)
+                .agrees_with(&other.target_type.erase_params(&other.generic_params))
+    }
 }
 
 /// Exported symbol surface of a single compiled Avocet module.
@@ -30,7 +55,9 @@ pub struct ModuleExport {
     pub enums: HashMap<String, (bool, HirEnum)>,
     pub traits: HashMap<String, (bool, HirTrait)>,
     pub methods_by_type: HashMap<String, Vec<ExportedMethod>>,
-    pub trait_impls: HashSet<(String, String)>,
+    pub trait_impls: Vec<ExportedTraitImpl>,
+    /// See [`HirProgram::type_bounds`]; the traits are named as this module names them.
+    pub type_bounds: std::collections::BTreeMap<String, Vec<crate::hir::TypeBound>>,
     /// `@deprecated` / `@experimental` status keyed by [`crate::ApiKey::as_key`] (RFC-0020).
     /// The declaration locations survive [`Self::strip_spans`] so importers can report them.
     pub api_status: crate::attributes::ApiStatusTable,
@@ -62,6 +89,7 @@ impl ModuleExport {
         let mut export = Self {
             module_path: module_path.clone(),
             imports,
+            type_bounds: hir.type_bounds.clone(),
             api_status: hir.api_status.clone(),
             ..Self::default()
         };
@@ -96,7 +124,6 @@ impl ModuleExport {
         }
         for s in &hir.structs {
             let mut qs = s.clone();
-            inline_invariant_consts(&mut qs, &const_values);
             for field in &mut qs.fields {
                 field.ty = qualify_ty(&field.ty, &local_types, &module_path);
             }
@@ -126,34 +153,55 @@ impl ModuleExport {
             for m in &mut qt.methods {
                 *m = qualify_fn_sig(m, &local_types, &module_path);
             }
+            for clause in qt.contracts.iter_mut().flat_map(|m| &mut m.clauses) {
+                for old in &mut clause.olds {
+                    old.ty = qualify_ty(&old.ty, &local_types, &module_path);
+                }
+            }
             export.traits.insert(t.name.clone(), (t.is_pub, qt));
         }
         for imp in &hir.impls {
             let q_target = qualify_ty(&imp.target_type, &local_types, &module_path);
-            if let Some(type_name) = q_target.named_type_name() {
-                if let Some(tname) = &imp.trait_name {
-                    let q_trait = if local_types.contains(tname) {
-                        format!("{module_path}.{tname}")
-                    } else {
-                        tname.clone()
-                    };
-                    export.trait_impls.insert((type_name.to_string(), q_trait));
+            let qualify_trait = |name: &String| {
+                if hir.traits.iter().any(|t| t.name == *name) {
+                    format!("{module_path}.{name}")
+                } else {
+                    name.clone()
                 }
-                let entry = export
-                    .methods_by_type
-                    .entry(type_name.to_string())
-                    .or_default();
-                for m in &imp.methods {
-                    // Trait impl methods are always accessible when the trait/type is in scope.
-                    let is_pub = imp.trait_name.is_some() || m.sig.is_pub;
-                    entry.push(ExportedMethod {
-                        is_pub,
-                        trait_name: imp.trait_name.clone(),
-                        impl_generic_params: imp.generic_params.clone(),
-                        target_type: q_target.clone(),
-                        sig: qualify_fn_sig(&m.sig, &local_types, &module_path),
-                    });
-                }
+            };
+            let trait_name = imp.trait_name.as_ref().map(qualify_trait);
+            if let Some(trait_name) = &trait_name {
+                export.trait_impls.push(ExportedTraitImpl {
+                    module: module_path.clone(),
+                    trait_name: trait_name.clone(),
+                    target_type: q_target.clone(),
+                    generic_params: imp.generic_params.clone(),
+                    generic_bounds: imp
+                        .generic_bounds
+                        .iter()
+                        .map(|(param, bound)| (param.clone(), qualify_trait(bound)))
+                        .collect(),
+                });
+            }
+            let entry = export
+                .methods_by_type
+                .entry(q_target.method_owner())
+                .or_default();
+            for (i, m) in imp.methods.iter().enumerate() {
+                // Trait impl methods are always accessible when the trait/type is in scope.
+                let is_pub = imp.trait_name.is_some() || m.sig.is_pub;
+                entry.push(ExportedMethod {
+                    is_pub,
+                    trait_name: trait_name.clone(),
+                    impl_generic_params: imp.generic_params.clone(),
+                    target_type: q_target.clone(),
+                    sig: qualify_fn_sig(&m.sig, &local_types, &module_path),
+                    function: imp
+                        .functions
+                        .get(i)
+                        .and_then(|id| hir.fn_sig((*id)?))
+                        .map(|sig| sig.name.clone()),
+                });
             }
         }
 
@@ -162,7 +210,8 @@ impl ModuleExport {
 
     /// Zeroes the source byte spans in this export surface so `salsa` early-cutoff compares
     /// pure semantic API signatures (immune to line-number shifts from function body edits).
-    /// Struct `invariant` clauses keep theirs, so an edit above one reaches the importers.
+    /// Struct `invariant` clauses and contracts of trait methods keep theirs, so an edit above
+    /// one reaches the importers.
     pub fn strip_spans(&mut self) {
         self.normalize_spans(false);
     }
@@ -191,7 +240,7 @@ impl ModuleExport {
         }
         for (_, s) in self.structs.values_mut() {
             // `s.invariants` stay as they are: an importer checks them where it builds or
-            // changes a record, and code generation finds each clause by its span.
+            // changes a record, and a violation names the clause by its span.
             if !keep_definitions {
                 s.span = z;
             }
@@ -216,6 +265,14 @@ impl ModuleExport {
             }
             for m in &mut t.methods {
                 normalize_fn_sig_spans(m, keep_definitions);
+            }
+            // The clauses keep their spans like invariants: a violation in an implementation
+            // names them.
+            if !keep_definitions {
+                for m in &mut t.contracts {
+                    m.site = None;
+                    m.clauses.iter_mut().for_each(|clause| clause.site = None);
+                }
             }
         }
         for methods in self.methods_by_type.values_mut() {
@@ -276,6 +333,7 @@ fn qualify_ty(ty: &Ty, local_types: &HashSet<String>, mod_path: &str) -> Ty {
                 .collect(),
         ),
         Ty::Optional(inner) => Ty::Optional(Box::new(qualify_ty(inner, local_types, mod_path))),
+        Ty::Mut(inner) => Ty::Mut(Box::new(qualify_ty(inner, local_types, mod_path))),
         Ty::Result { ok, err } => Ty::Result {
             ok: Box::new(qualify_ty(ok, local_types, mod_path)),
             err: Box::new(qualify_ty(err, local_types, mod_path)),

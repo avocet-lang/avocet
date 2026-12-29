@@ -220,8 +220,13 @@ pub(super) fn spill_mut_args<'b>(
             MirOperand::Place(MirPlace::Temp(id)) => &bindings.temps[id.0],
             other => return Err(format!("unsupported native 'mut' argument {other}")),
         };
-        let slot =
-            builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        // An `Id<T>` takes two words.
+        let size = binding.clif_ty.bytes().max(8);
+        let slot = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            size,
+            3,
+        ));
         builder.ins().stack_store(value.0, slot, 0);
         value.0 = builder.ins().stack_addr(config.ptr_ty, slot, 0);
         spills.push((binding, slot));

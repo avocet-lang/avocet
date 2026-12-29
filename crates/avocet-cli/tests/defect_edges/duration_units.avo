@@ -1,0 +1,28 @@
+use std.time
+
+fn seconds(n: i64) -> time.Duration { return time.sec(n) }
+
+test "the largest and smallest count of each unit" {
+    assert seconds(9223372036).as_secs() == 9223372036
+    assert seconds(-9223372036).as_secs() == -9223372036
+    assert time.ms(9223372036854).as_millis() == 9223372036854
+    assert time.us(9223372036854775).as_micros() == 9223372036854775
+    assert time.ns(9223372036854775807).as_nanos() == 9223372036854775807
+}
+
+test "seconds as a float saturate" {
+    assert time.secs_f64(1.5) == time.ms(1500)
+    assert time.secs_f64(1.0e30) == time.ns(9223372036854775807)
+    assert time.secs_f64(-1.0e30) == time.ns(-9223372036854775808)
+    assert time.secs_f64(0.0 / 0.0) == time.ns(0)
+}
+
+// E3021
+test "one second more than the range traps" {
+    assert seconds(9223372037) > seconds(0)
+}
+
+// E3021
+test "microseconds past the range trap" {
+    assert time.us(-9223372036854776) < seconds(0)
+}

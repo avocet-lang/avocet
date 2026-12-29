@@ -722,6 +722,16 @@ fn fmt_leaves_long_lines_that_splitting_cannot_shorten() {
     );
 }
 
+/// Hotfix 11z: the time to look for a list to split doubled with each level around a line that
+/// the closing delimiters alone make too long.
+#[test]
+fn fmt_finishes_for_deeply_nested_calls() {
+    let nested = format!("{}1{}", "[1].map(|x| ".repeat(120), ")".repeat(120));
+    let code = format!("fn t() {{\n    let v = {nested}\n}}\n");
+    let once = avocet_diag::stack::with_compiler_stack(|| format_twice(&code));
+    assert!(once.contains(&")".repeat(110)), "{once}");
+}
+
 /// Without its parentheses, the brace of a struct literal starts the block or ends the clause.
 #[test]
 fn fmt_keeps_parentheses_around_struct_literals_before_a_block() {
@@ -741,7 +751,7 @@ fn f(a: P) -> i64
     for i in 0..(P { x: 3 }).x {
         return i
     }
-    let b = if same((P { x: 1 }), [(P { x: 1 })]) {
+    let b = if same(P { x: 1 }, [P { x: 1 }]) {
         P { x: 4 }
     } else {
         P { x: 5 }
@@ -759,4 +769,14 @@ fn f(a: P) -> i64
     let file = SourceFile::new("block.avo", source.to_string());
     assert!(parse(&file).diagnostics.is_empty());
     assert_eq!(format_source(&file).unwrap(), source);
+}
+
+/// Hotfix 12u: `mut` before a parameter of a function type.
+#[test]
+fn a_function_type_keeps_mut_on_its_parameters() {
+    let source = SourceFile::new("mut.avo", "fn f(step: fn( mut i64,str) -> bool) {}\n");
+    let parsed = parse(&source);
+    assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+    let formatted = format_source(&source).unwrap();
+    assert_eq!(formatted, "fn f(step: fn(mut i64, str) -> bool) {}\n");
 }

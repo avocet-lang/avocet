@@ -8,7 +8,7 @@ use avocet_parser::{BinaryOp, UnaryOp};
 use super::descriptors::release_layout;
 use super::layout::{ensure_int_ty, int_width};
 use super::{FnLowerer, ty_to_mlir};
-use crate::dialect::{ArithIntBinOp, CmpFPred, CmpIPred, MlirAttr, MlirOp, MlirType, MlirValue};
+use crate::dialect::{ArithIntBinOp, CmpIPred, MlirAttr, MlirOp, MlirType, MlirValue};
 
 impl FnLowerer<'_> {
     pub(super) fn lower_rvalue(
@@ -207,11 +207,14 @@ impl FnLowerer<'_> {
         if self.wasm && target.narrow_int_range().is_some() {
             let (value, ty) = self.lower_operand(operand, ops);
             let signed = self.operand_signed(operand);
+            if matches!(ty, MlirType::F32 | MlirType::F64) {
+                self.float_range_assert(&value, &ty, target, ops);
+            }
             let wide = self.coerce_int(value, &ty, &MlirType::I64, signed, ops);
             if matches!(ty, MlirType::F32 | MlirType::F64)
                 && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
             {
-                // Native conversions saturate to i64 first, then check the narrow range.
+                // As on the native backends, the narrow range is checked after the `i64` one.
                 attrs.push(("saturating".into(), MlirAttr::Bool(true)));
             }
             if ty == MlirType::I64 && signed == Some(false) {
@@ -238,48 +241,8 @@ impl FnLowerer<'_> {
                 ty = MlirType::I64;
             }
             let float_source = matches!(ty, MlirType::F32 | MlirType::F64);
-            if *target == Ty::U64 && float_source {
-                let zero = self.fresh_val();
-                ops.push(MlirOp::ConstFloat {
-                    result: zero.clone(),
-                    raw: "0.0".into(),
-                    ty: ty.clone(),
-                });
-                let limit = self.fresh_val();
-                ops.push(MlirOp::ConstFloat {
-                    result: limit.clone(),
-                    raw: "18446744073709551616.0".into(),
-                    ty: ty.clone(),
-                });
-                let ge_zero = self.fresh_val();
-                ops.push(MlirOp::CmpF {
-                    result: ge_zero.clone(),
-                    pred: CmpFPred::Oge,
-                    lhs: value.clone(),
-                    rhs: zero,
-                    ty: ty.clone(),
-                });
-                let lt_limit = self.fresh_val();
-                ops.push(MlirOp::CmpF {
-                    result: lt_limit.clone(),
-                    pred: CmpFPred::Olt,
-                    lhs: value.clone(),
-                    rhs: limit,
-                    ty: ty.clone(),
-                });
-                let fits = self.fresh_val();
-                ops.push(MlirOp::ArithIntBin {
-                    result: fits.clone(),
-                    op: ArithIntBinOp::AndI,
-                    lhs: ge_zero,
-                    rhs: lt_limit,
-                    ty: MlirType::I1,
-                });
-                ops.push(MlirOp::AvocetAssert {
-                    cond: fits,
-                    contract_kind: "integer_overflow".into(),
-                    expr_text: "result fits u64".into(),
-                });
+            if target.is_int() && float_source {
+                self.float_range_assert(&value, &ty, target, ops);
             } else if *target == Ty::U64 && !from_u64 {
                 self.int_range_assert(&value, 0, CmpIPred::Sge, &Ty::U64, ops);
             } else if *target == Ty::I64 && from_u64 {

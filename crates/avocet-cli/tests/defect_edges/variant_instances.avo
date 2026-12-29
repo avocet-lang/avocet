@@ -1,0 +1,34 @@
+enum Slot<T> {
+    Full(T)
+    Pair(T, i64)
+    Empty
+}
+
+enum Plain {
+    Dot
+    Line(i64)
+}
+
+fn read(slot: Slot<str>) -> str {
+    return match slot {
+        Slot.Full(text) => text
+        Slot.Pair(text, count) => "{text}{count}"
+        Slot.Empty => "-"
+    }
+}
+
+test "variants with type arguments are values and functions" {
+    assert read(Slot.Empty<str>) == "-"
+    assert read(Slot.Pair<str>("a", 3)) == "a3"
+    let make = Slot.Full<str>
+    assert read(make("b")) == "b"
+    let slots = [Slot.Empty<i64>, Slot.Full(4)]
+    assert slots[0] == Slot.Empty
+    assert slots[1] == Slot.Full(4)
+}
+
+test "variants without type arguments keep working" {
+    let line = Plain.Line
+    assert line(2) == Plain.Line(2)
+    assert Plain.Dot != Plain.Line(0)
+}

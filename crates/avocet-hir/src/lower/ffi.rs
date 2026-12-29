@@ -606,6 +606,18 @@ impl BodyChecker<'_, '_> {
         let user_data = self.callback_user_data_arg(rest);
         let func = self.check_expr(f, None);
         let ret = match &func.ty {
+            Ty::Fn { params, .. } if params.iter().any(|p| matches!(p, Ty::Mut(_))) => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!(
+                        "'ffi.callback' cannot take '{}': C passes values, not Avocet variables.",
+                        func.ty
+                    ),
+                    func.span,
+                    "remove 'mut' from the parameters",
+                );
+                Ty::Error
+            }
             Ty::Fn { .. } => ffi_ty(FFI_CALLBACK, vec![func.ty.clone()]),
             Ty::Error => Ty::Error,
             other => {
@@ -1150,6 +1162,7 @@ impl BodyChecker<'_, '_> {
                 callee: HirCallee::Method {
                     receiver: Box::new(receiver),
                     method: method.name.clone(),
+                    trait_name: None,
                     is_mut_self,
                     param_muts: vec![false; lowered.len()],
                 },

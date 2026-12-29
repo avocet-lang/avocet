@@ -297,6 +297,10 @@ impl FnLowerer<'_> {
         {
             let mut operands = vec![self.lower_place_read(closure, ops)];
             for (arg, ty) in args[1..].iter().zip(&params) {
+                if arg.pass_by_mut {
+                    operands.push(self.lower_wasm_mut_arg(arg, ops));
+                    continue;
+                }
                 let value = self.lower_operand(&arg.operand, ops);
                 let expected = ty_to_mlir(ty);
                 let value = self.coerce_type(value.0, &value.1, &expected, ops);
@@ -395,6 +399,11 @@ impl FnLowerer<'_> {
 
     /// Dispatch step 17: the function a `.method` call names. `None` keeps the callee as is.
     fn resolve_method_target(&self, callee: &str, args: &[MirCfgArg]) -> Option<String> {
+        // This module's implementation for another module's type (`lib.Item::label`).
+        if let Some((ty, method)) = callee.split_once("::") {
+            let own = format!("{ty}.{method}");
+            return self.fn_ret_tys.contains_key(&own).then_some(own);
+        }
         callee.strip_prefix('.').and_then(|name| {
             let MirOperand::Place(receiver) = &args.first()?.operand else {
                 return None;
@@ -411,23 +420,7 @@ impl FnLowerer<'_> {
                     return Some(name.to_string());
                 }
             }
-            let type_name = ty.named_type_name()?;
-            let qualified = format!("{type_name}.{name}");
-            if self.fn_ret_tys.contains_key(&qualified) {
-                return Some(qualified);
-            }
-            // A trait method is named `<Gauge as Describe>.describe`: the one trait
-            // implementation of the type with this method (Week 97).
-            let prefix = format!("<{type_name} as ");
-            let suffix = format!(">.{name}");
-            let mut impls = self
-                .fn_ret_tys
-                .keys()
-                .filter(|key| key.starts_with(&prefix) && key.ends_with(&suffix));
-            match (impls.next(), impls.next()) {
-                (Some(only), None) => Some(only.clone()),
-                _ => Some(qualified),
-            }
+            Some(format!("{}.{name}", ty.named_type_name()?))
         })
     }
 

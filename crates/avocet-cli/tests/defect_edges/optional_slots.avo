@@ -1,0 +1,58 @@
+struct Limits {
+    retries: u8?
+    ratio: f32?
+    names: [str]?
+    pair: (u8, i64?)?
+}
+
+struct Point {
+    x: i64
+}
+
+fn twice(step: (fn(i64) -> i64)?) -> i64 {
+    return match step {
+        Some(run) => run(run(1))
+        none => 0
+    }
+}
+
+fn origin(found: bool) -> Point? {
+    if found { return Point { x: 1 } }
+    return none
+}
+
+test "literals take the type of the payload" {
+    let limits = Limits { retries: 5, ratio: 0.5, names: [], pair: (2, 3) }
+    assert limits.retries == Some(5)
+    assert limits.ratio == Some(0.5)
+    assert (limits.names ?? ["x"]).len == 0
+    assert limits.pair == Some((2, Some(3)))
+    let low: i8? = -5
+    let sum: u8? = 2 + 3
+    assert low == Some(-5)
+    assert sum == Some(5)
+}
+
+test "collections and records" {
+    let mut table: {str: i64}? = {}
+    assert table != none
+    table = {"a": 1}
+    assert (table ?? {"b": 0})["a"] == 1
+    assert origin(true) == Some(Point { x: 1 })
+    assert origin(false) == none
+}
+
+test "lambdas and results" {
+    assert twice(|x| x + 2) == 5
+    assert twice(none) == 0
+    let failed: Result<i64, str>? = Err("no")
+    assert failed == Some(Err("no"))
+}
+
+test "branches" {
+    let big = true
+    let level: u8? = if big { 200 } else { none }
+    let other: u8? = match big { true => none, false => 1 }
+    assert level == Some(200)
+    assert other == none
+}

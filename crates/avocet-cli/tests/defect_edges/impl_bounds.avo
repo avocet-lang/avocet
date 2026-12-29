@@ -1,0 +1,41 @@
+trait Score {
+    fn score(self) -> i64
+}
+
+trait Label {
+    fn label(self) -> str
+}
+
+struct Player {
+    points: i64
+}
+
+impl Score for Player {
+    fn score(self) -> i64 { return self.points }
+}
+
+impl Label for Player {
+    fn label(self) -> str { return "player" }
+}
+
+struct Pair<A, B> {
+    left: A
+    right: B
+}
+
+fn total<T: Score>(value: T) -> i64 { return value.score() }
+
+impl<A: Score, B: Score + Label> Pair<A, B> {
+    fn sum(self) -> i64 { return self.left.score() + total(self.right) }
+
+    fn text(self) -> str { return "{self.right.label()} {self.sum()}" }
+
+    fn plus<C: Score>(self, other: C) -> i64 { return self.sum() + other.score() }
+}
+
+test "every method of the impl uses its bounds" {
+    let pair = Pair { left: Player { points: 1 }, right: Player { points: 2 } }
+    assert pair.sum() == 3
+    assert pair.text() == "player 3"
+    assert pair.plus(Player { points: 4 }) == 7
+}

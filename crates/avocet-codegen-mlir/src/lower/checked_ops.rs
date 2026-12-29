@@ -119,6 +119,52 @@ impl FnLowerer<'_> {
         });
     }
 
+    /// Traps with `E3021` unless the float `value` of type `ty` is in the 64-bit range of the
+    /// integer type `target`: `[0, 2^64)` for `u64`, `[-2^63, 2^63)` otherwise. NaN is in neither.
+    pub(super) fn float_range_assert(
+        &mut self,
+        value: &MlirValue,
+        ty: &MlirType,
+        target: &Ty,
+        ops: &mut Vec<MlirOp>,
+    ) {
+        let (low, high) = if *target == Ty::U64 {
+            ("0.0", "18446744073709551616.0")
+        } else {
+            ("-9223372036854775808.0", "9223372036854775808.0")
+        };
+        let [ge_low, lt_high] = [(CmpFPred::Oge, low), (CmpFPred::Olt, high)].map(|(pred, raw)| {
+            let limit = self.fresh_val();
+            ops.push(MlirOp::ConstFloat {
+                result: limit.clone(),
+                raw: raw.into(),
+                ty: ty.clone(),
+            });
+            let result = self.fresh_val();
+            ops.push(MlirOp::CmpF {
+                result: result.clone(),
+                pred,
+                lhs: value.clone(),
+                rhs: limit,
+                ty: ty.clone(),
+            });
+            result
+        });
+        let fits = self.fresh_val();
+        ops.push(MlirOp::ArithIntBin {
+            result: fits.clone(),
+            op: ArithIntBinOp::AndI,
+            lhs: ge_low,
+            rhs: lt_high,
+            ty: MlirType::I1,
+        });
+        ops.push(MlirOp::AvocetAssert {
+            cond: fits,
+            contract_kind: "integer_overflow".into(),
+            expr_text: format!("result fits {target}"),
+        });
+    }
+
     /// `signs` tells whether each integer operand is signed, when its type is known, so an
     /// operand narrower than the other is widened as Cranelift holds it (Week 95).
     pub(super) fn lower_binop(

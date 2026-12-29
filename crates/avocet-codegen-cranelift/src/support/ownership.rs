@@ -1,9 +1,6 @@
 use avocet_diag::ByteSpan;
 use avocet_hir::{HirStruct, Ty};
-use avocet_mir::{
-    ContractCheckKind, InvariantPhase, MirFn, MirInst, MirOperand, MirPlace, MirRvalue,
-    MirTerminator, ParamOwnership,
-};
+use avocet_mir::{MirFn, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator, ParamOwnership};
 use avocet_parser::{AssignOp, BinaryOp};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -122,57 +119,6 @@ fn imports_native(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMeta<'_>) -> bool 
         });
         !imported || meta.can_call_native_import(callee)
     })
-}
-
-/// Whether every `invariant` of `def` is a condition the native emitter evaluates (see
-/// `emit_invariant_condition`): field reads, literals, `-`, `not`, `and`, `or`, `+`, `-`, `*`,
-/// comparisons of numbers and `bool`, `==`/`!=` on `str`, and `.len()` of a `str` field.
-pub(crate) fn native_invariants(def: &HirStruct) -> bool {
-    fn supported(expr: &avocet_hir::HirExpr, def: &HirStruct) -> bool {
-        use avocet_hir::HirExprKind as K;
-        let number = |ty: &Ty| matches!(ty, Ty::I64 | Ty::U64 | Ty::F64);
-        let comparable = |ty: &Ty| number(ty) || narrow_int(ty);
-        match &expr.kind {
-            K::Local(id) => def
-                .fields
-                .get(id.0)
-                .is_some_and(|f| comparable(&f.ty) || matches!(f.ty, Ty::Bool | Ty::Str)),
-            K::IntLit(_) | K::BoolLit(_) | K::StringLit(_) => true,
-            K::FloatLit(_) => expr.ty == Ty::F64,
-            K::Unary { op, operand } => {
-                supported(operand, def)
-                    && match op {
-                        avocet_parser::UnaryOp::Neg => number(&operand.ty),
-                        avocet_parser::UnaryOp::Not => operand.ty == Ty::Bool,
-                        avocet_parser::UnaryOp::BitNot => operand.ty.is_int(),
-                        avocet_parser::UnaryOp::Await => false,
-                    }
-            }
-            K::Binary { op, left, right } => {
-                use avocet_parser::BinaryOp as B;
-                supported(left, def)
-                    && supported(right, def)
-                    && left.ty == right.ty
-                    && match op {
-                        B::And | B::Or => left.ty == Ty::Bool,
-                        B::Add | B::Sub | B::Mul => number(&left.ty),
-                        B::Eq | B::Ne => {
-                            comparable(&left.ty) || matches!(left.ty, Ty::Bool | Ty::Str)
-                        }
-                        B::Lt | B::Le | B::Gt | B::Ge => comparable(&left.ty),
-                        B::BitAnd | B::BitXor | B::BitOr | B::Shl | B::Shr => left.ty.is_int(),
-                        B::Div | B::Mod | B::Coalesce => false,
-                    }
-            }
-            K::Field { base, field, .. } => {
-                field == "len" && base.ty == Ty::Str && supported(base, def)
-            }
-            _ => false,
-        }
-    }
-    def.invariants
-        .iter()
-        .all(|inv| supported(&inv.condition, def))
 }
 
 /// The callee name a native body uses for method `method` of type `type_name`. No callee
@@ -517,12 +463,6 @@ pub(crate) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
                         field.ty = field.ty.substitute(&substitutions);
                         specialize(&mut field.ty, templates, instances, depth + 1);
                     }
-                    for invariant in &mut def.invariants {
-                        avocet_mir::monomorph::subst_hir_expr(
-                            &mut invariant.condition,
-                            &substitutions,
-                        );
-                    }
                     instances.insert(instance.clone(), def);
                 }
                 *ty = Ty::Named {
@@ -602,17 +542,6 @@ pub(crate) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
                 | MirInst::Drop { ty, .. }
                 | MirInst::MakeUnique { ty, .. } => {
                     visit(ty);
-                }
-                MirInst::ContractCheck {
-                    kind: ContractCheckKind::Invariant { struct_name, .. },
-                    operand: Some(MirOperand::Place(record)),
-                    ..
-                } if templates.contains_key(struct_name) => {
-                    if let Some(Ty::Named { name, args }) = cfg_binding_ty(cfg, record)
-                        && args.is_empty()
-                    {
-                        *struct_name = name;
-                    }
                 }
                 MirInst::Assign { place, rvalue, .. } => {
                     let (record, type_name) = match rvalue {
@@ -1137,7 +1066,7 @@ fn cfg_body_supported(
                 && matches!(operand_ty(&map.operand), Some(Ty::Map { key: k, .. }) if operand_ty(&key.operand).as_ref() == Some(k.as_ref())));
         }
         if callee == "value.__invoke" {
-            return matches!(args, [value, rest @ ..] if args.iter().all(|arg| !arg.pass_by_mut && arg_supported(arg))
+            return matches!(args, [value, rest @ ..] if !value.pass_by_mut && args.iter().all(arg_supported)
                 && matches!(operand_ty(&value.operand), Some(Ty::Fn { params, .. }) if params.len() == rest.len()));
         }
         if let Some((kind, target)) = jit_task::closure_call(callee) {
@@ -1149,7 +1078,7 @@ fn cfg_body_supported(
                 && (kind == "scope"
                     || args.iter().skip(1).all(|arg| {
                         operand_ty(&arg.operand)
-                            .is_some_and(|ty| jit_task::promotable(meta, &ty, 0))
+                            .is_some_and(|ty| jit_task::capture_table(meta, &ty).is_some())
                     }));
         }
         if matches!(callee, "task.__await" | "task.__cancel") {
@@ -1280,7 +1209,6 @@ fn cfg_body_supported(
                         },
                         MethodArg::Element => elem.clone(),
                         MethodArg::Same => Some(recv_ty.clone()),
-                        MethodArg::Duration => Some(time_ty(DURATION)),
                         MethodArg::Id => elem.clone().map(|t| Ty::Named {
                             name: jit_core::ARENA_ID.to_string(),
                             args: vec![t],
@@ -1350,8 +1278,7 @@ fn cfg_body_supported(
                 });
         }
         meta.struct_by_name.get(name).is_some_and(|&id| {
-            native_invariants(&meta.structs[id])
-                && fields.len() == meta.structs[id].fields.len()
+            fields.len() == meta.structs[id].fields.len()
                 && fields.iter().all(|(_, op)| op_supported(op))
         })
     };
@@ -1371,64 +1298,15 @@ fn cfg_body_supported(
             MirInst::StorageLive { .. }
             | MirInst::StorageDead { .. } => true,
             MirInst::ContractCheck {
-                kind:
-                    ContractCheckKind::Assert
-                    | ContractCheckKind::Requires
-                    | ContractCheckKind::Ensures,
                 operand: Some(condition),
                 ..
             } => op_supported(condition) && operand_ty(condition) == Some(Ty::Bool),
-            // The tree translator checks `invariant` where a value is built or a field is
-            // assigned; it does not check parameters on entry or values on exit.
-            MirInst::ContractCheck {
-                kind:
-                    ContractCheckKind::Invariant {
-                        phase: InvariantPhase::Entry | InvariantPhase::Exit,
-                        ..
-                    },
-                ..
-            } => true,
-            MirInst::ContractCheck {
-                kind:
-                    ContractCheckKind::Invariant {
-                        struct_name,
-                        phase: InvariantPhase::Construct,
-                    },
-                target: Some(target),
-                ..
-            } => {
-                target.starts_with("_t")
-                    && meta
-                        .struct_by_name
-                        .get(struct_name)
-                        .is_some_and(|&id| native_invariants(&meta.structs[id]))
-            }
-            // After a field assignment the changed record is checked in place, as the tree
-            // translator does.
-            MirInst::ContractCheck {
-                kind:
-                    ContractCheckKind::Invariant {
-                        struct_name,
-                        phase: InvariantPhase::FieldAssign,
-                    },
-                target: Some(_),
-                operand: Some(MirOperand::Place(record)),
-                site: Some(_),
-                ..
-            } => {
-                place_supported(record) && path_ty(record)
-                    .is_some_and(|ty| target_type_name(&ty) == *struct_name)
-                    && meta
-                        .struct_by_name
-                        .get(struct_name)
-                        .is_some_and(|&id| native_invariants(&meta.structs[id]))
-            }
             MirInst::Drop { place, .. }
             | MirInst::Dup { place, .. }
             | MirInst::FfiPin { place, .. }
             | MirInst::FfiUnpin { place, .. } => place_supported(place),
             MirInst::PromoteAtomic { place, ty, .. } =>
-                place_supported(place) && jit_task::promotable(meta, ty, 0),
+                place_supported(place) && jit_task::capture_table(meta, ty).is_some(),
             // MVS copy-on-write of a record, tuple, list, map or pool binding (or nested
             // field/list path into one) before an update writes into it (`jit_cow`).
             MirInst::MakeUnique { place, .. } => match place {
@@ -1689,8 +1567,7 @@ fn cfg_body_supported(
                                 .struct_by_name
                                 .get(type_name.as_str())
                                 .is_some_and(|&id| {
-                                    native_invariants(&meta.structs[id])
-                                        && fields.len() + preserved_fields.len()
+                                    fields.len() + preserved_fields.len()
                                             == meta.structs[id].fields.len()
 
                                         && fields.iter().all(|(_, op)| op_supported(op))
@@ -1759,8 +1636,18 @@ fn cfg_body_supported(
                     }
                     MirRvalue::Call { callee, args } => call_supported(callee, args, false),
                     MirRvalue::NumericConvert { target, operand } => {
-                        target.is_numeric() && op_supported(operand)
-                            && matches!(operand_ty(operand), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
+                        // A time value converts to and from its `i64` nanosecond count.
+                        op_supported(operand)
+                            && if target.is_time_scalar() {
+                                operand_ty(operand) == Some(Ty::I64)
+                            } else if *target == Ty::I64
+                                && operand_ty(operand).is_some_and(|ty| ty.is_time_scalar())
+                            {
+                                true
+                            } else {
+                                target.is_numeric()
+                                    && matches!(operand_ty(operand), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
+                            }
                     }
                     MirRvalue::Unary { op, operand } => {
                         op_supported(operand)
@@ -2089,6 +1976,15 @@ fn describe_inst(
             span,
         } => (Some(place), rvalue, *span),
         MirInst::Eval { rvalue, span } => (None, rvalue, *span),
+        MirInst::PromoteAtomic { place, ty, .. } => {
+            let reason = jit_task::capture_rejection(meta, ty)
+                .map(|reason| format!(" ({reason})"))
+                .unwrap_or_default();
+            return (
+                format!("a task that captures '{place}' of type '{ty}'{reason}"),
+                None,
+            );
+        }
         _ => return ("this statement".to_string(), None),
     };
     let what = match rvalue {
@@ -2522,24 +2418,12 @@ pub(crate) enum SysOp {
     CoreUnit(&'static str),
     /// `time.sleep(d)`: the runtime call, then `()`.
     Sleep,
-    /// `time.sec(n)`, `ms`, `us`, `ns`: `n` times the unit in nanoseconds.
-    Scale(i64),
     /// `time.secs_f64(x)`: saturating `x * 1e9`.
     SecsF64,
     /// `d.as_nanos()`, `as_micros`, `as_millis`, `as_secs`: `d` divided by the unit.
     Div(i64),
     /// `d.as_secs_f64()`.
     AsSecsF64,
-    /// `d.mul(n)`.
-    Mul,
-    /// `d.abs()`.
-    Abs,
-    /// `t.elapsed()`: the clock minus `t`.
-    Elapsed,
-    /// `t.since(u)`.
-    Since,
-    /// `t.plus(d)`.
-    Plus,
 }
 
 impl SysOp {
@@ -2547,7 +2431,6 @@ impl SysOp {
         match self {
             SysOp::Core(symbol) | SysOp::CoreUnit(symbol) => Some(symbol),
             SysOp::Sleep => Some("avocet_time_sleep_ns"),
-            SysOp::Elapsed => Some("avocet_time_now_ns"),
             _ => None,
         }
     }
@@ -2591,10 +2474,6 @@ pub(crate) fn native_sys_call(callee: &str) -> Option<SysOp> {
         "unix_ms" => SysOp::Core("avocet_time_unix_ms"),
         "sleep" => SysOp::Sleep,
         "secs_f64" => SysOp::SecsF64,
-        "sec" => SysOp::Scale(NANOS_PER_SEC),
-        "ms" => SysOp::Scale(1_000_000),
-        "us" => SysOp::Scale(1_000),
-        "ns" => SysOp::Scale(1),
         _ => return None,
     })
 }
@@ -2631,8 +2510,6 @@ pub(crate) enum MethodArg {
     Int,
     MapKey,
     Element,
-    /// A `std.time.Duration`.
-    Duration,
     /// An `Id<T>` of the receiver pool.
     Id,
     /// A value of the receiver's own type (`a.concat(b)`).
@@ -2647,7 +2524,7 @@ pub(crate) fn native_method(
     recv: &Ty,
     method: &str,
 ) -> Option<(NativeMethod, &'static [MethodArg], Ty)> {
-    use MethodArg::{Duration, Element, Id, Int, MapKey, Same, Str};
+    use MethodArg::{Element, Id, Int, MapKey, Same, Str};
     if let Ty::Map { key, value } = recv {
         return match method {
             "contains" if jit_values::map_key(key) => Some((
@@ -2701,13 +2578,8 @@ pub(crate) fn native_method(
             (true, "as_millis") => (Sys(SysOp::Div(1_000_000)), &[], Ty::I64),
             (true, "as_secs") => (Sys(SysOp::Div(NANOS_PER_SEC)), &[], Ty::I64),
             (true, "as_secs_f64") => (Sys(SysOp::AsSecsF64), &[], Ty::F64),
-            (true, "mul") => (Sys(SysOp::Mul), &[Int], duration()),
             (true, "div") => (NativeMethod::DurationDiv, &[Int], duration()),
-            (true, "abs") => (Sys(SysOp::Abs), &[], duration()),
             (true, "to_str") => (Core("avocet_duration_fmt"), &[], Ty::Str),
-            (false, "elapsed") => (Sys(SysOp::Elapsed), &[], duration()),
-            (false, "since") => (Sys(SysOp::Since), &[Same], duration()),
-            (false, "plus") => (Sys(SysOp::Plus), &[Duration], recv.clone()),
             _ => return None,
         });
     }
@@ -2806,7 +2678,7 @@ fn mentions_type_param(def: &avocet_hir::HirEnum, ty: &Ty) -> bool {
         Ty::Named { args, .. } => {
             enum_type_param(def, ty) || args.iter().any(|arg| mentions_type_param(def, arg))
         }
-        Ty::List(elem) | Ty::Optional(elem) => mentions_type_param(def, elem),
+        Ty::List(elem) | Ty::Optional(elem) | Ty::Mut(elem) => mentions_type_param(def, elem),
         Ty::Tuple(elems) => elems.iter().any(|elem| mentions_type_param(def, elem)),
         Ty::Result { ok, err } => mentions_type_param(def, ok) || mentions_type_param(def, err),
         Ty::Map { key, value } => mentions_type_param(def, key) || mentions_type_param(def, value),
@@ -3207,6 +3079,8 @@ pub(crate) struct MapDescriptorCache {
     descriptors: HashMap<(Ty, u32), cranelift_module::DataId>,
     /// The `ClosureEnvV1` constants, by capture types.
     closure_envs: HashMap<Vec<Ty>, cranelift_module::DataId>,
+    /// The promotion tables of task captures (`avocet_mir::capture_table`).
+    capture_tables: HashMap<Vec<i64>, cranelift_module::DataId>,
     clone_ptr_callback: Option<FuncId>,
     drop_callbacks: HashMap<(Ty, u32), FuncId>,
     release_fns: HashMap<Ty, FuncId>,
@@ -3308,6 +3182,28 @@ impl MapDescriptorCache {
             .map_err(|e| e.to_string())?;
         self.descriptors.insert(key, data_id);
         Ok((data_id, plan))
+    }
+
+    /// Returns the constant with the promotion table `words`.
+    pub(crate) fn get_or_define_capture_table<M: Module>(
+        &mut self,
+        module: &mut M,
+        words: Vec<i64>,
+    ) -> Result<cranelift_module::DataId, String> {
+        if let Some(&data_id) = self.capture_tables.get(&words) {
+            return Ok(data_id);
+        }
+        let mut data = cranelift_module::DataDescription::new();
+        data.set_align(8);
+        data.define(words.iter().flat_map(|word| word.to_ne_bytes()).collect());
+        let data_id = module
+            .declare_anonymous_data(false, false)
+            .map_err(|e| e.to_string())?;
+        module
+            .define_data(data_id, &data)
+            .map_err(|e| e.to_string())?;
+        self.capture_tables.insert(words, data_id);
+        Ok(data_id)
     }
 
     /// Returns the `ClosureEnvV1` constant of a closure capturing values of types `captures`

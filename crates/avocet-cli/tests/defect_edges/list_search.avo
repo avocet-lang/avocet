@@ -1,0 +1,46 @@
+enum Shape {
+    Dot
+    Circle(i64)
+    Named(str, i64)
+}
+
+struct Tag {
+    name: str
+    parts: [i64]
+}
+
+fn position<T>(items: [T], value: T) -> i64? { return items.index_of(value) }
+
+test "enums, lists and results" {
+    let shapes = [Shape.Dot, Shape.Circle(2), Shape.Named("a", 1)]
+    assert shapes.contains(Shape.Circle(2))
+    assert not shapes.contains(Shape.Circle(3))
+    assert shapes.index_of(Shape.Named("a", 1)) == Some(2)
+    assert [[1], [2, 3]].index_of([2, 3]) == Some(1)
+    let results: [Result<i64, str>] = [Ok(1), Err("x")]
+    assert results.contains(Err("x"))
+    assert not results.contains(Ok(2))
+}
+
+test "nested records" {
+    let tags = [Tag { name: "a", parts: [1] }, Tag { name: "a", parts: [1, 2] }]
+    assert tags.index_of(Tag { name: "a", parts: [1, 2] }) == Some(1)
+    assert tags.index_of(Tag { name: "b", parts: [1] }) == none
+}
+
+test "floats follow the equality operator" {
+    let nan = 0.0 / 0.0
+    assert not [nan].contains(nan)
+    assert [0.0].contains(-0.0)
+}
+
+test "a plain value is wrapped for optional elements" {
+    let names: [str?] = [Some("a"), Some("b"), none]
+    assert names.contains("b")
+    assert names.index_of("b") == Some(1)
+}
+
+test "generic elements" {
+    assert position([(1, "a"), (2, "b")], (2, "b")) == Some(1)
+    assert position(["x"], "y") == none
+}

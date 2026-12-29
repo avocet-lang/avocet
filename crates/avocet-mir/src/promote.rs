@@ -333,6 +333,7 @@ fn mangle_ty_name(ty: &Ty) -> String {
             }
         }
         Ty::Fn { .. } => "closure".to_string(),
+        Ty::Mut(inner) => format!("mut_{}", mangle_ty_name(inner)),
     }
 }
 

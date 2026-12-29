@@ -1,0 +1,23 @@
+test "list methods wrap a plain value" {
+    let mut names: [str?] = []
+    names.push("a")
+    names.push(none)
+    names.insert(1, "b")
+    assert names == [Some("a"), Some("b"), none]
+}
+
+test "an optional value is not wrapped twice" {
+    let value: i64? = 3
+    let mut readings: [i64?] = []
+    readings.push(value)
+    readings.push(Some(4))
+    assert readings == [Some(3), Some(4)]
+}
+
+test "a pool replaces a value" {
+    let mut pool = Pool.new<i64?>()
+    let id = pool.insert(none)
+    assert pool.get(id) == Some(none)
+    assert pool.set(id, 5)
+    assert pool.get(id) == Some(Some(5))
+}

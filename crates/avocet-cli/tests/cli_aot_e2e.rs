@@ -161,7 +161,7 @@ fn cli_run_verbose_prints_exit_code_on_stderr() {
 
     let nz_avo = write_temp_avo(
         "avocet_cli_verbose_nz",
-        "pub fn main() -> i64 {\n    return 7\n}\n",
+        "pub fn main() -> i32 {\n    return 7\n}\n",
     );
     let nz_out = Command::new(avocet_bin())
         .args(["run", "--verbose", nz_avo.to_str().unwrap()])
@@ -197,7 +197,7 @@ libs = ["kernel32"]
     .expect("write manifest");
     fs::write(
         root.join("src/main.avo"),
-        "pub fn main() -> i64 {\n    return -1073741515\n}\n",
+        "pub fn main() -> i32 {\n    return -1073741515\n}\n",
     )
     .expect("write main.avo");
 
@@ -223,7 +223,7 @@ libs = ["kernel32"]
     // Normal negative exit code (-1 == 0xFFFFFFFF) must not be treated as NTSTATUS crash.
     let neg_avo = write_temp_avo(
         "avocet_cli_neg_exit",
-        "pub fn main() -> i64 {\n    return -1\n}\n",
+        "pub fn main() -> i32 {\n    return -1\n}\n",
     );
     let neg_out = Command::new(avocet_bin())
         .args(["run", neg_avo.to_str().unwrap()])

@@ -1,0 +1,8 @@
+{
+  "compile": {
+    "status": "failure",
+    "file": "polymorphic_recursion.avo",
+    "error_code": "E4031"
+  },
+  "tests": []
+}

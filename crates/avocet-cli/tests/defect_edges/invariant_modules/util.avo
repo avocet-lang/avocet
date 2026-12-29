@@ -1,0 +1,22 @@
+const LEAST: i64 = 1
+
+fn ok(n: i64) -> bool { return n >= LEAST }
+
+struct Hidden { n: i64 }
+
+pub struct Item {
+    pub n: i64
+    pub tags: [str]
+    invariant ok(n)
+    invariant tags.len < 3
+}
+
+pub struct Pair<T> {
+    pub first: T
+    pub all: [T]
+    pub n: i64
+    invariant all.len == n
+    invariant ok(n)
+}
+
+pub fn make<T>(x: T) -> Pair<T> { return Pair { first: x, all: [x], n: 1 } }

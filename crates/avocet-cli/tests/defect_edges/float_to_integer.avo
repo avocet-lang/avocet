@@ -1,0 +1,52 @@
+fn word(value: f64) -> i64 { return i64(value) }
+
+fn word32(value: f32) -> i64 { return i64(value) }
+
+fn narrow(value: f64) -> i8 { return i8(value) }
+
+fn unsigned(value: f64) -> u64 { return u64(value) }
+
+test "the ends of every range convert" {
+    assert word(-9223372036854775808.0) == -9223372036854775808
+    assert word(9223372036854774784.0) == 9223372036854774784
+    assert word32(f32(-9223372036854775808.0)) == -9223372036854775808
+    assert narrow(127.9) == 127
+    assert narrow(-128.9) == -128
+    assert unsigned(-0.0) == 0
+    assert unsigned(18446744073709549568.0) == 18446744073709549568
+}
+
+// E3021
+test "a negative float has no u64 value" {
+    assert unsigned(-0.9) == 0
+}
+
+// E3021
+test "two to the 63rd has no i64 value" {
+    assert word(9223372036854775808.0) == 0
+}
+
+// E3021
+test "an infinity has no i64 value" {
+    assert word(-1.0 / 0.0) == 0
+}
+
+// E3021
+test "a large f32 has no i64 value" {
+    assert word32(f32(1.0e19)) == 0
+}
+
+// E3021
+test "nan from f32 has no i64 value" {
+    assert word32(f32(0.0) / f32(0.0)) == 0
+}
+
+// E3021
+test "128 has no i8 value" {
+    assert narrow(128.0) == 0
+}
+
+// E3021
+test "a float far outside i8 traps" {
+    assert narrow(1.0e30) == 0
+}

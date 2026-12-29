@@ -399,6 +399,7 @@ pub fn ty_to_mlir(ty: &Ty) -> MlirType {
         // An `ffi.Callback` is a handle word, not a Perceus value (Week 95).
         Ty::Named { name, .. } if name == avocet_ffi::FFI_CALLBACK => MlirType::I64,
         Ty::Unit | Ty::Error => MlirType::I64,
+        Ty::Mut(_) => MlirType::AvocetPtr,
         _ => MlirType::AvocetObj,
     }
 }
@@ -444,8 +445,6 @@ struct FnLowerer<'a> {
     slotted: HashMap<SlotKey, (MlirValue, MlirType)>,
     /// Direct SSA bindings for immutable params & single-block temps.
     direct_ssa: HashMap<SlotKey, (MlirValue, MlirType)>,
-    /// Lookup from local variable name -> LocalId index for the target of an invariant check.
-    name_to_local: HashMap<String, usize>,
     /// Queued `std.par.*` lambda bodies extracted in source order from the structured `MirBlock`.
     par_lambdas: HashMap<ByteSpan, (Vec<HirLambdaParam>, MirExpr)>,
     native_par: native_par::NativePar,
@@ -453,12 +452,6 @@ struct FnLowerer<'a> {
     extra_blocks: Vec<MlirBlock>,
     /// Kernel constructs of the current `std.par` lambda that have no scalar MLIR lowering yet.
     par_unsupported: Vec<String>,
-    /// The record whose struct `invariant` is being lowered: there, local `i` of the condition
-    /// names field `i` (Week 97).
-    invariant_record: Option<(MlirValue, Ty)>,
-    /// Within the right operand of an invariant's `and`/`or`: the `i1` that holds when that
-    /// operand is evaluated. See [`FnLowerer::guard_invariant_operands`].
-    invariant_guard: Option<MlirValue>,
     /// The Avocet return type, for `result.field` in an `ensures` condition.
     return_avo_ty: Ty,
     /// See [`lower_mir_for_native_release`].
@@ -494,16 +487,13 @@ impl<'a> FnLowerer<'a> {
     ) -> Self {
         let mut local_tys = HashMap::new();
         let mut avo_tys = HashMap::new();
-        let mut name_to_local = HashMap::new();
         for p in &cfg.params {
             avo_tys.insert(SlotKey::Local(p.local.0), p.ty.clone());
             local_tys.insert(p.local.0, ty_to_mlir(&p.ty));
-            name_to_local.insert(p.name.clone(), p.local.0);
         }
         for l in &cfg.locals {
             avo_tys.insert(SlotKey::Local(l.id.0), l.ty.clone());
             local_tys.insert(l.id.0, ty_to_mlir(&l.ty));
-            name_to_local.insert(l.name.clone(), l.id.0);
         }
         let mut temp_tys = HashMap::new();
         for t in &cfg.temps {
@@ -566,13 +556,10 @@ impl<'a> FnLowerer<'a> {
             return_ty,
             slotted: HashMap::new(),
             direct_ssa: HashMap::new(),
-            name_to_local,
             par_lambdas,
             native_par,
             extra_blocks: Vec::new(),
             par_unsupported: Vec::new(),
-            invariant_record: None,
-            invariant_guard: None,
             return_avo_ty: cfg.return_type.clone(),
             native_release,
             map_cursors,

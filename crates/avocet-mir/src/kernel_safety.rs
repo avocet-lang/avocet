@@ -11,6 +11,10 @@
 //!   `Some` / `Ok` / `Err` boxing, `print`, C / Python calls, closure calls, or nested
 //!   `std.par.*` launches;
 //! - user functions called from the kernel obey the same rules (checked transitively).
+//!
+//! The pass runs after monomorphization, so a call of a generic function is checked with its
+//! type arguments. Generic functions themselves are checked with each type parameter taken as a
+//! scalar: their instances decide.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -76,21 +80,26 @@ pub fn run_kernel_safety_pass_with_imports(
         source,
         fns: &fns,
         imported,
+        generics: Vec::new(),
         locals: &[],
         stmt_start: 0,
         diagnostics,
         e5010_kernels: HashSet::new(),
     };
     for f in &program.functions {
+        outer.generics.clone_from(&f.sig.generic_params);
         outer.locals = &f.locals;
         outer.walk_block(&f.body);
     }
     for imp in &program.impls {
         for m in &imp.methods {
+            outer.generics.clone_from(&imp.generic_params);
+            outer.generics.extend_from_slice(&m.sig.generic_params);
             outer.locals = &m.locals;
             outer.walk_block(&m.body);
         }
     }
+    outer.generics.clear();
     for t in &program.tests {
         outer.locals = &t.locals;
         outer.walk_block(&t.body);
@@ -106,6 +115,8 @@ struct OuterWalker<'a, 'd> {
     source: &'a SourceFile,
     fns: &'a HashMap<FnId, &'a MirFn>,
     imported: &'a ImportedKernelFns,
+    /// The type parameters of the function being walked.
+    generics: Vec<String>,
     locals: &'a [LocalInfo],
     /// Start offset of the innermost statement being walked (hoisting insertion point).
     stmt_start: usize,
@@ -209,10 +220,15 @@ impl OuterWalker<'_, '_> {
     }
 
     fn check_kernel_arg(&mut self, arg: &MirExpr) {
+        // An instance of a generic function repeats the kernel of the function.
+        if self.e5010_kernels.contains(&arg.span) {
+            return;
+        }
         let mut cx = KernelCx {
             source: self.source,
             fns: self.fns,
             imported: self.imported,
+            generics: self.generics.clone(),
             locals: self.locals,
             kernel_span: arg.span,
             violations: Vec::new(),
@@ -225,18 +241,16 @@ impl OuterWalker<'_, '_> {
                 cx.check_params(params);
                 cx.visit(body);
                 if body.ty == Ty::Unit && cx.violations.is_empty() && cx.hoists.is_empty() {
-                    cx.push(
-                        body.span,
-                        "Parallel kernel returns '()'; 'std.par' kernels must return a scalar value."
-                            .to_string(),
-                        "'()' is not a scalar kernel result",
-                        KernelFix::NonNumericElements,
-                    );
+                    cx.push_unit_result(body.span);
                 }
+            }
+            MirExprKind::FnRef(_) | MirExprKind::ConstRef { .. } if matches!(&arg.ty, Ty::Fn { ret, .. } if **ret == Ty::Unit) =>
+            {
+                cx.push_unit_result(arg.span);
             }
             MirExprKind::FnRef(id) => {
                 if let Some((span, what)) = cx.probe_fn(*id) {
-                    let name = self.fns.get(id).map_or("?", |f| f.sig.name.as_str());
+                    let name = fn_name(self.fns, *id);
                     cx.violations.push(Violation {
                         span: arg.span,
                         message: format!(
@@ -331,6 +345,8 @@ struct KernelCx<'a> {
     source: &'a SourceFile,
     fns: &'a HashMap<FnId, &'a MirFn>,
     imported: &'a ImportedKernelFns,
+    /// The type parameters in scope, which stand for scalars.
+    generics: Vec<String>,
     /// Locals of the function containing the kernel (to name captures).
     locals: &'a [LocalInfo],
     kernel_span: ByteSpan,
@@ -342,7 +358,32 @@ struct KernelCx<'a> {
     visiting: HashSet<FnId>,
 }
 
+/// The name in the source of function `id`, also of an instance of a generic function.
+fn fn_name<'f>(fns: &HashMap<FnId, &'f MirFn>, id: FnId) -> &'f str {
+    let Some(f) = fns.get(&id) else {
+        return "?";
+    };
+    let template = fns
+        .values()
+        .find(|t| !t.sig.generic_params.is_empty() && t.sig.span == f.sig.span);
+    crate::source_method_name(&template.unwrap_or(f).sig.name)
+}
+
 impl<'a> KernelCx<'a> {
+    fn is_type_param(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named { name, args } if args.is_empty() && self.generics.contains(name))
+    }
+
+    /// [`is_device_scalar`], or a type parameter.
+    fn is_device_scalar(&self, ty: &Ty) -> bool {
+        is_device_scalar(ty) || self.is_type_param(ty)
+    }
+
+    /// The type of a kernel parameter or of the parameters and result of a called function.
+    fn is_kernel_value(&self, ty: &Ty) -> bool {
+        is_kernel_scalar(ty) || self.is_type_param(ty) || ty.is_error()
+    }
+
     fn push(&mut self, span: ByteSpan, message: String, label: impl Into<String>, fix: KernelFix) {
         self.violations.push(Violation {
             span,
@@ -353,9 +394,20 @@ impl<'a> KernelCx<'a> {
         });
     }
 
+    fn push_unit_result(&mut self, span: ByteSpan) {
+        self.push(
+            span,
+            "Parallel kernel returns '()'; 'std.par' kernels must return a scalar value."
+                .to_string(),
+            "'()' is not a scalar kernel result",
+            KernelFix::NonNumericElements,
+        );
+    }
+
     fn check_params(&mut self, params: &[HirLambdaParam]) {
-        for p in params {
-            if !is_kernel_scalar(&p.ty) && !p.ty.is_error() {
+        // The parameters of a function given as `f<T>` are reported with the function.
+        for p in params.iter().filter(|p| !p.name.starts_with('$')) {
+            if !self.is_kernel_value(&p.ty) {
                 self.push(
                     p.span,
                     format!(
@@ -381,7 +433,7 @@ impl<'a> KernelCx<'a> {
     /// If `expr` is a scalar read rooted at a captured heap local (`cfg.scale`, `xs.len`,
     /// `xs.len()`), returns that local.
     fn hoistable_root(&self, expr: &MirExpr) -> Option<&'a LocalInfo> {
-        if !is_device_scalar(&expr.ty) {
+        if !self.is_device_scalar(&expr.ty) {
             return None;
         }
         let mut cur = expr;
@@ -397,7 +449,7 @@ impl<'a> KernelCx<'a> {
                 } if args.is_empty() => cur = receiver,
                 MirExprKind::Local(id) => {
                     let info = self.captured(id.0)?;
-                    return (!is_device_scalar(&info.ty)).then_some(info);
+                    return (!self.is_device_scalar(&info.ty)).then_some(info);
                 }
                 _ => return None,
             }
@@ -484,7 +536,9 @@ impl<'a> KernelCx<'a> {
                     KernelFix::HeapAllocation,
                 );
             }
-            MirExprKind::TupleLit(_) | MirExprKind::EnumVariant { .. } if !is_device_scalar(ty) => {
+            MirExprKind::TupleLit(_) | MirExprKind::EnumVariant { .. }
+                if !self.is_device_scalar(ty) =>
+            {
                 self.push(
                     span,
                     format!(
@@ -496,7 +550,7 @@ impl<'a> KernelCx<'a> {
             }
             MirExprKind::Local(id) => {
                 if let Some(info) = self.captured(id.0)
-                    && !is_device_scalar(&info.ty)
+                    && !self.is_device_scalar(&info.ty)
                     && self.reported_locals.insert(id.0)
                 {
                     let (name, lty) = (info.name.clone(), info.ty.clone());
@@ -510,7 +564,7 @@ impl<'a> KernelCx<'a> {
                     );
                 }
             }
-            MirExprKind::ConstRef { name, .. } if !is_device_scalar(ty) => {
+            MirExprKind::ConstRef { name, .. } if !self.is_device_scalar(ty) => {
                 self.push(
                     span,
                     format!(
@@ -634,9 +688,15 @@ impl<'a> KernelCx<'a> {
                     );
                     return;
                 }
-                if let Some(Err(KernelFnRejection::Unsafe(reason))) =
-                    self.imported.get(&(module.clone(), name.clone()))
-                {
+                let reason = match self.imported.get(&(module.clone(), name.clone())) {
+                    Some(Err(KernelFnRejection::Unsafe(reason))) => Some(reason.clone()),
+                    Some(Ok(template)) => {
+                        let types = args.iter().map(|a| &a.expr.ty);
+                        template.unsafe_type_arg(types, ty, |ty| self.is_kernel_value(ty))
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = reason {
                     self.violations.push(Violation {
                         span,
                         message: format!(
@@ -657,7 +717,7 @@ impl<'a> KernelCx<'a> {
             }
             MirCallee::Function(id) => {
                 if let Some((site, what)) = self.probe_fn(*id) {
-                    let name = self.fns.get(id).map_or("?", |f| f.sig.name.as_str());
+                    let name = fn_name(self.fns, *id);
                     self.violations.push(Violation {
                         span,
                         message: format!(
@@ -674,7 +734,7 @@ impl<'a> KernelCx<'a> {
             | MirCallee::BuiltinFloatUnary(_, _)
             | MirCallee::BuiltinFloatMinMax { .. } => {}
         }
-        if !is_device_scalar(ty) {
+        if !self.is_device_scalar(ty) {
             let fix = if matches!(ty, Ty::Str) {
                 KernelFix::StringFormatting
             } else {
@@ -705,39 +765,47 @@ impl<'a> KernelCx<'a> {
     /// construct inside it as `(span, description)`.
     fn probe_fn(&mut self, id: FnId) -> Option<(ByteSpan, String)> {
         let f = *self.fns.get(&id)?;
-        if let Some(p) = f
-            .sig
-            .params
-            .iter()
-            .find(|p| !is_kernel_scalar(&p.ty) && !p.ty.is_error())
-        {
-            return Some((
-                f.sig.span,
-                format!("parameter '{}' has heap type '{}'", p.name, p.ty),
-            ));
-        }
-        if !is_kernel_scalar(&f.sig.return_type) && !f.sig.return_type.is_error() {
-            return Some((
-                f.sig.span,
-                format!("it returns heap type '{}'", f.sig.return_type),
-            ));
-        }
-        if !self.visiting.insert(id) {
-            return Some((f.sig.span, format!("recursive call to '{}'", f.sig.name)));
-        }
         let mut sub = KernelCx {
             source: self.source,
             fns: self.fns,
             imported: self.imported,
+            generics: f.sig.generic_params.clone(),
             locals: &f.locals,
             // Every local of the callee is its own (nothing is captured).
             kernel_span: ByteSpan::new(0, usize::MAX),
             violations: Vec::new(),
             reported_locals: HashSet::new(),
             hoists: BTreeMap::new(),
-            visiting: std::mem::take(&mut self.visiting),
+            visiting: HashSet::new(),
         };
+        if let Some(p) = f.sig.params.iter().find(|p| !sub.is_kernel_value(&p.ty)) {
+            return Some((
+                f.sig.span,
+                format!("parameter '{}' has heap type '{}'", p.name, p.ty),
+            ));
+        }
+        // A function without a value changes its `mut` parameters.
+        if f.sig.return_type != Ty::Unit && !sub.is_kernel_value(&f.sig.return_type) {
+            return Some((
+                f.sig.span,
+                format!("it returns heap type '{}'", f.sig.return_type),
+            ));
+        }
+        if !self.visiting.insert(id) {
+            let name = fn_name(self.fns, id);
+            return Some((f.sig.span, format!("recursive call to '{name}'")));
+        }
+        sub.visiting = std::mem::take(&mut self.visiting);
         sub.visit_block(&f.body);
+        for clause in f
+            .contracts
+            .iter()
+            .flat_map(|c| std::iter::once(&c.check).chain(&c.olds))
+        {
+            if let Some((span, label)) = sub.probe_fn(clause.id) {
+                sub.push(span, String::new(), label, KernelFix::UnsafeCallee);
+            }
+        }
         self.visiting = std::mem::take(&mut sub.visiting);
         self.visiting.remove(&id);
         sub.violations

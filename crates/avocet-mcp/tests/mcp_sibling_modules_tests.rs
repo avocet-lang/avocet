@@ -59,7 +59,7 @@ fn native_selection_summary_propagates_dependency_export_changes() {
         server
             .tool_check(json!({"files":[
                 {"path":"main.avo","content":
-                    "use helper\npub fn main() -> i64 { return helper.value() }"},
+                    "use helper\npub fn main() { println(helper.value()) }"},
                 {"path":"helper.avo","content":helper}
             ], "include_patches": false}))
             .unwrap()
@@ -406,4 +406,34 @@ fn clause_calls_follow_the_body_of_an_imported_function() {
 
     let restored = check("let _ = n");
     assert_eq!(restored["status"], "ok", "{restored}");
+}
+
+/// Hotfix 13s: `check` knows the generic functions of a dependency in a `std.par` kernel.
+#[test]
+fn a_kernel_calls_a_generic_function_of_a_dependency() {
+    let mut server = McpServer::new();
+    let mut check = |ty: &str| {
+        let main = format!(
+            "use helper\npub fn f(xs: [i64], v: {ty}) -> [i64] {{ return std.par.map(xs, |x| helper.first(x, v)) }}"
+        );
+        let helper = "pub fn first<A, B>(a: A, b: B) -> A { return a }";
+        let files = json!([
+            {"path": "main.avo", "content": main},
+            {"path": "helper.avo", "content": helper}
+        ]);
+        server.tool_check(json!({ "files": files })).unwrap()
+    };
+    let scalars = check("f64");
+    assert_eq!(scalars["status"], "ok", "{scalars}");
+    let heap = check("str");
+    let codes: Vec<_> = heap["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| &d["code"])
+        .collect();
+    assert!(
+        !codes.is_empty() && codes.iter().all(|c| *c == "E5010"),
+        "{heap}"
+    );
 }

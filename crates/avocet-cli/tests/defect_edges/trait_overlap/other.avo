@@ -1,0 +1,11 @@
+use trait_overlap.lib as lib
+
+pub trait Named {
+    fn label(self) -> str
+}
+
+impl Named for lib.Item {
+    fn label(self) -> str { return "other {self.id}" }
+}
+
+pub fn other_name<T: Named>(value: T) -> str { return value.label() }

@@ -16,11 +16,7 @@ pub(crate) fn outline_tasks(program: &mut MirProgram) -> bool {
         value_targets: program
             .functions
             .iter()
-            .filter(|f| {
-                !f.sig.is_async
-                    && f.sig.generic_params.is_empty()
-                    && f.sig.params.iter().all(|p| !p.is_mut)
-            })
+            .filter(|f| !f.sig.is_async && f.sig.generic_params.is_empty())
             .map(|f| (f.sig.id, f.sig.name.clone()))
             .collect(),
     };
@@ -46,6 +42,28 @@ pub(crate) fn outline_tasks(program: &mut MirProgram) -> bool {
     let changed = !outliner.outlined.is_empty();
     program.functions.extend(outliner.outlined);
     changed
+}
+
+/// Gives a value parameter that the body changes a new local, and returns the statement that
+/// copies it to the changed one: the caller keeps its value.
+fn own_copy(param: &mut HirParam, locals: &mut Vec<LocalInfo>) -> MirStmt {
+    let changed = param.local_id;
+    param.local_id = LocalId(locals.len());
+    param.name = format!("${}", param.name);
+    let mut passed = locals[changed.0].clone();
+    passed.id = param.local_id;
+    passed.name.clone_from(&param.name);
+    passed.is_mut = false;
+    locals.push(passed);
+    MirStmt::Let {
+        local_id: changed,
+        value: MirExpr {
+            kind: MirExprKind::Local(param.local_id),
+            ty: param.ty.clone(),
+            span: param.span,
+        },
+        span: param.span,
+    }
 }
 
 // Preserve HIR local IDs: the analyses that index by ID can keep using the original positions.
@@ -321,13 +339,14 @@ impl Outliner {
         let mut function_locals = locals.to_vec();
         let mut function_params = Vec::with_capacity(params.len());
         let mut args = Vec::with_capacity(params.len());
-        for (index, ty) in params.iter().enumerate() {
+        for (index, param) in params.iter().enumerate() {
+            let (ty, is_mut) = (param.param_value(), matches!(param, Ty::Mut(_)));
             let local_id = LocalId(function_locals.len());
             let name = format!("${index}");
             function_locals.push(LocalInfo {
                 id: local_id,
                 name: name.clone(),
-                is_mut: false,
+                is_mut,
                 ty: ty.clone(),
                 decl_span: span,
                 origin: BindingOrigin::Param {
@@ -339,7 +358,7 @@ impl Outliner {
             function_params.push(HirParam {
                 local_id,
                 name,
-                is_mut: false,
+                is_mut,
                 is_self: false,
                 ty: ty.clone(),
                 has_default: false,
@@ -354,7 +373,7 @@ impl Outliner {
             args.push(MirCallArg {
                 span,
                 expr,
-                pass_by_mut: false,
+                pass_by_mut: is_mut,
             });
         }
         let call = MirExpr {
@@ -414,21 +433,21 @@ impl Outliner {
             .map(|id| &locals[id])
             .collect();
         // Outlined functions borrow their captures. Mutable bindings need a writable
-        // capture representation, and scoped capabilities cannot outlive their scope.
-        if captured
-            .iter()
-            .any(|l| l.is_mut || crate::ty_contains_task_capability(&l.ty).is_some())
-        {
+        // capture representation, and scoped capabilities cannot outlive their scope: only the
+        // body of an inner scope ends before the scopes around it.
+        if captured.iter().any(|l| {
+            l.is_mut || (kind != "scope" && crate::ty_contains_task_capability(&l.ty).is_some())
+        }) {
             return None;
         }
-        let function_params: Vec<_> = params
+        let mut function_params: Vec<_> = params
             .iter()
-            .map(|p| &locals[p.local_id.0])
-            .chain(captured.iter().copied())
-            .map(|local| HirParam {
+            .map(|p| (&locals[p.local_id.0], p.is_mut))
+            .chain(captured.iter().map(|local| (*local, false)))
+            .map(|(local, is_mut)| HirParam {
                 local_id: local.id,
                 name: local.name.clone(),
-                is_mut: false,
+                is_mut,
                 is_self: false,
                 ty: local.ty.clone(),
                 has_default: false,
@@ -448,6 +467,13 @@ impl Outliner {
         self.block(&mut body, locals, cfg);
         let id = self.first + self.outlined.len();
         let mut function_locals = locals.to_vec();
+        let mut copies = Vec::new();
+        for param in &mut function_params {
+            if locals[param.local_id.0].is_mut && !param.is_mut {
+                copies.push(own_copy(param, &mut function_locals));
+            }
+        }
+        body.stmts.splice(0..0, copies);
         keep_used_locals(&body, &mut function_locals, &function_params);
         let name = format!("${kind}${id}");
         let mut cfg = cfg.clone();

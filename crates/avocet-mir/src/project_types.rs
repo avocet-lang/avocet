@@ -23,6 +23,7 @@ pub fn qualify_ty(ty: &Ty, module: &str, local: &HashSet<&str>) -> Ty {
         },
         Ty::List(elem) => Ty::List(q(elem)),
         Ty::Optional(inner) => Ty::Optional(q(inner)),
+        Ty::Mut(inner) => Ty::Mut(q(inner)),
         Ty::Map { key, value } => Ty::Map {
             key: q(key),
             value: q(value),
@@ -88,6 +89,7 @@ pub fn qualify_ty_for_module(
         }
         Ty::List(elem) => Ty::List(q(elem)),
         Ty::Optional(inner) => Ty::Optional(q(inner)),
+        Ty::Mut(inner) => Ty::Mut(q(inner)),
         Ty::Map { key, value } => Ty::Map {
             key: q(key),
             value: q(value),

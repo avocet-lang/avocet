@@ -1,0 +1,21 @@
+test "a predicate that grows its source ends" {
+    let mut queue = ["a", "b"]
+    let found = queue.any(|x| {
+        queue.push(x)
+        x == "z"
+    })
+    assert not found
+    assert queue == ["a", "b", "a", "b"]
+}
+
+test "a nested call in the closure changes the source" {
+    let mut queue = [1, 2, 3]
+    let mut seen = 0
+    let all = queue.all(|x| {
+        let last = queue.pop() ?? 0
+        seen += 1
+        last > 0
+    })
+    assert all
+    assert seen == 3
+}

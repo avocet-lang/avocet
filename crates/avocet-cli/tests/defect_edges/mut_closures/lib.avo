@@ -1,0 +1,4 @@
+pub fn twice<T>(value: mut T, step: fn(mut T)) {
+    step(value)
+    step(value)
+}

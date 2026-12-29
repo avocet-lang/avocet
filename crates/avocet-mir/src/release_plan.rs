@@ -174,9 +174,9 @@ impl StoredScopedValue<'_> {
 
 /// The first scope-bound capability that `ty` stores inside an optional, `Result`, tuple,
 /// collection, or generic type argument (RFC-0025 §4). A capability that is `ty` itself is not
-/// stored, a capability's own type arguments are not storage (`TaskHandle<i64?>` is a task
-/// whose result is optional), and a function type only describes calls, so none of them is
-/// searched. Record and enum definitions are checked at their declarations, so a named type is
+/// stored, and a capability's own type arguments are not storage (`TaskHandle<i64?>` is a task
+/// whose result is optional), so neither is searched. A function type takes and returns values:
+/// `fn(TaskScope)` stores nothing, and `fn() -> [TaskHandle<i64>]` returns a list that does. Record and enum definitions are checked at their declarations, so a named type is
 /// searched only through its type arguments and the search always ends. The front end reports
 /// this as `E6010` or `E2044`; [`ReleasePlanner`] rejects the same types again.
 pub fn find_stored_scoped(ty: &Ty) -> Option<StoredScopedValue<'_>> {
@@ -209,6 +209,18 @@ pub fn find_stored_scoped(ty: &Ty) -> Option<StoredScopedValue<'_>> {
             .iter()
             .enumerate()
             .find_map(|(i, a)| step(a, format!("type argument {i} of '{name}'"))),
+        Ty::Fn { params, ret } => {
+            let part = |ty, label: String| {
+                let mut found = find_stored_scoped(ty)?;
+                found.path.insert(0, label);
+                Some(found)
+            };
+            params
+                .iter()
+                .enumerate()
+                .find_map(|(i, p)| part(p, format!("function parameter {i}")))
+                .or_else(|| part(ret, "function result".into()))
+        }
         _ => None,
     }
 }
@@ -439,6 +451,11 @@ impl Builder<'_, '_> {
                 }
                 Runtime(RuntimeRelease::Closure)
             }
+            // An address: the caller keeps the value.
+            Ty::Mut(inner) => {
+                self.visit(inner)?;
+                Trivial
+            }
             Ty::List(elem) => List(self.visit(elem)?),
             Ty::Map { key, value } => {
                 if !matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str) {
@@ -558,7 +575,7 @@ pub fn native_callable_value(ty: &Ty) -> bool {
         Ty::Fn { params, ret } => {
             params.iter().all(native_callable_value) && native_callable_value(ret)
         }
-        Ty::List(inner) | Ty::Optional(inner) => native_callable_value(inner),
+        Ty::List(inner) | Ty::Optional(inner) | Ty::Mut(inner) => native_callable_value(inner),
         Ty::Map { key, value } => {
             crate::map_value::is_supported_map_key(key) && native_callable_value(value)
         }

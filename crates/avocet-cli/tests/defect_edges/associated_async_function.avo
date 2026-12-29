@@ -1,0 +1,6 @@
+use associated_async_function.lib as lib
+
+test "an async function" {
+    let counter = await lib.Counter.load(9)
+    assert counter.value() == 9
+}

@@ -1,0 +1,52 @@
+async fn double(value: i64) -> i64 {
+    await task.sleep_ms(1)
+    return value * 2
+}
+
+async fn positive(value: i64) -> Result<i64, str> {
+    if value < 0 { return Err("negative") }
+    return Ok(value)
+}
+
+async fn maybe(value: i64) -> str {
+    let result = await task.scope(|s| async {
+        if value == 0 { return none }
+        let job = s.spawn(|| double(value))
+        Some(await job)
+    })
+    return "{result ?? -1}"
+}
+
+async fn propagates(value: i64) -> bool {
+    let result = await task.scope(|s| async {
+        let job = s.spawn(|| positive(value))
+        let found = await job?
+        return Ok(found + 1)
+    })
+    return result == Ok(value + 1)
+}
+
+async fn timed(value: i64) -> str {
+    let result = await task.timeout(5000, || async {
+        let found = await double(value)
+        return Ok(found)
+    })
+    return match result {
+        Ok(found) => "ok {found}"
+        Err(error) => error
+    }
+}
+
+test "early returns" {
+    assert await maybe(0) == "-1"
+    assert await maybe(3) == "6"
+}
+
+test "propagated errors" {
+    assert await propagates(3)
+    assert not await propagates(-3)
+}
+
+test "timeouts" {
+    assert await timed(2) == "ok 4"
+}

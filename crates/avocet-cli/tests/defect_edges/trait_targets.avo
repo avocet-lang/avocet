@@ -1,0 +1,175 @@
+use trait_targets.lib as lib
+
+struct Box<T> {
+    value: T
+}
+
+trait Doubled {
+    fn doubled(self) -> Self
+}
+
+trait Tag {
+    fn tag(self) -> str
+}
+
+trait Display {
+    fn show(self) -> str
+}
+
+trait Absolute {
+    fn abs(self) -> i64
+}
+
+trait Scaled {
+    fn scaled(self, by: i64) -> i64
+        requires by != 0
+}
+
+impl Doubled for i64 {
+    fn doubled(self) -> i64 { return self * 2 }
+}
+
+impl Doubled for f64 {
+    fn doubled(self) -> f64 { return self * 2.0 }
+}
+
+impl Doubled for str {
+    fn doubled(self) -> str { return self + self }
+}
+
+impl Doubled for [i64] {
+    fn doubled(self) -> [i64] {
+        let mut out = self
+        for item in self {
+            out.push(item)
+        }
+        return out
+    }
+}
+
+impl Absolute for i64 {
+    fn abs(self) -> i64 { return 99 }
+}
+
+impl Scaled for i64 {
+    fn scaled(self, by: i64) -> i64
+        ensures result == self * by
+    {
+        return self * by
+    }
+}
+
+impl lib.Named for str {
+    fn label(self) -> str { return "str {self}" }
+}
+
+impl lib.Named for lib.Thing {
+    fn label(self) -> str { return "thing {self.id}" }
+}
+
+impl<A: lib.Named, B: lib.Named> lib.Named for (A, B) {
+    fn label(self) -> str { return "({self.0.label()}, {self.1.label()})" }
+}
+
+impl lib.Sized for {str: i64} {
+    fn size(self) -> i64 { return self.len * 100 }
+}
+
+impl Tag for Box<i64> {
+    fn tag(self) -> str { return "int {self.value}" }
+}
+
+impl Tag for Box<str> {
+    fn tag(self) -> str { return "str {self.value}" }
+}
+
+impl Box<bool> {
+    fn flipped(self) -> bool { return not self.value }
+}
+
+impl<T> Display for [T] {
+    fn show(self) -> str { return "list of {self.len()}" }
+}
+
+fn twice<T: Doubled>(value: T) -> T { return value.doubled() }
+
+fn tag_of<T: Tag>(value: T) -> str { return value.tag() }
+
+fn abs_of<T: Absolute>(value: T) -> i64 { return value.abs() }
+
+fn half(value: i64) -> i64
+    requires value.scaled(2) > 0
+    requires value.label() != ""
+{
+    return value / 2
+}
+
+test "built-in types" {
+    let n = 4
+    assert n.doubled() == 8
+    assert twice(5) == 10
+    assert twice(1.5) == 3.0
+    assert "ab".doubled() == "abab"
+    assert twice("x") == "xx"
+    assert twice([1, 2]) == [1, 2, 1, 2]
+}
+
+test "a built-in method comes before a trait method" {
+    let n = -4
+    assert n.abs() == 4
+    assert abs_of(n) == 99
+}
+
+test "implementations of another module" {
+    assert 3.label() == "int 3"
+    assert lib.name_of(3) == "int 3"
+    assert lib.size_of(["a", "b"]) == 2
+    assert [1.5].size() == 1
+    let some: i64? = Some(9)
+    assert some.label() == "some int 9"
+    assert lib.name_of(some) == "some int 9"
+}
+
+test "types of another module" {
+    let thing = lib.Thing { id: 7 }
+    assert thing.label() == "thing 7"
+    assert lib.name_of(thing) == "thing 7"
+    assert lib.name_of("s") == "str s"
+    assert lib.name_of((1, "b")) == "(int 1, str b)"
+    assert ((2, thing), 3).label() == "((int 2, thing 7), int 3)"
+    assert lib.size_of({"k": 1}) == 100
+}
+
+test "one implementation for each type argument" {
+    assert Box { value: 1 }.tag() == "int 1"
+    assert tag_of(Box { value: "z" }) == "str z"
+    assert not Box { value: true }.flipped()
+}
+
+test "methods that change the receiver" {
+    let mut n = 1
+    n.bump(2)
+    assert n == 3
+    lib.bump_twice(n, 10)
+    assert n == 23
+}
+
+test "display of a list" {
+    assert "{[1, 2, 3]}" == "list of 3"
+}
+
+test "contracts" {
+    assert half(8) == 4
+}
+
+// E3012
+test "a precondition of an implementation for i64" {
+    let n = 1
+    assert n.scaled(0) == 0
+}
+
+// E3012
+test "a precondition through a bound" {
+    let mut n = 1
+    lib.bump_twice(n, -1)
+}

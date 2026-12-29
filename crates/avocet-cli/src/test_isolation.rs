@@ -1,19 +1,20 @@
 //! Test isolation for `avocet test` (LANG-10).
 //!
 //! An error reported inside a `test` block fails that test alone: the test is removed from
-//! the program before code generation and reported as failed with the error, and the other
-//! tests still compile and run. An error anywhere else still stops the run, since the code
+//! the program and reported as failed with the error, and the other tests still compile and
+//! run. It is removed before the program is lowered to MIR again, so the closures and the
+//! instances of generic functions that only this test needs are not compiled either. An error anywhere else still stops the run, since the code
 //! the tests exercise does not compile.
 
 use avocet_codegen_cranelift::TestOutcome;
 use avocet_diag::{Diagnostic, Severity, SourceFile, SpanRole};
-use avocet_mir::MirProgram;
+use avocet_hir::HirTest;
 
-/// One module whose tests may run: its source, program and the prefix of its test names
+/// One module whose tests may run: its source, tests and the prefix of its test names
 /// (`"module::"` in a workspace, empty for a single file).
 pub struct TestModule<'a> {
     pub source: &'a SourceFile,
-    pub mir: &'a mut MirProgram,
+    pub tests: &'a mut Vec<HirTest>,
     pub prefix: String,
 }
 
@@ -26,7 +27,8 @@ pub struct Isolated {
 }
 
 /// Moves every error of `diagnostics` that lies in a test block of `modules` into a failed
-/// outcome for that test and removes the test from its program. Returns `None`, changing
+/// outcome for that test and removes the test, after which the caller lowers its module again.
+/// Returns `None`, changing
 /// nothing, when some error lies outside every test. Tests that `filter` does not select are
 /// removed without being reported.
 pub fn isolate_failing_tests(
@@ -47,7 +49,6 @@ pub fn isolate_failing_tests(
                 return None;
             }
             module
-                .mir
                 .tests
                 .iter()
                 .position(|t| {
@@ -80,7 +81,7 @@ pub fn isolate_failing_tests(
     for (owner, error) in owners.iter().zip(errors) {
         let (m, t) = *owner;
         let module = &modules[m];
-        let test = &module.mir.tests[t];
+        let test = &module.tests[t];
         let name = format!("{}{}", module.prefix, test.name);
         if filter.is_some_and(|f| !name.contains(f) && !test.name.contains(f)) {
             continue;
@@ -102,7 +103,7 @@ pub fn isolate_failing_tests(
     removed.sort_unstable();
     removed.dedup();
     for (m, t) in removed.into_iter().rev() {
-        modules[m].mir.tests.remove(t);
+        modules[m].tests.remove(t);
     }
     Some(isolated)
 }

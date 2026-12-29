@@ -44,7 +44,11 @@ impl WorkspaceModule<'_> {
                 registry.register(export.clone());
             }
         }
-        let hir = avocet_hir::lower_with_registry(&self.source, &self.program, &registry);
+        let mut hir = avocet_hir::lower_with_registry(&self.source, &self.program, &registry);
+        if self.package.is_workspace_member && self.module.name == self.package.module_name {
+            let entry = avocet_hir::entry_point_diagnostic(&self.source, &hir.program);
+            hir.diagnostics.extend(entry);
+        }
         let name = self.module.name.clone();
         exports.insert(name.clone(), ModuleExport::from_hir(name, &hir.program));
         hir

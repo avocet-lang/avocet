@@ -6,7 +6,7 @@
 //! below names it.
 
 use super::*;
-use crate::hir::{ContractBlocker, HirStringPart};
+use crate::hir::{ContractBlocker, HirStringPart, TRAIT_CLAUSE_FN, source_method_name};
 
 /// Built-in operations whose result depends only on their arguments, by public name.
 pub const PURE_BUILTINS: &[&str] = &[
@@ -127,7 +127,6 @@ const PURE_INTERNAL: &[&str] = &[
     "[T].__join",
     "[T].__reversed",
     "[T].__slice",
-    "[T].__sorted_f32",
     "[T].__sorted_f64",
     "[T].__sorted_i64",
     "[T].__sorted_str",
@@ -169,13 +168,28 @@ struct Violation {
 #[derive(Default)]
 struct Judged {
     functions: Vec<(String, Option<ContractBlocker>)>,
-    methods: HashMap<(String, String), Option<ContractBlocker>>,
+    /// By type, trait and name.
+    methods: HashMap<(String, Option<String>, String), Option<ContractBlocker>>,
 }
 
 impl Lowerer<'_> {
     /// Decides for every function whether a contract clause may call it, then reports the calls
     /// in this module's clauses that are not allowed.
-    pub(super) fn check_contract_calls(&mut self, functions: &mut [HirFn], impls: &mut [HirImpl]) {
+    ///
+    /// `trait_methods` are the methods of traits, without bodies, and the type parameters of
+    /// each trait. The clauses that an implementation inherits are reported there only.
+    pub(super) fn check_contract_calls(
+        &mut self,
+        functions: &mut [HirFn],
+        impls: &mut [HirImpl],
+        trait_methods: &[(HirFn, Vec<String>)],
+    ) {
+        // The functions of inherited clauses, on which the methods that inherit them depend.
+        for f in functions.iter() {
+            if f.sig.name.contains(TRAIT_CLAUSE_FN) {
+                self.fn_sigs[f.sig.id.0].contract_blocker = self.contract_blocker(f, &[]);
+            }
+        }
         let mut judged = Judged::default();
         for f in functions.iter_mut() {
             f.sig.contract_blocker = self.contract_blocker(f, &[]);
@@ -189,7 +203,7 @@ impl Lowerer<'_> {
                 if let Some(ty) = imp.target_type.named_type_name() {
                     judged
                         .methods
-                        .entry((ty.to_string(), m.sig.name.clone()))
+                        .entry((ty.to_string(), imp.trait_name.clone(), m.sig.name.clone()))
                         .or_insert_with(|| m.sig.contract_blocker.clone());
                 }
             }
@@ -201,8 +215,12 @@ impl Lowerer<'_> {
                 .iter()
                 .map(|m| (m, imp.generic_params.as_slice()))
         });
-        for (f, generics) in functions.iter().map(|f| (f, [].as_slice())).chain(methods) {
-            for clause in &f.contracts {
+        let functions = functions.iter().map(|f| (f, [].as_slice()));
+        let trait_methods = trait_methods
+            .iter()
+            .map(|(m, generics)| (m, generics.as_slice()));
+        for (f, generics) in functions.chain(methods).chain(trait_methods) {
+            for clause in f.contracts.iter().filter(|c| c.inherited.is_none()) {
                 let mut walk = Walk::new(self, f, generics);
                 walk.clause = Some(&judged);
                 walk.site = clause.condition.span;
@@ -250,11 +268,38 @@ impl Lowerer<'_> {
         }
         let mut walk = Walk::new(self, f, impl_generics);
         for clause in &f.contracts {
+            if clause.inherited.is_some() {
+                if let Some(blocker) = self.inherited_blocker(&clause.condition) {
+                    return Some(blocker);
+                }
+                continue;
+            }
             walk.expr(&clause.condition);
         }
         walk.block(&f.body);
         let first = walk.found.into_iter().next()?;
         block(first.span, first.cause)
+    }
+
+    /// The blocker of the functions that an inherited clause calls.
+    fn inherited_blocker(&self, expr: &HirExpr) -> Option<ContractBlocker> {
+        match &expr.kind {
+            HirExprKind::Call { callee, args } => {
+                let sig = match callee {
+                    HirCallee::Function(id) => &self.fn_sigs[id.0],
+                    HirCallee::ImportedFunction { module, name, .. } => {
+                        let export = self.registry?.get(module)?;
+                        &export.functions.get(name)?.1
+                    }
+                    _ => return None,
+                };
+                sig.contract_blocker
+                    .clone()
+                    .or_else(|| args.iter().find_map(|arg| self.inherited_blocker(arg)))
+            }
+            HirExprKind::Old { inner, .. } => self.inherited_blocker(inner),
+            _ => None,
+        }
     }
 }
 
@@ -566,7 +611,7 @@ impl<'a, 'b> Walk<'a, 'b> {
             // `E4029` reports a call of an async function without `await`.
             HirCallee::Function(id) if self.lowerer.fn_sigs[id.0].is_async => {}
             HirCallee::Function(id) => {
-                let name = &self.lowerer.fn_sigs[id.0].name;
+                let name = source_method_name(&self.lowerer.fn_sigs[id.0].name);
                 let blocker = self
                     .clause
                     .and_then(|judged| judged.functions[id.0].1.clone());
@@ -589,7 +634,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                 }
                 let blocker = sig.and_then(|(_, sig)| sig.contract_blocker.clone());
                 // The function another module exports for a default is part of this one.
-                if name.contains('$') {
+                if name.contains('$') && !name.contains(IMPL_FN) {
                     if let Some(blocker) = blocker {
                         self.found.push(Violation {
                             span,
@@ -601,19 +646,22 @@ impl<'a, 'b> Walk<'a, 'b> {
                     }
                     return;
                 }
-                self.user_call(name, blocker, span);
+                self.user_call(source_method_name(name), blocker, span);
             }
             HirCallee::Method {
-                receiver, method, ..
+                receiver,
+                method,
+                trait_name,
+                ..
             } => {
                 self.expr(receiver);
-                self.method(receiver, method, span);
+                self.method(receiver, method, trait_name.as_ref(), span);
             }
             HirCallee::Dynamic(callee) => match &callee.kind {
                 // How expansions of built-in methods call the runtime.
                 HirExprKind::Field { base, field, .. } if callee.ty.is_error() => {
                     self.expr(base);
-                    self.method(base, field, span);
+                    self.method(base, field, None, span);
                 }
                 // A variant constructor only builds a value; the arguments are judged separately.
                 HirExprKind::Error | HirExprKind::EnumVariant { .. } => {}
@@ -631,7 +679,13 @@ impl<'a, 'b> Walk<'a, 'b> {
         }
     }
 
-    fn method(&mut self, receiver: &HirExpr, method: &str, span: ByteSpan) {
+    fn method(
+        &mut self,
+        receiver: &HirExpr,
+        method: &str,
+        trait_name: Option<&String>,
+        span: ByteSpan,
+    ) {
         let owner = match &receiver.ty {
             Ty::Str => "str",
             Ty::List(_) => "[T]",
@@ -646,18 +700,17 @@ impl<'a, 'b> Walk<'a, 'b> {
                         format!("calls a trait method of type parameter '{name}' here"),
                     );
                 }
-                let declared = self
-                    .lowerer
-                    .type_methods
-                    .get(name)
-                    .and_then(|methods| methods.iter().find(|m| m.sig.name == method));
+                let declared = self.lowerer.type_methods.get(name).and_then(|methods| {
+                    methods
+                        .iter()
+                        .find(|m| m.sig.name == method && m.trait_name.as_ref() == trait_name)
+                });
                 if let Some(declared) = declared {
                     if declared.sig.is_async {
                         return;
                     }
-                    let local = self
-                        .clause
-                        .and_then(|judged| judged.methods.get(&(name.clone(), method.into())));
+                    let key = (name.clone(), trait_name.cloned(), method.to_string());
+                    let local = self.clause.and_then(|judged| judged.methods.get(&key));
                     let blocker = match local {
                         Some(blocker) => blocker.clone(),
                         None => declared.sig.contract_blocker.clone(),

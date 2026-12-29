@@ -1,0 +1,34 @@
+use std.arena as arena
+
+struct Node {
+    value: i64
+}
+
+struct Link {
+    at: arena.Id<Node>
+}
+
+fn swap(x: mut arena.Id<Node>, y: mut arena.Id<Node>) {
+    let first = x
+    x = y
+    y = first
+}
+
+fn clear(x: mut arena.Id<Node>?) { x = none }
+
+test "handles passed by mut" {
+    let mut pool = arena.Pool.new<Node>()
+    let a = pool.insert(Node { value: 1 })
+    let b = pool.insert(Node { value: 2 })
+    let mut p = a
+    let mut q = b
+    swap(p, q)
+    assert p == b and q == a
+    let mut link = Link { at: a }
+    let mut ids = [a, b]
+    swap(link.at, ids[1])
+    assert link.at == b and ids[1] == a
+    let mut some: arena.Id<Node>? = a
+    clear(some)
+    assert some == none
+}

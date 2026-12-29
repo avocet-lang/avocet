@@ -19,7 +19,7 @@ use ast::{AssignOp, BinaryOp, UnaryOp};
 use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, Patch, SpanRole};
 use avocet_parser as ast;
 
-use super::BodyChecker;
+use super::{BodyChecker, coerce_optional};
 use crate::hir::{
     BindingOrigin, FloatUnaryOp, HirBlock, HirCallee, HirExpr, HirExprKind, HirIterationPlan,
     HirMatchArm, HirPattern, HirPatternKind, HirRange, HirStmt, HirStringPart,
@@ -259,27 +259,20 @@ fn suggest(name: &str, available: &[&str]) -> Option<&'static str> {
         .map(|(_, m)| m)
 }
 
-/// Does `ty` support `==` in generated code?
-fn is_equatable(ty: &Ty) -> bool {
-    ty.is_numeric()
-        || matches!(ty, Ty::Bool | Ty::Str | Ty::Error)
-        || matches!(ty, Ty::Named { name, .. } if name == "std.arena.Id")
-}
-
 /// Does `ty` support `<` (directly, or through `compare` for strings)?
 fn is_ordered(ty: &Ty) -> bool {
     ty.is_numeric() || matches!(ty, Ty::Str | Ty::Error)
 }
 
-/// Runtime sort routine for `xs.sorted()`.
-fn sorted_kind(elem: &Ty) -> Option<&'static str> {
+/// Runtime sort routine for `xs.sorted()` and the element type it sorts. The runtime sorts
+/// 64-bit words and strings; a narrower element is widened to `i64` or `f64`, which keeps its
+/// order, and converted back.
+fn sorted_kind(elem: &Ty) -> Option<(&'static str, Ty)> {
     match elem {
-        Ty::U64 => Some("__sorted_u64"),
-        t if t.is_int() => Some("__sorted_i64"),
-        Ty::Bool => Some("__sorted_i64"),
-        Ty::F64 => Some("__sorted_f64"),
-        Ty::F32 => Some("__sorted_f32"),
-        Ty::Str => Some("__sorted_str"),
+        Ty::U64 => Some(("__sorted_u64", Ty::U64)),
+        t if t.is_int() || *t == Ty::Bool => Some(("__sorted_i64", Ty::I64)),
+        t if t.is_float() => Some(("__sorted_f64", Ty::F64)),
+        Ty::Str => Some(("__sorted_str", Ty::Str)),
         _ => None,
     }
 }
@@ -421,6 +414,14 @@ impl B {
     fn block_expr(self, stmts: Vec<HirStmt>, tail: HirExpr) -> HirExpr {
         let ty = tail.ty.clone();
         self.e(HirExprKind::Block(self.block(stmts, Some(tail))), ty)
+    }
+    /// `value`, after `stmts` if there are any.
+    fn after(self, stmts: Vec<HirStmt>, value: HirExpr) -> HirExpr {
+        if stmts.is_empty() {
+            value
+        } else {
+            self.block_expr(stmts, value)
+        }
     }
     fn while_(self, cond: HirExpr, body: Vec<HirStmt>) -> HirStmt {
         HirStmt::While {
@@ -612,18 +613,18 @@ impl BodyChecker<'_, '_> {
                     &NUMBER_METHODS[..5]
                 };
                 if !available.contains(&name) {
-                    return Ok(self.unknown_method(recv, method, args, available));
+                    return self.unknown_method(recv, method, args, available);
                 }
                 Ok(self.number_method(b, recv, method, args))
             }
             t if super::std_sys::is_time_scalar(t) => {
-                Ok(self.check_time_method(recv, method, args, span))
+                self.check_time_method(recv, method, args, span)
             }
             t if t.named_type_name().is_some_and(crate::ty::is_db_handle) => {
-                Ok(self.check_db_method(recv, method, args, span))
+                self.check_db_method(recv, method, args, span)
             }
             t if t.named_type_name() == Some(crate::ty::TENSOR) => {
-                Ok(self.check_tensor_method(recv, method, args, span))
+                self.check_tensor_method(recv, method, args, span)
             }
             _ => Err(recv),
         }
@@ -666,14 +667,19 @@ impl BodyChecker<'_, '_> {
         ))
     }
 
-    /// `E4008` for an unknown built-in method, with a rename patch when one is likely.
+    /// `E4008` for an unknown built-in method, with a rename patch when one is likely. The
+    /// receiver comes back when a trait that it implements declares the method.
+    #[allow(clippy::result_large_err)]
     fn unknown_method(
         &mut self,
         recv: HirExpr,
         method: &ast::Ident,
         args: &[ast::Expr],
         available: &[&str],
-    ) -> HirExpr {
+    ) -> Result<HirExpr, HirExpr> {
+        if !self.declared_methods(&recv.ty, &method.name).is_empty() {
+            return Err(recv);
+        }
         let lowered: Vec<HirExpr> = args.iter().map(|a| self.check_expr(a, None)).collect();
         if !recv.ty.is_error() {
             let ty = &recv.ty;
@@ -716,7 +722,7 @@ impl BodyChecker<'_, '_> {
             self.lowerer.diagnostics.push(builder.build());
         }
         let b = B { span: recv.span };
-        b.method(recv, &method.name, lowered, Ty::Error)
+        Ok(b.method(recv, &method.name, lowered, Ty::Error))
     }
 
     /// Checks `args` against `params`, reporting arity (`E4003`) and type (`E4001`) errors.
@@ -743,9 +749,10 @@ impl BodyChecker<'_, '_> {
             .enumerate()
             .map(|(i, a)| {
                 let hint = params.get(i);
-                let checked = self.check_expr(a, hint);
+                let mut checked = self.check_expr(a, hint);
                 if let Some(exp) = hint {
                     self.expect_assignable(exp, &checked.ty, checked.span, "method argument");
+                    coerce_optional(&mut checked, exp);
                 }
                 checked
             })
@@ -786,9 +793,7 @@ impl BodyChecker<'_, '_> {
             "is_empty" => sig(vec![], Ty::Bool),
             "contains" | "starts_with" | "ends_with" => sig(vec![s.clone()], Ty::Bool),
             "find" => sig(vec![s.clone()], opt(Ty::I64)),
-            "trim" | "trim_start" | "trim_end" | "to_upper" | "to_lower" | "clone" => {
-                sig(vec![], s.clone())
-            }
+            "trim" | "trim_start" | "trim_end" | "to_upper" | "to_lower" => sig(vec![], s.clone()),
             "replace" => sig(vec![s.clone(), s.clone()], s.clone()),
             "repeat" => sig(vec![Ty::I64], s.clone()),
             "split" => sig(vec![s.clone()], list(s.clone())),
@@ -799,7 +804,7 @@ impl BodyChecker<'_, '_> {
             "parse_float" => sig(vec![], opt(Ty::F64)),
             "pad_left" | "pad_right" => sig(vec![Ty::I64, s.clone()], s.clone()),
             // `as_c_str` and friends are FFI methods; let the caller handle anything else.
-            _ => return Ok(self.unknown_method(recv, method, args, STR_METHODS)),
+            _ => return self.unknown_method(recv, method, args, STR_METHODS),
         };
         let mut lowered = self.check_args(method, args, &sig.params);
         let out = match method.name.as_str() {
@@ -842,7 +847,8 @@ impl BodyChecker<'_, '_> {
     }
 
     /// Like [`Self::bind`], for a value that is used after `later` has been evaluated: a `mut`
-    /// variable is copied into the temporary when `later` could change it.
+    /// variable is copied into the temporary when `later` could change it. For a closure
+    /// `later` stands for its calls.
     fn bind_before(
         &mut self,
         b: B,
@@ -851,7 +857,15 @@ impl BodyChecker<'_, '_> {
         later: &HirExpr,
     ) -> (Vec<HirStmt>, HirExpr) {
         match value.kind {
-            HirExprKind::Local(id) if self.locals[id.0].is_mut && !is_effect_free(later, true) => {
+            HirExprKind::Local(id)
+                if self.locals[id.0].is_mut
+                    && !match &later.kind {
+                        HirExprKind::Lambda { body, .. } => is_effect_free(body, true),
+                        // A function has no access to the caller's variables.
+                        HirExprKind::FnRef(_) => true,
+                        _ => is_effect_free(later, true),
+                    } =>
+            {
                 self.bind_value(b, name, value)
             }
             _ => self.bind(b, name, value),
@@ -877,6 +891,10 @@ impl BodyChecker<'_, '_> {
     ) -> HirExpr {
         let t = recv.ty.clone();
         match method.name.as_str() {
+            "to_str" if t == Ty::U64 => {
+                self.check_args(method, args, &[]);
+                Self::u64_to_string(recv)
+            }
             "to_str" => {
                 self.check_args(method, args, &[]);
                 b.e(
@@ -1030,7 +1048,29 @@ impl BodyChecker<'_, '_> {
             params,
             ret: Box::new(ret_hint),
         };
-        let f = self.check_expr(arg, Some(&hint));
+        let mut f = self.check_expr(arg, Some(&hint));
+        // A variant constructor and a function of another module are called directly.
+        if matches!(f.ty, Ty::Fn { .. })
+            && matches!(
+                f.kind,
+                HirExprKind::EnumVariant { .. } | HirExprKind::ConstRef { .. }
+            )
+            && matches!(&f.ty, Ty::Fn { params, .. } if params.len() == arity)
+        {
+            f = self.instantiated_call(arg, &[], arity, &hint, f.span);
+        }
+        if let (Ty::Fn { params: given, .. }, Ty::Fn { params, .. }) = (&f.ty, &hint)
+            && given.len() == arity
+        {
+            // The values are passed as they are, so both types have to be the same.
+            for (given, passed) in given.clone().iter().zip(params) {
+                if !passed.is_assignable_from(given) {
+                    self.expect_assignable(passed, given, f.span, "parameter of the closure");
+                } else {
+                    self.expect_assignable(given, passed, f.span, "argument of the closure");
+                }
+            }
+        }
         let ret = match &f.ty {
             Ty::Fn { params, ret } if params.len() == arity => ret.as_ref().clone(),
             Ty::Fn { params, .. } => {
@@ -1056,30 +1096,41 @@ impl BodyChecker<'_, '_> {
                 Ty::Error
             }
         };
-        match &f.kind {
-            HirExprKind::Lambda { body, .. } if escapes_closure(body) => {
-                self.lowerer.emit_error(
-                    ErrorCode::E4015,
-                    "'return' and '?' cannot be used inside a closure passed to a collection method; the closure body is inlined into the enclosing function.",
-                    f.span,
-                    "compute the value without leaving the closure, or use a 'for' loop",
-                );
-            }
-            HirExprKind::Lambda { .. } | HirExprKind::FnRef(_) | HirExprKind::Error => {}
-            _ if f.ty.is_error() => {}
-            _ => {
-                self.lowerer.emit_error(
-                    ErrorCode::E4001,
-                    "Collection methods take a closure literal ('|x| ...') or a function name, not a closure stored in a variable.",
-                    f.span,
-                    "pass the closure literal directly",
-                );
-            }
+        if let HirExprKind::Lambda { body, .. } = &f.kind
+            && escapes_closure(body)
+        {
+            self.lowerer.emit_error(
+                ErrorCode::E4015,
+                "'return' and '?' cannot be used inside a closure passed to a collection method; the closure body is inlined into the enclosing function.",
+                f.span,
+                "compute the value without leaving the closure, or use a 'for' loop",
+            );
         }
         (f, ret)
     }
 
-    /// `f(args)` with the closure body inlined (or a direct call for a function name).
+    /// Evaluates a function value other than a closure literal or a function name once, after
+    /// the receiver. Returns the statements to run first, the receiver and the callable.
+    fn hold_callable(
+        &mut self,
+        b: B,
+        recv: HirExpr,
+        f: HirExpr,
+    ) -> (Vec<HirStmt>, HirExpr, HirExpr) {
+        if matches!(
+            f.kind,
+            HirExprKind::Lambda { .. } | HirExprKind::FnRef(_) | HirExprKind::Error
+        ) {
+            return (Vec::new(), recv, f);
+        }
+        let (mut stmts, recv) = self.bind_before(b, "xs", recv, &f);
+        let (held, f) = self.bind(b, "f", f);
+        stmts.extend(held);
+        (stmts, recv, f)
+    }
+
+    /// `f(args)`: the closure body inlined, a direct call for a function name, and an indirect
+    /// call for any other function value.
     fn apply(b: B, f: &HirExpr, args: Vec<HirExpr>, ret: &Ty) -> HirExpr {
         match &f.kind {
             HirExprKind::Lambda { params, body } => {
@@ -1097,7 +1148,14 @@ impl BodyChecker<'_, '_> {
                 },
                 ret.clone(),
             ),
-            _ => b.e(HirExprKind::Error, ret.clone()),
+            HirExprKind::Error => b.e(HirExprKind::Error, ret.clone()),
+            _ => b.e(
+                HirExprKind::Call {
+                    callee: HirCallee::Dynamic(Box::new(f.clone())),
+                    args,
+                },
+                ret.clone(),
+            ),
         }
     }
 
@@ -1125,16 +1183,7 @@ impl BodyChecker<'_, '_> {
                 "compute the value without leaving the closure, or use 'match'",
             );
         }
-        let call = |x: HirExpr, ret: &Ty| match &f.kind {
-            HirExprKind::Lambda { .. } | HirExprKind::FnRef(_) => Self::apply(b, &f, vec![x], ret),
-            _ => b.e(
-                HirExprKind::Call {
-                    callee: HirCallee::Dynamic(Box::new(f.clone())),
-                    args: vec![x],
-                },
-                ret.clone(),
-            ),
-        };
+        let call = |x: HirExpr, ret: &Ty| Self::apply(b, &f, vec![x], ret);
         let wrap = |callee: HirCallee, v: HirExpr, ty: &Ty| {
             b.e(
                 HirExprKind::Call {
@@ -1276,7 +1325,7 @@ impl BodyChecker<'_, '_> {
                     b.local(out, &out_ty),
                 )
             }
-            "len" | "clone" | "reversed" => {
+            "len" | "reversed" => {
                 self.check_args(method, args, &[]);
                 let ret = if name == "len" {
                     Ty::I64
@@ -1325,7 +1374,15 @@ impl BodyChecker<'_, '_> {
             "sorted" => {
                 self.check_args(method, args, &[]);
                 match sorted_kind(elem) {
-                    Some(kind) => b.method(recv, kind, Vec::new(), list_ty.clone()),
+                    Some((kind, sorted)) if sorted == *elem => {
+                        b.method(recv, kind, Vec::new(), list_ty.clone())
+                    }
+                    Some((kind, sorted)) => {
+                        let wide = self.convert_elements(b, recv, elem, &sorted);
+                        let wide_ty = wide.ty.clone();
+                        let wide = b.method(wide, kind, Vec::new(), wide_ty);
+                        self.convert_elements(b, wide, &sorted, elem)
+                    }
                     None => {
                         if !elem.is_error() {
                             // Point the agent at the comparator form.
@@ -1375,13 +1432,19 @@ impl BodyChecker<'_, '_> {
                 b.block_expr(stmts, b.if_expr(empty, b.none(opt(elem.clone())), hit))
             }
             "contains" | "index_of" => {
-                need(is_equatable(elem), "comparable ('==')", self);
                 let lowered = self.check_args(method, args, std::slice::from_ref(elem));
+                // The comparison takes the span of the method name, which no expression has, so
+                // the plan of an `==` in the argument stays apart.
+                if !elem.contains_error() {
+                    self.plan_equality(BinaryOp::Eq, elem, method.span, false, method.span);
+                }
                 let needle = lowered
                     .into_iter()
                     .next()
                     .unwrap_or_else(|| b.zero_of(elem));
-                let pred = |x: HirExpr, needle: HirExpr| b.bin(BinaryOp::Eq, x, needle, Ty::Bool);
+                let equal = B { span: method.span };
+                let pred =
+                    |x: HirExpr, needle: HirExpr| equal.bin(BinaryOp::Eq, x, needle, Ty::Bool);
                 let (mut stmts, src) = self.bind_before(b, "xs", recv, &needle);
                 let (mut needle_stmts, needle) = self.bind(b, "needle", needle);
                 stmts.append(&mut needle_stmts);
@@ -1467,7 +1530,9 @@ impl BodyChecker<'_, '_> {
                         "expected a predicate",
                     );
                 }
-                self.expand_unary(b, name, recv, elem, &f, &ret)
+                let (stmts, recv, f) = self.hold_callable(b, recv, f);
+                let out = self.expand_unary(b, name, recv, elem, &f, &ret);
+                b.after(stmts, out)
             }
             "fold" => {
                 if args.len() != 2 {
@@ -1494,6 +1559,7 @@ impl BodyChecker<'_, '_> {
                 } else {
                     self.bind_before(b, "xs", recv, &init)
                 };
+                let (held, recv, f) = self.hold_callable(b, recv, f);
                 let acc = self.tmp("acc", &acc_ty, true, b.span);
                 let x = self.tmp("x", elem, false, b.span);
                 let step = Self::apply(
@@ -1503,15 +1569,14 @@ impl BodyChecker<'_, '_> {
                     &acc_ty,
                 );
                 let input_ty = recv.ty.clone();
-                stmts.extend([
-                    b.let_(acc, init),
-                    b.for_(
-                        x,
-                        elem,
-                        recv.clone(),
-                        vec![b.set(acc, &acc_ty, AssignOp::Assign, step)],
-                    ),
-                ]);
+                stmts.push(b.let_(acc, init));
+                stmts.extend(held);
+                stmts.push(b.for_(
+                    x,
+                    elem,
+                    recv.clone(),
+                    vec![b.set(acc, &acc_ty, AssignOp::Assign, step)],
+                ));
                 let mut graph = IterationAdapterGraph::from_expression(&recv)
                     .unwrap_or_else(|| IterationAdapterGraph::empty(input_ty.clone()));
                 graph.append(
@@ -1551,9 +1616,11 @@ impl BodyChecker<'_, '_> {
                         "expected '|a, b| a < b'",
                     );
                 }
-                self.expand_merge_sort(b, recv, elem, &f)
+                let (stmts, recv, f) = self.hold_callable(b, recv, f);
+                let out = self.expand_merge_sort(b, recv, elem, &f);
+                b.after(stmts, out)
             }
-            _ => return Ok(self.unknown_method(recv, method, args, LIST_METHODS)),
+            _ => return self.unknown_method(recv, method, args, LIST_METHODS),
         };
         Ok(out)
     }
@@ -1628,6 +1695,35 @@ impl BodyChecker<'_, '_> {
             ],
         ));
         (stmts, src, b.local(at, &Ty::I64))
+    }
+
+    /// A list of `from` elements with each one converted to `to`; `bool` is 0 or 1.
+    fn convert_elements(&mut self, b: B, recv: HirExpr, from: &Ty, to: &Ty) -> HirExpr {
+        let out_ty = list(to.clone());
+        let out = self.tmp("converted", &out_ty, true, b.span);
+        let x = self.tmp("x", from, false, b.span);
+        let item = b.local(x, from);
+        let converted = if *from == Ty::Bool {
+            b.if_expr(item, b.int(1), b.int(0))
+        } else if *to == Ty::Bool {
+            b.bin(BinaryOp::Ne, item, b.int(0), Ty::Bool)
+        } else {
+            b.e(
+                HirExprKind::Call {
+                    callee: HirCallee::BuiltinCast(to.clone()),
+                    args: vec![item],
+                },
+                to.clone(),
+            )
+        };
+        let push = b.method(b.local(out, &out_ty), "push", vec![converted], Ty::Unit);
+        b.block_expr(
+            vec![
+                b.let_(out, b.e(HirExprKind::ListLit(Vec::new()), out_ty.clone())),
+                b.for_(x, from, recv, vec![b.expr(push)]),
+            ],
+            b.local(out, &out_ty),
+        )
     }
 
     /// `map`, `filter`, `any`, `all`, `count`, `find` with a one-parameter closure.
@@ -1710,10 +1806,12 @@ impl BodyChecker<'_, '_> {
             }
             "any" | "all" | "find" => {
                 let negate = name == "all";
-                let (stmts, src, at) = self.scan(b, recv, elem, |x| {
+                let (mut stmts, recv) = self.bind_before(b, "xs", recv, f);
+                let (scan, src, at) = self.scan(b, recv, elem, |x| {
                     let hit = Self::apply(b, f, vec![x], ret);
                     if negate { b.not(hit) } else { hit }
                 });
+                stmts.extend(scan);
                 let tail = match name {
                     "any" => b.bin(BinaryOp::Ge, at, b.int(0), Ty::Bool),
                     "all" => b.bin(BinaryOp::Lt, at, b.int(0), Ty::Bool),
@@ -1733,7 +1831,7 @@ impl BodyChecker<'_, '_> {
     fn expand_merge_sort(&mut self, b: B, recv: HirExpr, elem: &Ty, f: &HirExpr) -> HirExpr {
         let i64t = Ty::I64;
         let lt = list(elem.clone());
-        let (mut stmts, src) = self.bind(b, "xs", recv);
+        let (mut stmts, src) = self.bind_before(b, "xs", recv, f);
         let n = self.tmp("n", &i64t, false, b.span);
         let a = self.tmp("a", &lt, true, b.span);
         let buf = self.tmp("b", &lt, true, b.span);
@@ -1776,8 +1874,9 @@ impl BodyChecker<'_, '_> {
         // (RFC-0011). The closure cannot name the work list `a`, which stays alive and unchanged
         // until the comparison ends. A `mut` parameter keeps its own copy.
         if let HirExprKind::Lambda { params, .. } = &f.kind {
-            for p in params.iter().filter(|p| !p.is_mut) {
-                self.locals[p.local_id.0].borrowed = true;
+            for p in params {
+                let local = &mut self.locals[p.local_id.0];
+                local.borrowed = !local.is_mut;
             }
         }
         // `a[j]` goes first only when it is strictly less than `a[i]`: ties keep input order.

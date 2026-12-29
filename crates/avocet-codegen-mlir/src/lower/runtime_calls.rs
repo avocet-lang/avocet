@@ -364,34 +364,6 @@ impl FnLowerer<'_> {
                         ops,
                     ));
                 }
-                ("sec" | "ms" | "us" | "ns", [n]) => {
-                    let (v, ty) = self.lower_operand(&n.operand, ops);
-                    let v = self.coerce_type(v, &ty, &MlirType::I64, ops);
-                    let scale = match op {
-                        "sec" => NANOS_PER_SEC,
-                        "ms" => 1_000_000,
-                        "us" => 1_000,
-                        _ => 1,
-                    };
-                    if scale == 1 {
-                        return Some((v, MlirType::I64));
-                    }
-                    let c = self.fresh_val();
-                    ops.push(MlirOp::ConstInt {
-                        result: c.clone(),
-                        value: scale,
-                        ty: MlirType::I64,
-                    });
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::ArithIntBin {
-                        result: res.clone(),
-                        op: ArithIntBinOp::MulI,
-                        lhs: v,
-                        rhs: c,
-                        ty: MlirType::I64,
-                    });
-                    return Some((res, MlirType::I64));
-                }
                 ("secs_f64", [f]) => {
                     let (v, ty) = self.lower_operand(&f.operand, ops);
                     let v = self.coerce_type(v, &ty, &MlirType::F64, ops);
@@ -414,7 +386,10 @@ impl FnLowerer<'_> {
                         op_name: "avocet.numeric_convert".to_string(),
                         result: Some((res.clone(), MlirType::I64)),
                         operands: vec![(ns, MlirType::F64)],
-                        attrs: vec![("target".into(), MlirAttr::Type(MlirType::I64))],
+                        attrs: vec![
+                            ("target".into(), MlirAttr::Type(MlirType::I64)),
+                            ("saturating".into(), MlirAttr::Bool(true)),
+                        ],
                     });
                     return Some((res, MlirType::I64));
                 }
@@ -601,19 +576,6 @@ impl FnLowerer<'_> {
                         });
                         return Some((res, MlirType::F64));
                     }
-                    (true, "mul", [rhs]) => {
-                        let (r, rty) = self.lower_operand(&rhs.operand, ops);
-                        let r = self.coerce_type(r, &rty, &MlirType::I64, ops);
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: res.clone(),
-                            op: ArithIntBinOp::MulI,
-                            lhs: d,
-                            rhs: r,
-                            ty: MlirType::I64,
-                        });
-                        return Some((res, MlirType::I64));
-                    }
                     (true, "div", [rhs]) => {
                         let (r, rty) = self.lower_operand(&rhs.operand, ops);
                         let r = self.coerce_type(r, &rty, &MlirType::I64, ops);
@@ -625,39 +587,6 @@ impl FnLowerer<'_> {
                             ops,
                         ));
                     }
-                    (true, "abs", []) => {
-                        let shift = self.fresh_val();
-                        ops.push(MlirOp::ConstInt {
-                            result: shift.clone(),
-                            value: 63,
-                            ty: MlirType::I64,
-                        });
-                        let mask = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: mask.clone(),
-                            op: ArithIntBinOp::ShRSI,
-                            lhs: d.clone(),
-                            rhs: shift,
-                            ty: MlirType::I64,
-                        });
-                        let flipped = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: flipped.clone(),
-                            op: ArithIntBinOp::XorI,
-                            lhs: d,
-                            rhs: mask.clone(),
-                            ty: MlirType::I64,
-                        });
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: res.clone(),
-                            op: ArithIntBinOp::SubI,
-                            lhs: flipped,
-                            rhs: mask,
-                            ty: MlirType::I64,
-                        });
-                        return Some((res, MlirType::I64));
-                    }
                     (true, "to_str", []) => {
                         return Some(self.emit_rt_call_op(
                             "avocet_duration_fmt",
@@ -666,50 +595,6 @@ impl FnLowerer<'_> {
                             false,
                             ops,
                         ));
-                    }
-                    (false, "elapsed", []) => {
-                        let (now, _) = self.emit_rt_call_op(
-                            "avocet_time_now_ns",
-                            Vec::new(),
-                            Some(MlirType::I64),
-                            false,
-                            ops,
-                        );
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: res.clone(),
-                            op: ArithIntBinOp::SubI,
-                            lhs: now,
-                            rhs: d,
-                            ty: MlirType::I64,
-                        });
-                        return Some((res, MlirType::I64));
-                    }
-                    (false, "since", [other]) => {
-                        let (u, uty) = self.lower_operand(&other.operand, ops);
-                        let u = self.coerce_type(u, &uty, &MlirType::I64, ops);
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: res.clone(),
-                            op: ArithIntBinOp::SubI,
-                            lhs: d,
-                            rhs: u,
-                            ty: MlirType::I64,
-                        });
-                        return Some((res, MlirType::I64));
-                    }
-                    (false, "plus", [dur]) => {
-                        let (u, uty) = self.lower_operand(&dur.operand, ops);
-                        let u = self.coerce_type(u, &uty, &MlirType::I64, ops);
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::ArithIntBin {
-                            result: res.clone(),
-                            op: ArithIntBinOp::AddI,
-                            lhs: d,
-                            rhs: u,
-                            ty: MlirType::I64,
-                        });
-                        return Some((res, MlirType::I64));
                     }
                     _ => {}
                 }

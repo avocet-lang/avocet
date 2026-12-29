@@ -1,0 +1,24 @@
+const LOWEST: i64 = 0
+
+fn at_least_lowest(n: i64) -> bool {
+    return n >= LOWEST
+}
+
+pub struct Item {
+    pub n: i64
+}
+
+pub trait Sink<T> {
+    fn put(self, value: T, n: i64) -> T
+        requires n > LOWEST
+        ensures result == old(value)
+}
+
+pub trait Counter {
+    fn count(self, item: Item) -> i64
+        ensures at_least_lowest(result) and item == old(item)
+}
+
+pub fn count<T: Counter>(counter: T, item: Item) -> i64 {
+    return counter.count(item)
+}

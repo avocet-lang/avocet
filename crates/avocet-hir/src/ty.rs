@@ -21,6 +21,47 @@ pub fn is_db_handle(name: &str) -> bool {
     )
 }
 
+/// Types of the standard library that a program can name.
+pub(crate) fn is_std_type(name: &str) -> bool {
+    name.starts_with("std.") || matches!(name, "TaskScope" | "TaskHandle")
+}
+
+/// Escapes `text` into `[A-Za-z0-9_]`, injectively: `_` becomes `__` and any other byte `_xx`.
+pub fn encode_symbol(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'_' => out.push_str("__"),
+            b if b.is_ascii_alphanumeric() => out.push(b as char),
+            b => out.push_str(&format!("_{b:02x}")),
+        }
+    }
+    out
+}
+
+/// The text that [`encode_symbol`] turned into `symbol`.
+pub fn decode_symbol(symbol: &str) -> String {
+    let mut out = Vec::with_capacity(symbol.len());
+    let mut rest = symbol;
+    while let Some((plain, escaped)) = rest.split_once('_') {
+        out.extend_from_slice(plain.as_bytes());
+        let hex = escaped
+            .get(..2)
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        if let Some(after) = escaped.strip_prefix('_') {
+            out.push(b'_');
+            rest = after;
+        } else if let Some(byte) = hex {
+            out.push(byte);
+            rest = &escaped[2..];
+        } else {
+            rest = escaped;
+        }
+    }
+    out.extend_from_slice(rest.as_bytes());
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Static type representation in Avocet HIR.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Ty {
@@ -52,6 +93,8 @@ pub enum Ty {
         params: Vec<Ty>,
         ret: Box<Ty>,
     },
+    /// A `mut` parameter of a [`Ty::Fn`], passed by address. It occurs nowhere else.
+    Mut(Box<Ty>),
     /// User-defined or unresolved named type (e.g. struct/enum/generic param).
     Named {
         name: String,
@@ -90,6 +133,19 @@ pub fn int_literal_value(raw: &str) -> Option<i128> {
 }
 
 impl Ty {
+    /// The type of a parameter in a function type.
+    pub fn of_param(ty: Self, is_mut: bool) -> Self {
+        if is_mut { Self::Mut(Box::new(ty)) } else { ty }
+    }
+
+    /// The type of the values a parameter of a function type takes.
+    pub fn param_value(&self) -> &Self {
+        match self {
+            Self::Mut(inner) => inner,
+            other => other,
+        }
+    }
+
     /// The values of an integer type, inclusive.
     pub const fn int_range(&self) -> Option<(i128, i128)> {
         Some(match self {
@@ -163,36 +219,24 @@ impl Ty {
         matches!(self, Self::Error)
     }
 
-    /// Strict Avocet type compatibility check (no implicit numeric casting).
-    pub fn is_assignable_from(&self, actual: &Self) -> bool {
-        if self.is_error() || actual.is_error() {
-            return true;
-        }
-        if self == actual {
-            return true;
-        }
-        match (self, actual) {
-            // `T?` accepts `U?` when `T` accepts `U`, as well as bare `T`
-            (Self::Optional(inner1), Self::Optional(inner2)) => inner1.is_assignable_from(inner2),
-            (Self::Optional(inner), other) => inner.is_assignable_from(other),
+    /// Whether the two types agree wherever both are known. Unlike
+    /// [`Self::is_assignable_from`], a `T` does not stand for a `T?` at any depth.
+    pub fn agrees_with(&self, other: &Self) -> bool {
+        let all = |a: &[Self], b: &[Self]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.agrees_with(y))
+        };
+        match (self, other) {
+            (Self::Error, _) | (_, Self::Error) => true,
+            (Self::Optional(a), Self::Optional(b))
+            | (Self::List(a), Self::List(b))
+            | (Self::Mut(a), Self::Mut(b)) => a.agrees_with(b),
             (Self::Result { ok: o1, err: e1 }, Self::Result { ok: o2, err: e2 }) => {
-                o1.is_assignable_from(o2) && e1.is_assignable_from(e2)
+                o1.agrees_with(o2) && e1.agrees_with(e2)
             }
-            // A list already stores its element words. It cannot box a plain element
-            // as Some without rebuilding the list.
-            (Self::List(a), Self::List(b))
-                if matches!(a.as_ref(), Self::Optional(_))
-                    && !matches!(b.as_ref(), Self::Optional(_) | Self::Error) =>
-            {
-                false
-            }
-            (Self::List(a), Self::List(b)) => a.is_assignable_from(b),
             (Self::Map { key: k1, value: v1 }, Self::Map { key: k2, value: v2 }) => {
-                k1.is_assignable_from(k2) && v1.is_assignable_from(v2)
+                k1.agrees_with(k2) && v1.agrees_with(v2)
             }
-            (Self::Tuple(a), Self::Tuple(b)) if a.len() == b.len() => {
-                a.iter().zip(b.iter()).all(|(x, y)| x.is_assignable_from(y))
-            }
+            (Self::Tuple(a), Self::Tuple(b)) => all(a, b),
             (
                 Self::Fn {
                     params: p1,
@@ -202,21 +246,20 @@ impl Ty {
                     params: p2,
                     ret: r2,
                 },
-            ) if p1.len() == p2.len() => {
-                p1.iter()
-                    .zip(p2.iter())
-                    .all(|(x, y)| x.is_assignable_from(y))
-                    && r1.is_assignable_from(r2)
+            ) => all(p1, p2) && r1.agrees_with(r2),
+            (Self::Named { name: n1, args: a1 }, Self::Named { name: n2, args: a2 }) => {
+                n1 == n2 && all(a1, a2)
             }
-            (Self::Named { name: n1, args: a1 }, Self::Named { name: n2, args: a2 })
-                if n1 == n2 && a1.len() == a2.len() =>
-            {
-                a1.iter()
-                    .zip(a2.iter())
-                    .all(|(x, y)| x.is_assignable_from(y))
-            }
-            _ => false,
+            _ => self == other,
         }
+    }
+
+    /// Strict Avocet type compatibility check (no implicit numeric casting). A `T?` slot takes a
+    /// `T`, which is boxed there. The parts of a value that exists already cannot be boxed, so
+    /// a `Result<T, E>` is no `Result<T?, E>` and a `[T]` is no `[T?]`.
+    pub fn is_assignable_from(&self, actual: &Self) -> bool {
+        self.agrees_with(actual)
+            || matches!(self, Self::Optional(inner) if inner.is_assignable_from(actual))
     }
 
     /// Returns the base type name if this is a `Ty::Named`.
@@ -225,6 +268,37 @@ impl Ty {
             Self::Named { name, .. } => Some(name.as_str()),
             _ => None,
         }
+    }
+
+    /// The name that methods of this type are registered under: a named type's own, and one for
+    /// all types of a built-in form (`[T]`).
+    pub fn method_owner(&self) -> String {
+        match self {
+            Self::Named { name, .. } => name.clone(),
+            Self::List(_) => "[T]".into(),
+            Self::Map { .. } => "{K: V}".into(),
+            Self::Optional(_) => "T?".into(),
+            Self::Tuple(elems) => format!("({})", elems.len()),
+            Self::Result { .. } => "Result".into(),
+            Self::Fn { params, .. } => format!("fn({})", params.len()),
+            other => other.to_string(),
+        }
+    }
+
+    /// The type arguments for which `target`, the target type of an implementation with the type
+    /// parameters `params`, is `actual`; `None` when it never is.
+    pub fn match_target(
+        target: &Self,
+        params: &[String],
+        actual: &Self,
+    ) -> Option<HashMap<String, Self>> {
+        let mut bindings = HashMap::new();
+        Self::infer_generic_bindings(target, actual, params, &mut bindings);
+        target
+            .substitute(&bindings)
+            .erase_params(params)
+            .agrees_with(actual)
+            .then_some(bindings)
     }
 
     /// Substitutes generic type parameters (e.g. `T -> i64`) recursively.
@@ -253,6 +327,7 @@ impl Ty {
                 Self::Tuple(elems.iter().map(|e| e.substitute(mapping)).collect())
             }
             Self::Optional(inner) => Self::Optional(Box::new(inner.substitute(mapping))),
+            Self::Mut(inner) => Self::Mut(Box::new(inner.substitute(mapping))),
             Self::Result { ok, err } => Self::Result {
                 ok: Box::new(ok.substitute(mapping)),
                 err: Box::new(err.substitute(mapping)),
@@ -276,6 +351,11 @@ impl Ty {
             return;
         }
         match (pattern, actual) {
+            (Self::Mut(p), Self::Mut(a)) => {
+                Self::infer_generic_bindings(p, a, generic_params, bindings);
+            }
+            // `fn(T)` is not the type of a function with a `mut` parameter.
+            (_, Self::Mut(_)) => {}
             (Self::Named { name, args }, _)
                 if args.is_empty() && generic_params.iter().any(|g| g == name) =>
             {
@@ -292,6 +372,10 @@ impl Ty {
             }
             (Self::List(p), Self::List(a)) | (Self::Optional(p), Self::Optional(a)) => {
                 Self::infer_generic_bindings(p, a, generic_params, bindings);
+            }
+            // A plain value given for a `T?` parameter is boxed, so it is the payload.
+            (Self::Optional(p), _) => {
+                Self::infer_generic_bindings(p, actual, generic_params, bindings);
             }
             (Self::Result { ok: po, err: pe }, Self::Result { ok: ao, err: ae }) => {
                 Self::infer_generic_bindings(po, ao, generic_params, bindings);
@@ -343,7 +427,9 @@ impl Ty {
             Self::Named { name, args } => {
                 (args.is_empty() && name == param) || args.iter().any(|a| a.mentions_param(param))
             }
-            Self::List(inner) | Self::Optional(inner) => inner.mentions_param(param),
+            Self::List(inner) | Self::Optional(inner) | Self::Mut(inner) => {
+                inner.mentions_param(param)
+            }
             Self::Map { key, value } => key.mentions_param(param) || value.mentions_param(param),
             Self::Tuple(elems) => elems.iter().any(|e| e.mentions_param(param)),
             Self::Result { ok, err } => ok.mentions_param(param) || err.mentions_param(param),
@@ -355,10 +441,16 @@ impl Ty {
     }
 
     /// Returns `true` when this type mentions [`Ty::Error`] anywhere.
+    /// `std.time.Duration` or `std.time.Instant`: a signed 64-bit count of nanoseconds.
+    pub fn is_time_scalar(&self) -> bool {
+        matches!(self, Self::Named { name, args }
+            if args.is_empty() && (name == "std.time.Duration" || name == "std.time.Instant"))
+    }
+
     pub fn contains_error(&self) -> bool {
         match self {
             Self::Error => true,
-            Self::List(inner) | Self::Optional(inner) => inner.contains_error(),
+            Self::List(inner) | Self::Optional(inner) | Self::Mut(inner) => inner.contains_error(),
             Self::Map { key, value } => key.contains_error() || value.contains_error(),
             Self::Tuple(elems) => elems.iter().any(Self::contains_error),
             Self::Result { ok, err } => ok.contains_error() || err.contains_error(),
@@ -407,6 +499,7 @@ impl fmt::Display for Ty {
             Self::Optional(inner) if matches!(**inner, Self::Fn { .. }) => write!(f, "({inner})?"),
             Self::Optional(inner) => write!(f, "{inner}?"),
             Self::Result { ok, err } => write!(f, "Result<{ok}, {err}>"),
+            Self::Mut(inner) => write!(f, "mut {inner}"),
             Self::Fn { params, ret } => {
                 f.write_str("fn(")?;
                 for (i, p) in params.iter().enumerate() {

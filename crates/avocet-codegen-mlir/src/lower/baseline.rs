@@ -1410,7 +1410,9 @@ mod direct_verification_tests {
             imported_enums: Vec::new(),
             imported_consts: Vec::new(),
             owned_imports: Default::default(),
+            impl_fns: Vec::new(),
             value_eq_errors: Vec::new(),
+            invariant_fns: Default::default(),
         }
     }
 

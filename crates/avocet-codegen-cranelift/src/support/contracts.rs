@@ -7,8 +7,9 @@
 
 use std::collections::HashMap;
 
-use avocet_diag::ByteSpan;
-use avocet_mir::{ContractCheckKind, MirCfgArg, MirFn, MirInst, MirOperand, MirPlace, MirRvalue};
+use avocet_mir::{
+    ContractCheckKind, MirCfgArg, MirContract, MirFn, MirInst, MirOperand, MirPlace, MirRvalue,
+};
 use avocet_parser::ContractKind;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlags, Type, Value, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -20,30 +21,29 @@ use crate::runtime::TrapTable;
 use crate::runtime_abi::RtFuncs;
 use crate::value_ops::{clif_val_ty, zero_value};
 
-/// Registers the trap of the `requires` or `ensures` clause of `f` at `span`, and returns the
-/// operand to raise it with.
+/// Registers the trap of `clause`, a `requires` or `ensures` of `f`, and returns the operand to
+/// raise it with.
 pub(crate) fn register_clause_trap(
     f: &MirFn,
-    span: ByteSpan,
+    clause: &MirContract,
     traps: &mut TrapTable,
     is_aot: bool,
-) -> Result<i64, String> {
-    let clause = f
-        .contracts
-        .iter()
-        .find(|c| c.span == span)
-        .ok_or_else(|| format!("unknown contract clause of '{}'", f.sig.name))?;
-    let (name, text) = (f.sig.name.clone(), clause.raw_text.clone());
-    let symbol = f.sig.to_context_symbol();
+) -> i64 {
+    let mut sig = f.sig.clone();
+    sig.name = avocet_mir::source_method_name(&f.sig.name).to_string();
+    let symbol = sig.to_context_symbol();
+    let (name, text) = (sig.name, clause.raw_text.clone());
     let id = match clause.kind {
-        ContractKind::Requires => traps.register_precondition(name, text, span, symbol),
-        ContractKind::Ensures => traps.register_postcondition(name, text, span, f.sig.span, symbol),
+        ContractKind::Requires => traps.register_precondition(name, text, clause, symbol),
+        ContractKind::Ensures => {
+            traps.register_postcondition(name, text, clause, f.sig.span, symbol)
+        }
     };
-    Ok(if is_aot {
+    if is_aot {
         traps.aot_operand(id)
     } else {
         i64::from(id)
-    })
+    }
 }
 
 /// The call of a clause function that `inst` makes.
@@ -114,7 +114,7 @@ pub(crate) fn compile_requires_wrapper<M: Module>(
             .cfg_callees
             .get(callee)
             .ok_or_else(|| format!("missing contract function '{callee}'"))?;
-        let trap = register_clause_trap(f, clause.span, traps, is_aot)?;
+        let trap = register_clause_trap(f, clause, traps, is_aot);
         checks.push((module.declare_func_in_func(*id, &mut ctx.func), args, trap));
     }
 

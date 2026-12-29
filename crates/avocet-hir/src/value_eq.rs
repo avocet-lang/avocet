@@ -423,7 +423,7 @@ impl PlanBuilder<'_> {
                     return Err(self.error(ty));
                 }
             }
-            Ty::Fn { .. } | Ty::Error => return Err(self.error(ty)),
+            Ty::Fn { .. } | Ty::Mut(_) | Ty::Error => return Err(self.error(ty)),
         };
         let properties = properties_for(ty, &kind, &self.nodes);
         self.nodes[id.0 as usize] = ValueEqPlanNode {

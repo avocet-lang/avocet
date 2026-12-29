@@ -570,10 +570,12 @@ pub enum MlirOp {
         result_ty: MlirType,
     },
     /// `avocet.promote_atomic`: Promotes object tree header `kind` bits `00 -> 01` across `s.spawn`.
+    /// With a `table` (`avocet_mir::capture_table`) the runtime also promotes the parts.
     AvocetPromoteAtomic {
         value: MlirValue,
         ty: MlirType,
         promote_fn: String,
+        table: Vec<i64>,
     },
 
     // --- Dedicated `avocet` Dialect: Contracts & Invariants (RFC-0003 §2) ---
@@ -1469,6 +1471,7 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
             value,
             ty,
             promote_fn,
+            ..
         } => match mode {
             MlirPrintMode::Generic => {
                 print_generic_op(

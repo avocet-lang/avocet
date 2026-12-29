@@ -77,6 +77,70 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`Duration.div` by any `i64` expression.** Native targets accepted only integer literals other than `0` and `-1` and rejected the rest with `E4017`. The JIT, Debug, LLVM Release, and WASM now divide by any `i64` value and trap with `E3020` for zero and `E3021` for the least duration divided by `-1`; WASM stopped without a code before.
 - **Length contract of `std.par.zip_map`.** Lists of different lengths now trap with `E3012` in the JIT, Debug, Release, and GPU builds; the longer list was cut before. The check is left out only when the compiler proves the lengths equal. Programs that relied on the cut now stop. Native executables also print `E3012: contract precondition failed` for every unmet `requires`, which had no code before.
 - **`invariant` checks on transitively reached structs.** Records obtained through an intermediate module without a direct `use` of the defining module now also propagate their definitions, methods, trait impls, and `invariant` checks across JIT, Debug, LLVM Release, WASM, MCP, and LSP. Programs that relied on the missing check now stop.
+- **Comparisons read as type arguments.** `both(a < b, c > (d))` passes two comparisons. A `<` in an expression opens type arguments only when it is attached to the name before it.
+- **Struct literals in the head of `if`, `while`, `for`, and `match`.** A struct literal inside call arguments, an index, a list, or `old(...)` no longer needs parentheses, and `avocet fmt` no longer adds them.
+- **First key of a map literal.** A map literal can start with a negative number, a call, a field, or any other expression, such as `{-1: "below"}`. Only a literal or a name was accepted.
+- **`T??` in types.** `i64??` is `(i64?)?`. The lexer reads `??` as one token, and the type parser rejected it.
+- **Function types as type arguments.** `Pool.new<fn(i64) -> i64>()` and other calls accept a function type between `<` and `>`.
+- **Chained tuple indexes.** `t.0.1` reads and assigns the element `(t.0).1`.
+- **`return ()`.** A function that returns `()` can return the unit value, also from a call: `return log.add(line)`.
+- **Literals in bit operations.** `let mask: u8 = 1 << 3` and `const MASK: u8 = ~5` take the declared width, as arithmetic does.
+- **Large literals in conversions.** `f64(18446744073709551615)` and other conversions accept literals above the `i64` range as `u64`.
+- **Direct output of `Duration`.** `println(d)` prints the text that `"{d}"` gives, such as `1.5s`.
+- **Integer patterns.** A pattern literal that does not fit the matched type, such as `300` for a `u8`, is `E4001`. The arm could never run.
+- **`old(...)` outside `ensures`.** It is now `E1027`. In a function body it returned the changed value, and in `requires` the build failed without a location.
+- **Scope handles in function types.** `fn(i64) -> [TaskHandle<i64>]` is `E2044` (`E6010` for FFI types) on every target; it was `E4017` for the native ABI.
+- **`mut` in trait implementations.** An implementation whose `self` or parameter differs from the trait in `mut` is `E4001`. A call through a bound could crash or change the caller's value.
+- **Closures that change the list they visit.** `any`, `all`, `find`, and `sort_by` visit the list as it was at the call. Clearing it gave a wrong answer, and pushing to it never ended.
+- **Signature of `main`.** `check` reports `E4001` for a `main` with parameters or a return type other than `()` and `i32`. `-> str` was ignored, and parameters failed in the linker step without a location. Change `-> i64` to `-> i32`.
+- **Duplicate methods in separate `impl` blocks.** The second definition, or a second implementation of a trait for one type, is `E4004` instead of `E4017` from the backend.
+- **Number of type arguments.** `Holder<i64, str>` or a bare `Holder` for a type with one parameter is `E4003` with the expected number instead of `E4017`.
+- **Type arguments on enum variants.** `Slot.Empty<i64>` is a value of `Slot<i64>`, and `Slot.Full<i64>` without a call is a constructor function.
+- **`std.io.print` and `std.io.println`.** Both are listed in the specification and now work like the global functions.
+- **`+=` on `str` and `Duration`.** `text += "b"` and `total -= time.ms(5)` work on variables, fields, elements, and map entries.
+- **`return` in closures and `async` blocks.** `return` and `?` use the block's own result type. They were checked against the enclosing function, so a block with another type was `E4001`.
+- **Nested optionals.** An `i64?` given where an `(i64?)?` is expected is wrapped once. It was stored as it was, so a stored `none` was read as an absent value and a present one crashed.
+- **`Ok(1)` for a `Result<i64?, E>`.** The payload is wrapped as `Ok(Some(1))`. It was stored unwrapped, and reading it crashed. An existing `Result<i64, E>`, `[i64]`, tuple or map given where the parts are optional is now `E4001` instead of memory corruption.
+- **Expected type in optional slots.** `let n: u8? = 5`, `let xs: [i64]? = []`, `let r: Result<i64, str>? = Ok(1)` and a lambda in a function slot compile. They needed an explicit `Some(...)`.
+- **`push(3)` on a `[i64?]`.** List methods and `Pool.insert`/`set` wrap a plain value. They were `E4017`.
+- **List methods on immutable values.** `push`, `pop`, `insert`, `remove` and `clear` need a mutable receiver (`E2042`), like the map and pool methods. They changed the caller's list through a read-only parameter and could free a captured list twice. Declare the variable with `mut`.
+- **Order of constants.** A constant can use one that is declared later. It was `E4017` or stopped the whole test run.
+- **Cyclic constants.** `check` reports `E4007` at the declaration. They passed when unused, and the build failed without a location.
+- **Optional constants.** `const LIMIT: i64? = none` and `= 5` compile. They were `E4017` and `E4007`. `none ?? 3` compiles too.
+- **`u64.to_str()`.** It returns the same text as `"{n}"`. It was `E4017`.
+- **`sorted` on narrow elements.** `i8` to `i32`, `u8` to `u32`, `f32` and `bool` lists sort. They were `E4017`.
+- **`Ok(none) == Ok(none)`.** Comparisons whose contents have no type of their own, also `Ok([]) == Ok([])`, compile. They were `E4017`.
+- **`contains` and `index_of`.** They compare elements with `==`, so lists of records, tuples, enums, optionals and lists work. They were `E4014`.
+- **`clone()`.** It works on every value type. It was `E4008` or `E4017`, although the `E2041` advice recommends it.
+- **Narrow integers in JSON tuples.** `std.json.encode((level, true))` with a `u8` reads that `u8`. It read the bytes after it as well and wrote an unrelated number, and decoding such a tuple stopped the program.
+- **Float to integer.** `i64(1e19)`, `i64(nan)` and `i8(nan)` raise `E3021` on every backend and in constants. They gave the nearest limit or `0`. WASM also checks `u64`.
+- **`Duration` arithmetic.** `+`, `-`, `mul`, `abs`, `Instant.plus` and `since` raise `E3021` when the result is outside 64-bit nanoseconds. They wrapped in the JIT and in Debug builds, and `mul` wrapped in Release too.
+- **`time.sec(n)` out of range.** A count that 64-bit nanoseconds cannot hold raises `E3021`. `time.sec(9223372036854775807)` was `-1s`.
+- **`impl<T: Score> Ranked<T>`.** Every method of the impl can use the bound, and calling one checks it. The bound was ignored, and using it was `E4008`.
+- **`T: Display`.** A value of such a type parameter can be printed and interpolated. It was `E4001`.
+- **Bounds on structs and enums.** `struct Ranked<T: Score>` rejects a type argument that does not implement `Score` (`E4014`). The bound was ignored.
+- **Function values in adapters.** `map`, `filter`, `fold`, `sort_by` and the other adapters take a stored closure, a variant constructor and another module's function. They were `E4001`. A function whose parameter type is not the element type is now `E4001`; it was accepted.
+- **Standard library functions as values.** `let clean = std.path.normalize` works. It was `E4002`. An unknown name used as a value through a module alias is now `E4002`; it was accepted.
+- **Generic traits.** `impl Convert<str> for Celsius` compares its methods with `T` as `str`. It was `E4001`. A wrong number of type arguments, and a generic trait in a bound, are now `E4003`.
+- **Traits with the same method name.** A type can implement several traits that declare the same method, also from different modules, and a bound selects the method of its trait. The call was `E4017`. A direct call that only the traits declare is `E4008`.
+- **Memory reuse of generic records.** A record could take over the memory of a dropped record with other type arguments, such as `Box<bool>` after `Box<i64>`, although their sizes differ.
+- **Traits for built-in types.** `impl Doubled for i64` can be called, also for `str`, `[T]`, `T?`, maps, tuples, standard library types, types of other modules and generic types with fixed arguments (`Box<i64>`). These were `E4008`, `E4014` or `E4017`. A bound on an implementation is now checked where a type has to satisfy the trait. Methods of a built-in type without a trait, and `impl<T> Tr for T`, are `E4001`.
+- **Functions of a type.** `Point.origin()` and `lib.Counter.new()` call the functions that an `impl` declares without `self`; they were `E4002` or `E4008`. Type arguments follow the function name (`Box.empty<i64>()`). A call on a value (`p.origin()`), which failed in the build, is `E4008` in `check`. A function named like a variant of its enum is `E4004`.
+- **Handles passed by `mut`.** In a Debug build and in `avocet test`, a variable of type `Id<T>` or `Id<T>?` passed to a `mut` parameter held a wrong handle after the call.
+- **`mut` parameters of closures.** `|x: mut i64| { x += 1 }` changed a copy, and the variable of the caller kept its value. The function type is written `fn(mut i64)`, and calls follow the rules of `mut` arguments. A closure with a `mut` parameter passed as `fn([T])` changes its own copy; it changed the list of the caller.
+- **Functions with `mut` parameters as values.** `let step = increment` was `E4017` for `fn increment(x: mut i64)`. The value has the type `fn(mut i64)`, and calling it changes the variable passed.
+- **Generic functions in `std.par` kernels.** A kernel that called `pick<T>` with numbers was `E5010` ("heap type 'T'"), and so was a kernel in a generic function. Both are checked with the type arguments of the call. A generic function of another module was `E4017` in a kernel.
+- **Task scopes as parameters.** `s.spawn(..)` in a function that takes `s: TaskScope` was `E2044`. A helper now spawns in the scope of its caller. A `task.scope` inside another one can use the outer scope, which failed in the build. Assigning a `TaskHandle<T>` or `TaskScope` to a `mut` parameter, or returning one from a closure, is `E2044`.
+- **Loops in `std.par` kernels.** A kernel could not use `while`, `for`, `match`, a `mut` variable or a contract, nor call a function that did (`E4017`). Such kernels now run as an ordinary loop on the CPU. A kernel that changes a captured variable is still `E4017`.
+- **Failing tests stay alone.** A test with an error next to a closure or a generic call (`[1].flat_map(|x| [x])`) ended `avocet test` with "Cranelift JIT failed" and no location. Only that test fails now, with its own diagnostic.
+- **Endless generic recursion.** A generic function that called itself with an ever larger type (`nest([value])` in `nest<T>(value: T)`) made `check` and `build` run until the memory was exhausted. It is `E4031` at that call. A generic call may now pass through any number of modules; more than 16 was an error without a location.
+- **Deeply nested code.** Thousands of nested blocks or a chain of 2,000 calls ended the compiler with a stack overflow. Code of up to 8,192 levels compiles, and deeper code is `E1031` with its location. `avocet fmt` no longer hangs on about a hundred nested calls with closures.
+- **Contracts of trait methods.** `requires` and `ensures` in a trait were ignored. Every implementation now inherits them, in direct calls and calls through the trait, so a program that broke one now stops with `E3012` or `E3013`. A `requires` in a trait implementation is `E4032`: move it to the trait. Errors inside the contracts of a trait are reported.
+- **Contracts on methods of generic types in Release.** `impl<T> Box<T>` with a `requires` or `ensures` failed in `--release` with an error from clang.
+- **Conditions of `invariant`.** A condition can now use everything a contract clause can: list lengths, `f32`, string order, options, tuples, nested fields, enums and pure functions. Native builds rejected these with `E4017`, and WASM rejected calls, `and`/`or` and nested fields. A condition with a side effect is `E4030`.
+- **When an `invariant` is checked.** Updating a list or map field in place, changing a nested record, and changing a record in a list or map now check every record that contains the change. Programs that broke an invariant this way now stop with `E3014`.
+- **Lists changed between task scopes.** A string added to a list that an earlier task had captured could be freed while tasks of the next scope still read it, and the program crashed.
+- **Values captured by tasks.** A closure given to `s.spawn` or `task.timeout` can capture optionals, `Result` values, enums, tuples, generic records and lists of them. It failed with `E4017`, or with an internal error in `avocet test`. Maps, pools and function values still cannot cross a task boundary, and the error now names them.
 
 ## [0.1.6] - 2026-12-25
 

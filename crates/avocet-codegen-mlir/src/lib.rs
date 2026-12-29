@@ -363,7 +363,9 @@ pub fn emit_wasm_component_typed(
     program: &MirProgram,
     options: &MlirLowerOptions,
 ) -> Result<WasmComponentReport, WasmError> {
-    let artifacts = lower_and_emit_wasm_module(program, options, true)?;
+    let mut checked = program.clone();
+    avocet_mir::invariants::check_exported_parameters(&mut checked);
+    let artifacts = lower_and_emit_wasm_module(&checked, options, true)?;
     let llvm_ir = emit_wasm32_llvm_ir(&artifacts.module, &artifacts.wit)?;
     Ok(WasmComponentReport {
         module: artifacts.module,
