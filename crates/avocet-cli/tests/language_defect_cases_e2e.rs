@@ -304,6 +304,7 @@ cases! {
     json_tuple_integer_width: native,
     main_signature,
     map_literal_first_key,
+    mut_handle_argument,
     nested_optional_wrapping,
     nested_tuple_index,
     ok_none_equality,

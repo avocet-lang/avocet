@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "mut_handle_argument.avo",
+      "name": "handles passed by mut",
+      "status": "success"
+    }
+  ]
+}
