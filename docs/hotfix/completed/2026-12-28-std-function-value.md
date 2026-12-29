@@ -1,6 +1,6 @@
 # Hotfix: 표준 라이브러리 함수를 값으로 쓸 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-4` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/std_function_value.avo`](../../testset/defects/std_function_value.avo)
+케이스: [`testset/defects/std_function_value.avo`](../../../testset/defects/std_function_value.avo)
 
 ```avocet
 test "a standard library function is a value" {
@@ -83,23 +83,27 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/std_function_value.avo`](../../testset/defects/std_function_value.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/std_function_value.avo`](../../../testset/defects/std_function_value.avo)
 
 ## 수정 계획
 
-1. [ ] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 값의 자리에 온 표준 함수를 같은 시그니처의 람다로 감싸거나 심볼을 만든다. 비동기 함수는 `E4029`로 계속 거부한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 값의 자리에 온 표준 함수를 같은 시그니처의 람다로 감싸거나 심볼을 만든다. 비동기 함수는 `E4029`로 계속 거부한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a standard library function is a value” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `std_function_value` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::std_function_values`(JIT, Debug, LLVM Release, WASM) | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+가설대로였다. 표준 함수는 호출식에서만 찾았고, 값의 자리에서는 `std`를 일반 심볼로 찾았다. 이제 값의 자리에 온 표준 함수는 시그니처가 같은 람다가 된다. 람다의 본문은 원래 호출이므로 백엔드는 바꾸지 않았다.
+
+시그니처가 하나가 아닌 함수(`std.json.stringify` 등)는 값의 타입을 정할 수 없어 `E4001`로 거부하고 클로저를 쓰라고 안내한다. 별칭으로 쓴 없는 이름(`path.normalise`)을 값의 자리에서 오류 없이 받던 문제도 같이 고쳤다.
+
+[`std_function_values.avo`](../../../crates/avocet-cli/tests/defect_edges/std_function_values.avo)가 저장, 전달, 어댑터, 기대 타입을 네 백엔드에서, [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 세 진단을 확인한다.

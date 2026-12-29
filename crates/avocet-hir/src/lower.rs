@@ -4701,6 +4701,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         expect_ty: Option<&Ty>,
         span: ByteSpan,
     ) -> HirExpr {
+        if let Some(function) = self.std_function_value(base, field, expect_ty, span) {
+            return function;
+        }
+
         // Case A: Imported module enum variant access (`alias.Enum.Variant`)
         if let ast::ExprKind::Field {
             base: mod_expr,

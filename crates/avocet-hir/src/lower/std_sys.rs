@@ -602,6 +602,85 @@ impl BodyChecker<'_, '_> {
         MODULES.iter().copied().find(|m| *m == path)
     }
 
+    fn report_unknown_function(&mut self, module: &str, field: &ast::Ident) {
+        let available = functions(module);
+        let hint = match nearest(&field.name, available) {
+            Some(n) => format!("did you mean '{module}.{n}'?"),
+            None => format!("available: {}", available.join(", ")),
+        };
+        self.lowerer.emit_error(
+            ErrorCode::E4002,
+            format!("Unknown function '{}' in module '{module}'.", field.name),
+            field.span,
+            hint,
+        );
+    }
+
+    /// A function of a built-in module that is not called, such as `std.path.normalize`: a
+    /// closure that calls it. `None` when `base` is not one of these modules.
+    pub(super) fn std_function_value(
+        &mut self,
+        base: &ast::Expr,
+        field: &ast::Ident,
+        expect_ty: Option<&Ty>,
+        span: ByteSpan,
+    ) -> Option<HirExpr> {
+        let expected = |index: usize| match expect_ty {
+            Some(Ty::Fn { params, .. }) => params.get(index).filter(|ty| !ty.contains_error()),
+            _ => None,
+        };
+        let error = HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        };
+        let (params, ret) = if self.is_std_math_expr(base) && field.name == "sqrt" {
+            let float = expected(0).filter(|ty| ty.is_float()).unwrap_or(&Ty::F64);
+            (vec![float.clone()], float.clone())
+        } else {
+            let module = self.std_sys_module(base)?;
+            if is_async(module, &field.name) {
+                self.report_async_value(&format!("{module}.{}", field.name), span);
+                return Some(error);
+            }
+            if module == "std.io" && matches!(field.name.as_str(), "print" | "println") {
+                (vec![expected(0).cloned().unwrap_or(Ty::Str)], Ty::Unit)
+            } else if let Some(signature) = signature(module, &field.name) {
+                signature
+            } else {
+                if functions(module).is_empty() || functions(module).contains(&&*field.name) {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!(
+                            "'{module}.{}' has no single type, so it is not a function value.",
+                            field.name
+                        ),
+                        span,
+                        "write a closure that calls it",
+                    );
+                } else {
+                    self.report_unknown_function(module, field);
+                }
+                return Some(error);
+            }
+        };
+        let callee = ast::Expr {
+            kind: ast::ExprKind::Field {
+                base: Box::new(base.clone()),
+                field: field.clone(),
+            },
+            span,
+        };
+        let fn_ty = Ty::Fn {
+            params,
+            ret: Box::new(ret),
+        };
+        let Ty::Fn { params, .. } = &fn_ty else {
+            return Some(error);
+        };
+        Some(self.instantiated_call(&callee, &[], params.len(), &fn_ty, span))
+    }
+
     /// Type-checks `std.fs.f(..)` / `fs.f(..)` (and `std.path`, `std.time`). `None` when `base`
     /// is not one of these modules.
     pub(super) fn try_check_std_sys_call(
@@ -626,17 +705,7 @@ impl BodyChecker<'_, '_> {
             return Some(self.check_print_call(&field.name, args, span));
         }
         let Some((params, ret)) = signature(module, &field.name) else {
-            let available = functions(module);
-            let hint = match nearest(&field.name, available) {
-                Some(n) => format!("did you mean '{module}.{n}'?"),
-                None => format!("available: {}", available.join(", ")),
-            };
-            self.lowerer.emit_error(
-                ErrorCode::E4002,
-                format!("Unknown function '{}' in module '{module}'.", field.name),
-                field.span,
-                hint,
-            );
+            self.report_unknown_function(module, field);
             for a in args {
                 self.check_expr(a, None);
             }

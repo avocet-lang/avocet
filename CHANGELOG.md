@@ -120,6 +120,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`T: Display`.** A value of such a type parameter can be printed and interpolated. It was `E4001`.
 - **Bounds on structs and enums.** `struct Ranked<T: Score>` rejects a type argument that does not implement `Score` (`E4014`). The bound was ignored.
 - **Function values in adapters.** `map`, `filter`, `fold`, `sort_by` and the other adapters take a stored closure, a variant constructor and another module's function. They were `E4001`. A function whose parameter type is not the element type is now `E4001`; it was accepted.
+- **Standard library functions as values.** `let clean = std.path.normalize` works. It was `E4002`. An unknown name used as a value through a module alias is now `E4002`; it was accepted.
 
 ## [0.1.6] - 2026-12-25
 

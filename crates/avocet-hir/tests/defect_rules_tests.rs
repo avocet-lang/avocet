@@ -830,3 +830,34 @@ fn main() {
         rejects(source, code, text);
     }
 }
+
+/// Hotfix 13g: async and overloaded functions of built-in modules are not values.
+#[test]
+fn std_function_values_need_one_synchronous_type() {
+    for (source, code, text) in [
+        (
+            r#"fn main() {
+    let f = std.fs.read_text_async
+}"#,
+            "E4029",
+            "std.fs.read_text_async",
+        ),
+        (
+            r#"fn main() {
+    let f = std.json.stringify
+}"#,
+            "E4001",
+            "std.json.stringify",
+        ),
+        (
+            r#"use std.path as path
+fn main() {
+    let f = path.normalise
+}"#,
+            "E4002",
+            "normalise",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
