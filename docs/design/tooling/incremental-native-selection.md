@@ -2,9 +2,9 @@
 title: 증분 검사에서 네이티브 선택 요약을 재사용한다
 id: DESIGN-TOOL-003
 type: design
-status: review
+status: active
 implementation: partial
-since: pending
+since: v0.1.3
 last-reviewed: 2026-12-28
 related: [RFC-0015, ADR-0015, ARCH-AI-001]
 ---
@@ -84,4 +84,4 @@ MCP는 파일의 `use` 목록이 실제로 바뀌거나 파일이 추가·제거
 
 ## Related Documents
 
-[RFC-0015 — 증분 MCP 검사에서 네이티브 선택 분석 재사용](../../rfcs/0015-incremental-mcp-native-selection.md) · [ADR-0015 — 결정 검토안](../../adr/0015-incremental-mcp-native-selection.md) · [AI 도구 구조](../../architecture/ai-native-toolchain.md)
+[RFC-0015 — 증분 MCP 검사에서 네이티브 선택 분석 재사용](../../rfcs/0015-incremental-mcp-native-selection.md) · [ADR-0015 — 결정](../../adr/0015-incremental-mcp-native-selection.md) · [AI 도구 구조](../../architecture/ai-native-toolchain.md)

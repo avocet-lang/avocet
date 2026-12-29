@@ -69,9 +69,9 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 - [x] **통합·성능 (Linux x86-64):** [`measure_equality.py`](../../tests/benchmarks/value_equality/measure_equality.py)로 24개 구조적 동등 비교 워크로드(List 불일치 위치·COW 공유·원소 타입, Record 중첩 깊이 1/4, Enum, nested List, 단일·다중 재귀 Record 깊이 50k/200k·이진 트리 depth 16/19, Map 크기·COW·불일치·중첩)의 시간과 최대 메모리(Peak RSS)를 `0.1.6`(`45a158b`) 대비 15회 교대 측정(24/24 전 함수 100% LLVM, WASM 17개 일치·Map 7개 `E4017`)하고, [`compare_releases.py`](../../tests/benchmarks/language_features/compare_releases.py)로 기존 언어 기능 18개 입력(40/40 LLVM)의 회귀 없음을 확인했다. 전체 워크스페이스 156개 스위트 1,042건 통과와 모든 결과·폴백·미지원 범위를 [0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)에 기록했다.
 - [x] **Windows (`x86_64-pc-windows-msvc`) 통합 및 성능 검증:** Windows 11에서 전체 기능 테스트 1,237건과 JIT·Debug·실제 LLVM Release·Wasmtime의 LANG-6 일치를 확인했다. `0.1.6`과 15회 교대로 비교한 동등 비교 24개와 언어 기능 18개에 회귀가 없다([Windows 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality-windows.md)).
   - **발견·수정한 LLVM 결함:** 튜플의 좁은 정수 필드에 복합 대입(`t.0 += 10`)이 있으면 `--release` 빌드가 실패했다. [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)에서 고쳤다. 나머지 수정은 보고서에 있다.
-- [ ] **macOS (`aarch64-apple-darwin`) 통합 검증:** macOS 호스트 또는 원격 CI에서 LANG-6 전체 회귀와 백엔드 일치를 검증한다. CI의 `ci` 프로필에 LANG-6 스위트를 추가했으며 푸시한 뒤 결과를 확인한다.
-- [ ] **ARM64·RISC-V Linux (`aarch64`/`riscv64gc`) 교차 컴파일·QEMU 검증:** 원격 CI에서 구조적 동등 비교 실행 일치를 확인한다. 같은 테스트([`release_cross_compile_4targets_e2e.rs`](../../crates/avocet-cli/tests/release_cross_compile_4targets_e2e.rs))는 로컬 QEMU에서 통과했다([게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md)).
-- [ ] **원격 CI 전체 게이트 및 배포 아카이브 스모크:** 원격 CI(`ci.yml`, `release.yml`) 전체 작업 통과와 배포 아카이브 스모크를 확인한다. macOS를 뺀 아카이브 네 개는 로컬에서 실행했다([게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md#배포-아카이브)).
+- [x] **macOS (`aarch64-apple-darwin`) 통합 검증:** 원격 CI의 `ci` 프로필에 추가한 LANG-6 스위트가 macOS에서 통과했다([0.1.7 릴리스](releases/v0.1.7.md)).
+- [x] **ARM64·RISC-V Linux (`aarch64`/`riscv64gc`) 교차 컴파일·QEMU 검증:** 원격 CI에서 구조적 동등 비교 실행 일치를 확인했다. 같은 테스트([`release_cross_compile_4targets_e2e.rs`](../../crates/avocet-cli/tests/release_cross_compile_4targets_e2e.rs))는 로컬 QEMU에서 통과했다([게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md)).
+- [x] **원격 CI 전체 게이트 및 배포 아카이브 스모크:** 태그 커밋에서 원격 CI(`ci.yml`, `release.yml`) 전체 작업과 배포 아카이브 스모크가 통과했다([0.1.7 릴리스](releases/v0.1.7.md)). macOS를 뺀 아카이브 네 개는 로컬에서 실행했다([게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md#배포-아카이브)).
 - [x] **미사용 런타임 `avocet_list_eq` 제거 승인 및 정리:** 코드 생성이 호출하지 않는 `avocet_list_eq` 함수, LLVM extern 선언과 단위 테스트를 제거했다([`core.rs`](../../runtime/avocet-rt/src/core.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)).
 
 ### 0.1.7-w7 — TOOL-4: `check` 타깃 지정 및 빌드 전 WASI 진단
@@ -103,11 +103,11 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w12 — 0.1.7 통합 검증 및 릴리스 게이트
 
-- [ ] **Linux·Windows·타 플랫폼 통합 게이트:** 전체 워크스페이스 회귀, Wasmtime 필수 검증, Nightly ASAN·LSan, `0.1.6` 대비 성능 비교, 원격 CI 및 배포 아카이브 스모크를 통과하고 `v0.1.7` 릴리스 게이트 보고서를 기록한다.
+- [x] **Linux·Windows·타 플랫폼 통합 게이트:** 전체 워크스페이스 회귀, Wasmtime 필수 검증, Nightly ASAN·LSan, `0.1.6` 대비 성능 비교, 원격 CI 및 배포 아카이브 스모크를 통과하고 `v0.1.7` 릴리스 게이트 보고서를 기록한다.
   - [x] Linux ASAN·LSan, `v0.1.6` 대비 성능 비교, macOS를 뺀 배포 아카이브 실행을 마쳤다([게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md)).
   - [x] 버전을 올린 최종 소스에서 Windows 전체 회귀를 실행한다([보고서](../reports/local-tests/latest.md)).
-  - [ ] 같은 소스에서 Linux 전체 회귀를 실행한다.
-  - [ ] 원격 CI 전체와 macOS 아카이브를 확인한다.
+  - [x] 태그 커밋의 원격 CI에서 Linux 전체 회귀를 실행했다([0.1.7 릴리스](releases/v0.1.7.md)).
+  - [x] 원격 CI 전체와 macOS 아카이브를 확인했다([0.1.7 릴리스](releases/v0.1.7.md)).
 
 ## Acceptance Criteria
 
@@ -120,8 +120,8 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 - [x] `LLVM-1`(`w8`~`w9`): 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강(동기 + `async`/`task.scope` 코루틴)과 기본 fail-closed Release 정책(`--allow-cranelift-fallback`)을 검증했다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [`llvm_pools_and_maps_e2e.rs`](../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs), [`llvm_release_build_e2e.rs`](../../crates/avocet-cli/tests/llvm_release_build_e2e.rs)).
 - [x] `WASM-1` 1단계(`w10`): `?`, `defer`, 같은 모듈의 전역·지역 `const`(비유한 실수·가리기 포함), 트레이트 메서드(`mut self`·다중 바운드·제네릭 `impl`), 네이티브 `str` 메서드 전체(`pad_left`/`pad_right`/`parse_int`/`parse_float` 포함)가 WASM에서 네이티브(JIT·Debug·LLVM Release)와 같은 결과를 낸다([`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs), [`cli_check_target_e2e.rs`](../../crates/avocet-cli/tests/cli_check_target_e2e.rs)).
 - [x] `WASM-1` 2단계(`w11`): WASM 선형 메모리 맵(Map 순회·Map 동등 비교 포함)이 WASM에서 네이티브와 같은 결과를 낸다([`collections_map_matrix_e2e.rs`](../../crates/avocet-cli/tests/collections_map_matrix_e2e.rs), [`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)).
-- [ ] `w12`: Windows·macOS·ARM64/RISC-V Linux 검증과 원격 CI 전체 작업·배포 아카이브 스모크를 통과한다.
+- [x] `w12`: Windows·macOS·ARM64/RISC-V Linux 검증과 원격 CI 전체 작업·배포 아카이브 스모크를 통과한다.
 
 ## Status
 
-진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리, `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`), `LLVM-1`(`w8`~`w9`, 동기·`async` 코루틴 전체 LLVM 하강, `tests/ui/pass` 폴백 0건, 호스트 Release 기본 fail-closed + `--allow-cranelift-fallback`)과 `WASM-1` 1단계(`w10`, `?`·`defer`·전역/지역 `const`·트레이트 메서드·네이티브 `str` 메서드 전체), `WASM-1` 2단계(`w11`, 공통 메모리 관리와 Map)를 Linux x86-64에서 마쳤다. `w6`의 Windows 검증도 마쳤고 macOS·ARM64·RISC-V와 원격 CI 검증이 남아 있다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`cli_check_target_e2e.rs`](../../crates/avocet-cli/tests/cli_check_target_e2e.rs), [ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md), [WASM 설계](../design/codegen/wasm.md)). `w12`의 로컬 검증은 [게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md)에 기록했다. 남은 작업은 Linux 전체 회귀와, 푸시해야 확인할 수 있는 원격 CI·macOS 검증이다.
+완료했다. `v0.1.7`을 2026-12-27에 배포했다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리, `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`), `LLVM-1`(`w8`~`w9`, 동기·`async` 코루틴 전체 LLVM 하강, `tests/ui/pass` 폴백 0건, 호스트 Release 기본 fail-closed + `--allow-cranelift-fallback`)과 `WASM-1` 1단계(`w10`, `?`·`defer`·전역/지역 `const`·트레이트 메서드·네이티브 `str` 메서드 전체), `WASM-1` 2단계(`w11`, 공통 메모리 관리와 Map)를 Linux x86-64에서 마쳤다. Windows·macOS·ARM64·RISC-V 검증과 원격 CI도 통과했다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`cli_check_target_e2e.rs`](../../crates/avocet-cli/tests/cli_check_target_e2e.rs), [ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md), [WASM 설계](../design/codegen/wasm.md)). `w12`의 로컬 검증은 [게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md)에 기록했다. 푸시한 뒤의 결과는 [0.1.7 릴리스](releases/v0.1.7.md) 문서에 있다.

@@ -4,7 +4,7 @@ id: ADR-0016
 type: adr
 status: active
 implementation: complete
-since: pending
+since: v0.1.3
 last-reviewed: 2026-12-20
 related: [RFC-0016]
 ---
@@ -19,7 +19,7 @@ related: [RFC-0016]
 
 workspace 해석 결과와 모듈별 `VirtualDeps` 재사용 캐시를 `McpServer`/Salsa DB 수명 안에 둔다. 캐시 유효성은 workspace 해석 입력과 모듈 import 요약을 함께 반영하고, manifest·lock·package 경계·모듈 파일 집합 또는 확인 불가능한 입력 변경 시 기존 전체 해석 경로로 재계산한다. 현재 요청 처리의 직렬화를 활용하며, 프로세스 간 캐시는 두지 않는다.
 
-캐시 결과는 전체 재계산과 동치여야 하고, 10k Release 전체 slice-context 호출은 10ms 미만이어야 한다. 잔여 index-build 비용과 회귀 여유도 측정한다. RFC-0016 승인에 따라 이 결정은 유효하다. 구현은 아직 시작하지 않았다. 세부 캐시 계약과 검증은 [증분 MCP 프로젝트 인덱스 설계](../design/tooling/incremental-project-index.md)에 둔다.
+캐시 결과는 전체 재계산과 동치여야 하고, 10k Release 전체 slice-context 호출은 10ms 미만이어야 한다. 잔여 index-build 비용과 회귀 여유도 측정한다. RFC-0016 승인에 따라 이 결정은 유효하며 0.1.3에서 구현했다. 세부 캐시 계약과 검증은 [증분 MCP 프로젝트 인덱스 설계](../design/tooling/incremental-project-index.md)에 둔다.
 
 ## Alternatives
 

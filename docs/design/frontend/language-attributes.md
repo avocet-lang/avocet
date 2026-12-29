@@ -4,7 +4,7 @@ id: DESIGN-FE-002
 type: design
 status: active
 implementation: complete
-since: pending
+since: v0.1.4
 last-reviewed: 2026-12-22
 related: [RFC-0020, ADR-0020, RFC-0010, DESIGN-TOOL-002, DESIGN-MIR-001, DESIGN-CG-004]
 ---

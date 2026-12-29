@@ -2,11 +2,11 @@
 title: 증분 MCP 검사에서 모듈별 네이티브 선택 요약을 재사용한다
 id: ADR-0015
 type: adr
-status: review
-implementation: not-started
-since: pending
-last-reviewed: 2026-12-20
-related: [RFC-0015]
+status: active
+implementation: partial
+since: v0.1.3
+last-reviewed: 2026-12-30
+related: [RFC-0015, DESIGN-TOOL-003]
 ---
 
 # ADR-0015 — 증분 MCP 검사에서 모듈별 네이티브 선택 요약을 재사용한다
@@ -17,9 +17,9 @@ related: [RFC-0015]
 
 ## Decision
 
-검토안으로, MCP와 LSP의 공통 검사 경로에서 Salsa 의존성 그래프에 연결된 모듈별 네이티브 선택 요약을 재사용한다. 순환 import는 오류로 거부하므로 DAG를 의존성부터 한 번 전파한다. 요약 식별자는 정규 모듈 경로와 함수 이름, 또는 정규 모듈 경로·대상 타입·메서드 이름으로 구성하며 MIR 인덱스, 임시 `FuncId`, 파일 경로와 span에는 의존하지 않는다. 결과는 기존 전체 계산과 동치일 때만 사용하며 불확실하거나 불일치하면 전체 계산으로 돌아간다. 공개 진단과 언어 동작은 유지하고 성능 기준도 낮추지 않는다.
+MCP와 LSP의 공통 검사 경로에서 Salsa 의존성 그래프에 연결된 모듈별 네이티브 선택 요약을 재사용한다. 순환 import는 오류로 거부하므로 DAG를 의존성부터 한 번 전파한다. 요약 식별자는 정규 모듈 경로와 함수 이름, 또는 정규 모듈 경로·대상 타입·메서드 이름으로 구성하며 MIR 인덱스, 임시 `FuncId`, 파일 경로와 span에는 의존하지 않는다. 결과는 기존 전체 계산과 동치일 때만 사용하며 불확실하거나 불일치하면 전체 계산으로 돌아간다. 공개 진단과 언어 동작은 유지하고 성능 기준도 낮추지 않는다.
 
-RFC-0015가 Proposed인 동안 이 기록도 검토 상태이며, 이 내용은 아직 승인된 현행 설계를 뜻하지 않는다. 영속 캐시의 도입 여부와 저장 키·스키마·호환성은 이번 결정 범위에서 제외하고 후속으로 미룬다. 승인 후 구현 세부와 검증 계획은 RFC 및 설계 문서에 유지한다.
+RFC-0015는 2026-12-30에 승인됐다. 영속 캐시의 도입 여부와 저장 키·스키마·호환성은 이번 결정 범위에서 제외하고 후속으로 미룬다. 구현 세부와 검증 현황은 [증분 네이티브 선택 설계](../design/tooling/incremental-native-selection.md)에 둔다.
 
 ## Alternatives
 
@@ -31,4 +31,4 @@ RFC-0015가 Proposed인 동안 이 기록도 검토 상태이며, 이 내용은 
 
 ## Related Documents
 
-[RFC-0015 — 증분 MCP 검사에서 네이티브 선택 분석 재사용](../rfcs/0015-incremental-mcp-native-selection.md)
+[RFC-0015 — 증분 MCP 검사에서 네이티브 선택 분석 재사용](../rfcs/0015-incremental-mcp-native-selection.md) · [증분 네이티브 선택 설계](../design/tooling/incremental-native-selection.md)

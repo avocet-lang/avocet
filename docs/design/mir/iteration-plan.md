@@ -4,7 +4,7 @@ id: DESIGN-MIR-003
 type: design
 status: active
 implementation: partial
-since: pending
+since: v0.1.4
 last-reviewed: 2026-12-21
 related: [RFC-0018, ADR-0019, RFC-0021, RFC-0008, RFC-0017, DESIGN-MIR-001, DESIGN-MEM-002]
 ---

@@ -4,7 +4,7 @@ id: ADR-0010
 type: adr
 status: active
 implementation: verified
-since: v0.1.2
+since: v0.1.3
 last-reviewed: 2026-12-19
 related: [RFC-0010, DESIGN-TOOL-002]
 ---

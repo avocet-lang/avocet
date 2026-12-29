@@ -4,7 +4,7 @@ id: ADR-0029
 type: adr
 status: active
 implementation: verified
-since: v0.1.10
+since: v0.1.8
 last-reviewed: 2026-12-30
 related: [ADR-0028]
 ---

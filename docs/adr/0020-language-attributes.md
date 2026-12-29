@@ -3,9 +3,9 @@ title: 선언 Attribute는 닫힌 built-in 집합과 공통 검증으로 도입�
 id: ADR-0020
 type: adr
 status: active
-implementation: not-started
-since: pending
-last-reviewed: 2026-12-21
+implementation: complete
+since: v0.1.4
+last-reviewed: 2026-12-30
 related: [RFC-0020, RFC-0010, DESIGN-FE-002, DESIGN-MIR-001, DESIGN-TOOL-002]
 ---
 

@@ -119,7 +119,7 @@ LANG-7 공통 Map 구현 및 LLVM·Cranelift 통합은 완료 기록을 포함�
   - [x] Map 삽입·조회 회귀(정수 키 +70~74%, 문자열 키 +24~42%)를 0.1.4의 알려진 문제로 `CHANGELOG.md`와 [릴리스 문서](releases/v0.1.4.md)에 명시하고, 해소를 [0.1.5 일정](schedule-0.1.5.md)으로 옮겼다. `git bisect`로 0.1.4-w2의 `23f82b6`(v1 Map ABI)이 원인임을 확인했고 함수 단위 원인은 미확인이다. [기술 부채](technical-debt.md)에 기록했다.
   - [x] Linux x86-64 배포 아카이브 `--smoke` 통과.
   - [x] [릴리스 게이트 보고서](../reports/release-validation/v0.1.4-release-gate.md)와 [v0.1.4 릴리스 문서](releases/v0.1.4.md)를 작성했다. 판정은 릴리스 보류다.
-  - [ ] 태그 커밋의 원격 CI, 비Linux 배포 아카이브 스모크, `v0.1.4` 태그. 이 환경에서 수행하지 않는다.
+  - [ ] 태그 커밋의 원격 CI, 비Linux 배포 아카이브 스모크, `v0.1.4` 태그. 태그만 만들고 배포하지 않았다([0.1.4 릴리스](releases/v0.1.4.md)).
 
 ## Acceptance Criteria
 
@@ -128,4 +128,4 @@ LANG-7 공통 Map 구현 및 LLVM·Cranelift 통합은 완료 기록을 포함�
 
 ## Status
 
-제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2~w3의 LANG-7 공통 값 계약, 런타임과 Cranelift 연결은 큰 정렬 타입의 lowering 검증만 남았다. 이후 LANG-7 작업은 [0.1.5 일정](schedule-0.1.5.md)에 있다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021은 Draft이고, Pool/Id identity 안정성 RFC-0023과 구조적 비교 RFC-0019는 승인됐다. 구조적 비교의 구현·회귀·성능 검증은 [0.1.7 일정](schedule-0.1.7.md)으로 옮겼다. Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했고, RFC Verification 항목별 검증을 w8 보고서로 완료했다. w10 통합 검증과 RFC-0022 WASM 검증은 통과했다. v1 Map ABI의 Map 성능 회귀는 0.1.4의 알려진 문제로 명시하고 해소를 [0.1.5 일정](schedule-0.1.5.md)으로 옮겼다. 원격 CI·다른 플랫폼 미확인으로 [릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md) 판정은 보류다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
+따로 배포하지 않고 변경을 0.1.6에 포함해 배포했다. w1 기준선과 RFC-0008 승인은 완료했고, w2~w3의 LANG-7 공통 값 계약, 런타임과 Cranelift 연결은 큰 정렬 타입의 lowering 검증만 남았다. 이후 LANG-7 작업은 [0.1.5 일정](schedule-0.1.5.md)에 있다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021은 Draft이고, Pool/Id identity 안정성 RFC-0023과 구조적 비교 RFC-0019는 승인됐다. 구조적 비교의 구현·회귀·성능 검증은 [0.1.7 일정](schedule-0.1.7.md)으로 옮겼다. Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했고, RFC Verification 항목별 검증을 w8 보고서로 완료했다. w10 통합 검증과 RFC-0022 WASM 검증은 통과했다. v1 Map ABI의 Map 성능 회귀는 0.1.4의 알려진 문제로 명시하고 해소를 [0.1.5 일정](schedule-0.1.5.md)으로 옮겼다. 원격 CI·다른 플랫폼 미확인으로 [릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md) 판정은 보류다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.

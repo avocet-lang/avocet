@@ -3,9 +3,9 @@ title: 풀 ID에 런타임 풀 식별자 추가
 id: ADR-0004
 type: adr
 status: active
-implementation: partial
+implementation: complete
 since: v0.1.0
-last-reviewed: 2026-12-22
+last-reviewed: 2026-12-30
 related: [RFC-0023, DESIGN-MEM-007, DESIGN-MEM-006, ADR-0001]
 ---
 
@@ -38,4 +38,4 @@ related: [RFC-0023, DESIGN-MEM-007, DESIGN-MEM-006, ADR-0001]
 - ID의 저장 공간이 두 배가 된다.
 - 복사본을 각각 고친 뒤 같은 인덱스와 세대로 발급한 ID는 구별하지 못한다. 복사본끼리 ID를 섞지 않는 것은 프로그래머의 책임이다.
 - 컴파일러의 값 하나가 한 워드라는 가정이 깨져 [공통 Value Layout](0006-common-value-layout.md)이 필요해졌다.
-- generation 소진 slot은 저장 용량을 영구적으로 쓴다. slot index가 모두 소진되면 `E3026` trap으로 실패하며, 구현 전까지 이 후속 계약은 partial 상태다.
+- generation 소진 slot은 저장 용량을 영구적으로 쓴다. slot index가 모두 소진되면 `E3026` trap으로 실패한다. 이 계약은 0.1.6에서 모든 백엔드에 구현했다([검증 테스트](../../crates/avocet-cli/tests/stdlib_core_arena_e2e.rs)).

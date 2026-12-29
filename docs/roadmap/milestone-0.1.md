@@ -21,7 +21,7 @@
 
   전체 기록은 [v0.1.0 통합 주간 일정](schedule-0.1.0.md)에 있다.
 
-- **릴리스 점검:** Week 6 `alpha.1`, Week 12 `alpha.2`, Week 22 `alpha.3`, Week 32 `beta.1`, Week 40 `beta.2`, Week 48 `beta.3`, Week 60 `beta.4`를 배포했다. Week 84의 `v0.1.0-rc.1`은 필수 게이트 미완료로 발행하지 않았고, 최종 `v0.1.0`은 2026-12-13에 배포했다.
+- **릴리스 점검:** Week 6 `alpha.1`, Week 12 `alpha.2`, Week 22 `alpha.3`, Week 32 `beta.1`, Week 40 `beta.2`, Week 48 `beta.3`, Week 60 `beta.4`를 배포했다. Week 84의 `v0.1.0-rc.1`은 필수 게이트 미완료로 발행하지 않았고, 최종 `v0.1.0`은 2026-12-14에 배포했다.
 - **남은 검증 기록:** Week 80의 LLVM 오브젝트 실행과 Cranelift 비교, Week 82의 LLVM 교차 실행과 peak-memory, Week 83의 LLVM·데모·플랫폼·API 커버리지·AI 검증은 완료되지 않아 Feature Freeze와 RC 게이트를 통과 처리하지 않았다. 자세한 판정은 [Week 83 게이트](../reports/release-validation/v0.1.0-week83-rc-gate.md), [Week 84 배포 준비](../reports/release-validation/v0.1.0-week84-rc-release-readiness.md)와 각 주차 기록에 남아 있다.
 - 근거: [통합 일정](schedule-0.1.0.md), [릴리스 문서](releases/v0.1.0.md), [Week 83 게이트](../reports/release-validation/v0.1.0-week83-rc-gate.md), [Week 84 배포 준비](../reports/release-validation/v0.1.0-week84-rc-release-readiness.md).
 
@@ -34,14 +34,15 @@
 
 - [x] CLI 명령 간 진단을 일치시키고, WASM 계약 검사와 모든 정수 타입의 오버플로 동작을 지원 백엔드에서 검증한다.
 - [x] `u64`를 소유권 CFG 경로에 통합하고 트리 방출기를 제거한 뒤 엄격 할당 감사를 통과한다.
-- [ ] 릴리스 후보 게이트와 배포를 완료한다.
+- [x] 릴리스 후보 게이트와 배포를 완료했다([0.1.2 릴리스](releases/v0.1.2.md)).
 - 근거: [주간 일정](schedule-0.1.2.md), [릴리스 문서](releases/v0.1.2.md), [릴리스 게이트](../reports/release-validation/v0.1.2-release-gate.md).
 
 ### 0.1.3 — 실행 성능
 
 - [x] 문자열 연결·순회, 중첩 리스트 읽기, 맵 읽기와 정렬의 병목을 측정하고 개선한다. 릴리스 간 언어 기능 벤치마크 비교를 추가한다.
 - [x] Windows x86_64 패키지 스모크, 원격 CI 및 태그 검증 결과를 일정에 기록한다.
-- [ ] 비Windows 배포 타깃 패키지 스모크를 확인한다.
+- [x] Linux x86-64·macOS 패키지 스모크를 확인했다([0.1.3 릴리스](releases/v0.1.3.md)).
+- [ ] ARM64·RISC-V 패키지 스모크를 확인한다.
 - 근거: [주간 일정](schedule-0.1.3.md), [릴리스 문서](releases/v0.1.3.md), [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md).
 
 ### 0.1.4 — 기본 기능
@@ -56,7 +57,7 @@
 
 - [x] LANG-7 범용 맵 저장을 공통 값·소유권·ABI 계약에 맞춰 구현하고 복합 값, 다중 워드 값, LLVM 혼합 실행, 메모리 안전성과 성능을 Windows·Linux에서 검증한다.
 - [x] 0.1.4에서 v0.1.3 대비 느려진 Map 삽입·조회 성능을 회복한다.
-- [ ] 태그 커밋의 원격 CI 전체 작업과 비Windows 배포 타깃 아카이브 스모크를 확인한다.
+- **배포:** 태그를 만들지 않고 변경을 0.1.6에 포함해 배포했다([0.1.5 릴리스](releases/v0.1.5.md)).
 - 근거: [주간 일정](schedule-0.1.5.md), [릴리스 문서](releases/v0.1.5.md), [릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [범용 Map 값 저장 설계](../design/memory/generic-map-value-storage.md), [LANG-7](#작업-정의-및-완료-조건).
 
 ### 0.1.6 — 정확성·안정성 정비와 값 저장·해제 단일화
@@ -68,20 +69,20 @@
 - [x] Windows (`x86_64-pc-windows-msvc`) 통합 게이트 및 배포 아카이브 스모크를 통과한다.
 - [ ] ARM64 Linux (`aarch64-unknown-linux-gnu`) 배포 아카이브 스모크를 확인한다.
 - [ ] RISC-V Linux (`riscv64gc-unknown-linux-gnu`) 배포 아카이브 스모크를 확인한다.
-- [ ] macOS (`aarch64-apple-darwin`) 통합 검증 및 배포 아카이브 스모크를 확인한다.
-- [ ] 태그 커밋의 원격 CI 전체 작업, VS Code VSIX 패키징 및 `v0.1.6` 태그 발행을 확인한다.
+- [x] macOS (`aarch64-apple-darwin`) 통합 검증 및 배포 아카이브 스모크를 확인했다([0.1.6 릴리스](releases/v0.1.6.md)).
+- [x] 태그 커밋의 원격 CI 전체 작업, VS Code VSIX 패키징 및 `v0.1.6` 태그 발행을 확인했다([0.1.6 릴리스](releases/v0.1.6.md)).
 - 근거: [주간 일정](schedule-0.1.6.md), [릴리스 문서](releases/v0.1.6.md), [릴리스 게이트](../reports/release-validation/v0.1.6-release-gate.md), [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md), [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md), [기술 부채](technical-debt.md), [Hotfix 목록](../hotfix/README.md).
 
 ### 0.1.7 — WASM과 LLVM 지원
 
 - [x] LANG-6 구조적 동등 비교 (Linux `x86_64-unknown-linux-gnu`): [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 비교를 모든 backend에서 구현하고 소유권 계측, Pool/Id·COW 행렬, Nightly ASAN·LSan과 `0.1.6` 대비 성능·최대 메모리 기준선을 Linux에서 검증했다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)). Windows에서도 회귀와 성능을 검증했다([Windows 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality-windows.md)). 0.1.4-w7에서 옮겼다.
-- [ ] LANG-6 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증을 완료한다. Windows는 완료했고 ARM64·RISC-V는 로컬 QEMU에서 통과했다. macOS와 원격 CI가 남아 있다([게이트 보고서](../reports/release-validation/v0.1.7-release-gate.md)).
+- [x] LANG-6 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증을 원격 CI에서 완료했다([0.1.7 릴리스](releases/v0.1.7.md)).
 - [x] `WASM-1` 1단계(`0.1.7-w10`): WASM의 `?`, `defer`, 같은 모듈의 전역·지역 `const`(비유한 실수·가리기 포함), 트레이트 메서드(`mut self`·다중 바운드·제네릭 `impl`) 및 네이티브 `str` 메서드 전체(`pad_left`/`pad_right`/`parse_int`/`parse_float` 포함)를 구현하고 Wasmtime·네이티브 일치를 검증했다([WASM 설계](../design/codegen/wasm.md), [`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)).
 - [x] `WASM-1` 2단계(`0.1.7-w11`): WASM 공통 메모리 관리(할당·해제·재사용)와 선형 메모리 맵(Map 순회·Map 동등 비교 포함)을 구현하고 Wasmtime에서 네이티브 일치를 검증했다([WASM 설계](../design/codegen/wasm.md#wasm-map), [측정](../reports/benchmarks/0.1.7-w11-wasm-memory-and-map.md)).
 - [x] `check`의 타깃 지정(`TOOL-4`): `avocet check --target <TRIPLE>`(WASM 사전 `E4017` 진단 및 네이티브 교차 타깃 `[native.<platform>]` 선택)을 구현하고 검증했다([`cli_check_target_e2e.rs`](../../crates/avocet-cli/tests/cli_check_target_e2e.rs)).
 - [x] `LLVM-1` 1단계(`0.1.7-w8`): 동기 실행 픽스처(`tests/ui/pass` 동기 폴백 10건 0건화)와 Map 계약식·빌린 투영·`std.json`·`std.time`의 실제 LLVM 하강을 구현하고 Nightly ASAN·LSan으로 검증했다([LLVM 설계](../design/codegen/llvm.md)).
 - [x] `LLVM-1` 2단계(`0.1.7-w9`): `async` 코루틴·`task.scope` LLVM 하강(`tests/ui/pass` 실행 픽스처 8개 전체 폴백 0건)과 호스트 `--release` 기본 fail-closed 정책(`--allow-cranelift-fallback`)을 구현하고 Nightly ASAN·LSan(38/38 LLVM)으로 검증했다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md)).
-- [ ] `0.1.7` 원격 CI 전체 게이트와 배포 아카이브 스모크를 통과한다.
+- [x] `0.1.7` 원격 CI 전체 게이트와 배포 아카이브 스모크를 통과했다([0.1.7 릴리스](releases/v0.1.7.md)).
 - 근거: [LANG-6·WASM-1·TOOL-4·LLVM-1](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.7.md), [구조적 동등 비교 lowering 설계](../design/frontend/structural-equality-lowering.md), [0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md).
 
 ### 0.1.8 — 빌드와 배포 도구
@@ -93,6 +94,7 @@
 - [x] Git 의존성이 있는 패키지에서 [오프라인 잠금 체크섬 결함](../hotfix/completed/2026-12-27-offline-git-lock-checksum.md)을 고친다(`PKG-1`).
 - [ ] LSP/MCP가 lock 누락·오래됨·cache miss의 원인을 구분해 진단한다(`PKG-4`).
 - [ ] 개발 트리의 링커가 빌드 프로필로 런타임을 고른다(`TOOL-1`·`TOOL-2` 측정의 선행 작업).
+- [x] [RFC-0030](../rfcs/0030-contract-clause-calls.md)에 따라 계약식에서 순수한 내장 연산과 부작용 없는 함수의 호출을 [지원한다](../hotfix/completed/2026-12-26-contract-clause-calls.md).
 - 작업 순서: TOOL-5 → TOOL-1·TOOL-2 → TOOL-3 → 릴리스 검증. 체크섬 수정도 릴리스 검증보다 먼저 끝낸다.
 - 근거: [TOOL-1~3·TOOL-5](#작업-정의-및-완료-조건).
 - 구현 계획과 검증 기준: [0.1.8 일정](schedule-0.1.8.md) 및 [패키지 관리자 설계](../design/tooling/package-manager.md).
@@ -181,4 +183,4 @@
 
 ## 상태
 
-0.1.1은 2026-12-16에 배포했다. 0.1.2는 릴리스 후보 검증, 0.1.3은 일정 문서 기준 태그와 원격 CI 검증을 마쳤으며 비Windows 패키지 스모크가 남아 있다. 0.1.4 이후 항목은 계획이며 각 patch 착수 전에 범위와 완료 조건을 다시 확인한다.
+배포한 버전은 0.1.1(2026-12-16), 0.1.2(2026-12-18), 0.1.3(2026-12-21), 0.1.6(2026-12-25), 0.1.7(2026-12-27)이다. 0.1.4는 태그만 있고 0.1.5는 태그도 없으며, 두 버전의 변경은 0.1.6에 포함해 배포했다. 0.1.8 이후 항목은 계획이며 각 patch 착수 전에 범위와 완료 조건을 다시 확인한다.

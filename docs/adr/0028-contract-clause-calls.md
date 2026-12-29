@@ -4,7 +4,7 @@ id: ADR-0028
 type: adr
 status: active
 implementation: complete
-since: v0.1.10
+since: v0.1.8
 last-reviewed: 2026-12-28
 related: [RFC-0030, DESIGN-MIR-005]
 ---

@@ -4,7 +4,7 @@ id: DESIGN-TOOL-002
 type: design
 status: active
 implementation: verified
-since: v0.1.2
+since: v0.1.3
 last-reviewed: 2026-12-19
 related: [RFC-0010, ADR-0010]
 ---

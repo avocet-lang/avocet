@@ -222,7 +222,7 @@
 
 - [x] RFC-0008 검증 행렬을 Windows·Linux 네이티브에서 실행하고 `AVOCET_STRICT_ALLOC_AUDIT=1`, ASAN, LSan, 기존 CLI 회귀, JSON과 성능 기준선 결과를 기록한다. LLVM 실행을 검증하지 못하면 완료로 판정하지 않는다. (`w9` Linux 전체 + `w10` Windows 최종 재검증 및 [v0.1.5 릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md) 기록 완료)
 - [x] LANG-7의 다중 워드·중첩 값·혼합 실행을 통합 검증한다. 영문·한국어 명세(`v0.4.19`), 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
-- [ ] 태그 커밋의 원격 CI, 비Windows 배포 아카이브 스모크, `v0.1.5` 태그 발행(로컬 Windows 호스트 범위 외, 배포 전 원격 CI에서 확인).
+- [ ] 태그 커밋의 원격 CI, 비Windows 배포 아카이브 스모크, `v0.1.5` 태그 발행(수행하지 않았다. 변경은 0.1.6에 포함해 배포했다. [0.1.5 릴리스](releases/v0.1.5.md)).
 
 검증 근거: [v0.1.5 릴리스 게이트 보고서](../reports/release-validation/v0.1.5-release-gate.md) 및 [v0.1.5 릴리스 문서](releases/v0.1.5.md).
 
@@ -266,4 +266,4 @@
 
 ## Status
 
-`0.1.5-w1`~`w10`(설계 단계 `S0`~`S6` 및 통합 릴리스 게이트)의 구현과 Windows·Linux 로컬 검증을 모두 완료했다. [v0.1.5 릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md) 및 [v0.1.5 릴리스 문서](releases/v0.1.5.md)에 근거를 연결했고, 최종 배포 전 원격 CI·비Windows 아카이브 스모크·`v0.1.5` 태그 발행만 남아 있다.
+`0.1.5-w1`~`w10`(설계 단계 `S0`~`S6` 및 통합 릴리스 게이트)의 구현과 Windows·Linux 로컬 검증을 모두 완료했다. [v0.1.5 릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md) 및 [v0.1.5 릴리스 문서](releases/v0.1.5.md)에 근거를 연결했다. `v0.1.5` 태그는 만들지 않았고 변경을 0.1.6에 포함해 배포했다.

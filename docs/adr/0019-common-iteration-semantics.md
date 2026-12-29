@@ -3,9 +3,9 @@ title: IterationPlan으로 반복 의미와 소유권을 통일한다
 id: ADR-0019
 type: adr
 status: active
-implementation: not-started
-since: pending
-last-reviewed: 2026-12-21
+implementation: partial
+since: v0.1.4
+last-reviewed: 2026-12-30
 related: [RFC-0018, RFC-0021, RFC-0008, RFC-0017, DESIGN-MIR-003, DESIGN-MIR-001, DESIGN-MEM-002]
 ---
 
