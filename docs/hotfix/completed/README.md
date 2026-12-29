@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [식 안의 타입 인자에 함수 타입을 쓸 수 없음](2026-12-28-function-type-argument.md) | `Pool.new<fn(i64) -> i64>()`를 `E1023`으로 거부 | 완료 |
 | [타입 자리의 `T??`를 해석하지 못함](2026-12-28-double-optional-type.md) | `i64??`를 `E1020`으로 거부 | 완료 |
 | [맵 리터럴의 첫 키가 식이면 블록으로 읽음](2026-12-28-map-literal-first-key.md) | `{-1: "below"}`를 `E1023`으로 거부 | 완료 |
 | [조건식 안의 호출 인자에 구조체 리터럴을 쓸 수 없음](2026-12-28-struct-literal-in-condition-call.md) | `if fits(Size { w: 1 })`를 `E1025`로 거부 | 완료 |

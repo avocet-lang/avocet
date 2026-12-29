@@ -141,3 +141,15 @@ fn a_type_can_be_optional_twice() {
     let span = f.params[0].ty.span;
     assert_eq!(&text[span.start..span.end], "i64??");
 }
+
+#[test]
+fn a_function_type_is_a_type_argument() {
+    assert_eq!(call_shape("Pool.new<fn(i64) -> i64>()"), (0, 1));
+    assert_eq!(call_shape("make<fn(i64, str) -> [i64], fn()>(1)"), (1, 2));
+    assert_eq!(call_shape("make<(fn(i64) -> i64)?>(1)"), (1, 1));
+    assert_eq!(call_shape("make<Gen<fn() -> Gen<i64>>>(1)"), (1, 1));
+    assert!(matches!(
+        body("make<fn() -> i64>").kind,
+        ExprKind::Instantiate { generic_args, .. } if generic_args.len() == 1
+    ));
+}

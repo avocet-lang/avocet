@@ -81,6 +81,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Struct literals in the head of `if`, `while`, `for`, and `match`.** A struct literal inside call arguments, an index, a list, or `old(...)` no longer needs parentheses, and `avocet fmt` no longer adds them.
 - **First key of a map literal.** A map literal can start with a negative number, a call, a field, or any other expression, such as `{-1: "below"}`. Only a literal or a name was accepted.
 - **`T??` in types.** `i64??` is `(i64?)?`. The lexer reads `??` as one token, and the type parser rejected it.
+- **Function types as type arguments.** `Pool.new<fn(i64) -> i64>()` and other calls accept a function type between `<` and `>`.
 
 ## [0.1.6] - 2026-12-25
 

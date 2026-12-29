@@ -53,7 +53,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 13a | P1 | [두 트레이트의 메서드 이름이 같으면 제한을 통한 호출도 컴파일하지 못함](2026-12-28-trait-method-name-overlap.md) | `T: Named`로 한 트레이트만 지정한 호출도 `E4017` | 초안 |
 | 13b | P1 | [`impl<T: Trait>`의 제한을 메서드 본문에서 쓸 수 없음](2026-12-28-impl-type-parameter-bound.md) | `impl<T: Score>`의 메서드에서 `self.item.score()`를 `E4008`로 거부 | 초안 |
 | 13c | P1 | [`T: Display` 값을 보간하거나 출력할 수 없음](2026-12-28-display-generic-bound.md) | `T: Display`인 값의 `"{value}"`를 `E4001`로 거부 | 초안 |
-| 13d | P1 | [식 안의 타입 인자에 함수 타입을 쓸 수 없음](2026-12-28-function-type-argument.md) | `Pool.new<fn(i64) -> i64>()`를 `E1023`으로 거부 | 초안 |
 | 13e | P1 | [값이 없는 variant에 타입 인자를 적을 수 없음](2026-12-28-unit-variant-type-argument.md) | `Slot.Empty<i64>`를 `E4001`로 거부 | 초안 |
 | 13f | P1 | [`mut` 매개변수가 있는 함수를 값으로 쓸 수 없음](2026-12-28-function-value-mut-parameter.md) | `let step = increment`가 `E4017`. 함수 타입에도 `mut`를 적을 수 없음 | 초안 |
 | 13g | P1 | [표준 라이브러리 함수를 값으로 쓸 수 없음](2026-12-28-std-function-value.md) | `let root = std.math.sqrt`를 `E4002`로 거부 | 초안 |

@@ -1,6 +1,6 @@
 # Hotfix: 식 안의 타입 인자에 함수 타입을 쓸 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-3` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/function_type_argument.avo`](../../testset/defects/function_type_argument.avo)
+케이스: [`testset/defects/function_type_argument.avo`](../../../testset/defects/function_type_argument.avo)
 
 ```avocet
 test "a function type is an explicit type argument" {
@@ -93,23 +93,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/function_type_argument.avo`](../../testset/defects/function_type_argument.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/function_type_argument.avo`](../../../testset/defects/function_type_argument.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 허용 목록에 함수 타입의 토큰을 넣고, `a < b`와 구분되는지 기존 비교식 케이스로 확인한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 허용 목록에 함수 타입의 토큰을 넣고, `a < b`와 구분되는지 기존 비교식 케이스로 확인한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a function type is an explicit type argument” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `function_type_argument` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-parser` 전체, `cli_fmt_e2e`, `language_spec_code_blocks_e2e`, `language_generic_inference_e2e`, `language_function_values_e2e` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+`looks_like_generic_call`의 허용 목록에 `fn`과 `->`를 넣었다. `fn`은 비교식의 피연산자가 될 수 없으므로 `a < b`와 헷갈리지 않는다. `make<fn() -> i64>`처럼 호출하지 않는 함수 값에도 쓸 수 있다.
+
+[`expression_tests.rs`](../../../crates/avocet-parser/tests/expression_tests.rs)의 `a_function_type_is_a_type_argument`가 옵션, 중첩 제네릭, 여러 인자를 확인한다. 의미론과 백엔드 변경은 없다.

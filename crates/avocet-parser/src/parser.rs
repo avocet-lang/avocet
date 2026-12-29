@@ -2309,6 +2309,8 @@ impl<'a> Parser<'a> {
                 | TokenKind::RBracket
                 | TokenKind::Question
                 | TokenKind::QuestionQuestion
+                | TokenKind::Fn
+                | TokenKind::Arrow
                 | TokenKind::LParen
                 | TokenKind::RParen
                 | TokenKind::LBrace
