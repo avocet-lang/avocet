@@ -433,11 +433,11 @@ impl Outliner {
             .map(|id| &locals[id])
             .collect();
         // Outlined functions borrow their captures. Mutable bindings need a writable
-        // capture representation, and scoped capabilities cannot outlive their scope.
-        if captured
-            .iter()
-            .any(|l| l.is_mut || crate::ty_contains_task_capability(&l.ty).is_some())
-        {
+        // capture representation, and scoped capabilities cannot outlive their scope: only the
+        // body of an inner scope ends before the scopes around it.
+        if captured.iter().any(|l| {
+            l.is_mut || (kind != "scope" && crate::ty_contains_task_capability(&l.ty).is_some())
+        }) {
             return None;
         }
         let mut function_params: Vec<_> = params

@@ -130,6 +130,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`mut` parameters of closures.** `|x: mut i64| { x += 1 }` changed a copy, and the variable of the caller kept its value. The function type is written `fn(mut i64)`, and calls follow the rules of `mut` arguments. A closure with a `mut` parameter passed as `fn([T])` changes its own copy; it changed the list of the caller.
 - **Functions with `mut` parameters as values.** `let step = increment` was `E4017` for `fn increment(x: mut i64)`. The value has the type `fn(mut i64)`, and calling it changes the variable passed.
 - **Generic functions in `std.par` kernels.** A kernel that called `pick<T>` with numbers was `E5010` ("heap type 'T'"), and so was a kernel in a generic function. Both are checked with the type arguments of the call. A generic function of another module was `E4017` in a kernel.
+- **Task scopes as parameters.** `s.spawn(..)` in a function that takes `s: TaskScope` was `E2044`. A helper now spawns in the scope of its caller. A `task.scope` inside another one can use the outer scope, which failed in the build. Assigning a `TaskHandle<T>` or `TaskScope` to a `mut` parameter, or returning one from a closure, is `E2044`.
 
 ## [0.1.6] - 2026-12-25
 
