@@ -34,54 +34,8 @@ impl FnLowerer<'_> {
         if self.wasm && callee == "task.is_cancelled" && args.is_empty() {
             return self.lower_operand(&MirOperand::ConstBool(false), ops);
         }
-        if (self.native_release || self.wasm)
-            && let Some(type_name) = callee.strip_prefix("$numeric_clamp:")
-            && let Some(ty) = Ty::from_primitive_name(type_name)
-            && let [x, lo, hi] = args
-        {
-            let mut operands = vec![
-                self.lower_operand(&x.operand, ops),
-                self.lower_operand(&lo.operand, ops),
-                self.lower_operand(&hi.operand, ops),
-            ];
-            let result_ty = expected_ty.cloned().unwrap_or_else(|| ty_to_mlir(&ty));
-            // WASM compares integers as 64-bit words widened with their signedness.
-            let mut clamp_ty = result_ty.clone();
-            if self.wasm && matches!(result_ty, MlirType::I8 | MlirType::I16 | MlirType::I32) {
-                for (value, value_ty) in &mut operands {
-                    *value = self.coerce_int(
-                        value.clone(),
-                        value_ty,
-                        &MlirType::I64,
-                        int_signed(&ty),
-                        ops,
-                    );
-                    *value_ty = MlirType::I64;
-                }
-                clamp_ty = MlirType::I64;
-            }
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.checked_clamp".into(),
-                result: Some((res.clone(), clamp_ty.clone())),
-                operands,
-                attrs: vec![
-                    ("value_type".into(), MlirAttr::Str(ty.to_string())),
-                    (
-                        "bounds_proven_valid".into(),
-                        MlirAttr::Bool(clamp_bounds_are_proven_valid(
-                            &ty,
-                            &lo.operand,
-                            &hi.operand,
-                        )),
-                    ),
-                ],
-            });
-            if clamp_ty != result_ty {
-                let narrow = self.coerce_type(res, &clamp_ty, &result_ty, ops);
-                return (narrow, result_ty);
-            }
-            return (res, result_ty);
+        if let Some(value) = self.try_lower_numeric_clamp_call(callee, args, expected_ty, ops) {
+            return value;
         }
         if let Some(value) = self.try_lower_native_slice_call(callee, args, ops) {
             return value;
@@ -89,79 +43,11 @@ impl FnLowerer<'_> {
         if let Some(value) = self.try_lower_map_call(callee, args, expected_ty, ops) {
             return value;
         }
-        // Build a closure whose entry adapts the target to its indirect call ABI.
-        if (self.native_release || self.wasm)
-            && let Some(target) = callee.strip_prefix("value.__closure$")
-            && let Some((captures, env)) = self.closure_env_attrs(args)
-        {
-            let mut operands = Vec::with_capacity(args.len());
-            for (arg, ty) in args.iter().zip(&captures) {
-                let value = self.lower_operand(&arg.operand, ops);
-                if avocet_mir::needs_rc(ty) {
-                    ops.push(MlirOp::AvocetDup {
-                        value: value.0.clone(),
-                        ty: value.1.clone(),
-                        avocet_ty: ty.to_string(),
-                    });
-                }
-                operands.push(value);
-            }
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.closure_new".into(),
-                result: Some((res.clone(), MlirType::AvocetObj)),
-                operands,
-                attrs: [
-                    vec![("target".into(), MlirAttr::Str(target.to_string()))],
-                    env,
-                ]
-                .concat(),
-            });
-            return (res, MlirType::AvocetObj);
+        if let Some(value) = self.try_lower_closure_call(callee, args, expected_ty, ops) {
+            return value;
         }
-        if (self.native_release || self.wasm)
-            && callee == "value.__invoke"
-            && let Some(MirOperand::Place(closure)) = args.first().map(|a| &a.operand)
-            && let Some(Ty::Fn { params, ret }) = self.place_avo_ty(closure)
-            && fn_value_words(&params, &ret)
-            && params.len() + 1 == args.len()
-        {
-            let mut operands = vec![self.lower_place_read(closure, ops)];
-            for (arg, ty) in args[1..].iter().zip(&params) {
-                let value = self.lower_operand(&arg.operand, ops);
-                let expected = ty_to_mlir(ty);
-                let value = self.coerce_type(value.0, &value.1, &expected, ops);
-                operands.push((value, expected));
-            }
-            let exts = params
-                .iter()
-                .map(|ty| {
-                    if matches!(ty, Ty::I8 | Ty::I16 | Ty::I32) {
-                        "s".to_string()
-                    } else {
-                        "z".to_string()
-                    }
-                })
-                .collect();
-            let res_ty = expected_ty.cloned().unwrap_or_else(|| ty_to_mlir(&ret));
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.invoke".into(),
-                result: Some((res.clone(), res_ty.clone())),
-                operands,
-                attrs: vec![("exts".into(), MlirAttr::StrArray(exts))],
-            });
-            return (res, res_ty);
-        }
-        // `Some(x)` of a zero-niche optional (`Id<T>?`, `ffi.Ptr<T>?`) is `x` itself, as
-        // in Cranelift (Week 97).
-        if self.native_release
-            && callee == "Some"
-            && let [arg] = args
-            && matches!(expected_avo_ty, Some(Ty::Optional(inner))
-                if matches!(inner.named_type_name(), Some(avocet_ffi::FFI_PTR | "std.arena.Id")))
-        {
-            return self.lower_operand(&arg.operand, ops);
+        if let Some(value) = self.try_lower_niche_some_call(callee, args, expected_avo_ty, ops) {
+            return value;
         }
         // C calls and the callback built-ins (Week 95).
         if self.native_release
@@ -175,33 +61,8 @@ impl FnLowerer<'_> {
         {
             return value;
         }
-        // A tuple variant constructor allocates the enum box Cranelift's native path
-        // allocates: the tag, then one word per payload; it dups heap payloads (Week 94).
-        if self.native_release
-            && let Some((tag, payload_tys)) =
-                self.native_enum_variant(callee, args.len(), expected_avo_ty)
-        {
-            let mut operands = Vec::with_capacity(args.len());
-            for (arg, ty) in args.iter().zip(payload_tys.iter()) {
-                let (value, value_ty) = self.lower_operand(&arg.operand, ops);
-                let value = self.coerce_none(&ty_to_mlir(ty), value, value_ty, ops);
-                if avocet_mir::needs_rc(ty) {
-                    ops.push(MlirOp::AvocetDup {
-                        value: value.0.clone(),
-                        ty: value.1.clone(),
-                        avocet_ty: ty.to_string(),
-                    });
-                }
-                operands.push(value);
-            }
-            let res = self.fresh_val();
-            ops.push(MlirOp::AvocetGeneric {
-                op_name: "avocet.enum_new".into(),
-                result: Some((res.clone(), MlirType::AvocetObj)),
-                operands,
-                attrs: self.enum_box_attrs(callee, tag, &payload_tys),
-            });
-            return (res, MlirType::AvocetObj);
+        if let Some(value) = self.try_lower_native_enum_call(callee, args, expected_avo_ty, ops) {
+            return value;
         }
         if let Some(value) = self.try_lower_list_mutation_call(callee, args, expected_ty, ops) {
             return value;
@@ -499,6 +360,217 @@ impl FnLowerer<'_> {
                 });
                 return Some((res, ty));
             }
+        }
+        None
+    }
+
+    /// Dispatch step 4: `$numeric_clamp:<type>`.
+    ///
+    /// Returns `Some(value)` if handled, or `None` if this branch did not handle the call.
+    /// `None` does not guarantee that `ops` or `next_ssa` are unchanged; callers must not
+    /// roll them back.
+    fn try_lower_numeric_clamp_call(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        expected_ty: Option<&MlirType>,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<(MlirValue, MlirType)> {
+        if (self.native_release || self.wasm)
+            && let Some(type_name) = callee.strip_prefix("$numeric_clamp:")
+            && let Some(ty) = Ty::from_primitive_name(type_name)
+            && let [x, lo, hi] = args
+        {
+            let mut operands = vec![
+                self.lower_operand(&x.operand, ops),
+                self.lower_operand(&lo.operand, ops),
+                self.lower_operand(&hi.operand, ops),
+            ];
+            let result_ty = expected_ty.cloned().unwrap_or_else(|| ty_to_mlir(&ty));
+            // WASM compares integers as 64-bit words widened with their signedness.
+            let mut clamp_ty = result_ty.clone();
+            if self.wasm && matches!(result_ty, MlirType::I8 | MlirType::I16 | MlirType::I32) {
+                for (value, value_ty) in &mut operands {
+                    *value = self.coerce_int(
+                        value.clone(),
+                        value_ty,
+                        &MlirType::I64,
+                        int_signed(&ty),
+                        ops,
+                    );
+                    *value_ty = MlirType::I64;
+                }
+                clamp_ty = MlirType::I64;
+            }
+            let res = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.checked_clamp".into(),
+                result: Some((res.clone(), clamp_ty.clone())),
+                operands,
+                attrs: vec![
+                    ("value_type".into(), MlirAttr::Str(ty.to_string())),
+                    (
+                        "bounds_proven_valid".into(),
+                        MlirAttr::Bool(clamp_bounds_are_proven_valid(
+                            &ty,
+                            &lo.operand,
+                            &hi.operand,
+                        )),
+                    ),
+                ],
+            });
+            if clamp_ty != result_ty {
+                let narrow = self.coerce_type(res, &clamp_ty, &result_ty, ops);
+                return Some((narrow, result_ty));
+            }
+            return Some((res, result_ty));
+        }
+        None
+    }
+
+    /// Dispatch step 7: `value.__closure$<target>` and `value.__invoke`.
+    ///
+    /// Returns `Some(value)` if handled, or `None` if this branch did not handle the call.
+    /// `None` does not guarantee that `ops` or `next_ssa` are unchanged; callers must not
+    /// roll them back.
+    fn try_lower_closure_call(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        expected_ty: Option<&MlirType>,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<(MlirValue, MlirType)> {
+        // Build a closure whose entry adapts the target to its indirect call ABI.
+        if (self.native_release || self.wasm)
+            && let Some(target) = callee.strip_prefix("value.__closure$")
+            && let Some((captures, env)) = self.closure_env_attrs(args)
+        {
+            let mut operands = Vec::with_capacity(args.len());
+            for (arg, ty) in args.iter().zip(&captures) {
+                let value = self.lower_operand(&arg.operand, ops);
+                if avocet_mir::needs_rc(ty) {
+                    ops.push(MlirOp::AvocetDup {
+                        value: value.0.clone(),
+                        ty: value.1.clone(),
+                        avocet_ty: ty.to_string(),
+                    });
+                }
+                operands.push(value);
+            }
+            let res = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.closure_new".into(),
+                result: Some((res.clone(), MlirType::AvocetObj)),
+                operands,
+                attrs: [
+                    vec![("target".into(), MlirAttr::Str(target.to_string()))],
+                    env,
+                ]
+                .concat(),
+            });
+            return Some((res, MlirType::AvocetObj));
+        }
+        if (self.native_release || self.wasm)
+            && callee == "value.__invoke"
+            && let Some(MirOperand::Place(closure)) = args.first().map(|a| &a.operand)
+            && let Some(Ty::Fn { params, ret }) = self.place_avo_ty(closure)
+            && fn_value_words(&params, &ret)
+            && params.len() + 1 == args.len()
+        {
+            let mut operands = vec![self.lower_place_read(closure, ops)];
+            for (arg, ty) in args[1..].iter().zip(&params) {
+                let value = self.lower_operand(&arg.operand, ops);
+                let expected = ty_to_mlir(ty);
+                let value = self.coerce_type(value.0, &value.1, &expected, ops);
+                operands.push((value, expected));
+            }
+            let exts = params
+                .iter()
+                .map(|ty| {
+                    if matches!(ty, Ty::I8 | Ty::I16 | Ty::I32) {
+                        "s".to_string()
+                    } else {
+                        "z".to_string()
+                    }
+                })
+                .collect();
+            let res_ty = expected_ty.cloned().unwrap_or_else(|| ty_to_mlir(&ret));
+            let res = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.invoke".into(),
+                result: Some((res.clone(), res_ty.clone())),
+                operands,
+                attrs: vec![("exts".into(), MlirAttr::StrArray(exts))],
+            });
+            return Some((res, res_ty));
+        }
+        None
+    }
+
+    /// Dispatch step 8: native `Some` of a zero-niche optional.
+    ///
+    /// Returns `Some(value)` if handled, or `None` if this branch did not handle the call.
+    /// `None` does not guarantee that `ops` or `next_ssa` are unchanged; callers must not
+    /// roll them back.
+    fn try_lower_niche_some_call(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        expected_avo_ty: Option<&Ty>,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<(MlirValue, MlirType)> {
+        // `Some(x)` of a zero-niche optional (`Id<T>?`, `ffi.Ptr<T>?`) is `x` itself, as
+        // in Cranelift (Week 97).
+        if self.native_release
+            && callee == "Some"
+            && let [arg] = args
+            && matches!(expected_avo_ty, Some(Ty::Optional(inner))
+                if matches!(inner.named_type_name(), Some(avocet_ffi::FFI_PTR | "std.arena.Id")))
+        {
+            return Some(self.lower_operand(&arg.operand, ops));
+        }
+        None
+    }
+
+    /// Dispatch step 11: native enum tuple variant constructors.
+    ///
+    /// Returns `Some(value)` if handled, or `None` if this branch did not handle the call.
+    /// `None` does not guarantee that `ops` or `next_ssa` are unchanged; callers must not
+    /// roll them back.
+    fn try_lower_native_enum_call(
+        &mut self,
+        callee: &str,
+        args: &[MirCfgArg],
+        expected_avo_ty: Option<&Ty>,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<(MlirValue, MlirType)> {
+        // A tuple variant constructor allocates the enum box Cranelift's native path
+        // allocates: the tag, then one word per payload; it dups heap payloads (Week 94).
+        if self.native_release
+            && let Some((tag, payload_tys)) =
+                self.native_enum_variant(callee, args.len(), expected_avo_ty)
+        {
+            let mut operands = Vec::with_capacity(args.len());
+            for (arg, ty) in args.iter().zip(payload_tys.iter()) {
+                let (value, value_ty) = self.lower_operand(&arg.operand, ops);
+                let value = self.coerce_none(&ty_to_mlir(ty), value, value_ty, ops);
+                if avocet_mir::needs_rc(ty) {
+                    ops.push(MlirOp::AvocetDup {
+                        value: value.0.clone(),
+                        ty: value.1.clone(),
+                        avocet_ty: ty.to_string(),
+                    });
+                }
+                operands.push(value);
+            }
+            let res = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.enum_new".into(),
+                result: Some((res.clone(), MlirType::AvocetObj)),
+                operands,
+                attrs: self.enum_box_attrs(callee, tag, &payload_tys),
+            });
+            return Some((res, MlirType::AvocetObj));
         }
         None
     }
