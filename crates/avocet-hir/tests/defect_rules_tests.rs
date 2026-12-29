@@ -448,3 +448,14 @@ fn existing_values_are_not_wrapped_inside() {
         rejects(source, code, text);
     }
 }
+
+/// The payload type also bounds the literal.
+#[test]
+fn a_literal_in_an_optional_slot_keeps_its_range() {
+    for (source, code, text) in [
+        (r#"fn f() -> u8? { return 300 }"#, "E4001", ""),
+        (r#"fn f() -> u8? { return "a" }"#, "E4001", ""),
+    ] {
+        rejects(source, code, text);
+    }
+}

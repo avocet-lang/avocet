@@ -3607,6 +3607,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
     }
 
     fn check_expr(&mut self, expr: &ast::Expr, expect_ty: Option<&Ty>) -> HirExpr {
+        let expect_ty = expect_ty.map(|ty| slot_payload(expr, ty));
         match &expr.kind {
             ast::ExprKind::IntLit(s) => self.int_literal(s.clone(), expect_ty, expr.span),
             ast::ExprKind::FloatLit(s) => {
@@ -4757,10 +4758,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             return seeded;
         }
-        let expect_ty = match expect_ty {
-            Some(Ty::Optional(inner)) => Some(inner.as_ref()),
-            other => other,
-        };
+        let mut expect_ty = expect_ty;
+        while let Some(Ty::Optional(inner)) = expect_ty {
+            expect_ty = Some(inner.as_ref());
+        }
         if let Some(Ty::Named { name, args }) = expect_ty
             && name == type_name
             && args.len() == generic_params.len()
@@ -8793,6 +8794,38 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
         }
         _ => {}
     }
+}
+
+/// The type `expr` itself has in a slot of type `ty`. An expression that never makes an
+/// optional, such as a literal, is checked as the `T` of a `T?` and boxed by the slot.
+fn slot_payload<'t>(expr: &ast::Expr, mut ty: &'t Ty) -> &'t Ty {
+    use ast::{BinaryOp, ExprKind};
+    let plain = match &expr.kind {
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::ListLit(_)
+        | ExprKind::MapLit(_)
+        | ExprKind::TupleLit(_)
+        | ExprKind::StructLit { .. }
+        | ExprKind::Lambda { .. }
+        | ExprKind::Unary {
+            op: ast::UnaryOp::Neg | ast::UnaryOp::BitNot,
+            ..
+        } => true,
+        ExprKind::Binary { op, .. } => !matches!(op, BinaryOp::Coalesce),
+        ExprKind::Call { callee, .. } => {
+            matches!(&callee.kind, ExprKind::Ident(id) if matches!(id.name.as_str(), "Ok" | "Err"))
+        }
+        // `{}` is an empty map where a map is expected.
+        ExprKind::Block(block) => block.stmts.is_empty() && block.tail_expr.is_none(),
+        _ => false,
+    };
+    if plain {
+        while let Ty::Optional(inner) = ty {
+            ty = inner;
+        }
+    }
+    ty
 }
 
 /// Boxes `expr` as `Some(expr)` when it is a `T` given where `expected` is `T?`, through the

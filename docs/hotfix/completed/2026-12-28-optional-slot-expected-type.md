@@ -1,6 +1,6 @@
 # Hotfix: `T?` 자리의 값에 기대 타입 `T`가 전달되지 않음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `TYP-2` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/optional_slot_expected_type.avo`](../../testset/defects/optional_slot_expected_type.avo)
+케이스: [`testset/defects/optional_slot_expected_type.avo`](../../../testset/defects/optional_slot_expected_type.avo)
 
 ```avocet
 struct Limits {
@@ -88,23 +88,23 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/optional_slot_expected_type.avo`](../../testset/defects/optional_slot_expected_type.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/optional_slot_expected_type.avo`](../../../testset/defects/optional_slot_expected_type.avo)
 
 ## 수정 계획
 
-1. [ ] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 기대 타입이 `T?`이고 식이 `none`·`Some(...)`이 아니면 `T`를 기대 타입으로 검사하고 `Some`으로 감싼다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 가설로 적은 원인을 디버거나 중간 표현 출력으로 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 기대 타입이 `T?`이고 식이 `none`·`Some(...)`이 아니면 `T`를 기대 타입으로 검사하고 `Some`으로 감싼다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a narrow literal fills an optional slot” 통과, “a result fills an optional slot” 통과, “a lambda fills an optional slot” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `optional_slot_expected_type` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::optional_slots` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+네 증상의 원인은 같았다. 기대 타입 `T?`를 그대로 안쪽 식에 넘겼고, 리터럴과 컬렉션, 람다는 `T?`에서 `T`를 찾지 않았다. `slot_payload`가 옵션이 아닌 값을 만드는 식의 기대 타입을 `T`로 바꾼다. 값의 범위도 payload 타입으로 검사하므로 `let n: u8? = 300`은 `E4001`이다. [`optional_slots.avo`](../../../crates/avocet-cli/tests/defect_edges/optional_slots.avo)가 네 백엔드에서 확인한다.
