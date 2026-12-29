@@ -1552,13 +1552,19 @@ impl<'a> Parser<'a> {
             }
         };
 
-        // Optional type suffix `T?`
-        while let Some(q) = self.eat(&TokenKind::Question) {
-            let span = ty.span.merge(q.span);
-            ty = TypeExpr {
-                kind: TypeKind::Optional(Box::new(ty)),
-                span,
-            };
+        // Optional type suffix `T?`. The lexer joins the `??` of `T??`, which wraps twice.
+        while matches!(
+            self.peek_kind(),
+            TokenKind::Question | TokenKind::QuestionQuestion
+        ) {
+            let suffix = self.bump();
+            for end in suffix.span.start + 1..=suffix.span.end {
+                let span = ByteSpan::new(ty.span.start, end);
+                ty = TypeExpr {
+                    kind: TypeKind::Optional(Box::new(ty)),
+                    span,
+                };
+            }
         }
 
         ty
@@ -2302,6 +2308,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::LBracket
                 | TokenKind::RBracket
                 | TokenKind::Question
+                | TokenKind::QuestionQuestion
                 | TokenKind::LParen
                 | TokenKind::RParen
                 | TokenKind::LBrace

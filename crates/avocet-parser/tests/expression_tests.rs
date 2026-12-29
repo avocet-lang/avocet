@@ -122,3 +122,22 @@ fn a_map_literal_can_start_with_any_key() {
         assert!(matches!(body(block).kind, ExprKind::Block(_)), "{block}");
     }
 }
+
+#[test]
+fn a_type_can_be_optional_twice() {
+    let text = "fn f(a: i64??, b: [str??], c: i64???) -> {i64: str??} {\n    \
+                let x: i64??= g<i64??>(a ?? b)\n    let y = a<b ?? c\n}\n";
+    let source = SourceFile::new("t.avo", text);
+    let parsed = parse(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(
+        avocet_parser::format_source(&source).unwrap(),
+        "fn f(a: (i64?)?, b: [(str?)?], c: ((i64?)?)?) -> {i64: (str?)?} {\n    \
+         let x: (i64?)? = g<(i64?)?>(a ?? b)\n    let y = a < b ?? c\n}\n"
+    );
+    let Item::Fn(f) = &parsed.program.items[0] else {
+        panic!("not a function");
+    };
+    let span = f.params[0].ty.span;
+    assert_eq!(&text[span.start..span.end], "i64??");
+}

@@ -80,6 +80,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Comparisons read as type arguments.** `both(a < b, c > (d))` passes two comparisons. A `<` in an expression opens type arguments only when it is attached to the name before it.
 - **Struct literals in the head of `if`, `while`, `for`, and `match`.** A struct literal inside call arguments, an index, a list, or `old(...)` no longer needs parentheses, and `avocet fmt` no longer adds them.
 - **First key of a map literal.** A map literal can start with a negative number, a call, a field, or any other expression, such as `{-1: "below"}`. Only a literal or a name was accepted.
+- **`T??` in types.** `i64??` is `(i64?)?`. The lexer reads `??` as one token, and the type parser rejected it.
 
 ## [0.1.6] - 2026-12-25
 

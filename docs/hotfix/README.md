@@ -41,7 +41,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 12n | P1 | [`sorted`가 `bool`, 좁은 정수, `f32`를 지원하지 않음](2026-12-28-sorted-element-types.md) | 네이티브에서 `E4017` | 초안 |
 | 12o | P1 | [네이티브가 `u64.to_str()`을 지원하지 않음](2026-12-28-u64-to-str.md) | `E4017`. 보간은 동작 | 초안 |
 | 12p | P1 | [`println(duration)`을 거부함](2026-12-28-duration-direct-output.md) | `E4001`. 보간은 동작 | 초안 |
-| 12q | P1 | [타입 자리의 `T??`를 해석하지 못함](2026-12-28-double-optional-type.md) | `i64??`를 `E1020`으로 거부 | 초안 |
 | 12r | P1 | [`-> ()` 함수에서 `return ()`을 거부함](2026-12-28-unit-return-value.md) | `E4001` | 초안 |
 | 12s | P1 | [패턴의 정수 리터럴 범위를 검사하지 않음](2026-12-28-pattern-literal-range.md) | `u8`의 `match`에서 `300`이나 `-1`을 받아들임 | 초안 |
 | 12t | P1 | [사용자 타입의 연관 함수를 호출할 수 없음](2026-12-28-associated-function-call.md) | 선언은 통과하고 호출은 `E4002`. `Type.name()` 호출을 지원하고, 인스턴스를 통한 호출은 오류(ADR-0029) | 초안 |

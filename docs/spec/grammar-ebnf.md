@@ -59,7 +59,7 @@ Type           = Path [ GenericArgs ]
  | "(" [ Type "," [ TypeList [ "," ] ] ] ")"  (* 튜플: `()`, `(T,)`, `(A, B)` *)
  | "(" Type ")"                    (* 묶음: `(fn(i64) -> i64)?` *)
  | "fn" "(" [ TypeList ] ")" [ "->" Type ]
- | Type "?" ;                      (* Option<Type> 축약 문법 *)
+ | Type "?" ;                      (* Option<Type> 축약 문법. `T??`는 `(T?)?` *)
 
 GenericParams  = "<" GenericParam { "," GenericParam } [ "," ] ">" ;
 GenericParam   = IDENT [ ":" Path { "+" Path } ] ;
