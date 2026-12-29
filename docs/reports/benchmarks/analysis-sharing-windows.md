@@ -71,7 +71,7 @@
 | WASM 컴포넌트 | 406 | 0 |
 | Release LLVM IR | 491 | 0 |
 
-[`deep_block_nesting.avo`](../../hotfix/2026-12-28-deep-block-nesting.md)는 두 컴파일러 모두 스택 오버플로로 끝나 MIR 비교에서 뺐다.
+[`deep_block_nesting.avo`](../../hotfix/completed/2026-12-28-deep-block-nesting.md)는 두 컴파일러 모두 스택 오버플로로 끝나 MIR 비교에서 뺐다.
 
 ## 재현 방법
 

@@ -11,6 +11,11 @@ use crate::ast::{
     UseDecl, WhileStmt,
 };
 
+/// How many levels a tree may have. A block, an expression, a type or a pattern inside another
+/// adds a level, and so does each operator and each call or field of a chain, whose tree grows to
+/// the left. The compiler threads have the stack for this depth (`avocet_diag::stack`).
+const MAX_NESTING: usize = 8192;
+
 pub(crate) struct Parser<'a> {
     source: &'a SourceFile,
     tokens: Vec<Token>,
@@ -19,6 +24,12 @@ pub(crate) struct Parser<'a> {
     prev_span: ByteSpan,
     allow_struct_lit: bool,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// The levels around the current position.
+    depth: usize,
+    /// The levels of the highest tree parsed at the current level.
+    height: usize,
+    /// The number of diagnostics up to the `E1031` that stopped the parser.
+    pub(crate) stopped: Option<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -34,7 +45,43 @@ impl<'a> Parser<'a> {
             prev_span: ByteSpan::point(0),
             allow_struct_lit: true,
             diagnostics,
+            depth: 0,
+            height: 0,
+            stopped: None,
         }
+    }
+
+    /// Parses a tree one level below the current one.
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let height = std::mem::take(&mut self.height);
+        self.depth += 1;
+        self.check_nesting();
+        let parsed = parse(self);
+        self.depth -= 1;
+        self.height = height.max(self.height + 1);
+        self.check_nesting();
+        parsed
+    }
+
+    /// Records that the tree just parsed became the operand of a new one.
+    fn wrapped(&mut self) {
+        self.height += 1;
+        self.check_nesting();
+    }
+
+    /// Stops at the end of the file when the tree has too many levels.
+    fn check_nesting(&mut self) {
+        if self.depth.max(self.height) <= MAX_NESTING || self.stopped.is_some() {
+            return;
+        }
+        self.emit_error(
+            ErrorCode::E1031,
+            format!("Code is nested more than {MAX_NESTING} levels deep."),
+            self.current().span,
+            "move the inner code into a function, or split the chain with 'let'",
+        );
+        self.stopped = Some(self.diagnostics.len());
+        self.pos = self.tokens.len() - 1;
     }
 
     fn current(&self) -> &Token {
@@ -1429,6 +1476,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type(&mut self) -> TypeExpr {
+        self.nested(Self::parse_type_level)
+    }
+
+    fn parse_type_level(&mut self) -> TypeExpr {
         let start = self.current().span;
         let mut ty = match self.peek_kind() {
             TokenKind::LBracket => {
@@ -1573,6 +1624,7 @@ impl<'a> Parser<'a> {
                     kind: TypeKind::Optional(Box::new(ty)),
                     span,
                 };
+                self.wrapped();
             }
         }
 
@@ -1580,6 +1632,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_block(&mut self) -> Block {
+        self.nested(Self::parse_block_level)
+    }
+
+    fn parse_block_level(&mut self) -> Block {
         let Some(open) = self.expect(&TokenKind::LBrace, ErrorCode::E1024) else {
             return Block {
                 stmts: Vec::new(),
@@ -1913,14 +1969,22 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> Expr {
+        self.nested(|p| p.parse_expr_level(min_bp))
+    }
+
+    fn parse_expr_level(&mut self, min_bp: u8) -> Expr {
         let mut lhs = self.parse_prefix_expr();
 
         loop {
             // Postfix operators
-            if let Some(updated) = self.try_parse_postfix(lhs.clone()) {
-                lhs = updated;
-                continue;
-            }
+            lhs = match self.try_parse_postfix(lhs) {
+                Ok(updated) => {
+                    self.wrapped();
+                    lhs = updated;
+                    continue;
+                }
+                Err(lhs) => lhs,
+            };
 
             if self.check(&TokenKind::DotDot) {
                 const RANGE_BP: u8 = 56;
@@ -1944,6 +2008,7 @@ impl<'a> Parser<'a> {
                     },
                     span,
                 };
+                self.wrapped();
                 continue;
             }
 
@@ -1991,6 +2056,7 @@ impl<'a> Parser<'a> {
                 },
                 span,
             };
+            self.wrapped();
         }
 
         lhs
@@ -2077,13 +2143,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn try_parse_postfix(&mut self, lhs: Expr) -> Option<Expr> {
+    /// `lhs` with the postfix operator that follows it, or `lhs` unchanged if none does.
+    fn try_parse_postfix(&mut self, lhs: Expr) -> Result<Expr, Expr> {
         match self.peek_kind() {
             TokenKind::LParen if !self.current().leading_newline => {
                 let open = self.bump();
                 let (args, close) = self.parse_call_args(open.span);
                 let span = lhs.span.merge(close);
-                Some(Expr {
+                Ok(Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(lhs),
                         generic_args: Vec::new(),
@@ -2113,13 +2180,15 @@ impl<'a> Parser<'a> {
                 self.expect_generic_close(lt_open.span);
                 // `Box<str> { value: "a" }`: a struct literal with explicit type arguments.
                 if self.check(&TokenKind::LBrace) {
-                    let path = expr_to_path(&lhs)?;
-                    return Some(self.parse_struct_lit_body(path, generic_args));
+                    let Some(path) = expr_to_path(&lhs) else {
+                        return Err(lhs);
+                    };
+                    return Ok(self.parse_struct_lit_body(path, generic_args));
                 }
                 // `ident<i64>` without a call: the instantiated function as a value.
                 if !self.check(&TokenKind::LParen) || self.current().leading_newline {
                     let span = lhs.span.merge(self.prev_span());
-                    return Some(Expr {
+                    return Ok(Expr {
                         kind: ExprKind::Instantiate {
                             base: Box::new(lhs),
                             generic_args,
@@ -2127,10 +2196,10 @@ impl<'a> Parser<'a> {
                         span,
                     });
                 }
-                let open = self.expect(&TokenKind::LParen, ErrorCode::E1020)?;
+                let open = self.bump();
                 let (args, close) = self.parse_call_args(open.span);
                 let span = lhs.span.merge(close);
-                Some(Expr {
+                Ok(Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(lhs),
                         generic_args,
@@ -2144,7 +2213,7 @@ impl<'a> Parser<'a> {
                 let index = self.parse_delimited(Self::parse_expr);
                 let close = self.expect_closing(&TokenKind::RBracket, open.span, "'['");
                 let span = lhs.span.merge(close);
-                Some(Expr {
+                Ok(Expr {
                     kind: ExprKind::Index {
                         base: Box::new(lhs),
                         index: Box::new(index),
@@ -2194,7 +2263,7 @@ impl<'a> Parser<'a> {
                     },
                 };
                 let span = lhs.span.merge(field.span);
-                Some(Expr {
+                Ok(Expr {
                     kind: ExprKind::Field {
                         base: Box::new(lhs),
                         field,
@@ -2205,7 +2274,7 @@ impl<'a> Parser<'a> {
             TokenKind::Question if !self.current().leading_newline => {
                 let q = self.bump();
                 let span = lhs.span.merge(q.span);
-                Some(Expr {
+                Ok(Expr {
                     kind: ExprKind::Try(Box::new(lhs)),
                     span,
                 })
@@ -2215,10 +2284,12 @@ impl<'a> Parser<'a> {
                     && !self.current().leading_newline
                     && self.looks_like_struct_lit_body() =>
             {
-                let path = expr_to_path(&lhs)?;
-                Some(self.parse_struct_lit_body(path, Vec::new()))
+                let Some(path) = expr_to_path(&lhs) else {
+                    return Err(lhs);
+                };
+                Ok(self.parse_struct_lit_body(path, Vec::new()))
             }
-            _ => None,
+            _ => Err(lhs),
         }
     }
 
@@ -2902,6 +2973,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_pattern(&mut self) -> Pattern {
+        self.nested(Self::parse_pattern_level)
+    }
+
+    fn parse_pattern_level(&mut self) -> Pattern {
         let start = self.current().span;
         match self.peek_kind().clone() {
             TokenKind::Ident(ref s) if s == "_" => {
@@ -3197,7 +3272,7 @@ impl<'a> Parser<'a> {
 
         let else_branch = if self.eat(&TokenKind::Else).is_some() {
             if self.check(&TokenKind::If) {
-                let else_if = self.parse_if_expr();
+                let else_if = self.nested(Self::parse_if_expr);
                 end = else_if.span;
                 Some(ElseBranch::If(Box::new(else_if)))
             } else {
@@ -3349,8 +3424,14 @@ impl<'a> Parser<'a> {
                         }
                         let mut sub_parser =
                             Parser::new(self.source, sub_lex.tokens, sub_lex.diagnostics);
+                        sub_parser.depth = self.depth;
                         let expr = sub_parser.parse_expr();
-                        if !sub_parser.is_eof() {
+                        self.height = self.height.max(sub_parser.height);
+                        if let Some(count) = sub_parser.stopped {
+                            sub_parser.diagnostics.truncate(count);
+                            self.stopped = Some(self.diagnostics.len() + count);
+                            self.pos = self.tokens.len() - 1;
+                        } else if !sub_parser.is_eof() {
                             let extra = sub_parser.current().clone();
                             sub_parser.emit_error(
                                 ErrorCode::E1030,

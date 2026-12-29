@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use avocet_diag::stack::with_compiler_stack;
 use serde_json::{Value, json};
 
 use crate::server::McpServer;
@@ -104,7 +105,7 @@ pub fn spawn_http(server: McpServer, bind_addr: &str) -> io::Result<HttpServerHa
     let stop_clone = Arc::clone(&stop);
 
     let join = thread::spawn(move || {
-        accept_loop(listener, state, stop_clone);
+        with_compiler_stack(|| accept_loop(listener, state, stop_clone));
     });
 
     Ok(HttpServerHandle {

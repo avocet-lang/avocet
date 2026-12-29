@@ -134,6 +134,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Loops in `std.par` kernels.** A kernel could not use `while`, `for`, `match`, a `mut` variable or a contract, nor call a function that did (`E4017`). Such kernels now run as an ordinary loop on the CPU. A kernel that changes a captured variable is still `E4017`.
 - **Failing tests stay alone.** A test with an error next to a closure or a generic call (`[1].flat_map(|x| [x])`) ended `avocet test` with "Cranelift JIT failed" and no location. Only that test fails now, with its own diagnostic.
 - **Endless generic recursion.** A generic function that called itself with an ever larger type (`nest([value])` in `nest<T>(value: T)`) made `check` and `build` run until the memory was exhausted. It is `E4031` at that call. A generic call may now pass through any number of modules; more than 16 was an error without a location.
+- **Deeply nested code.** Thousands of nested blocks or a chain of 2,000 calls ended the compiler with a stack overflow. Code of up to 8,192 levels compiles, and deeper code is `E1031` with its location. `avocet fmt` no longer hangs on about a hundred nested calls with closures.
 
 ## [0.1.6] - 2026-12-25
 

@@ -264,9 +264,10 @@ impl Formatter<'_> {
                     .chars()
                     .all(|c| matches!(c, ' ' | '?'))
             });
+            // Nothing follows the list at `last`, so the lists before it are the rest.
             last.and_then(|i| self.pick_list(&inside[i..], line.clone()))
                 .or_else(|| self.only_item_fits(list).then_some(list.region))
-                .or_else(|| self.pick_list(inside, line.clone()))
+                .or_else(|| self.pick_list(&inside[..last.unwrap_or(inside.len())], line.clone()))
         })
     }
 

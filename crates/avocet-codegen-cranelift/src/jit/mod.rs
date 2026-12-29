@@ -275,10 +275,24 @@ pub(crate) fn compile_and_run_tests(
     // Execute every selected test natively (keeping `string_pool` alive throughout execution!)
     let _args = ProgramArgs::set(source.name());
     let mut outcomes = Vec::with_capacity(test_func_ids.len());
-    for ((name, func_id), native) in test_func_ids.into_iter().zip(native_tests) {
+    let codes = test_func_ids
+        .iter()
+        .zip(&native_tests)
+        .map(|((name, func_id), native)| {
+            let native = *native.as_ref().ok()?;
+            // `func_id` was declared with signature `() -> I64` and finalized by `module`.
+            Some(CompiledTest {
+                name,
+                code: module.get_finalized_function(*func_id) as usize,
+                native,
+            })
+        })
+        .collect();
+    let runs = execute_tests(codes)?;
+    for (((name, _), native), run) in test_func_ids.into_iter().zip(native_tests).zip(runs) {
         // A test that did not compile fails alone; the others still run (LANG-10).
-        let native = match native {
-            Ok(native) => native,
+        let run = match native {
+            Ok(_) => run.expect("a compiled test runs"),
             Err(diagnostic) => {
                 outcomes.push(TestOutcome {
                     name,
@@ -289,30 +303,13 @@ pub(crate) fn compile_and_run_tests(
                 continue;
             }
         };
-        let code_ptr = module.get_finalized_function(func_id);
-        #[allow(unsafe_code)]
-        let test_fn: extern "C" fn() -> i64 = unsafe {
-            // SAFETY: `func_id` was declared with signature `() -> I64` and finalized by `module`.
-            std::mem::transmute(code_ptr)
-        };
-
-        clear_trap_state();
-        avocet_rt::prepare_map_counters_for_jit_test();
-        let jit_scope = avocet_rt::JitAllocScope::enter();
-        let run_start = Instant::now();
-        let _ = test_fn();
-        let duration_ms = run_start.elapsed().as_secs_f64() * 1000.0;
-        avocet_rt::dump_map_counters_if_requested(Some(&name));
-        let audit = jit_scope.reclaim_and_finish();
-        let trap = take_trap();
-        check_jit_audit(&name, &audit, trap.is_some(), native)?;
-
-        let diagnostic = trap.map(|(trap_id, cs)| traps.to_diagnostic(source, trap_id, cs));
-        let passed = diagnostic.is_none();
+        let diagnostic = run
+            .trap
+            .map(|(trap_id, cs)| traps.to_diagnostic(source, trap_id, cs));
         outcomes.push(TestOutcome {
             name,
-            passed,
-            duration_ms,
+            passed: diagnostic.is_none(),
+            duration_ms: run.duration_ms,
             diagnostic,
         });
     }
@@ -370,6 +367,48 @@ impl Drop for ProgramArgs {
     fn drop(&mut self) {
         avocet_rt::sys::set_program_args(None);
     }
+}
+
+/// A test in the finalized JIT module.
+struct CompiledTest<'a> {
+    name: &'a str,
+    /// The address of its `extern "C" fn() -> i64`.
+    code: usize,
+    native: bool,
+}
+
+struct TestRun {
+    duration_ms: f64,
+    trap: Option<(u32, Option<u32>)>,
+}
+
+/// Runs the tests that compiled one after another, on one thread: the state of a trap belongs
+/// to its thread.
+fn execute_tests(tests: Vec<Option<CompiledTest<'_>>>) -> Result<Vec<Option<TestRun>>, String> {
+    let run = |test: CompiledTest<'_>| {
+        #[allow(unsafe_code)]
+        let test_fn: extern "C" fn() -> i64 = unsafe {
+            // SAFETY: the caller keeps the finalized module with this function alive.
+            std::mem::transmute(test.code)
+        };
+        clear_trap_state();
+        avocet_rt::prepare_map_counters_for_jit_test();
+        let jit_scope = avocet_rt::JitAllocScope::enter();
+        let run_start = Instant::now();
+        let _ = test_fn();
+        let duration_ms = run_start.elapsed().as_secs_f64() * 1000.0;
+        avocet_rt::dump_map_counters_if_requested(Some(test.name));
+        let audit = jit_scope.reclaim_and_finish();
+        let trap = take_trap();
+        check_jit_audit(test.name, &audit, trap.is_some(), test.native)?;
+        Ok(TestRun { duration_ms, trap })
+    };
+    avocet_diag::stack::with_program_stack(|| {
+        tests
+            .into_iter()
+            .map(|test| test.map(run).transpose())
+            .collect()
+    })
 }
 
 /// A test whose body is emitted natively releases every value it allocates: it calls only
@@ -744,10 +783,24 @@ pub(crate) fn compile_and_run_project_tests(
     let _args = ProgramArgs::set(sources.last().map_or("", |s| s.name()));
 
     let mut outcomes = Vec::with_capacity(test_func_ids.len());
-    for ((name, func_id), native) in test_func_ids.into_iter().zip(native_tests) {
+    let codes = test_func_ids
+        .iter()
+        .zip(&native_tests)
+        .map(|((name, func_id), native)| {
+            let native = *native.as_ref().ok()?;
+            // `func_id` was declared with signature `() -> I64` and finalized by `jit_mod`.
+            Some(CompiledTest {
+                name,
+                code: jit_mod.get_finalized_function(*func_id) as usize,
+                native,
+            })
+        })
+        .collect();
+    let runs = execute_tests(codes)?;
+    for (((name, _), native), run) in test_func_ids.into_iter().zip(native_tests).zip(runs) {
         // A test that did not compile fails alone; the others still run (LANG-10).
-        let native = match native {
-            Ok(native) => native,
+        let run = match native {
+            Ok(_) => run.expect("a compiled test runs"),
             Err(diagnostic) => {
                 outcomes.push(TestOutcome {
                     name,
@@ -758,30 +811,13 @@ pub(crate) fn compile_and_run_project_tests(
                 continue;
             }
         };
-        let code_ptr = jit_mod.get_finalized_function(func_id);
-        #[allow(unsafe_code)]
-        let test_fn: extern "C" fn() -> i64 = unsafe {
-            // SAFETY: `func_id` was declared with signature `() -> I64` and finalized by `jit_mod`.
-            std::mem::transmute(code_ptr)
-        };
-
-        clear_trap_state();
-        avocet_rt::prepare_map_counters_for_jit_test();
-        let jit_scope = avocet_rt::JitAllocScope::enter();
-        let run_start = Instant::now();
-        let _ = test_fn();
-        let duration_ms = run_start.elapsed().as_secs_f64() * 1000.0;
-        avocet_rt::dump_map_counters_if_requested(Some(&name));
-        let audit = jit_scope.reclaim_and_finish();
-        let trap = take_trap();
-        check_jit_audit(&name, &audit, trap.is_some(), native)?;
-
-        let diagnostic = trap.map(|(trap_id, cs)| traps.to_diagnostic_multi(&sources, trap_id, cs));
-        let passed = diagnostic.is_none();
+        let diagnostic = run
+            .trap
+            .map(|(trap_id, cs)| traps.to_diagnostic_multi(&sources, trap_id, cs));
         outcomes.push(TestOutcome {
             name,
-            passed,
-            duration_ms,
+            passed: diagnostic.is_none(),
+            duration_ms: run.duration_ms,
             diagnostic,
         });
     }

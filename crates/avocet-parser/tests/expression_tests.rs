@@ -182,3 +182,64 @@ fn tuple_indexes_can_be_chained() {
         assert!(!parse(&source).diagnostics.is_empty(), "{text}");
     }
 }
+
+/// Hotfix 11z: a tree of any form has a limited number of levels, with one error at the limit.
+#[test]
+fn code_nested_beyond_the_limit_is_one_error() {
+    let errors = |body: &str| {
+        let source = SourceFile::new("t.avo", format!("fn f() {{\n    {body}\n}}\nfn g( {{\n"));
+        let parsed = parse(&source);
+        let codes: Vec<String> = parsed
+            .diagnostics
+            .iter()
+            .map(|d| d.code.to_string())
+            .collect();
+        (codes, parsed.program.items.len())
+    };
+    avocet_diag::stack::with_compiler_stack(|| {
+        // The start, one level (the code before and after what it contains), and the innermost
+        // code, with the number of levels that the parser counts for it.
+        for (start, before, inner, after, levels) in [
+            ("let v = ", "(", "1", ")", 1),
+            ("let v = ", "not ", "true", "", 1),
+            ("let v = ", "", "1", " + 1", 1),
+            ("let v = ", "", "a", ".b", 1),
+            ("let v = ", "", "a", "()?", 2),
+            ("let v = ", "f(", "1", ")", 2),
+            ("let v = ", "[", "1", "]", 1),
+            ("let v = ", "|x| ", "1", "", 1),
+            ("let v = ", "if a { 1 } else ", "{ 2 }", "", 1),
+            ("", "if a { ", "b()", " }", 2),
+            ("", "while a { ", "b()", " }", 1),
+            ("let v: ", "[", "i64", "] = 1", 1),
+            ("let ", "(", "a", ",)", 1),
+        ] {
+            let nest = |count: usize| {
+                let (before, after) = if start == "let v: " {
+                    (before.repeat(count), format!("{} = 1", "]".repeat(count)))
+                } else {
+                    (before.repeat(count), after.repeat(count))
+                };
+                let end = if start == "let " { " = b" } else { "" };
+                errors(&format!("{start}{before}{inner}{after}{end}"))
+            };
+            // The rest of the file is read, and its error reported, up to the limit only.
+            let (below, items) = nest(8000 / levels);
+            assert!(
+                !below.is_empty() && !below.contains(&"E1031".to_string()),
+                "{before}{after}: {below:?}"
+            );
+            assert!(items > 0, "{before}{after}");
+            assert_eq!(
+                nest(8300 / levels),
+                (vec!["E1031".to_string()], 0),
+                "{before}{after}"
+            );
+        }
+        // The levels around a string count for the code interpolated into it.
+        let (open, close) = ("(".repeat(8150), ")".repeat(8150));
+        let (start, end) = ("\"{".repeat(50), "}\"".repeat(50));
+        let text = format!("let v = {open}{start}1{end}{close}");
+        assert_eq!(errors(&text), (vec!["E1031".to_string()], 0));
+    });
+}

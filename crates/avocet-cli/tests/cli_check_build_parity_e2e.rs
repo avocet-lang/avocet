@@ -592,3 +592,75 @@ fn std_par_check_diagnoses_unsupported_kernels_with_locations() {
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Hotfix 11z: deeply nested code compiles in every mode, and the limit is an error with a
+/// location, not a stack overflow.
+#[test]
+fn deeply_nested_code_compiles_or_is_an_error() {
+    const DEPTH: usize = 400;
+    let dir = scratch("deep");
+    let source = dir.join("main.avo");
+    let nest = |before: &str, inner: &str, after: &str, depth: usize| {
+        format!("{}{inner}{}", before.repeat(depth), after.repeat(depth))
+    };
+    let arms: String = (0..DEPTH)
+        .map(|i| format!("if x == {i} {{ return {i} }} else "))
+        .collect();
+    let program = format!(
+        r#"fn same(x: i64) -> i64 {{ return x }}
+fn pick(x: i64) -> i64 {{
+    {arms}{{ return -1 }}
+}}
+fn total() -> i64 {{
+    let mut n = 0
+    {}
+    {}
+    let sum = {}
+    let text = {}
+    return n + sum + {} + text.len() + pick(7)
+}}
+test "deep code" {{
+    assert total() == {}
+}}
+fn main() {{
+    println(total())
+}}
+"#,
+        nest("if true { ", "n += 1", " }", DEPTH),
+        nest("while n < 2 { ", "n += 1", " }", DEPTH),
+        nest("", "1", " + 1", DEPTH),
+        nest("", "\"ab\"", ".trim()", DEPTH),
+        nest("same(", "1", ")", DEPTH),
+        DEPTH + 13,
+    );
+    fs::write(&source, program).unwrap();
+    let test = avocet().arg("test").arg(&source).output().unwrap();
+    assert!(test.status.success(), "{}", text(&test));
+    for (profile, output) in run_native(&[source.as_os_str()], &dir) {
+        assert_eq!(output, format!("{}\n", DEPTH + 13), "{profile}");
+    }
+
+    let deep = nest("if true { ", "f()", " }", 5000);
+    fs::write(
+        &source,
+        format!("fn f() {{}}\nfn main() {{\n    {deep}\n}}\n"),
+    )
+    .unwrap();
+    for command in ["check", "test", "build", "fmt"] {
+        let output = avocet()
+            .arg(command)
+            .arg(&source)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let shown = text(&output);
+        assert_eq!(output.status.code(), Some(1), "{command}: {shown}");
+        assert_eq!(
+            shown.matches("error[E1031]").count(),
+            1,
+            "{command}: {shown}"
+        );
+        assert!(shown.contains("main.avo:3:"), "{command}: {shown}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

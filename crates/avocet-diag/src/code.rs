@@ -41,6 +41,8 @@ pub enum ErrorCode {
     E1028,
     E1029,
     E1030,
+    /// Code nested deeper than the compiler processes.
+    E1031,
 
     // E2xxx: Memory & Mutability
     E2041,
@@ -154,6 +156,7 @@ impl ErrorCode {
             Self::E1028 => "E1028",
             Self::E1029 => "E1029",
             Self::E1030 => "E1030",
+            Self::E1031 => "E1031",
             Self::E2041 => "E2041",
             Self::E2042 => "E2042",
             Self::E2043 => "E2043",
@@ -243,6 +246,7 @@ impl ErrorCode {
             | Self::E1028
             | Self::E1029
             | Self::E1030 => "syntax_error",
+            Self::E1031 => "nesting_too_deep",
             Self::E2041 => "aliasing_violation",
             Self::E2042 => "immutability_violation",
             Self::E2043 => "second_class_reference_escape",

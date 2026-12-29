@@ -722,6 +722,16 @@ fn fmt_leaves_long_lines_that_splitting_cannot_shorten() {
     );
 }
 
+/// Hotfix 11z: the time to look for a list to split doubled with each level around a line that
+/// the closing delimiters alone make too long.
+#[test]
+fn fmt_finishes_for_deeply_nested_calls() {
+    let nested = format!("{}1{}", "[1].map(|x| ".repeat(120), ")".repeat(120));
+    let code = format!("fn t() {{\n    let v = {nested}\n}}\n");
+    let once = avocet_diag::stack::with_compiler_stack(|| format_twice(&code));
+    assert!(once.contains(&")".repeat(110)), "{once}");
+}
+
 /// Without its parentheses, the brace of a struct literal starts the block or ends the clause.
 #[test]
 fn fmt_keeps_parentheses_around_struct_literals_before_a_block() {

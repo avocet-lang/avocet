@@ -298,6 +298,7 @@ cases! {
     contract_bitwise,
     contract_coalesce,
     contract_list_index,
+    deep_block_nesting,
     display_generic_bound,
     double_optional_type,
     duplicate_impl_method,

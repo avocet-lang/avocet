@@ -581,6 +581,10 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
+    avocet_diag::stack::with_compiler_stack(run_command)
+}
+
+fn run_command() -> ExitCode {
     let cli = Cli::parse();
     let locked = cli.locked || cli.frozen;
     let offline = cli.offline || cli.frozen;
