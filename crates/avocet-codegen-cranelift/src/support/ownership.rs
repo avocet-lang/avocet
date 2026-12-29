@@ -1,9 +1,6 @@
 use avocet_diag::ByteSpan;
 use avocet_hir::{HirStruct, Ty};
-use avocet_mir::{
-    ContractCheckKind, InvariantPhase, MirFn, MirInst, MirOperand, MirPlace, MirRvalue,
-    MirTerminator, ParamOwnership,
-};
+use avocet_mir::{MirFn, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator, ParamOwnership};
 use avocet_parser::{AssignOp, BinaryOp};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -122,57 +119,6 @@ fn imports_native(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMeta<'_>) -> bool 
         });
         !imported || meta.can_call_native_import(callee)
     })
-}
-
-/// Whether every `invariant` of `def` is a condition the native emitter evaluates (see
-/// `emit_invariant_condition`): field reads, literals, `-`, `not`, `and`, `or`, `+`, `-`, `*`,
-/// comparisons of numbers and `bool`, `==`/`!=` on `str`, and `.len()` of a `str` field.
-pub(crate) fn native_invariants(def: &HirStruct) -> bool {
-    fn supported(expr: &avocet_hir::HirExpr, def: &HirStruct) -> bool {
-        use avocet_hir::HirExprKind as K;
-        let number = |ty: &Ty| matches!(ty, Ty::I64 | Ty::U64 | Ty::F64);
-        let comparable = |ty: &Ty| number(ty) || narrow_int(ty);
-        match &expr.kind {
-            K::Local(id) => def
-                .fields
-                .get(id.0)
-                .is_some_and(|f| comparable(&f.ty) || matches!(f.ty, Ty::Bool | Ty::Str)),
-            K::IntLit(_) | K::BoolLit(_) | K::StringLit(_) => true,
-            K::FloatLit(_) => expr.ty == Ty::F64,
-            K::Unary { op, operand } => {
-                supported(operand, def)
-                    && match op {
-                        avocet_parser::UnaryOp::Neg => number(&operand.ty),
-                        avocet_parser::UnaryOp::Not => operand.ty == Ty::Bool,
-                        avocet_parser::UnaryOp::BitNot => operand.ty.is_int(),
-                        avocet_parser::UnaryOp::Await => false,
-                    }
-            }
-            K::Binary { op, left, right } => {
-                use avocet_parser::BinaryOp as B;
-                supported(left, def)
-                    && supported(right, def)
-                    && left.ty == right.ty
-                    && match op {
-                        B::And | B::Or => left.ty == Ty::Bool,
-                        B::Add | B::Sub | B::Mul => number(&left.ty),
-                        B::Eq | B::Ne => {
-                            comparable(&left.ty) || matches!(left.ty, Ty::Bool | Ty::Str)
-                        }
-                        B::Lt | B::Le | B::Gt | B::Ge => comparable(&left.ty),
-                        B::BitAnd | B::BitXor | B::BitOr | B::Shl | B::Shr => left.ty.is_int(),
-                        B::Div | B::Mod | B::Coalesce => false,
-                    }
-            }
-            K::Field { base, field, .. } => {
-                field == "len" && base.ty == Ty::Str && supported(base, def)
-            }
-            _ => false,
-        }
-    }
-    def.invariants
-        .iter()
-        .all(|inv| supported(&inv.condition, def))
 }
 
 /// The callee name a native body uses for method `method` of type `type_name`. No callee
@@ -517,12 +463,6 @@ pub(crate) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
                         field.ty = field.ty.substitute(&substitutions);
                         specialize(&mut field.ty, templates, instances, depth + 1);
                     }
-                    for invariant in &mut def.invariants {
-                        avocet_mir::monomorph::subst_hir_expr(
-                            &mut invariant.condition,
-                            &substitutions,
-                        );
-                    }
                     instances.insert(instance.clone(), def);
                 }
                 *ty = Ty::Named {
@@ -602,17 +542,6 @@ pub(crate) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
                 | MirInst::Drop { ty, .. }
                 | MirInst::MakeUnique { ty, .. } => {
                     visit(ty);
-                }
-                MirInst::ContractCheck {
-                    kind: ContractCheckKind::Invariant { struct_name, .. },
-                    operand: Some(MirOperand::Place(record)),
-                    ..
-                } if templates.contains_key(struct_name) => {
-                    if let Some(Ty::Named { name, args }) = cfg_binding_ty(cfg, record)
-                        && args.is_empty()
-                    {
-                        *struct_name = name;
-                    }
                 }
                 MirInst::Assign { place, rvalue, .. } => {
                     let (record, type_name) = match rvalue {
@@ -1349,8 +1278,7 @@ fn cfg_body_supported(
                 });
         }
         meta.struct_by_name.get(name).is_some_and(|&id| {
-            native_invariants(&meta.structs[id])
-                && fields.len() == meta.structs[id].fields.len()
+            fields.len() == meta.structs[id].fields.len()
                 && fields.iter().all(|(_, op)| op_supported(op))
         })
     };
@@ -1370,58 +1298,9 @@ fn cfg_body_supported(
             MirInst::StorageLive { .. }
             | MirInst::StorageDead { .. } => true,
             MirInst::ContractCheck {
-                kind:
-                    ContractCheckKind::Assert
-                    | ContractCheckKind::Requires
-                    | ContractCheckKind::Ensures,
                 operand: Some(condition),
                 ..
             } => op_supported(condition) && operand_ty(condition) == Some(Ty::Bool),
-            // The tree translator checks `invariant` where a value is built or a field is
-            // assigned; it does not check parameters on entry or values on exit.
-            MirInst::ContractCheck {
-                kind:
-                    ContractCheckKind::Invariant {
-                        phase: InvariantPhase::Entry | InvariantPhase::Exit,
-                        ..
-                    },
-                ..
-            } => true,
-            MirInst::ContractCheck {
-                kind:
-                    ContractCheckKind::Invariant {
-                        struct_name,
-                        phase: InvariantPhase::Construct,
-                    },
-                target: Some(target),
-                ..
-            } => {
-                target.starts_with("_t")
-                    && meta
-                        .struct_by_name
-                        .get(struct_name)
-                        .is_some_and(|&id| native_invariants(&meta.structs[id]))
-            }
-            // After a field assignment the changed record is checked in place, as the tree
-            // translator does.
-            MirInst::ContractCheck {
-                kind:
-                    ContractCheckKind::Invariant {
-                        struct_name,
-                        phase: InvariantPhase::FieldAssign,
-                    },
-                target: Some(_),
-                operand: Some(MirOperand::Place(record)),
-                site: Some(_),
-                ..
-            } => {
-                place_supported(record) && path_ty(record)
-                    .is_some_and(|ty| target_type_name(&ty) == *struct_name)
-                    && meta
-                        .struct_by_name
-                        .get(struct_name)
-                        .is_some_and(|&id| native_invariants(&meta.structs[id]))
-            }
             MirInst::Drop { place, .. }
             | MirInst::Dup { place, .. }
             | MirInst::FfiPin { place, .. }
@@ -1688,8 +1567,7 @@ fn cfg_body_supported(
                                 .struct_by_name
                                 .get(type_name.as_str())
                                 .is_some_and(|&id| {
-                                    native_invariants(&meta.structs[id])
-                                        && fields.len() + preserved_fields.len()
+                                    fields.len() + preserved_fields.len()
                                             == meta.structs[id].fields.len()
 
                                         && fields.iter().all(|(_, op)| op_supported(op))

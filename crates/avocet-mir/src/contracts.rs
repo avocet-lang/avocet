@@ -104,6 +104,9 @@ pub fn is_clause_symbol(symbol: &str) -> bool {
 
 /// A function's name for messages: `requires of f` for a function that a clause of `f` became.
 pub fn source_function(name: &str) -> String {
+    if let Some((owner, _)) = name.split_once(avocet_hir::INVARIANT_FN) {
+        return format!("invariant of {owner}");
+    }
     NAMES
         .iter()
         .find_map(|(prefix, part)| {
@@ -134,6 +137,7 @@ pub(crate) fn shares_nothing(callee: &str) -> bool {
     ["$requires$", "$ensures$", "$read$"]
         .iter()
         .any(|prefix| callee.starts_with(prefix))
+        || callee.contains(avocet_hir::INVARIANT_FN)
 }
 
 /// Generates the functions of the clauses of one function or method.

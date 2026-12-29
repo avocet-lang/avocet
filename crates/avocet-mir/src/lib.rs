@@ -16,6 +16,7 @@ pub mod fbip;
 pub mod ffi_safety;
 pub mod incremental;
 pub mod inline;
+pub mod invariants;
 pub mod kernel_safety;
 mod large_functions;
 mod liveness;
@@ -275,6 +276,7 @@ fn rebuild_cfgs(source: &SourceFile, program: &mut MirProgram, native_tasks: boo
         &program.structs,
         &program.enums,
         (&program.imported_structs, &program.imported_enums),
+        &program.invariant_fns,
     );
     ctx.native_tasks = native_tasks;
     for f in &mut program.functions {

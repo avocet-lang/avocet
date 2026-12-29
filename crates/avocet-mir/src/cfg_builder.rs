@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, SourceFile};
 use avocet_hir::{
-    FnSig, HirEnum, HirExprKind, HirInvariant, HirPattern, HirPatternKind, HirStruct, LocalId,
-    LocalInfo, StructId, Ty,
+    FnSig, HirEnum, HirExprKind, HirPattern, HirPatternKind, HirStruct, LocalId, LocalInfo,
+    StructId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, ContractKind};
 
@@ -18,6 +18,7 @@ use crate::cfg::{
     ParamOwnership, TempId,
 };
 use crate::contracts::{ClauseFn, MirContract};
+use crate::invariants::{InvariantCheck, InvariantFns};
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirIterationPlan, MirIterationSource, MirRange,
     MirStmt, MirStringPart,
@@ -52,12 +53,6 @@ struct ScopeFrame {
     map_iteration: Option<(TempId, TempId, ByteSpan)>,
 }
 
-struct ParamInvariants {
-    param_name: String,
-    struct_name: String,
-    clauses: Vec<(String, ByteSpan)>,
-}
-
 /// Shared program metadata needed while lowering each function/method/test into CFG MIR.
 pub(crate) struct CfgLoweringContext<'a> {
     pub(crate) source: &'a SourceFile,
@@ -68,6 +63,7 @@ pub(crate) struct CfgLoweringContext<'a> {
     pub(crate) imported_structs: &'a [HirStruct],
     pub(crate) imported_enums: &'a [HirEnum],
     pub(crate) native_tasks: bool,
+    invariant_fns: &'a InvariantFns,
     struct_by_name: HashMap<String, StructId>,
 }
 
@@ -78,6 +74,7 @@ impl<'a> CfgLoweringContext<'a> {
         structs: &'a [HirStruct],
         enums: &'a [HirEnum],
         (imported_structs, imported_enums): (&'a [HirStruct], &'a [HirEnum]),
+        invariant_fns: &'a InvariantFns,
     ) -> Self {
         let fn_names = fn_sigs.iter().map(|s| s.name.clone()).collect();
         let mut struct_by_name = HashMap::new();
@@ -92,6 +89,7 @@ impl<'a> CfgLoweringContext<'a> {
             imported_structs,
             imported_enums,
             native_tasks: false,
+            invariant_fns,
             struct_by_name,
         }
     }
@@ -104,15 +102,6 @@ impl<'a> CfgLoweringContext<'a> {
                 .and_then(|id| self.structs.get(id.0))
                 .or_else(|| self.imported_structs.iter().find(|s| s.name == *name)),
             _ => None,
-        }
-    }
-
-    fn invariants_for_ty(&self, ty: &Ty) -> Option<(&str, &[HirInvariant])> {
-        let s = self.struct_for_ty(ty)?;
-        if s.invariants.is_empty() {
-            None
-        } else {
-            Some((s.name.as_str(), s.invariants.as_slice()))
         }
     }
 
@@ -458,41 +447,6 @@ impl<'a> CfgFnBuilder<'a> {
                 .collect();
             self.old_values.push(values);
         }
-
-        // 3. Struct `invariant` entry checks on struct-typed parameters (including `self`/`mut self`)
-        let param_invariants: Vec<ParamInvariants> = self
-            .params
-            .iter()
-            .filter_map(|p| {
-                let (struct_name, invs) = self.ctx.invariants_for_ty(&p.ty)?;
-                let clauses = invs
-                    .iter()
-                    .map(|inv| (strip_contract_keyword(&inv.raw_text, "invariant"), inv.span))
-                    .collect();
-                Some(ParamInvariants {
-                    param_name: p.name.clone(),
-                    struct_name: struct_name.to_string(),
-                    clauses,
-                })
-            })
-            .collect();
-
-        for item in param_invariants {
-            for (cond, span) in item.clauses {
-                self.push_inst(MirInst::ContractCheck {
-                    kind: ContractCheckKind::Invariant {
-                        struct_name: item.struct_name.clone(),
-                        phase: InvariantPhase::Entry,
-                    },
-                    condition: cond,
-                    target: Some(item.param_name.clone()),
-                    operand: None,
-                    message: None,
-                    site: None,
-                    span,
-                });
-            }
-        }
     }
 
     /// Finds the list whose length `place` has, or `None` if the list can change.
@@ -580,69 +534,6 @@ impl<'a> CfgFnBuilder<'a> {
             .any(|(left, right)| (left, right) == (a, b) || (left, right) == (b, a))
     }
 
-    fn emit_exit_invariants(&mut self, check_return_value: bool) {
-        // Verify invariants of all `mut` struct parameters (including `mut self`) on every exit
-        let mut_param_invariants: Vec<ParamInvariants> = self
-            .params
-            .iter()
-            .filter(|p| p.is_mut)
-            .filter_map(|p| {
-                let (struct_name, invs) = self.ctx.invariants_for_ty(&p.ty)?;
-                let clauses = invs
-                    .iter()
-                    .map(|inv| (strip_contract_keyword(&inv.raw_text, "invariant"), inv.span))
-                    .collect();
-                Some(ParamInvariants {
-                    param_name: p.name.clone(),
-                    struct_name: struct_name.to_string(),
-                    clauses,
-                })
-            })
-            .collect();
-
-        for item in mut_param_invariants {
-            for (cond, span) in item.clauses {
-                self.push_inst(MirInst::ContractCheck {
-                    kind: ContractCheckKind::Invariant {
-                        struct_name: item.struct_name.clone(),
-                        phase: InvariantPhase::Exit,
-                    },
-                    condition: cond,
-                    target: Some(item.param_name.clone()),
-                    operand: None,
-                    message: None,
-                    site: None,
-                    span,
-                });
-            }
-        }
-
-        // Verify invariant of returned struct value on normal return
-        if check_return_value
-            && let Some((struct_name, invs)) = self.ctx.invariants_for_ty(&self.return_type)
-        {
-            let struct_name = struct_name.to_string();
-            let clauses: Vec<(String, ByteSpan)> = invs
-                .iter()
-                .map(|inv| (strip_contract_keyword(&inv.raw_text, "invariant"), inv.span))
-                .collect();
-            for (cond, span) in clauses {
-                self.push_inst(MirInst::ContractCheck {
-                    kind: ContractCheckKind::Invariant {
-                        struct_name: struct_name.clone(),
-                        phase: InvariantPhase::Exit,
-                    },
-                    condition: cond,
-                    target: Some("_ret".to_string()),
-                    operand: None,
-                    message: None,
-                    site: None,
-                    span,
-                });
-            }
-        }
-    }
-
     fn emit_ensures_contracts(&mut self) {
         for (index, contract) in self.contracts.iter().enumerate() {
             if contract.kind == ContractKind::Ensures {
@@ -707,7 +598,6 @@ impl<'a> CfgFnBuilder<'a> {
                 }
             }
             self.pop_scope_normal();
-            self.emit_exit_invariants(true);
             self.emit_ensures_contracts();
             let ret_val = if self.return_type == Ty::Unit {
                 None
@@ -948,8 +838,7 @@ impl<'a> CfgFnBuilder<'a> {
                     }
                 }
 
-                self.check_field_invariants(target, &place);
-                self.emit_map_writebacks(writebacks);
+                self.finish_update(target, &place, writebacks);
             }
             MirStmt::Return { value, span } => {
                 let ret_op = value.as_ref().map(|v| self.lower_expr(v));
@@ -967,7 +856,6 @@ impl<'a> CfgFnBuilder<'a> {
                     });
                 }
                 self.emit_all_active_defers_lifo();
-                self.emit_exit_invariants(true);
                 self.emit_ensures_contracts();
                 let ret_val = if value.is_some() && self.return_type != Ty::Unit {
                     Some(MirOperand::Place(MirPlace::ReturnSlot))
@@ -1869,35 +1757,88 @@ impl<'a> CfgFnBuilder<'a> {
         }
     }
 
-    /// Checks the invariants of a record after `place`, one of its fields named by `target`, was
-    /// updated, before any staged map entry is written back.
-    fn check_field_invariants(&mut self, target: &MirExpr, place: &MirPlace) {
-        if let MirExprKind::Field { base, .. } = &target.kind
-            && let Some((struct_name, invs)) = self.ctx.invariants_for_ty(&base.ty)
-        {
-            let record = match place {
-                MirPlace::Field { base, .. } => Some(MirOperand::Place((**base).clone())),
-                _ => None,
+    /// Checks an invariant of the record of type `ty` in `record`, or all of them, and only those
+    /// that read the field `changed`.
+    fn check_record(
+        &mut self,
+        ty: &Ty,
+        record: &MirPlace,
+        changed: Option<&str>,
+        phase: InvariantPhase,
+        site: ByteSpan,
+    ) {
+        let ctx = self.ctx;
+        let Some(def) = ctx.struct_for_ty(ty) else {
+            return;
+        };
+        for (index, invariant) in def.invariants.iter().enumerate() {
+            let reads = |field: &str| {
+                invariant
+                    .reads
+                    .iter()
+                    .any(|&at| def.fields[at].name == field)
             };
-            let base_label = self.ctx.source.slice(base.span).trim().to_string();
-            let struct_name = struct_name.to_string();
-            let clauses: Vec<(String, ByteSpan)> = invs
-                .iter()
-                .map(|inv| (strip_contract_keyword(&inv.raw_text, "invariant"), inv.span))
-                .collect();
-            for (cond, inv_span) in clauses {
-                self.push_inst(MirInst::ContractCheck {
-                    kind: ContractCheckKind::Invariant {
-                        struct_name: struct_name.clone(),
-                        phase: InvariantPhase::FieldAssign,
+            if self.terminated || changed.is_some_and(|field| !reads(field)) {
+                continue;
+            }
+            let check = InvariantCheck {
+                def,
+                ty,
+                index,
+                phase,
+                site,
+            };
+            let temp = self.new_temp(Ty::Bool);
+            for inst in check.insts(ctx.invariant_fns, record, temp) {
+                self.push_inst(inst);
+            }
+        }
+    }
+
+    /// Checks the records that contain `place`, which `target` names and which just changed, the
+    /// innermost first. It ends at a Map entry that a temporary holds.
+    fn check_enclosing_records(&mut self, target: &MirExpr, place: &MirPlace, site: ByteSpan) {
+        let (mut expr, mut place) = (target, place);
+        loop {
+            (expr, place) = match (&expr.kind, place) {
+                (MirExprKind::Field { base, field }, MirPlace::Field { base: record, .. }) => {
+                    let phase = InvariantPhase::FieldAssign;
+                    self.check_record(&base.ty, record, Some(field), phase, site);
+                    (base, record)
+                }
+                (
+                    MirExprKind::Index { base, .. },
+                    MirPlace::Index {
+                        base: container, ..
                     },
-                    condition: cond,
-                    target: Some(base_label.clone()),
-                    operand: record.clone(),
-                    message: None,
-                    site: Some(target.span),
-                    span: inv_span,
-                });
+                ) => (base, container),
+                _ => return,
+            };
+        }
+    }
+
+    /// Finishes the update of `place`, which `target` names: checks the invariants of the
+    /// records that contain it and stores the Map entries on the way to it. An entry is checked
+    /// before it is stored.
+    fn finish_update(&mut self, target: &MirExpr, place: &MirPlace, writebacks: Vec<MapWriteBack>) {
+        self.check_enclosing_records(target, place, target.span);
+        let mut expr = target;
+        for wb in writebacks.into_iter().rev() {
+            // The entry is a part of the record that holds the Map.
+            let map = loop {
+                match &expr.kind {
+                    MirExprKind::Index { base, .. } if expr.span == wb.span => break Some(base),
+                    MirExprKind::Index { base, .. } | MirExprKind::Field { base, .. } => {
+                        expr = base;
+                    }
+                    _ => break None,
+                }
+            };
+            let map_place = wb.map_place.clone();
+            self.store_map_entry(wb);
+            if let Some(map) = map {
+                self.check_enclosing_records(map, &map_place, target.span);
+                expr = map;
             }
         }
     }
@@ -2001,21 +1942,16 @@ impl<'a> CfgFnBuilder<'a> {
         entry_temp
     }
 
-    fn emit_map_writebacks(&mut self, writebacks: Vec<MapWriteBack>) {
-        for wb in writebacks.into_iter().rev() {
-            if self.terminated {
-                return;
-            }
-            self.push_inst(MirInst::Assign {
-                place: MirPlace::Index {
-                    base: Box::new(wb.map_place),
-                    index: Box::new(wb.key),
-                    site: wb.site,
-                },
-                rvalue: MirRvalue::Use(MirOperand::Place(MirPlace::Temp(wb.entry_temp))),
-                span: wb.span,
-            });
-        }
+    fn store_map_entry(&mut self, entry: MapWriteBack) {
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Index {
+                base: Box::new(entry.map_place),
+                index: Box::new(entry.key),
+                site: entry.site,
+            },
+            rvalue: MirRvalue::Use(MirOperand::Place(MirPlace::Temp(entry.entry_temp))),
+            span: entry.span,
+        });
     }
 
     fn map_item_field(&self, base: &MirExpr, field: &str) -> Option<MirPlace> {
@@ -2247,25 +2183,9 @@ impl<'a> CfgFnBuilder<'a> {
                     expr.span,
                 );
 
-                // Emit struct `invariant` checks immediately after construction
-                if let Some(s) = def
-                    && !s.invariants.is_empty()
-                {
-                    let target_name = result_op.to_string();
-                    for inv in &s.invariants {
-                        self.push_inst(MirInst::ContractCheck {
-                            kind: ContractCheckKind::Invariant {
-                                struct_name: s.name.clone(),
-                                phase: InvariantPhase::Construct,
-                            },
-                            condition: strip_contract_keyword(&inv.raw_text, "invariant"),
-                            target: Some(target_name.clone()),
-                            operand: Some(result_op.clone()),
-                            message: None,
-                            site: None,
-                            span: inv.span,
-                        });
-                    }
+                if let (Some(_), MirOperand::Place(record)) = (def, &result_op) {
+                    let phase = InvariantPhase::Construct;
+                    self.check_record(&expr.ty, record, None, phase, expr.span);
                 }
                 result_op
             }
@@ -2504,8 +2424,8 @@ impl<'a> CfgFnBuilder<'a> {
                     return result;
                 }
                 let arg_exprs: Vec<&MirExpr> = args.iter().map(|arg| &arg.expr).collect();
-                // A receiver inside a Map entry, updated through a temporary.
-                let mut map_receiver: Option<(&MirExpr, MirPlace)> = None;
+                // A receiver that the call changes.
+                let mut receiver_place: Option<(&MirExpr, MirPlace)> = None;
                 let (mut callee_name, mut lowered_args) = match callee {
                     MirCallee::Function(id) => {
                         let name = self
@@ -2533,9 +2453,7 @@ impl<'a> CfgFnBuilder<'a> {
                     } => {
                         let recv_op = if *is_mut_self {
                             let place = self.lower_update_place(receiver, true, &arg_exprs);
-                            if Self::expr_has_map_index(receiver, true) {
-                                map_receiver = Some((&**receiver, place.clone()));
-                            }
+                            receiver_place = Some((&**receiver, place.clone()));
                             MirOperand::Place(place)
                         } else if evaluation_order::changes_receiver(receiver, method, *is_mut_self)
                         {
@@ -2620,9 +2538,7 @@ impl<'a> CfgFnBuilder<'a> {
                             )
                         {
                             let recv_place = self.lower_update_place(recv, true, &arg_exprs);
-                            if Self::expr_has_map_index(recv, true) {
-                                map_receiver = Some((&**recv, recv_place.clone()));
-                            }
+                            receiver_place = Some((&**recv, recv_place.clone()));
                             (
                                 format!("{recv_place}.{method}"),
                                 Vec::with_capacity(args.len()),
@@ -2755,19 +2671,21 @@ impl<'a> CfgFnBuilder<'a> {
                 }
 
                 // Every argument has run: the call now reads what each place holds.
-                let mut map_writebacks = Vec::new();
-                if let Some((expr, place)) = map_receiver {
-                    let (entry, writebacks) = self.stage_map_entries(expr, place, true);
-                    map_writebacks = writebacks;
+                let mut changed_receiver = None;
+                if let Some((expr, place)) = receiver_place {
+                    let in_map = Self::expr_has_map_index(expr, true);
+                    let (place, writebacks) = self.stage_map_entries(expr, place, true);
                     match callee {
+                        _ if !in_map => {}
                         // A built-in method keeps its receiver in the callee.
                         MirCallee::Dynamic(inner) => {
                             if let MirExprKind::Field { field, .. } = &inner.kind {
-                                callee_name = format!("{entry}.{field}");
+                                callee_name = format!("{place}.{field}");
                             }
                         }
-                        _ => lowered_args[0].operand = MirOperand::Place(entry),
+                        _ => lowered_args[0].operand = MirOperand::Place(place.clone()),
                     }
+                    changed_receiver = Some((expr, place, writebacks));
                 }
                 for (expr, place, temp) in &by_temp {
                     let (source, _) = self.stage_map_entries(expr, place.clone(), true);
@@ -2942,7 +2860,9 @@ impl<'a> CfgFnBuilder<'a> {
                 if callee_name == "task.sleep_ms" {
                     self.emit_cancellation_checkpoint(expr.span);
                 }
-                self.emit_map_writebacks(map_writebacks);
+                if let Some((expr, place, writebacks)) = changed_receiver {
+                    self.finish_update(expr, &place, writebacks);
+                }
                 // Map entries are read again, so that two arguments inside one entry both keep
                 // their update.
                 for (expr, place, temp) in by_temp {
@@ -2952,11 +2872,10 @@ impl<'a> CfgFnBuilder<'a> {
                         rvalue: MirRvalue::Use(MirOperand::Place(MirPlace::Temp(temp))),
                         span: expr.span,
                     });
-                    self.check_field_invariants(expr, &target);
-                    self.emit_map_writebacks(writebacks);
+                    self.finish_update(expr, &target, writebacks);
                 }
                 for (expr, place) in by_address {
-                    self.check_field_invariants(expr, &place);
+                    self.finish_update(expr, &place, Vec::new());
                 }
                 result
             }
@@ -3059,7 +2978,7 @@ impl<'a> CfgFnBuilder<'a> {
                 });
 
                 // Early-return error/none path: unwind all active `defer`s in LIFO order
-                // and verify invariants of mutated struct parameters and `ensures` before returning!
+                // and verify `ensures` before returning!
                 self.switch_to(err_bb);
                 self.push_inst(MirInst::Assign {
                     place: MirPlace::ReturnSlot,
@@ -3067,7 +2986,6 @@ impl<'a> CfgFnBuilder<'a> {
                     span: expr.span,
                 });
                 self.emit_all_active_defers_lifo();
-                self.emit_exit_invariants(false);
                 self.emit_ensures_contracts();
                 self.set_terminator(MirTerminator::Return {
                     value: Some(MirOperand::Place(MirPlace::ReturnSlot)),

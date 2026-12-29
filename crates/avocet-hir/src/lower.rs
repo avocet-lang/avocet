@@ -11,11 +11,11 @@ use crate::attributes::{self, ApiKey, ApiStatusTable, ApiUse, ApiUseKind};
 use crate::const_eval::{ConstVal, const_order, eval_const_expr};
 use crate::hir::{
     BindingOrigin, EnumId, FnId, FnSig, HirBlock, HirCallee, HirConst, HirContract, HirEnum,
-    HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirInvariant,
-    HirIterationPlan, HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern,
-    HirPatternKind, HirProgram, HirRange, HirStmt, HirStringPart, HirStruct, HirStructField,
-    HirStructLitField, HirTest, HirTrait, HirUse, IMPL_FN, ImplFn, LocalId, LocalInfo, StructId,
-    TraitId, TraitMethodContracts, TypeBound,
+    HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirIterationPlan,
+    HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern, HirPatternKind, HirProgram,
+    HirRange, HirStmt, HirStringPart, HirStruct, HirStructField, HirStructLitField, HirTest,
+    HirTrait, HirUse, IMPL_FN, ImplFn, LocalId, LocalInfo, StructId, TraitId, TraitMethodContracts,
+    TypeBound,
 };
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
 use crate::modules::{ExportedTraitImpl, ModuleExport, ModuleRegistry};
@@ -26,12 +26,15 @@ mod async_calls;
 pub(crate) mod contract_calls;
 mod core_methods;
 mod ffi;
+mod invariants;
 mod public_api;
 mod py;
 mod std_json;
 mod std_sys;
 mod std_tensor;
 mod trait_contracts;
+
+use trait_contracts::ConditionFns;
 
 #[derive(Clone, Debug)]
 struct ConstSymbol {
@@ -1127,7 +1130,7 @@ impl<'a> Lowerer<'a> {
             .collect();
 
         // Implementations inherit these, so they come before every body.
-        let trait_contracts = self.lower_trait_contracts(program);
+        let mut conditions = self.lower_trait_contracts(program);
 
         // Pass 2: type-check structs/invariants, enums, traits, impls, functions, and tests.
         let mut structs = Vec::new();
@@ -1146,7 +1149,7 @@ impl<'a> Lowerer<'a> {
                 ast::Item::Struct(s) => {
                     let id = self.structs[struct_idx].id;
                     struct_idx += 1;
-                    structs.push(self.lower_struct(s, id));
+                    structs.push(self.lower_struct(s, id, &mut conditions));
                 }
                 ast::Item::Enum(e) => {
                     let id = self.enums[enum_idx].id;
@@ -1218,9 +1221,9 @@ impl<'a> Lowerer<'a> {
                 functions.push(f);
             }
         }
-        functions.extend(trait_contracts.functions);
+        functions.extend(conditions.functions);
         functions.extend(self.default_thunks(program, &impls, &structs, &enums));
-        self.check_contract_calls(&mut functions, &mut impls, &trait_contracts.methods);
+        self.check_contract_calls(&mut functions, &mut impls, &conditions.owners);
         self.check_type_bounds(program);
         // A default is checked at its declaration and again wherever it fills an omitted
         // argument or field; report each problem in it once.
@@ -2130,7 +2133,12 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn lower_struct(&mut self, s: &ast::StructDecl, id: StructId) -> HirStruct {
+    fn lower_struct(
+        &mut self,
+        s: &ast::StructDecl,
+        id: StructId,
+        functions: &mut ConditionFns,
+    ) -> HirStruct {
         let mut hir_fields = Vec::with_capacity(s.fields.len());
         for f in &s.fields {
             let field_ty = self.resolve_type(&f.ty);
@@ -2150,30 +2158,8 @@ impl<'a> Lowerer<'a> {
             });
         }
 
-        let mut invariants = Vec::with_capacity(s.invariants.len());
-        for inv in &s.invariants {
-            let mut ctx = BodyChecker::new(self, Ty::Unit);
-            ctx.push_scope();
-            for field in &hir_fields {
-                ctx.add_local(
-                    field.name.clone(),
-                    false,
-                    field.ty.clone(),
-                    field.span,
-                    BindingOrigin::Let {
-                        insert_mut_at: field.span.start,
-                    },
-                );
-            }
-            let cond = ctx.check_expr(&inv.condition, Some(&Ty::Bool));
-            ctx.expect_assignable(&Ty::Bool, &cond.ty, cond.span, "struct invariant");
-            ctx.pop_scope();
-            invariants.push(HirInvariant {
-                condition: cond,
-                raw_text: inv.raw_text.clone(),
-                span: inv.span,
-            });
-        }
+        let generic_params = s.generic_params.iter().map(|g| g.name.clone()).collect();
+        let invariants = self.lower_invariants(s, &hir_fields, generic_params, functions);
 
         HirStruct {
             id,
@@ -3067,7 +3053,7 @@ struct BodyChecker<'a, 'b> {
     body_returns: bool,
     /// The type of `result`, in an `ensures` clause.
     ensures_result: Option<Ty>,
-    /// Set while checking a clause of a trait method that becomes a function.
+    /// Set while checking a condition that becomes a function.
     clause_parts: Option<trait_contracts::ClauseParts>,
     active_generic_bounds: Vec<(String, String)>,
     locals: Vec<LocalInfo>,

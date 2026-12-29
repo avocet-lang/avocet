@@ -104,6 +104,7 @@ pub fn run_hot_inlining_pass(
         &program.structs,
         &program.enums,
         (&program.imported_structs, &program.imported_enums),
+        &program.invariant_fns,
     );
 
     // Inline into top-level functions (never inline a function into itself).

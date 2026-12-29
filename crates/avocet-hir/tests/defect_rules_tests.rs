@@ -1646,3 +1646,25 @@ fn trait_contracts_are_checked_and_implementations_add_no_precondition() {
         "struct S { n: i64 }\nimpl S {\n    fn a(self, k: i64) -> i64\n        requires k > 0\n    {\n        return k\n    }\n}\n",
     );
 }
+
+/// The condition of an invariant follows the rules of contract clauses and reads only fields.
+#[test]
+fn invariant_conditions_follow_the_rules_of_contract_clauses() {
+    for (condition, code, text) in [
+        ("loud(n)", "E4030", "loud"),
+        ("n", "E4001", "struct invariant"),
+        ("missing > 0", "E4002", "missing"),
+        ("old(n) == 0", "E1027", "old"),
+        ("result > 0", "E4002", "result"),
+        ("self.n > 0", "E4002", "self"),
+    ] {
+        let source = format!(
+            "fn loud(n: i64) -> bool {{\n    println(\"x\")\n    return n > 0\n}}\n\
+             struct A {{\n    n: i64\n    invariant {condition}\n}}\n"
+        );
+        rejects(&source, code, text);
+    }
+    accepts(
+        "fn small(n: i64) -> bool { return n < 9 }\nstruct A {\n    n: i64\n    xs: [i64]\n    invariant small(n) and xs.all(|x| x < n)\n}\n",
+    );
+}

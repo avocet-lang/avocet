@@ -9,12 +9,12 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use avocet_hir::Ty;
-use avocet_hir::const_eval::inline_invariant_consts;
+use avocet_mir::invariants::check_exported_parameters;
 use avocet_mir::project_types::{foreign_types, local_types, qualify_ty_for_module};
 use avocet_mir::value_eq_glue::eq_function_name;
 use avocet_mir::{
-    ContractCheckKind, MirBlock, MirCfgBody, MirFn, MirImpl, MirInst, MirOperand, MirProgram,
-    MirRvalue, for_each_operand_mut,
+    MirBlock, MirCfgBody, MirFn, MirImpl, MirInst, MirOperand, MirProgram, MirRvalue,
+    for_each_operand_mut,
 };
 
 use crate::dialect::{MlirAttr, MlirFunc, MlirOp};
@@ -50,10 +50,7 @@ pub fn link_wasm_modules(
         .map(|(module, (_, mir))| {
             (module != entry).then(|| {
                 let mut mir = (*mir).clone();
-                let values = lower::inline_program_consts(&mut mir);
-                for def in &mut mir.structs {
-                    inline_invariant_consts(def, &values);
-                }
+                lower::inline_program_consts(&mut mir);
                 mir
             })
         })
@@ -65,6 +62,7 @@ pub fn link_wasm_modules(
         .collect();
     let modules = modules.as_slice();
     let mut program = modules[entry].1.clone();
+    check_exported_parameters(&mut program);
     let (structs, enums) = foreign_types(entry, modules);
     for s in structs {
         if !program.imported_structs.iter().any(|d| d.name == s.name) {
@@ -360,10 +358,6 @@ impl<'a> Scope<'a> {
                     *place_ty = self.ty(place_ty);
                     *operand_ty = self.ty(operand_ty);
                 }
-                MirInst::ContractCheck {
-                    kind: ContractCheckKind::Invariant { struct_name, .. },
-                    ..
-                } => *struct_name = self.path(struct_name),
                 MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => match rvalue {
                     MirRvalue::StructInit { type_name, .. }
                     | MirRvalue::StackStructInit { type_name, .. }

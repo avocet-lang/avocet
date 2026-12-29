@@ -159,10 +159,6 @@ pub(super) fn preregister_traps<'a>(
     let mut arithmetic_checks = HashMap::new();
     let mut shift_checks = HashMap::new();
     let mut clamp_checks = HashMap::new();
-    // A violated `invariant` names the struct literal that built the value, like the tree
-    // translator's `construct` traps.
-    let mut invariant_checks = HashMap::new();
-    let mut struct_sites: HashMap<String, ByteSpan> = HashMap::new();
 
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
         let key = InstKey::from_ref(inst);
@@ -292,53 +288,19 @@ pub(super) fn preregister_traps<'a>(
                 },
             );
         }
-        if let MirInst::Assign {
-            place,
-            rvalue: MirRvalue::StructInit { .. } | MirRvalue::StackStructInit { .. },
-            span,
-        } = inst
-        {
-            struct_sites.insert(place.to_string(), *span);
-        }
         if let MirInst::ContractCheck {
-            kind:
-                avocet_mir::ContractCheckKind::Invariant {
-                    struct_name,
-                    phase:
-                        phase @ (avocet_mir::InvariantPhase::Construct
-                        | avocet_mir::InvariantPhase::FieldAssign),
-                },
-            target: Some(target),
+            kind: avocet_mir::ContractCheckKind::Invariant { struct_name, phase },
+            condition,
             site,
             span,
             ..
         } = inst
         {
-            let def = meta
-                .struct_by_name
-                .get(struct_name)
-                .and_then(|&idx| meta.structs.get(idx))
-                .ok_or_else(|| format!("unknown struct '{struct_name}' in invariant"))?;
-            let inv = def
-                .invariants
-                .iter()
-                .find(|inv| inv.span == *span)
-                .ok_or_else(|| format!("unknown invariant of '{struct_name}'"))?;
-            // A field assignment names its target, as the tree translator's `field_assign` traps.
-            let (site, phase) = if *phase == avocet_mir::InvariantPhase::FieldAssign {
-                (site.unwrap_or(*span), "field_assign")
-            } else {
-                (
-                    site.or_else(|| struct_sites.get(target).copied())
-                        .unwrap_or(*span),
-                    "construct",
-                )
-            };
             let trap_id = traps.register_invariant(
-                def.name.clone(),
-                inv.raw_text.clone(),
-                inv.span,
-                site,
+                struct_name.clone(),
+                condition.clone(),
+                *span,
+                site.unwrap_or(*span),
                 phase.to_string(),
             );
             let operand = if is_aot {
@@ -346,7 +308,7 @@ pub(super) fn preregister_traps<'a>(
             } else {
                 i64::from(trap_id)
             };
-            invariant_checks.insert(key, (operand, def, inv));
+            assert_traps.insert(key, operand);
         }
         if let MirInst::ContractCheck {
             kind: avocet_mir::ContractCheckKind::Assert,
@@ -437,7 +399,6 @@ pub(super) fn preregister_traps<'a>(
         arithmetic_checks,
         shift_checks,
         clamp_checks,
-        invariant_checks,
     })
 }
 

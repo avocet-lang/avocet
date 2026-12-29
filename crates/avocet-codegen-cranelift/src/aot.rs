@@ -29,7 +29,7 @@ use crate::runtime::TrapTable;
 use crate::runtime_abi::declare_runtime_funcs;
 use crate::strings::{StringSource, static_string_data};
 use crate::support::ffi::declare_foreign_fns;
-use crate::support::ownership::MapDescriptorCache;
+use crate::support::ownership::{MapDescriptorCache, cfg_place_ty_with};
 use crate::support::{contracts as jit_contracts, json as jit_json, project as jit_project};
 use crate::value_ops::clif_val_ty;
 use avocet_hir::const_eval::ConstVal;
@@ -634,11 +634,11 @@ pub(crate) fn compile_module_object(
     let mut imported_sigs: ImportedFnSigs = HashMap::new();
     for f in &mir.functions {
         if f.sig.generic_params.is_empty() {
-            collect_imported_calls_in_block(&f.body, &mut imported_sigs);
+            collect_imported_calls(f, &project_structs, &mut imported_sigs);
         }
     }
     for (_, m) in &method_entries {
-        collect_imported_calls_in_block(&m.body, &mut imported_sigs);
+        collect_imported_calls(m, &project_structs, &mut imported_sigs);
     }
 
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
@@ -732,7 +732,7 @@ pub(crate) fn compile_module_object(
             continue;
         }
         let mut fn_imports = HashMap::new();
-        collect_imported_calls_in_block(&f.body, &mut fn_imports);
+        collect_imported_calls(f, &project_structs, &mut fn_imports);
         // An FBIP body calls only imports that follow the native calling convention.
         let imports_native = fn_imports
             .keys()
@@ -991,7 +991,7 @@ pub(crate) fn compile_single_unit_object(
     })?;
 
     let mut imported_sigs: ImportedFnSigs = HashMap::new();
-    collect_imported_calls_in_block(&target_fn.body, &mut imported_sigs);
+    collect_imported_calls(target_fn, &mir.structs, &mut imported_sigs);
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
     let mut imported_native: HashMap<String, NativeExport> = HashMap::new();
     let mut imported_sigs: Vec<_> = imported_sigs.into_iter().collect();
@@ -1283,9 +1283,6 @@ fn emit_rodata_strings(
             if let Some(def) = &f.default {
                 collect_hir_strings(def, &mut all_strings);
             }
-        }
-        for inv in &s.invariants {
-            collect_hir_strings(&inv.condition, &mut all_strings);
         }
     }
     for f in &mir.functions {
@@ -1603,6 +1600,44 @@ fn collect_hir_strings(expr: &HirExpr, out: &mut BTreeSet<String>) {
         }
         HirExprKind::Field { base, .. } => collect_hir_strings(base, out),
         _ => {}
+    }
+}
+
+/// The functions of other modules that `f` calls. The calls that check invariants are only in
+/// its CFG.
+fn collect_imported_calls(f: &MirFn, structs: &[avocet_hir::HirStruct], out: &mut ImportedFnSigs) {
+    collect_imported_calls_in_block(&f.body, out);
+    let field_ty = |name: &str, field: &str| {
+        let def = structs.iter().find(|s| s.name == name)?;
+        def.fields
+            .iter()
+            .find(|f| f.name == field)
+            .map(|f| f.ty.clone())
+    };
+    for inst in f.cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+        let MirInst::Assign {
+            rvalue: MirRvalue::Call { callee, args },
+            ..
+        } = inst
+        else {
+            continue;
+        };
+        if !callee.contains(avocet_hir::INVARIANT_FN) {
+            continue;
+        }
+        let Some((module, name)) = callee.rsplit_once('.') else {
+            continue;
+        };
+        let params = args.iter().map(|arg| match &arg.operand {
+            MirOperand::Place(place) => {
+                cfg_place_ty_with(&f.cfg, place, &field_ty).map(|ty| (ty, false))
+            }
+            _ => None,
+        });
+        if let Some(params) = params.collect::<Option<Vec<_>>>() {
+            out.entry((module.to_string(), name.to_string()))
+                .or_insert((params, Ty::Bool));
+        }
     }
 }
 

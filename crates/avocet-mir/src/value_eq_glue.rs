@@ -183,6 +183,7 @@ pub(crate) fn run_value_eq_glue_pass(source: &SourceFile, program: &mut MirProgr
         &program.structs,
         &program.enums,
         (&program.imported_structs, &program.imported_enums),
+        &program.invariant_fns,
     );
     let functions: Vec<MirFn> = generated
         .into_iter()

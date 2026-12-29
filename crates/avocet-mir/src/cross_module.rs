@@ -14,8 +14,10 @@ use std::collections::{HashMap, HashSet};
 
 use avocet_hir::{
     FnId, FnSig, HirEnum, HirEnumVariantKind, HirStruct, ModuleExport, Ty, encode_symbol,
+    invariant_fn,
 };
 
+use crate::invariants::{GenericRecords, type_args};
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirImplFn, MirProgram, MirStmt, MirStringPart,
 };
@@ -308,6 +310,29 @@ impl CrossModuleGenerics {
         )
     }
 
+    /// The instance that evaluates invariant `index` of another module's record type, if its
+    /// function has type parameters.
+    fn invariant_instance(
+        &self,
+        def: &HirStruct,
+        record: &Ty,
+        index: usize,
+    ) -> Option<GenericInstance> {
+        let (module, name) = def.name.rsplit_once('.')?;
+        let template = invariant_fn(name, index);
+        let sig = self.imported.get(&(module.to_string(), template.clone()))?;
+        let type_args = type_args(def, record, &sig.generic_params);
+        Some(GenericInstance {
+            module: module.to_string(),
+            template,
+            receiver: None,
+            type_args: type_args
+                .iter()
+                .map(|ty| self.to_module_view(ty, &self.module, module))
+                .collect(),
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn instance_of(
         &self,
@@ -515,7 +540,23 @@ pub(crate) fn rewrite_imported_generic_calls(
     if cx.imported.is_empty() && cx.imported_methods.is_empty() {
         return (requests, endless);
     }
+    let structs = program.imported_structs.clone();
+    let mut records = GenericRecords::new(structs.iter());
+    let mut invariant_fns = std::mem::take(&mut program.invariant_fns);
     let mut visit = |expr: &mut MirExpr| {
+        for (record, def) in records.find(&expr.ty) {
+            let names = (0..def.invariants.len()).map(|index| {
+                let Some(instance) = cx.invariant_instance(def, &record, index) else {
+                    return invariant_fn(&def.name, index);
+                };
+                let name = format!("{}.{}", instance.module, instance.export_name());
+                if !requests.contains(&instance) {
+                    requests.push(instance);
+                }
+                name
+            });
+            invariant_fns.insert(record.to_string(), names.collect());
+        }
         let ret = expr.ty.clone();
         let MirExprKind::Call { callee, args } = &mut expr.kind else {
             return;
@@ -565,6 +606,7 @@ pub(crate) fn rewrite_imported_generic_calls(
     for t in &mut program.tests {
         walk_block(&mut t.body, &mut visit);
     }
+    program.invariant_fns = invariant_fns;
     (requests, endless)
 }
 

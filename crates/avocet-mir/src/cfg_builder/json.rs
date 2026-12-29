@@ -3,7 +3,10 @@ use super::*;
 impl CfgFnBuilder<'_> {
     pub(super) fn check_decoded_json(&mut self, value: &MirOperand, ty: &Ty, span: ByteSpan) {
         let Ty::Result { ok, .. } = ty else { return };
-        if !self.json_has_invariants(ok) {
+        let ctx = self.ctx;
+        let def_of = |ty: &Ty| ctx.struct_for_ty(ty);
+        let root = MirPlace::ReturnSlot;
+        if crate::invariants::nested_records(root, ok, &def_of).is_empty() {
             return;
         }
         let check = self.new_block("json.payload");
@@ -24,49 +27,11 @@ impl CfgFnBuilder<'_> {
             span,
         );
         if let MirOperand::Place(place) = payload {
-            self.check_json_record(&place, ok, span);
+            for (record, ty, _) in crate::invariants::nested_records(place, ok, &def_of) {
+                self.check_record(&ty, &record, None, InvariantPhase::Construct, span);
+            }
         }
         self.set_terminator(MirTerminator::Goto { target: done });
         self.switch_to(done);
-    }
-
-    fn json_has_invariants(&self, ty: &Ty) -> bool {
-        self.ctx.struct_for_ty(ty).is_some_and(|record| {
-            !record.invariants.is_empty()
-                || record
-                    .fields
-                    .iter()
-                    .any(|field| self.json_has_invariants(&field.ty))
-        })
-    }
-
-    fn check_json_record(&mut self, place: &MirPlace, ty: &Ty, span: ByteSpan) {
-        let Some(record) = self.ctx.struct_for_ty(ty) else {
-            return;
-        };
-        let Ty::Named { name, .. } = ty else { return };
-        for field in &record.fields {
-            if self.json_has_invariants(&field.ty) {
-                let field_place = MirPlace::Field {
-                    base: Box::new(place.clone()),
-                    field: field.name.clone(),
-                };
-                self.check_json_record(&field_place, &field.ty, span);
-            }
-        }
-        for invariant in &record.invariants {
-            self.push_inst(MirInst::ContractCheck {
-                kind: ContractCheckKind::Invariant {
-                    struct_name: name.clone(),
-                    phase: InvariantPhase::Construct,
-                },
-                condition: strip_contract_keyword(&invariant.raw_text, "invariant"),
-                target: Some(place.to_string()),
-                operand: Some(MirOperand::Place(place.clone())),
-                message: None,
-                site: Some(span),
-                span: invariant.span,
-            });
-        }
     }
 }

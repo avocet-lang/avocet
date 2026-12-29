@@ -2,9 +2,7 @@
 //! assignment target storage, and terminator emission for native CFG lowering.
 
 use avocet_hir::Ty;
-use avocet_mir::{
-    BasicBlock, BlockId, ContractCheckKind, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator,
-};
+use avocet_mir::{BasicBlock, BlockId, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator};
 use avocet_parser::{AssignOp, BinaryOp};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, MemFlags, StackSlotData, StackSlotKind, Value, types};
@@ -12,8 +10,8 @@ use cranelift_frontend::FunctionBuilder;
 use cranelift_module::Module;
 
 use crate::checked_ops::{
-    emit_cfg_bitop, emit_checked_shift, emit_invariant_condition, emit_native_narrow_check,
-    emit_native_numeric_cast, integer_bit_width,
+    emit_cfg_bitop, emit_checked_shift, emit_native_narrow_check, emit_native_numeric_cast,
+    integer_bit_width,
 };
 use crate::map_ops::emit_map_insert_owned;
 use crate::runtime::TrapTable;
@@ -160,7 +158,6 @@ fn emit_non_assign_inst<'a>(
         meta,
         ptr_ty,
         ret_clif_ty,
-        is_aot,
         bounds_id,
         ..
     } = *config;
@@ -168,65 +165,11 @@ fn emit_non_assign_inst<'a>(
 
     match inst {
         MirInst::ContractCheck {
-            kind:
-                ContractCheckKind::Assert | ContractCheckKind::Requires | ContractCheckKind::Ensures,
             operand: Some(condition),
             ..
         } => {
             let (cond, _) = places::eval_op(builder, config, refs, bindings, strings, condition)?;
             let operand = trap_plan.assert_trap(inst);
-            let pass = builder.create_block();
-            let fail = builder.create_block();
-            builder.set_cold_block(fail);
-            builder.ins().brif(cond, pass, &[], fail, &[]);
-            builder.switch_to_block(fail);
-            let id = builder.ins().iconst(types::I64, operand);
-            builder.ins().call(rt.trap, &[id]);
-            let zero = zero_value(builder, ret_clif_ty);
-            builder.ins().return_(&[zero]);
-            builder.switch_to_block(pass);
-        }
-        MirInst::ContractCheck {
-            target: Some(target),
-            operand: record,
-            ..
-        } if let Some((operand, def, inv)) = trap_plan.invariant(inst) => {
-            // `field_assign` checks name the changed record; `construct` checks the
-            // temp the struct literal built.
-            let ptr = if let Some(MirOperand::Place(record)) = record {
-                places::eval_place(builder, config, refs, bindings, strings, record)?.0
-            } else {
-                let temp: usize = target
-                    .strip_prefix("_t")
-                    .and_then(|n| n.parse().ok())
-                    .ok_or_else(|| format!("invariant target '{target}' is not a temp"))?;
-                bindings.temps[temp].read(builder)
-            };
-            let record_ty = Ty::Named {
-                name: def.name.clone(),
-                args: Vec::new(),
-            };
-            let fields: Vec<(Value, Ty)> = def
-                .fields
-                .iter()
-                .enumerate()
-                .map(|(i, f)| {
-                    let offset = meta.record_offset(&record_ty, i)?;
-                    let value = load_layout_value(builder, ptr, offset, &f.ty);
-                    Ok((value, f.ty.clone()))
-                })
-                .collect::<Result<_, String>>()?;
-            let (cond, _) = emit_invariant_condition(
-                builder,
-                &inv.condition,
-                &fields,
-                rt,
-                strings,
-                ptr_ty,
-                ret_clif_ty,
-                traps,
-                is_aot,
-            )?;
             let pass = builder.create_block();
             let fail = builder.create_block();
             builder.set_cold_block(fail);

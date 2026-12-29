@@ -14,6 +14,7 @@ use avocet_hir::{
     HirExpr, HirExprKind, HirPattern, HirPatternKind, ProjectDeps, SourceModule, check_module_hir,
 };
 
+use crate::cfg::{ContractCheckKind, MirInst, MirRvalue};
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
     MirStringPart,
@@ -192,6 +193,21 @@ pub fn hash_mir_fn(f: &MirFn) -> u64 {
         }
     }
     hash_mir_block(&f.body, &mut h);
+    // The checks of record invariants follow from the record types and are only in the CFG.
+    for inst in f.cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+        match inst {
+            MirInst::Assign {
+                rvalue: MirRvalue::Call { callee, .. },
+                ..
+            } if callee.contains(avocet_hir::INVARIANT_FN) => fnv1a_str(&mut h, callee),
+            MirInst::ContractCheck {
+                kind: ContractCheckKind::Invariant { .. },
+                condition,
+                ..
+            } => fnv1a_str(&mut h, condition),
+            _ => {}
+        }
+    }
     // Include CFG Perceus/FBIP/Escape optimization summary in the structural hash.
     let rc = f.cfg.rc_stats();
     fnv1a_bytes(&mut h, &(rc.dup_count as u64).to_le_bytes());

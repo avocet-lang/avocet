@@ -1,0 +1,45 @@
+use invariant_modules.mid as mid
+use invariant_modules.util as util
+const LEAST: i64 = 100
+struct Own { v: i64 }
+fn ok(n: i64) -> bool { return false }
+
+test "fine" {
+    let mut h = mid.holder()
+    h.item.n = 4
+    h.item.tags.push("a")
+    let p = util.Pair { first: Own { v: 1 }, all: [Own { v: 2 }], n: 1 }
+    assert p.n == 1
+    let q = util.make(Own { v: 3 })
+    println("{h.item.n} {q.all.len}")
+}
+// E3014
+test "item" {
+    let mut h = mid.holder()
+    h.item.n = 0
+}
+
+// E3014
+test "holder" {
+    let mut h = mid.holder()
+    h.item.n = 60
+}
+
+// E3014
+test "tags" {
+    let mut h = mid.holder()
+    for i in 0..3 { h.item.tags.push("a") }
+}
+
+// E3014
+test "pair" {
+    let p = util.Pair { first: Own { v: 1 }, all: [], n: 1 }
+    println("{p.n}")
+}
+
+// E3014
+test "pair of a holder" {
+    let mut h = mid.holder()
+    h.pair.all.push("x")
+}
+

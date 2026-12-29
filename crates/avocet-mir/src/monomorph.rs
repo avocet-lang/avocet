@@ -15,13 +15,14 @@ use avocet_diag::ByteSpan;
 
 use crate::contracts::MirContract;
 use crate::cross_module::{InstanceRoot, RootTemplate};
+use crate::invariants::{GenericRecords, InvariantFns, type_args};
 use crate::mir::{
     MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImplFn, MirIterationSource,
     MirProgram, MirStmt, MirStringPart,
 };
 use avocet_hir::{
-    FnId, HirEnum, HirExpr, HirExprKind, HirPattern, HirPatternKind, HirStruct, Ty,
-    ValueEqInstantiationError, ValueEqPlan,
+    FnId, HirEnum, HirPattern, HirPatternKind, HirStruct, Ty, ValueEqInstantiationError,
+    ValueEqPlan, invariant_fn,
 };
 
 /// Monomorphizes all reachable generic function instantiations in `program`, returning
@@ -90,6 +91,8 @@ pub(crate) fn monomorphize_with_roots(
         worklist: Vec::new(),
         value_eq_errors: Vec::new(),
         endless: None,
+        records: GenericRecords::new(program.imported_structs.iter().chain(&program.structs)),
+        invariant_fns: std::mem::take(&mut out.invariant_fns),
     };
 
     for root in roots {
@@ -162,6 +165,7 @@ pub(crate) fn monomorphize_with_roots(
     out.functions = st.functions;
     out.impls = st.impls;
     out.value_eq_errors = st.value_eq_errors;
+    out.invariant_fns = st.invariant_fns;
     (out, st.endless)
 }
 
@@ -189,6 +193,8 @@ struct Mono<'a> {
     worklist: Vec<Work>,
     value_eq_errors: Vec<ValueEqInstantiationError>,
     endless: Option<EndlessInstances>,
+    records: GenericRecords<'a>,
+    invariant_fns: InvariantFns,
 }
 
 impl Mono<'_> {
@@ -202,6 +208,33 @@ impl Mono<'_> {
             });
         }
         self.endless.is_none()
+    }
+
+    /// Specializes the functions of this module's invariants for the generic records in `ty`.
+    fn instantiate_invariants(&mut self, ty: &Ty) {
+        for (record, def) in self.records.find(ty) {
+            let key = record.to_string();
+            // Another module specializes those of its records.
+            if def.name.contains('.') || self.invariant_fns.contains_key(&key) {
+                continue;
+            }
+            let mut names = Vec::with_capacity(def.invariants.len());
+            for index in 0..def.invariants.len() {
+                let name = invariant_fn(&def.name, index);
+                let template = self.templates.iter().find(|f| f.sig.name == name);
+                names.push(match template {
+                    Some(f) if !f.sig.generic_params.is_empty() => {
+                        let params = &f.sig.generic_params;
+                        let args = type_args(def, &record, params);
+                        let subst = params.iter().cloned().zip(args.iter().cloned()).collect();
+                        let id = self.function_instance(f.sig.id, &args, &subst);
+                        self.functions[id.0].sig.name.clone()
+                    }
+                    _ => name,
+                });
+            }
+            self.invariant_fns.insert(key, names);
+        }
     }
 
     fn rewrite_function(&mut self, idx: usize) {
@@ -408,6 +441,7 @@ fn rewrite_stmt(stmt: &mut MirStmt, st: &mut Mono<'_>) {
 
 fn rewrite_expr(expr: &mut MirExpr, st: &mut Mono<'_>) {
     let call_ret_ty = expr.ty.clone();
+    st.instantiate_invariants(&call_ret_ty);
     match &mut expr.kind {
         MirExprKind::Call { callee, args } => {
             for a in args.iter_mut() {
@@ -795,31 +829,6 @@ pub(crate) fn subst_ty(ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
             ret: Box::new(subst_ty(ret, subst)),
         },
         other => other.clone(),
-    }
-}
-
-/// Substitutes type parameters in invariant expressions.
-pub fn subst_hir_expr(expr: &mut HirExpr, subst: &HashMap<String, Ty>) {
-    expr.ty = subst_ty(&expr.ty, subst);
-    match &mut expr.kind {
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::Try(operand)
-        | HirExprKind::Old { inner: operand, .. } => subst_hir_expr(operand, subst),
-        HirExprKind::Binary { left, right, .. } => {
-            subst_hir_expr(left, subst);
-            subst_hir_expr(right, subst);
-        }
-        HirExprKind::Call { args, .. } => {
-            for a in args {
-                subst_hir_expr(a, subst);
-            }
-        }
-        HirExprKind::Field { base, .. } => subst_hir_expr(base, subst),
-        HirExprKind::Index { base, index } => {
-            subst_hir_expr(base, subst);
-            subst_hir_expr(index, subst);
-        }
-        _ => {}
     }
 }
 

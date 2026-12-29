@@ -219,18 +219,13 @@ fn for_each_update(config: &BodyConfig<'_>, inst: &MirInst, f: &mut dyn FnMut(&M
     }
 }
 
-/// Calls `f` on every place that `inst` names in a string: in a callee such as `xs[_t0].len`,
-/// or as the temporary an `invariant` checks.
+/// Calls `f` on every place that `inst` names in a callee such as `xs[_t0].len`.
 fn for_each_named_place(cfg: &MirCfgBody, inst: &MirInst, f: &mut dyn FnMut(&MirPlace)) {
     let text = match inst {
         MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => match rvalue {
             MirRvalue::Call { callee, .. } => callee,
             _ => return,
         },
-        MirInst::ContractCheck {
-            target: Some(target),
-            ..
-        } => target,
         _ => return,
     };
     text.split(['.', '[', ']'])

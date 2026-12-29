@@ -9,7 +9,7 @@ use avocet_diag::{
 use avocet_parser::{BinaryOp, UnaryOp};
 
 use crate::hir::FloatUnaryOp;
-use crate::{HirCallee, HirConst, HirExpr, HirExprKind, HirStruct, Ty, int_literal_value};
+use crate::{HirCallee, HirConst, HirExpr, HirExprKind, Ty, int_literal_value};
 
 #[derive(Clone, Debug)]
 pub enum ConstVal {
@@ -637,44 +637,6 @@ pub fn eval_consts<'a>(
         }
     }
     values
-}
-
-/// Replaces the constants a struct `invariant` names with their values. Another module checks
-/// the invariant too, where the same name can mean a different constant.
-pub fn inline_invariant_consts(def: &mut HirStruct, values: &HashMap<String, ConstVal>) {
-    for invariant in &mut def.invariants {
-        inline_consts(&mut invariant.condition, values);
-    }
-}
-
-/// Replaces the constants a contract condition names with their literals.
-pub fn inline_consts(expr: &mut HirExpr, values: &HashMap<String, ConstVal>) {
-    match &mut expr.kind {
-        HirExprKind::ConstRef { name, .. } => {
-            if let Some(literal) = values.get(name).and_then(|v| const_literal(v, &expr.ty)) {
-                expr.kind = literal.kind;
-            }
-        }
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::Try(operand)
-        | HirExprKind::Old { inner: operand, .. } => inline_consts(operand, values),
-        HirExprKind::Binary { left, right, .. } => {
-            inline_consts(left, values);
-            inline_consts(right, values);
-        }
-        HirExprKind::Call { callee, args } => {
-            if let HirCallee::Method { receiver, .. } = callee {
-                inline_consts(receiver, values);
-            }
-            args.iter_mut().for_each(|arg| inline_consts(arg, values));
-        }
-        HirExprKind::Field { base, .. } => inline_consts(base, values),
-        HirExprKind::Index { base, index } => {
-            inline_consts(base, values);
-            inline_consts(index, values);
-        }
-        _ => {}
-    }
 }
 
 /// The literal expression of type `ty` that evaluates to `value`; `None` when the two do not

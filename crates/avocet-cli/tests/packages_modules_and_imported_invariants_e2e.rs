@@ -1084,16 +1084,16 @@ fn three_hop_transitive_nested_field_assign_checks_invariant() {
 }
 
 #[test]
-fn transitive_record_generic_entry_exit_emits_invariants() {
+fn transitive_record_update_emits_invariants() {
     let base = "pub struct Acc {\n    pub v: i64\n    invariant v < 42\n}\n";
     let mid = "use base\npub fn make() -> base.Acc { return base.Acc { v: 1 } }\n";
-    let dir = scratch("transitive_invariant_entry_exit");
+    let dir = scratch("transitive_invariant_update");
     fs::write(dir.join("base.avo"), base).unwrap();
     fs::write(dir.join("mid2.avo"), mid).unwrap();
     let entry = dir.join("main.avo");
     fs::write(
         &entry,
-        "use mid2\n\nfn touch<T>(x: mut T) -> T { return x }\n\npub fn main() {\n    let mut a = mid2.make()\n    let b = touch(a)\n    println(b.v)\n}\n",
+        "use mid2\n\nfn touch<T>(x: mut T) -> T { return x }\n\npub fn main() {\n    let mut a = mid2.make()\n    a.v = 2\n    let b = touch(a)\n    println(b.v)\n}\n",
     )
     .unwrap();
     let dump = avocet()
@@ -1103,14 +1103,21 @@ fn transitive_record_generic_entry_exit_emits_invariants() {
         .unwrap();
     assert!(dump.status.success(), "{}", text(&dump));
     let mir = text(&dump);
-    assert!(
-        mir.contains("check_invariant[base.Acc@entry]"),
-        "missing entry invariant in MIR:\n{mir}"
+    // Only the assignment changes the record: `touch` does not check it.
+    let checks: Vec<_> = mir
+        .lines()
+        .filter(|line| line.contains("check_invariant[base.Acc"))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            "check_invariant[base.Acc@construct](v < 42)",
+            "check_invariant[base.Acc@field_assign](v < 42)"
+        ],
+        "{mir}"
     );
-    assert!(
-        mir.contains("check_invariant[base.Acc@exit]"),
-        "missing exit invariant in MIR:\n{mir}"
-    );
+    assert!(mir.contains("= base.Acc$invariant$0(a.v)"), "{mir}");
     fs::remove_dir_all(dir).unwrap();
 }
 

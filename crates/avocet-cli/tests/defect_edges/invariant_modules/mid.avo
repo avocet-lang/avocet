@@ -1,0 +1,9 @@
+use invariant_modules.util as util
+pub struct Holder {
+    pub item: util.Item
+    pub pair: util.Pair<str>
+    invariant item.n < 50
+}
+pub fn holder() -> Holder {
+    return Holder { item: util.Item { n: 3, tags: [] }, pair: util.make("m") }
+}

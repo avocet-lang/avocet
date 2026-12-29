@@ -151,11 +151,18 @@ pub struct ContractBlocker {
 impl FnSig {
     /// Whether the compiler synthesized this function: for a declared parameter or field
     /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`), for a clause of a trait
-    /// method (`Trait$contract$m$0`), or for a method ([`HirImpl::functions`]). Other modules call it although it is not `pub`.
+    /// method (`Trait$contract$m$0`), for an `invariant` (`Struct$invariant$0`), or for a method
+    /// ([`HirImpl::functions`]). Other modules call it although it is not `pub`.
     pub fn is_synthesized(&self) -> bool {
-        ["$default$", "$field$", TRAIT_CLAUSE_FN, IMPL_FN]
-            .iter()
-            .any(|part| self.name.contains(part))
+        [
+            "$default$",
+            "$field$",
+            TRAIT_CLAUSE_FN,
+            INVARIANT_FN,
+            IMPL_FN,
+        ]
+        .iter()
+        .any(|part| self.name.contains(part))
     }
 
     /// The type of this function as a value.
@@ -281,7 +288,9 @@ pub struct HirStructField {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HirInvariant {
-    pub condition: HirExpr,
+    /// The positions of the fields that the condition reads. The function
+    /// named by [`invariant_fn`] takes these fields.
+    pub reads: Vec<usize>,
     pub raw_text: String,
     pub span: ByteSpan,
 }
@@ -418,6 +427,15 @@ pub const IMPL_FN: &str = "$impl$";
 
 /// The part of the name of a function for a clause of a trait method.
 pub(crate) const TRAIT_CLAUSE_FN: &str = "$contract$";
+
+/// The part of the name of a function that evaluates an `invariant` of a struct.
+pub const INVARIANT_FN: &str = "$invariant$";
+
+/// The name of the function that evaluates invariant `index` of `struct_name`. For a struct of
+/// another module, `module.Struct`, it is the name that calls use (`module.Struct$invariant$0`).
+pub fn invariant_fn(struct_name: &str, index: usize) -> String {
+    format!("{struct_name}{INVARIANT_FN}{index}")
+}
 
 /// The name in the source of a function or method that MIR calls `name`: `label` for
 /// `lib--Named-label` and for `lib--Named-label$impl$i64`.

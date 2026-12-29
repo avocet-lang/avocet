@@ -538,11 +538,17 @@ pub fn build_module_index(source: &SourceFile, hir: &HirProgram) -> ModuleIndex 
     // 2. Structs
     for s in &hir.structs {
         let extra_methods = methods_by_target.remove(&s.name).unwrap_or_default();
+        let conditions = (0..s.invariants.len()).filter_map(|index| {
+            let name = crate::hir::invariant_fn(&s.name, index);
+            let f = hir.functions.iter().find(|f| f.sig.name == name)?;
+            f.body.tail_expr.as_deref()
+        });
         symbols.push(index_struct(
             source,
             &file,
             &module_name,
             s,
+            conditions.collect(),
             extra_methods,
             &fn_names,
             &struct_names,
@@ -714,6 +720,7 @@ fn index_struct(
     file: &str,
     module_name: &str,
     s: &HirStruct,
+    conditions: Vec<&HirExpr>,
     methods: Vec<SymbolMember>,
     fn_names: &[String],
     struct_names: &[String],
@@ -770,9 +777,11 @@ fn index_struct(
         });
     }
 
+    for condition in conditions {
+        collector.visit_expr(condition);
+    }
     let mut invariants = Vec::with_capacity(s.invariants.len());
     for inv in &s.invariants {
-        collector.visit_expr(&inv.condition);
         let text = normalize_clause("invariant", &inv.raw_text);
         compact_lines.push(format!("    {text}"));
         invariants.push(text);

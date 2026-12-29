@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{HirInvariant, HirLambdaParam, HirStruct, MemoryLayout, Ty};
+use avocet_hir::{HirLambdaParam, MemoryLayout, Ty};
 use avocet_mir::{MirCfgBody, MirExpr, MirInst, MirOperand, MirPlace, MirRvalue};
 use cranelift_codegen::ir::{
     Block, FuncRef, GlobalValue, InstBuilder, MemFlags, StackSlot, StackSlotData, StackSlotKind,
@@ -103,7 +103,6 @@ pub(super) struct TrapPlan<'a> {
     pub(super) arithmetic_checks: HashMap<InstKey<'a>, i64>,
     pub(super) shift_checks: HashMap<InstKey<'a>, i64>,
     pub(super) clamp_checks: HashMap<InstKey<'a>, i64>,
-    pub(super) invariant_checks: HashMap<InstKey<'a>, (i64, &'a HirStruct, &'a HirInvariant)>,
 }
 
 impl<'a> TrapPlan<'a> {
@@ -143,14 +142,6 @@ impl<'a> TrapPlan<'a> {
             .get(&InstKey::from_ref(inst))
             .copied()
             .unwrap_or(0)
-    }
-
-    #[inline]
-    pub(super) fn invariant(
-        &self,
-        inst: &'a MirInst,
-    ) -> Option<(i64, &'a HirStruct, &'a HirInvariant)> {
-        self.invariant_checks.get(&InstKey::from_ref(inst)).copied()
     }
 }
 

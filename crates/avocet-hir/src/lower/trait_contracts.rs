@@ -14,7 +14,7 @@ use avocet_lexer::TokenKind;
 /// What a clause reads while it is checked as the body of a function.
 #[derive(Default)]
 pub(super) struct ClauseParts {
-    reads: HashSet<LocalId>,
+    pub reads: HashSet<LocalId>,
     olds: Vec<OldOperand>,
     in_old: bool,
     result: Option<LocalId>,
@@ -34,13 +34,16 @@ impl ClauseParts {
     }
 }
 
-/// The result of checking the contracts of the module's trait methods.
+/// The conditions of this module that belong to no function: contracts of trait methods and
+/// invariants of structs.
 #[derive(Default)]
-pub(super) struct TraitContracts {
-    /// The functions generated for the clauses.
+pub(super) struct ConditionFns {
+    /// The functions generated for them.
     pub functions: Vec<HirFn>,
-    /// The methods with contracts, without a body, and the type parameters of their traits.
-    pub methods: Vec<(HirFn, Vec<String>)>,
+    /// The conditions as written, for the rules about what they may contain. Each trait method,
+    /// or struct with its fields as parameters, is a function without a body here, next to the
+    /// type parameters of the trait.
+    pub owners: Vec<(HirFn, Vec<String>)>,
 }
 
 impl BodyChecker<'_, '_> {
@@ -113,8 +116,8 @@ impl BodyChecker<'_, '_> {
 impl Lowerer<'_> {
     /// Checks the contracts of the traits of this module and records them for the
     /// implementations.
-    pub(super) fn lower_trait_contracts(&mut self, program: &ast::Program) -> TraitContracts {
-        let mut out = TraitContracts::default();
+    pub(super) fn lower_trait_contracts(&mut self, program: &ast::Program) -> ConditionFns {
+        let mut out = ConditionFns::default();
         let traits = program.items.iter().filter_map(|item| match item {
             ast::Item::Trait(t) => Some(t),
             _ => None,
@@ -150,7 +153,6 @@ impl Lowerer<'_> {
                 if m.contracts.is_empty() {
                     continue;
                 }
-                // As written, for the rules about what a clause may contain.
                 let mut ctx = BodyChecker::for_signature(self, &sig);
                 let contracts = m.contracts.iter().map(|c| ctx.check_clause(c)).collect();
                 let method = HirFn {
@@ -164,7 +166,7 @@ impl Lowerer<'_> {
                     },
                     sig,
                 };
-                out.methods.push((method, generics.clone()));
+                out.owners.push((method, generics.clone()));
             }
             self.current_self_ty = None;
             self.traits[at].contracts = contracts;
@@ -349,21 +351,22 @@ impl Lowerer<'_> {
     }
 }
 
-/// The functions generated for the contracts of a trait method.
-struct ClauseFunctions<'a> {
-    owner: String,
-    sig: &'a FnSig,
+/// The functions generated for the contracts of a trait method or the invariants of a struct.
+pub(super) struct ClauseFunctions<'a> {
+    pub owner: String,
+    /// The method, or a function whose parameters are the fields of the struct.
+    pub sig: &'a FnSig,
     /// `Self` and the type parameters of the trait.
-    generics: &'a [String],
-    /// The number of functions in `out` that belong to other methods.
-    first: usize,
-    out: &'a mut Vec<HirFn>,
+    pub generics: &'a [String],
+    /// The number of functions in `out` that belong to other declarations.
+    pub first: usize,
+    pub out: &'a mut Vec<HirFn>,
 }
 
 impl ClauseFunctions<'_> {
     /// Adds a function that computes `value`. It takes the parameters of the method in `reads`,
     /// then the locals in `extra`.
-    fn add(
+    pub(super) fn add(
         &mut self,
         lowerer: &mut Lowerer<'_>,
         (value, raw_text): (HirExpr, String),

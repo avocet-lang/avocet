@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, Severity};
 
-use crate::const_eval::{const_literal, eval_consts, inline_invariant_consts};
+use crate::const_eval::{const_literal, eval_consts};
 use crate::hir::{FnSig, HirConst, HirEnum, HirExprKind, HirProgram, HirStruct, HirTrait};
 use crate::ty::Ty;
 
@@ -124,7 +124,6 @@ impl ModuleExport {
         }
         for s in &hir.structs {
             let mut qs = s.clone();
-            inline_invariant_consts(&mut qs, &const_values);
             for field in &mut qs.fields {
                 field.ty = qualify_ty(&field.ty, &local_types, &module_path);
             }
@@ -241,7 +240,7 @@ impl ModuleExport {
         }
         for (_, s) in self.structs.values_mut() {
             // `s.invariants` stay as they are: an importer checks them where it builds or
-            // changes a record, and code generation finds each clause by its span.
+            // changes a record, and a violation names the clause by its span.
             if !keep_definitions {
                 s.span = z;
             }

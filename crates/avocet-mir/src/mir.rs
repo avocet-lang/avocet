@@ -4,6 +4,7 @@ use crate::async_lower::AsyncStateMachine;
 use crate::cfg::MirCfgBody;
 use crate::contracts::MirContract;
 use crate::inline::InliningStats;
+use crate::invariants::InvariantFns;
 use crate::promote::{PromoteFnSpec, SpawnBoundaryPromotion};
 use avocet_diag::ByteSpan;
 use avocet_hir::{
@@ -54,6 +55,9 @@ pub struct MirProgram {
     /// Concrete generic equality requirements rejected during monomorphization.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_eq_errors: Vec<avocet_hir::ValueEqInstantiationError>,
+    /// The instances of invariant functions for generic records.
+    #[serde(default, skip_serializing_if = "InvariantFns::is_empty")]
+    pub invariant_fns: InvariantFns,
 }
 
 /// A trait method that a function implements (see [`avocet_hir::ImplFn`]).
