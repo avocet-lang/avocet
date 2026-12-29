@@ -46,6 +46,10 @@ pub enum DepEdgeKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolMember {
     pub kind: String,
+    /// Whether the member can be used wherever its parent can. Enum variants and the methods of
+    /// a trait always can.
+    #[serde(default)]
+    pub is_pub: bool,
     pub name: String,
     pub signature: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -213,16 +217,14 @@ pub fn index_module_documentation(
                     );
                     if let EnumVariantKind::Struct(fields) = &variant.kind {
                         for field in fields {
-                            if field.is_pub {
-                                add_documentation(
-                                    &mut documentation,
-                                    &format!("{variant_key}.{}", field.name.name),
-                                    field.span,
-                                    &field.attrs,
-                                    source,
-                                    &comments,
-                                );
-                            }
+                            add_documentation(
+                                &mut documentation,
+                                &format!("{variant_key}.{}", field.name.name),
+                                field.span,
+                                &field.attrs,
+                                source,
+                                &comments,
+                            );
                         }
                     }
                 }
@@ -479,6 +481,7 @@ pub fn build_module_index(source: &SourceFile, hir: &HirProgram) -> ModuleIndex 
                 .entry(target_name.clone())
                 .or_default()
                 .push(SymbolMember {
+                    is_pub: method.sig.is_pub,
                     kind: if imp.trait_name.is_some() {
                         "trait_method".to_string()
                     } else {
@@ -770,6 +773,7 @@ fn index_struct(
         let field_sig = format!("{fvis}{}: {}{default_suffix}", f.name, f.ty);
         compact_lines.push(format!("    {field_sig}"));
         members.push(SymbolMember {
+            is_pub: f.is_pub,
             kind: "field".to_string(),
             name: f.name.clone(),
             signature: field_sig,
@@ -869,6 +873,7 @@ fn index_enum(
         };
         compact_lines.push(format!("    {v_sig}"));
         members.push(SymbolMember {
+            is_pub: true,
             kind: "variant".to_string(),
             name: v.name.clone(),
             signature: v_sig,
@@ -931,6 +936,7 @@ fn index_trait(source: &SourceFile, file: &str, module_name: &str, t: &HirTrait)
             compact_lines.push(format!("        {c}"));
         }
         members.push(SymbolMember {
+            is_pub: true,
             kind: "method".to_string(),
             name: m.name.clone(),
             signature: msig,
@@ -2449,60 +2455,70 @@ fn builtin_std_symbols() -> Vec<IndexedSymbol> {
             invariants: vec!["invariant count >= 0".to_string()],
             members: vec![
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "new".to_string(),
                     signature: "pub fn new() -> Pool<T>".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "insert".to_string(),
                     signature: "pub fn insert(mut self, value: T) -> Id<T>".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "get".to_string(),
                     signature: "pub fn get(self, id: Id<T>) -> T?".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "contains".to_string(),
                     signature: "pub fn contains(self, id: Id<T>) -> bool".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "with_capacity".to_string(),
                     signature: "pub fn with_capacity(capacity: i64) -> Pool<T>".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "len".to_string(),
                     signature: "pub fn len(self) -> i64".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "is_empty".to_string(),
                     signature: "pub fn is_empty(self) -> bool".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "set".to_string(),
                     signature: "pub fn set(mut self, id: Id<T>, value: T) -> bool".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "remove".to_string(),
                     signature: "pub fn remove(mut self, id: Id<T>) -> T?".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "method".to_string(),
                     name: "clear".to_string(),
                     signature: "pub fn clear(mut self)".to_string(),
@@ -2539,12 +2555,14 @@ fn builtin_std_symbols() -> Vec<IndexedSymbol> {
             invariants: Vec::new(),
             members: vec![
                 SymbolMember {
+                    is_pub: true,
                     kind: "field".to_string(),
                     name: "index".to_string(),
                     signature: "pub index: u32".to_string(),
                     contracts: Vec::new(),
                 },
                 SymbolMember {
+                    is_pub: true,
                     kind: "field".to_string(),
                     name: "generation".to_string(),
                     signature: "pub generation: u32".to_string(),
@@ -2602,6 +2620,7 @@ fn tensor_symbol() -> IndexedSymbol {
     ]
     .into_iter()
     .map(|(name, signature)| SymbolMember {
+        is_pub: true,
         kind: "method".into(),
         name: name.into(),
         signature: signature.into(),
@@ -2660,6 +2679,7 @@ fn db_handle_symbols() -> Vec<IndexedSymbol> {
             symbol.members = methods
                 .iter()
                 .map(|(name, signature)| SymbolMember {
+                    is_pub: true,
                     kind: "method".into(),
                     name: (*name).into(),
                     signature: (*signature).into(),
@@ -3198,6 +3218,7 @@ fn std_sys_symbols() -> Vec<IndexedSymbol> {
         sym.members = members
             .iter()
             .map(|sig| SymbolMember {
+                is_pub: true,
                 kind: "method".to_string(),
                 name: sig
                     .trim_start_matches("pub fn ")

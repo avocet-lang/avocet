@@ -110,6 +110,7 @@ test "charge deducts fee" {
         q_wallet["matches"][0]["invariants"],
         json!(["invariant balance >= 0"])
     );
+    assert_eq!(q_wallet["matches"][0]["members"][0]["is_pub"], true);
 
     // 3. `avocet_query_symbol` on built-in `std.par` returns all std.par functions
     let q_par = server

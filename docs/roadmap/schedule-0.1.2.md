@@ -48,7 +48,8 @@ CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `
 [0.1.2 릴리스 게이트](../reports/release-validation/v0.1.2-release-gate.md)에 후보 검증 및 배포 판정을 기록한다.
 
 - [x] COR-1~COR-6의 테스트 근거를 모아 0.1.1의 통과 픽스처, 공개 예제, 데모를 비교했다. [CHANGELOG](../../CHANGELOG.md)에 의도한 변경을 기록하고, 제품 버전, 명세, VS Code 확장과 설치 문서를 맞췄다.
-- [ ] 태그할 커밋에서 CI와 문서 검사, `python tools/package-release.py <타깃> --smoke`를 실행하고 `docs/reports/release-validation/v0.1.2-release-gate.md`에 판정과 근거를 남긴다. 공통 기준을 통과한 커밋으로 배포한 뒤 플랫폼별 아카이브와 체크섬, VS Code 확장을 확인한다. [릴리스 워크플로](../../.github/workflows/release.yml)
+- [x] 태그할 커밋에서 CI와 문서 검사, `python tools/package-release.py <타깃> --smoke`를 실행하고 `docs/reports/release-validation/v0.1.2-release-gate.md`에 판정과 근거를 남긴다. 공통 기준을 통과한 커밋으로 배포한 뒤 플랫폼별 아카이브와 체크섬, VS Code 확장을 확인한다. [릴리스 워크플로](../../.github/workflows/release.yml)
+  - 태그 커밋의 [CI](https://github.com/avocet-lang/avocet/actions/runs/50284237237)와 [Release](https://github.com/avocet-lang/avocet/actions/runs/50284383343)가 통과했다. 스모크는 Windows·Linux x86-64·macOS에서 실행했다. ARM64·RISC-V 아카이브는 교차 빌드라 `release.yml`이 실행하지 않는다.
 
 ## Acceptance Criteria
 
@@ -57,4 +58,4 @@ CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `
 
 ## Status
 
-제안. 버전별로 착수 주를 `w1`부터 세며, 0.1.2는 `0.1.2-w1`부터 `0.1.2-w5`까지 5주로 계획한다. 착수일과 범위는 [마일스톤](milestone-0.1.md)에서 확정한다.
+완료했다. `v0.1.2`를 2026-12-18에 배포했다. 버전별로 착수 주를 `w1`부터 세며, 0.1.2는 `0.1.2-w1`부터 `0.1.2-w5`까지 5주로 계획한다. 착수일과 범위는 [마일스톤](milestone-0.1.md)에서 확정한다.

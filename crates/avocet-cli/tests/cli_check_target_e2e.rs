@@ -544,7 +544,7 @@ fn wit_duplicate_export_conflict_is_reported_by_check_target_wasm() {
     let file = dir.write(
         "wit_dup.avo",
         r#"pub struct Part {
-    a: i64,
+    pub a: i64,
 }
 
 pub fn part(n: i64) -> Part {
@@ -861,7 +861,7 @@ pub fn main() {
 #[test]
 fn wit_collision_reports_both_source_declarations_for_check_and_build() {
     let dir = TestTempDir::new("wit_collision_policy");
-    let file = dir.write("collision.avo", "pub struct Part { a: i64 }\npub fn part(n: i64) -> Part { return Part { a: n } }\npub fn main() {}\n");
+    let file = dir.write("collision.avo", "pub struct Part { pub a: i64 }\npub fn part(n: i64) -> Part { return Part { a: n } }\npub fn main() {}\n");
     let file = file.to_str().unwrap();
     let mut reports = Vec::new();
     for cmd in ["check", "build"] {
@@ -906,7 +906,7 @@ fn wit_collision_matrix_and_multiple_errors() {
     let cases = [
         (
             "type_function",
-            "pub struct Part { a: i64 }\npub fn part() {}\n",
+            "pub struct Part { pub a: i64 }\npub fn part() {}\n",
             "part",
         ),
         (
@@ -916,15 +916,19 @@ fn wit_collision_matrix_and_multiple_errors() {
         ),
         (
             "types",
-            "pub struct PartA { a: i64 }\npub struct Part_a { a: i64 }\n",
+            "pub struct PartA { pub a: i64 }\npub struct Part_a { pub a: i64 }\n",
             "part-a",
         ),
         (
             "payload",
-            "pub enum Step { Turn { by: i64 } }\npub struct StepTurnPayload { a: i64 }\n",
+            "pub enum Step { Turn { by: i64 } }\npub struct StepTurnPayload { pub a: i64 }\n",
             "step-turn-payload",
         ),
-        ("fields", "pub struct Row { ab_c: i64, abC: i64 }\n", "ab-c"),
+        (
+            "fields",
+            "pub struct Row { pub ab_c: i64, pub abC: i64 }\n",
+            "ab-c",
+        ),
         ("variants", "pub enum Step { AbC, Ab_c }\n", "ab-c"),
         ("parameters", "pub fn f(ab_c: i64, abC: i64) {}\n", "ab-c"),
         (
@@ -934,12 +938,12 @@ fn wit_collision_matrix_and_multiple_errors() {
         ),
         (
             "method_self",
-            "pub struct Widget { n: i64 }\nimpl Widget { pub fn get(self, self_val: i64) -> i64 { return self_val } }\n",
+            "pub struct Widget { pub n: i64 }\nimpl Widget { pub fn get(self, self_val: i64) -> i64 { return self_val } }\n",
             "self-val",
         ),
         (
             "method_function",
-            "pub struct Widget { n: i64 }\nimpl Widget { pub fn get(self) -> i64 { return self.n } }\npub fn widget_get() {}\n",
+            "pub struct Widget { pub n: i64 }\nimpl Widget { pub fn get(self) -> i64 { return self.n } }\npub fn widget_get() {}\n",
             "widget-get",
         ),
         (
@@ -1006,7 +1010,7 @@ fn wit_collision_matrix_and_multiple_errors() {
         );
     }
     let dir = TestTempDir::new("multiple_wit");
-    let file = dir.write("multi.avo", "pub struct Row { ab_c: i64, abC: i64 }\npub fn get_part() {}\npub fn getPart() {}\npub fn main() {}\n");
+    let file = dir.write("multi.avo", "pub struct Row { pub ab_c: i64, pub abC: i64 }\npub fn get_part() {}\npub fn getPart() {}\npub fn main() {}\n");
     let file = file.to_str().unwrap();
     let args = [
         "check",
@@ -1023,7 +1027,7 @@ fn wit_collision_matrix_and_multiple_errors() {
 #[test]
 fn wit_builtin_origin_uses_stdlib_file() {
     let dir = TestTempDir::new("wit_builtin");
-    let file = dir.write("builtin.avo", "use std.io\npub struct StdIoError { a: i64 }\npub fn read() -> Result<str?, io.IoError> { return io.read_line() }\npub fn main() {}\n");
+    let file = dir.write("builtin.avo", "use std.io\npub struct StdIoError { pub a: i64 }\npub fn read() -> Result<str?, io.IoError> { return io.read_line() }\npub fn main() {}\n");
     let file = file.to_str().unwrap();
     let args = [
         "check",
@@ -1052,7 +1056,7 @@ fn wit_builtin_origin_uses_stdlib_file() {
 #[test]
 fn wit_collision_does_not_affect_native_run_and_build() {
     let dir = TestTempDir::new("wit_native");
-    let file = dir.write("native.avo", "pub struct Part { a: i64 }\npub fn part(n: i64) -> Part { return Part { a: n } }\npub fn main() { println(part(1).a) }\n");
+    let file = dir.write("native.avo", "pub struct Part { pub a: i64 }\npub fn part(n: i64) -> Part { return Part { a: n } }\npub fn main() { println(part(1).a) }\n");
     let file = file.to_str().unwrap();
     for cmd in ["check", "run", "build"] {
         let out = run_avocet(&[cmd, file]);
@@ -1103,7 +1107,7 @@ fn wit_unexported_workspace_module_does_not_report_collisions() {
         "geo/src/lib.avo",
         "use std.env\npub fn argc() -> i64 { return std.env.args().len }\n",
     );
-    dir.write("app/src/main.avo", "use std.io\npub struct StdIoError { a: i64 }\npub fn read() -> Result<str?, io.IoError> { return io.read_line() }\npub fn main() {}\n");
+    dir.write("app/src/main.avo", "use std.io\npub struct StdIoError { pub a: i64 }\npub fn read() -> Result<str?, io.IoError> { return io.read_line() }\npub fn main() {}\n");
     let mut reports = Vec::new();
     for cmd in ["check", "build"] {
         let out = run_avocet(&[

@@ -65,7 +65,10 @@ fn every_command_and_target_reports_the_private_type() {
 
 #[test]
 fn a_public_type_works_on_every_target() {
-    let (dir, file) = case("good", &PRIVATE.replacen("struct", "pub struct", 1));
+    let (dir, file) = case(
+        "good",
+        &PRIVATE.replacen("struct P { n", "pub struct P { pub n", 1),
+    );
     for args in [&["run"][..], &["run", "--release"]] {
         let (ok, text) = avocet(args, &file);
         assert!(ok && text.trim() == "7", "{args:?}: {text}");

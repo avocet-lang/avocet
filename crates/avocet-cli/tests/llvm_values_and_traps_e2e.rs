@@ -683,3 +683,193 @@ test "out of bounds write" { write(1) }
     assert_eq!(report["diagnostics"][0]["spans"][0]["line"], 3);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Runs the tests of `path` in the JIT, which all fail, and returns the code, file, line and
+/// message of each diagnostic.
+fn jit_failures(path: &Path) -> Vec<(String, String, u64, String)> {
+    let out = avocet()
+        .args(["test", "--error-format=ai-json"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut failures: Vec<_> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diag| {
+            let span = &diag["spans"][0];
+            let file = Path::new(span["file"].as_str().unwrap_or_default());
+            (
+                diag["code"].as_str().unwrap().to_string(),
+                file.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                span["line"].as_u64().unwrap_or(0),
+                diag["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    failures.sort();
+    failures
+}
+
+#[track_caller]
+fn assert_failures(actual: &[(String, String, u64, String)], expected: &[(&str, &str, u64, &str)]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:#?}");
+    for (actual, expected) in actual.iter().zip(expected) {
+        assert!(
+            (actual.0.as_str(), actual.1.as_str(), actual.2)
+                == (expected.0, expected.1, expected.2)
+                && actual.3.contains(expected.3),
+            "expected {expected:?} in {actual:?}"
+        );
+    }
+}
+
+/// The diagnostics are made after the last test ran; each keeps the values of its own trap.
+#[test]
+fn each_failed_jit_test_reports_the_site_and_values_of_its_own_trap() {
+    let dir = scratch("jit_traps_of_many_tests");
+    let path = dir.join("many.avo");
+    fs::write(
+        &path,
+        r#"fn read(xs: [i64], i: i64) -> i64 {
+    return xs[i]
+}
+fn write(i: i64) {
+    let mut xs = [0]
+    xs[i] = 8
+}
+fn shift(n: i64) -> i64 {
+    return 1 << n
+}
+fn clamp(lo: i64, hi: i64) -> i64 {
+    return 5.clamp(lo, hi)
+}
+test "read" { println(read([0], -1)) }
+test "write" { write(3) }
+test "shift" { println(shift(64)) }
+test "clamp" { println(clamp(9, 2)) }
+test "passes" { assert read([7], 0) == 7 }
+test "read again" { println(read([0, 1], 2)) }
+test "shift again" { println(shift(70)) }
+test "clamp again" { println(clamp(4, 3)) }
+test "passes last" { assert shift(1) == 2 }
+"#,
+    )
+    .unwrap();
+    assert_failures(
+        &jit_failures(&path),
+        &[
+            ("E3023", "many.avo", 2, "index=-1, len=1"),
+            ("E3023", "many.avo", 2, "index=2, len=2"),
+            ("E3023", "many.avo", 6, "index=3, len=1"),
+            ("E3024", "many.avo", 9, "shift count 64"),
+            ("E3024", "many.avo", 9, "shift count 70"),
+            ("E3025", "many.avo", 12, "lo=4 (i64), hi=3"),
+            ("E3025", "many.avo", 12, "lo=9 (i64), hi=2"),
+        ],
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A task traps on a worker thread, and the thread that waits for it continues the trap.
+#[test]
+fn jit_traps_of_tasks_keep_their_site_and_values() {
+    let dir = scratch("jit_traps_of_tasks");
+    let path = dir.join("tasks.avo");
+    fs::write(
+        &path,
+        r#"fn read(xs: [i64], i: i64) -> i64 {
+    return xs[i]
+}
+fn shift(n: i64) -> i64 {
+    return 1 << n
+}
+fn clamp(lo: i64, hi: i64) -> i64 {
+    return 5.clamp(lo, hi)
+}
+async fn read_in_task(i: i64) -> i64 {
+    return await task.scope(|s| async {
+        let t = s.spawn(|| async { return read([1, 2], i) })
+        return await t
+    })
+}
+async fn shift_in_task(n: i64) -> i64 {
+    return await task.scope(|s| async {
+        let t = s.spawn(|| async { return shift(n) })
+        return await t
+    })
+}
+async fn clamp_in_nested_task(lo: i64) -> i64 {
+    return await task.scope(|s| async {
+        let t = s.spawn(|| async {
+            return await task.scope(|inner| async {
+                let u = inner.spawn(|| async { return clamp(lo, 2) })
+                return await u
+            })
+        })
+        return await t
+    })
+}
+test "read" { println(await read_in_task(5)) }
+test "shift" { println(await shift_in_task(65)) }
+test "clamp" { println(await clamp_in_nested_task(9)) }
+test "read again" { println(await read_in_task(6)) }
+"#,
+    )
+    .unwrap();
+    assert_failures(
+        &jit_failures(&path),
+        &[
+            ("E3023", "tasks.avo", 2, "index=5, len=2"),
+            ("E3023", "tasks.avo", 2, "index=6, len=2"),
+            ("E3024", "tasks.avo", 5, "shift count 65"),
+            ("E3025", "tasks.avo", 8, "lo=9 (i64), hi=2"),
+        ],
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jit_traps_in_an_imported_module_keep_their_site_and_values() {
+    let dir = scratch("jit_traps_of_modules");
+    fs::write(
+        dir.join("lib.avo"),
+        r#"pub fn read(xs: [i64], i: i64) -> i64 {
+    return xs[i]
+}
+pub fn shift(n: i64) -> i64 {
+    return 1 << n
+}
+"#,
+    )
+    .unwrap();
+    let path = dir.join("main.avo");
+    fs::write(
+        &path,
+        r#"use lib
+
+fn local(xs: [i64], i: i64) -> i64 {
+
+    return xs[i]
+}
+test "lib read" { println(lib.read([0], 4)) }
+test "local read" { println(local([0, 1], 3)) }
+test "lib shift" { println(lib.shift(66)) }
+"#,
+    )
+    .unwrap();
+    assert_failures(
+        &jit_failures(&path),
+        &[
+            ("E3023", "lib.avo", 2, "index=4, len=1"),
+            ("E3023", "main.avo", 5, "index=3, len=2"),
+            ("E3024", "lib.avo", 5, "shift count 66"),
+        ],
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

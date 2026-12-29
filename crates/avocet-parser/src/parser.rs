@@ -699,6 +699,44 @@ impl<'a> Parser<'a> {
     fn parse_struct_field(&mut self) -> Option<StructField> {
         let field_start = self.current().span;
         let is_pub = self.eat(&TokenKind::Pub).is_some();
+        self.parse_field(is_pub, field_start)
+    }
+
+    /// A field of an enum variant. It is as visible as the enum, so it takes no `pub` (RFC-0028).
+    fn parse_variant_field(&mut self) -> Option<StructField> {
+        if let Some(pub_tok) = self.eat(&TokenKind::Pub) {
+            // The patch also removes the blanks after `pub`, but no comment or line break.
+            let rest = &self.source.content()[pub_tok.span.end..];
+            let blanks = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            let removed = ByteSpan::new(pub_tok.span.start, pub_tok.span.end + blanks);
+            self.diagnostics.push(
+                Diagnostic::builder(
+                    ErrorCode::E1020,
+                    "Unexpected 'pub' on a variant field; variant fields are as visible as their enum.",
+                )
+                .with_span(self.source.diagnostic_span(
+                    pub_tok.span,
+                    SpanRole::Primary,
+                    Some("remove 'pub'".to_string()),
+                    true,
+                ))
+                .with_patch(Patch {
+                    patch_id: "p1".to_string(),
+                    title: "Remove 'pub'".to_string(),
+                    strategy: "remove_token".to_string(),
+                    confidence: 0.99,
+                    safe_auto_apply: true,
+                    hint: None,
+                    edits: vec![self.source.text_edit(removed, "")],
+                })
+                .build(),
+            );
+        }
+        let field_start = self.current().span;
+        self.parse_field(false, field_start)
+    }
+
+    fn parse_field(&mut self, is_pub: bool, field_start: ByteSpan) -> Option<StructField> {
         let name = self.parse_ident("struct field name")?;
         if self.eat(&TokenKind::Colon).is_none() {
             let found = self.current().clone();
@@ -816,7 +854,7 @@ impl<'a> Parser<'a> {
             let mut fields = Vec::new();
             while !self.is_eof() && !self.check(&TokenKind::RBrace) {
                 let before = self.pos;
-                if let Some(f) = self.parse_struct_field() {
+                if let Some(f) = self.parse_variant_field() {
                     fields.push(f);
                     self.eat(&TokenKind::Comma);
                 }

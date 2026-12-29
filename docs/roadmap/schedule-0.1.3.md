@@ -55,4 +55,4 @@
 
 ## Status
 
-w1 기준선, w2 PERF-1, w3 PERF-4, w4 PERF-3, w5 PERF-5와 w6 PERF-7 검증을 완료했다. w6 PERF-6은 정렬 구간을 개선했으나 목표에 미달해 [기술 부채](technical-debt.md)에 남겼다. W7 로컬 검증에 이어 v0.1.3 태그 푸시와 원격 CI 통과를 확인했다. 비Windows 배포 타깃 패키지 스모크는 미검증으로 남아 있다. 세부 결과는 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 있다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone-0.1.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](milestone-0.2.md)을 따른다.
+w1 기준선, w2 PERF-1, w3 PERF-4, w4 PERF-3, w5 PERF-5와 w6 PERF-7 검증을 완료했다. w6 PERF-6은 정렬 구간을 개선했으나 목표에 미달해 [기술 부채](technical-debt.md)에 남겼다. `v0.1.3`을 2026-12-21에 배포했다. 원격 CI와 Windows·Linux x86-64·macOS 패키지 스모크를 통과했고 ARM64·RISC-V 아카이브는 실행하지 않았다([0.1.3 릴리스](releases/v0.1.3.md)). 세부 결과는 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 있다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone-0.1.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](milestone-0.2.md)을 따른다.

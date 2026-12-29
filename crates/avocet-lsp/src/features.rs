@@ -998,7 +998,12 @@ pub fn build_completion(
             && let Some(owner) = find_exact_symbol(project_index, type_name, &mod_index.module_name)
         {
             // A function without `self` is called on the type.
-            for member in owner.members.iter().filter(|m| !is_type_function(m)) {
+            // Another module cannot name a private field (RFC-0028).
+            let is_local = owner.module == mod_index.module_name;
+            let usable = |m: &&SymbolMember| {
+                !is_type_function(m) && (is_local || m.is_pub || m.kind != "field")
+            };
+            for member in owner.members.iter().filter(usable) {
                 if !partial.is_empty() && !member.name.to_ascii_lowercase().starts_with(&partial) {
                     continue;
                 }

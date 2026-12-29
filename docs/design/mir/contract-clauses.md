@@ -4,7 +4,7 @@ id: DESIGN-MIR-005
 type: design
 status: active
 implementation: complete
-since: v0.1.10
+since: v0.1.8
 last-reviewed: 2026-12-30
 related: [RFC-0030, ADR-0028, ADR-0030]
 ---

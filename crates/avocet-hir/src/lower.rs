@@ -44,10 +44,32 @@ struct ConstSymbol {
 
 #[derive(Clone, Debug)]
 struct StructFieldMeta {
+    /// Whether every module can name the field (RFC-0028). Always true for a variant field.
+    is_pub: bool,
     name: String,
     ty: Ty,
     has_default: bool,
     span: ByteSpan,
+}
+
+impl StructFieldMeta {
+    /// Whether the module being checked can name this field of the struct `type_name`. A type of
+    /// another module is named with its module (`h.Counter`), a type of this module without.
+    fn is_accessible(&self, type_name: &str) -> bool {
+        self.is_pub || !type_name.contains('.')
+    }
+}
+
+impl From<&HirStructField> for StructFieldMeta {
+    fn from(field: &HirStructField) -> Self {
+        Self {
+            is_pub: field.is_pub,
+            name: field.name.clone(),
+            ty: field.ty.clone(),
+            has_default: field.default.is_some(),
+            span: field.span,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -853,6 +875,7 @@ impl<'a> Lowerer<'a> {
                             );
                         }
                         fields.push(StructFieldMeta {
+                            is_pub: f.is_pub,
                             name: f.name.name.clone(),
                             ty: self.resolve_type(&f.ty),
                             has_default: f.default.is_some(),
@@ -907,6 +930,7 @@ impl<'a> Lowerer<'a> {
                                         );
                                     }
                                     metas.push(StructFieldMeta {
+                                        is_pub: true,
                                         name: f.name.name.clone(),
                                         ty: self.resolve_type(&f.ty),
                                         has_default: f.default.is_some(),
@@ -2197,7 +2221,8 @@ impl<'a> Lowerer<'a> {
                             checked
                         });
                         hir_fields.push(HirStructField {
-                            is_pub: f.is_pub,
+                            // A variant field is as visible as its enum (RFC-0028).
+                            is_pub: true,
                             name: f.name.name.clone(),
                             ty: field_ty,
                             default,
@@ -2831,16 +2856,7 @@ impl<'a> Lowerer<'a> {
             _ => None,
         };
         if let Some(builtin) = builtin {
-            let fields = builtin
-                .fields
-                .into_iter()
-                .map(|field| StructFieldMeta {
-                    name: field.name,
-                    ty: field.ty,
-                    has_default: false,
-                    span: field.span,
-                })
-                .collect();
+            let fields = builtin.fields.iter().map(StructFieldMeta::from).collect();
             return Some((Vec::new(), fields));
         }
         if let Some(&sid) = self.struct_map.get(canonical_type_name) {
@@ -2848,16 +2864,7 @@ impl<'a> Lowerer<'a> {
             return Some((smeta.generic_params.clone(), smeta.fields.clone()));
         }
         if let Some(def) = self.c_structs.get(canonical_type_name) {
-            let fields = def
-                .fields
-                .iter()
-                .map(|f| StructFieldMeta {
-                    name: f.name.clone(),
-                    ty: f.ty.clone(),
-                    has_default: false,
-                    span: f.span,
-                })
-                .collect();
+            let fields = def.fields.iter().map(StructFieldMeta::from).collect();
             return Some((Vec::new(), fields));
         }
         if let Some(reg) = self.registry
@@ -2865,16 +2872,7 @@ impl<'a> Lowerer<'a> {
             && let Some(export) = reg.get(mod_path)
             && let Some((_, hs)) = export.structs.get(sym_name)
         {
-            let fields = hs
-                .fields
-                .iter()
-                .map(|f| StructFieldMeta {
-                    name: f.name.clone(),
-                    ty: f.ty.clone(),
-                    has_default: f.default.is_some(),
-                    span: f.span,
-                })
-                .collect();
+            let fields = hs.fields.iter().map(StructFieldMeta::from).collect();
             return Some((hs.generic_params.clone(), fields));
         }
         None
@@ -3628,6 +3626,26 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             ty,
             span,
         }
+    }
+
+    /// Records the use of the field `meta` of the struct `type_name` at `field`, or reports that
+    /// it is private (RFC-0028).
+    fn record_field_use(&mut self, meta: &StructFieldMeta, type_name: &str, field: &ast::Ident) {
+        if !meta.is_accessible(type_name) {
+            self.lowerer.emit_error(
+                ErrorCode::E4011,
+                format!(
+                    "Field '{}' of '{type_name}' is private; mark it 'pub' to access it here.",
+                    field.name
+                ),
+                field.span,
+                "private field cannot be accessed outside its defining module",
+            );
+            return;
+        }
+        let module = type_name.rsplit_once('.').map(|(module, _)| module);
+        self.lowerer
+            .record_definition(field.span, module, meta.span);
     }
 
     /// Records the use of `method` of `type_name` at `field`, or reports that it is private.
@@ -5610,9 +5628,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             Ty::Named { name, args } => {
                 if let Some((generic_params, sfields)) = self.lowerer.lookup_struct_info(name) {
                     if let Some(fmeta) = sfields.iter().find(|f| f.name == field.name) {
-                        let module = name.rsplit_once('.').map(|(module, _)| module);
-                        self.lowerer
-                            .record_definition(field.span, module, fmeta.span);
+                        self.record_field_use(fmeta, name, field);
                         let subst: HashMap<String, Ty> = generic_params
                             .into_iter()
                             .zip(args.iter().cloned())
@@ -5906,16 +5922,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     &ApiKey::Type(second_seg.name.clone()),
                                 );
                             }
-                            let fmetas: Vec<StructFieldMeta> = hs
-                                .fields
-                                .iter()
-                                .map(|f| StructFieldMeta {
-                                    name: f.name.clone(),
-                                    ty: f.ty.clone(),
-                                    has_default: f.default.is_some(),
-                                    span: f.span,
-                                })
-                                .collect();
+                            let mut fmetas: Vec<StructFieldMeta> =
+                                hs.fields.iter().map(StructFieldMeta::from).collect();
+                            if !is_pub {
+                                // The private struct is reported, so its fields are not.
+                                fmetas.iter_mut().for_each(|field| field.is_pub = true);
+                            }
                             (
                                 None,
                                 None,
@@ -6103,15 +6115,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
                 match &vmeta.kind {
                     HirEnumVariantKind::Struct(sfields) => {
-                        let fmetas = sfields
-                            .iter()
-                            .map(|f| StructFieldMeta {
-                                name: f.name.clone(),
-                                ty: f.ty.clone(),
-                                has_default: f.default.is_some(),
-                                span: f.span,
-                            })
-                            .collect();
+                        let fmetas = sfields.iter().map(StructFieldMeta::from).collect();
                         (
                             None,
                             Some((he.id, vmeta.name.clone())),
@@ -6167,10 +6171,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
 
             if let Some(meta) = expected_fields.iter().find(|ef| ef.name == f.name.name) {
-                if f.name.span != f.value.span {
-                    let module = type_name.rsplit_once('.').map(|(module, _)| module);
-                    self.lowerer
-                        .record_definition(f.name.span, module, meta.span);
+                if f.name.span != f.value.span || !meta.is_accessible(&type_name) {
+                    self.record_field_use(meta, &type_name, &f.name);
                 }
                 let expected_field_ty = if generic_params.is_empty() {
                     Some(meta.ty.clone())
@@ -6226,6 +6228,22 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         // Verify all required fields (those without defaults) are initialized
         for meta in &expected_fields {
             if !meta.has_default && !seen.contains_key(&meta.name) {
+                if !meta.is_accessible(&type_name) {
+                    let module = type_name.rsplit_once('.').map_or("", |(module, _)| module);
+                    self.lowerer.emit_error(
+                        ErrorCode::E4011,
+                        format!(
+                            "Cannot construct '{type_name}' here: its private field '{}' has no default; create the value with a function of module '{module}'.",
+                            meta.name
+                        ),
+                        span,
+                        format!(
+                            "private field '{}' cannot be set outside its defining module",
+                            meta.name
+                        ),
+                    );
+                    continue;
+                }
                 let ty_disp = meta.ty.substitute(&inferred_generics);
                 self.lowerer.emit_error(
                     ErrorCode::E4009,
@@ -8526,10 +8544,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
                 _ => req_trait,
             };
-            if let Some(concrete_ty) = subst.get(param_name)
-                && !concrete_ty.is_error()
-                && !self.satisfies_bound(concrete_ty, req_trait)
-            {
+            let Some(concrete_ty) = subst.get(param_name).filter(|ty| !ty.is_error()) else {
+                continue;
+            };
+            if self.satisfies_bound(concrete_ty, req_trait) {
+                // The callee converts the value, but this call chooses its type (RFC-0028).
+                if let Some(path) = self.private_bound_field(concrete_ty, req_trait) {
+                    self.report_private_json_field(concrete_ty, &path, span);
+                }
+            } else {
                 self.lowerer.emit_error(
                         ErrorCode::E4014,
                         format!(
@@ -8545,6 +8568,23 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         let ret_ty = sig.return_type.substitute(&subst);
         let param_muts = sig.params.iter().map(|p| p.is_mut).collect();
         (lowered_args, ret_ty, param_muts)
+    }
+
+    /// The path of a field that the JSON conversion behind `req_trait` reaches in `ty` and this
+    /// module cannot access. An `impl` whose own bounds need JSON is followed.
+    fn private_bound_field(&self, ty: &Ty, req_trait: &str) -> Option<String> {
+        if std_json::is_trait(req_trait) {
+            return self.private_json_field(ty, &mut Vec::new());
+        }
+        let impls = self.lowerer.trait_impls.iter();
+        impls
+            .filter(|imp| imp.trait_name == req_trait && !imp.generic_bounds.is_empty())
+            .find_map(|imp| {
+                let args = Ty::match_target(&imp.target_type, &imp.generic_params, ty)?;
+                imp.generic_bounds
+                    .iter()
+                    .find_map(|(param, bound)| self.private_bound_field(args.get(param)?, bound))
+            })
     }
 
     /// Whether `ty` implements `req_trait`, or is a type parameter with that bound.
@@ -9640,15 +9680,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     HirEnumVariantKind::Unit => EnumVariantMetaKind::Unit,
                     HirEnumVariantKind::Tuple(tys) => EnumVariantMetaKind::Tuple(tys.clone()),
                     HirEnumVariantKind::Struct(fields) => EnumVariantMetaKind::Struct(
-                        fields
-                            .iter()
-                            .map(|f| StructFieldMeta {
-                                name: f.name.clone(),
-                                ty: f.ty.clone(),
-                                has_default: f.default.is_some(),
-                                span: f.span,
-                            })
-                            .collect(),
+                        fields.iter().map(StructFieldMeta::from).collect(),
                     ),
                 };
                 Some((

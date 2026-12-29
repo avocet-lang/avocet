@@ -3,9 +3,9 @@ title: 리스트 인덱스 쓰기의 범위 검사
 id: ADR-0014
 type: adr
 status: active
-implementation: partial
+implementation: verified
 since: v0.1.3
-last-reviewed: 2026-12-20
+last-reviewed: 2026-12-30
 related: [RFC-0014, ADR-0009, DESIGN-MIR-001]
 ---
 
@@ -26,6 +26,8 @@ related: [RFC-0014, ADR-0009, DESIGN-MIR-001]
 ## Consequences
 
 범위 밖 쓰기에 의존하던 코드는 이제 컴파일 오류 또는 트랩을 낸다. 공통 IR의 검사 제거는 같은 리스트와 인덱스 값에 대한 성공 증명이 모든 유입 경로에 있을 때만 허용한다. 참조 카운트 대상 원소의 대입은 검사 성공 뒤에만 교체·해제한다.
+
+검증: [네이티브 테스트](../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)가 정적 오류, JIT, Debug, LLVM Release의 쓰기 트랩과 RHS 평가 순서를, [WASM 테스트](../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)가 WASM 코어의 쓰기 트랩을 확인한다.
 
 ## Related Documents
 

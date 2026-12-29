@@ -1,6 +1,6 @@
 # RFC-0015 — 증분 MCP 검사에서 네이티브 선택 분석 재사용
 
-- **상태:** Proposed
+- **상태:** Accepted (2026-12-30) · [ADR-0015](../adr/0015-incremental-mcp-native-selection.md)
 - **작성일:** 2026-12-20
 - **관련 구성 요소:** `avocet-mcp` Salsa 가상 파일 데이터베이스, Cranelift 프로젝트 네이티브 선택, MCP·LSP 검사 경로
 
