@@ -111,7 +111,11 @@ impl FnSig {
     /// The type of this function as a value.
     pub fn value_ty(&self) -> Ty {
         Ty::Fn {
-            params: self.params.iter().map(|p| p.ty.clone()).collect(),
+            params: self
+                .params
+                .iter()
+                .map(|p| Ty::of_param(p.ty.clone(), p.is_mut))
+                .collect(),
             ret: Box::new(self.return_type.clone()),
         }
     }

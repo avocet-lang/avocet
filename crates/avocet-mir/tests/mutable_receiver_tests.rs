@@ -88,3 +88,17 @@ fn a_mut_argument_of_a_closure_is_a_mutable_place_passed_once() {
         assert_eq!(codes, expected, "{call}: {found:?}");
     }
 }
+
+/// Hotfix 13f: the same rules apply to a function stored in a variable.
+#[test]
+fn a_mut_argument_of_a_function_value_is_a_mutable_place_passed_once() {
+    let source = "fn one(x: mut i64) { x += 1 }\nfn two(x: mut i64, y: mut i64) { x += y }\nfn f(c: i64) {\n    let mut n = 1\n    let g = one\n    let h = two\n    CALL\n}\n";
+    for (call, code) in [("g(c)", "E2042"), ("h(n, n)", "E2041")] {
+        let found = errors(&source.replace("CALL", call));
+        assert!(
+            found.len() == 1 && found[0].starts_with(code),
+            "{call}: {found:?}"
+        );
+    }
+    assert!(errors(&source.replace("CALL", "g(n)")).is_empty());
+}

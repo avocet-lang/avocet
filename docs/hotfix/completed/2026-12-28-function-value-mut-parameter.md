@@ -1,6 +1,6 @@
 # Hotfix: `mut` 매개변수가 있는 함수를 값으로 쓸 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-30`
 
 심각도: `S4` | 진단 항목: `IMP-4` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/function_value_mut_parameter.avo`](../../testset/defects/function_value_mut_parameter.avo)
+케이스: [`testset/defects/function_value_mut_parameter.avo`](../../../testset/defects/function_value_mut_parameter.avo)
 
 ```avocet
 fn increment(x: mut i64) {
@@ -88,23 +88,26 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/function_value_mut_parameter.avo`](../../testset/defects/function_value_mut_parameter.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/function_value_mut_parameter.avo`](../../../testset/defects/function_value_mut_parameter.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 함수 타입의 표기와 내부 표현에 `mut`를 추가하고 간접 호출의 전달 방식을 정한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 함수 타입의 표기와 내부 표현에 `mut`를 추가하고 간접 호출의 전달 방식을 정한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a function with a mut parameter is a value” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `function_value_mut_parameter` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `avocet-mir`의 `mutable_receiver_tests`, `language_defect_cases_e2e`의 `edges::mut_function_values`(JIT, Debug, LLVM Release, WASM) | 모두 통과 | 통과 |
+| 관련 회귀 | `avocet-hir`와 `avocet-mir`의 전체 테스트, `avocet-codegen-mlir`의 WASM 테스트, `avocet-cli`에서 이름에 `function_value`, `closure`, `callback`이 있는 테스트 | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+원인은 문서에 적은 대로다. 함수 타입의 표기와 내부 표현은 [클로저의 `mut` 매개변수](2026-12-28-closure-mut-parameter.md)를 고치면서 넣었다. 여기서는 이름으로 쓴 함수의 타입에 `mut`를 남기고, 이런 함수에도 간접 호출용 어댑터를 만든다. 다른 모듈의 함수와 `set<str>` 같은 제네릭 인스턴스도 같은 경로를 쓴다.
+
+`xs.map(plus)`처럼 값을 넘겨 호출하는 곳에 `mut` 매개변수가 있는 함수를 쓰면 `E4001`이다. 클로저와 달리 함수의 선언이 변수를 요구하므로 복사본으로 바꿔 부르지 않는다.

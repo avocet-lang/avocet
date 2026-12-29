@@ -16,11 +16,7 @@ pub(crate) fn outline_tasks(program: &mut MirProgram) -> bool {
         value_targets: program
             .functions
             .iter()
-            .filter(|f| {
-                !f.sig.is_async
-                    && f.sig.generic_params.is_empty()
-                    && f.sig.params.iter().all(|p| !p.is_mut)
-            })
+            .filter(|f| !f.sig.is_async && f.sig.generic_params.is_empty())
             .map(|f| (f.sig.id, f.sig.name.clone()))
             .collect(),
     };

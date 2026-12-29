@@ -19,7 +19,7 @@ related: [DESIGN-CG-001, DESIGN-CG-002, DESIGN-MEM-002, DESIGN-MEM-008, DESIGN-R
 
 - 인자와 반환에 스칼라, 문자열, 컬렉션, 레코드, enum, 옵션, `Result`, 다른 함수 값을 쓸 수 있다.
 - 구조체 필드, enum payload, 리스트, 맵, 튜플, 옵션에 저장하고 꺼내 호출할 수 있다.
-- 일반 함수, 타입 인자를 붙인 제네릭 함수, 다른 모듈의 공개 함수, 람다, 튜플 variant 생성자에서 만들 수 있다.
+- 일반 함수(`mut` 매개변수가 있는 함수 포함), 타입 인자를 붙인 제네릭 함수, 다른 모듈의 공개 함수, 람다, 튜플 variant 생성자에서 만들 수 있다.
 
 ## Invariants
 
@@ -52,7 +52,7 @@ Cranelift와 LLVM이 같은 객체와 호출 규약을 쓰므로 서로 만든 �
 
 ## Testing and Verification
 
-[`language_function_values_e2e.rs`](../../../crates/avocet-cli/tests/language_function_values_e2e.rs), [`language_function_value_storage_e2e.rs`](../../../crates/avocet-cli/tests/language_function_value_storage_e2e.rs), [`llvm_closures_and_c_calls_e2e.rs`](../../../crates/avocet-cli/tests/llvm_closures_and_c_calls_e2e.rs), [`memory_multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/memory_multiword_boxes_closures_e2e.rs)가 JIT, Debug, Release와 엄격 할당 감사를 검사한다. `language_function_values_e2e.rs`는 `u64` 함수 값의 경계값·트랩(`E3020`/`E3021`)·양방향 Cranelift↔LLVM 호출을 포함하며, 마지막 테스트는 모든 폭의 캡처와 LLVM이 만든 환경을 Cranelift가 읽는 경우를 포함한다. [`values.rs`](../../../runtime/avocet-rt/src/values.rs)의 `closure_deferred_drop_tests`와 [`memory_closure_chain_release_e2e.rs`](../../../crates/avocet-cli/tests/memory_closure_chain_release_e2e.rs)는 긴 클로저·컨테이너 사슬의 지연 해제, 고정(pin), 재진입, 공유 중간 클로저, 스레드 간 해제를 검사한다. `language_defect_cases_e2e.rs`의 `mut_closures`, `mut_closure_copies`, `mut_closures_native`는 `mut` 매개변수를 검사한다. [Elm 구조 예제](../../../examples/elm)는 여러 패키지에서 함께 사용하는 형태를 검사한다.
+[`language_function_values_e2e.rs`](../../../crates/avocet-cli/tests/language_function_values_e2e.rs), [`language_function_value_storage_e2e.rs`](../../../crates/avocet-cli/tests/language_function_value_storage_e2e.rs), [`llvm_closures_and_c_calls_e2e.rs`](../../../crates/avocet-cli/tests/llvm_closures_and_c_calls_e2e.rs), [`memory_multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/memory_multiword_boxes_closures_e2e.rs)가 JIT, Debug, Release와 엄격 할당 감사를 검사한다. `language_function_values_e2e.rs`는 `u64` 함수 값의 경계값·트랩(`E3020`/`E3021`)·양방향 Cranelift↔LLVM 호출을 포함하며, 마지막 테스트는 모든 폭의 캡처와 LLVM이 만든 환경을 Cranelift가 읽는 경우를 포함한다. [`values.rs`](../../../runtime/avocet-rt/src/values.rs)의 `closure_deferred_drop_tests`와 [`memory_closure_chain_release_e2e.rs`](../../../crates/avocet-cli/tests/memory_closure_chain_release_e2e.rs)는 긴 클로저·컨테이너 사슬의 지연 해제, 고정(pin), 재진입, 공유 중간 클로저, 스레드 간 해제를 검사한다. `language_defect_cases_e2e.rs`의 `mut_closures`, `mut_closure_copies`, `mut_closures_native`, `mut_function_values`는 `mut` 매개변수를 검사한다. [Elm 구조 예제](../../../examples/elm)는 여러 패키지에서 함께 사용하는 형태를 검사한다.
 
 ## Implementation Status
 

@@ -1533,7 +1533,7 @@ fn f() {
     call(step)
 }"#,
             "E4001",
-            "expected 'fn(i64)', found 'fn(mut i64)'",
+            "Function value of type 'fn(mut i64)' has a 'mut' parameter",
         ),
         (
             r#"fn f(xs: [i64]) -> [i64] {
@@ -1541,7 +1541,52 @@ fn f() {
     return xs.map(step)
 }"#,
             "E4001",
-            "'mut i64'",
+            "Function value of type 'fn(mut i64) -> i64' has a 'mut' parameter",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
+
+/// Hotfix 13f: a function that takes a variable is not a `fn(T)`.
+#[test]
+fn a_function_with_a_mut_parameter_is_not_called_with_a_value() {
+    for (source, code, text) in [
+        (
+            r#"fn plus(x: mut i64) -> i64 { return x + 1 }
+fn small(x: mut i64) -> bool { return x > 1 }
+fn f(xs: [i64]) -> [i64] { return xs.map(plus) }"#,
+            "E4001",
+            "Function value of type 'fn(mut i64) -> i64' has a 'mut' parameter, but it is called with a value",
+        ),
+        (
+            r#"fn plus(x: mut i64) -> i64 { return x + 1 }
+fn small(x: mut i64) -> bool { return x > 1 }
+fn f(xs: [i64]) -> [i64] { return xs.filter(small) }"#,
+            "E4001",
+            "Function value of type 'fn(mut i64) -> bool' has a 'mut' parameter, but it is called with a value",
+        ),
+        (
+            r#"fn plus(x: mut i64) -> i64 { return x + 1 }
+fn small(x: mut i64) -> bool { return x > 1 }
+fn f(o: i64?) -> i64? { return o.map(plus) }"#,
+            "E4001",
+            "Function value of type 'fn(mut i64) -> i64' has a 'mut' parameter, but it is called with a value",
+        ),
+        (
+            r#"fn plus(x: mut i64) -> i64 { return x + 1 }
+fn small(x: mut i64) -> bool { return x > 1 }
+fn call(g: fn(i64) -> i64) -> i64 { return g(1) }
+fn f() -> i64 { return call(plus) }"#,
+            "E4001",
+            "Function value of type 'fn(mut i64) -> i64' has a 'mut' parameter, but it is called with a value",
+        ),
+        (
+            r#"fn plus(x: mut i64) -> i64 { return x + 1 }
+fn small(x: mut i64) -> bool { return x > 1 }
+fn f() { let g: fn(i64) -> i64 = plus }"#,
+            "E4001",
+            "Function value of type 'fn(mut i64) -> i64' has a 'mut' parameter, but it is called with a value",
         ),
     ] {
         rejects(source, code, text);

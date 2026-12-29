@@ -128,6 +128,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Functions of a type.** `Point.origin()` and `lib.Counter.new()` call the functions that an `impl` declares without `self`; they were `E4002` or `E4008`. Type arguments follow the function name (`Box.empty<i64>()`). A call on a value (`p.origin()`), which failed in the build, is `E4008` in `check`. A function named like a variant of its enum is `E4004`.
 - **Handles passed by `mut`.** In a Debug build and in `avocet test`, a variable of type `Id<T>` or `Id<T>?` passed to a `mut` parameter held a wrong handle after the call.
 - **`mut` parameters of closures.** `|x: mut i64| { x += 1 }` changed a copy, and the variable of the caller kept its value. The function type is written `fn(mut i64)`, and calls follow the rules of `mut` arguments. A closure with a `mut` parameter passed as `fn([T])` changes its own copy; it changed the list of the caller.
+- **Functions with `mut` parameters as values.** `let step = increment` was `E4017` for `fn increment(x: mut i64)`. The value has the type `fn(mut i64)`, and calling it changes the variable passed.
 
 ## [0.1.6] - 2026-12-25
 

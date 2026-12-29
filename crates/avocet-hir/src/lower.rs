@@ -4572,6 +4572,27 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 is_value: true,
             });
         }
+        // Reported here: a method that calls the function expands before its type is compared.
+        if let (Some(Ty::Fn { params: passed, .. }), Ty::Fn { params, .. }) =
+            (expect_ty, &checked.ty)
+            && params
+                .iter()
+                .zip(passed)
+                .any(|(p, value)| matches!(p, Ty::Mut(_)) && !matches!(value, Ty::Mut(_)))
+        {
+            let message = format!(
+                "Function value of type '{}' has a 'mut' parameter, but it is called with a value.",
+                checked.ty
+            );
+            let label = "expected a function without a 'mut' parameter here";
+            self.lowerer
+                .emit_error(ErrorCode::E4001, message, checked.span, label);
+            return HirExpr {
+                kind: HirExprKind::Error,
+                ty: Ty::Error,
+                span: checked.span,
+            };
+        }
         checked
     }
 
