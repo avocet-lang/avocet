@@ -1,0 +1,35 @@
+const MASK: u64 = ~5
+const HIGH: u32 = 1 << 31
+
+struct Flags {
+    bits: u16
+}
+
+fn set(bits: u8) -> u8 {
+    return bits | 1 << 3
+}
+
+test "literals of bit operations take the expected width" {
+    assert MASK == 18446744073709551610
+    assert HIGH == 2147483648
+    let nested: u16 = 1 << 12 | 3
+    assert nested == 4099
+    let grouped: u32 = (6 & 3) ^ 1
+    assert grouped == 3
+    let value: u8 = 7
+    let left: u8 = 1 & value
+    assert left == 1
+    assert set(1 << 1) == 10
+    assert (Flags { bits: ~0 }).bits == 65535
+    let mut bits: u8 = 1
+    bits |= 1 << 3
+    assert bits == 9
+}
+
+test "without an expected type they stay i64" {
+    let wide = 1 << 40
+    assert wide == 1099511627776
+    let count: u8 = 4
+    let shifted = 1 << i64(count)
+    assert shifted == 16
+}

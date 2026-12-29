@@ -45,3 +45,14 @@ fn only_a_unit_value_is_returned_from_a_unit_function() {
         rejects(source, code, text);
     }
 }
+
+/// The width reaches both operands of `&`, `|`, `^` and only the left one of a shift.
+#[test]
+fn bitwise_literals_must_fit_the_expected_type() {
+    for (source, code, text) in [
+        (r#"const M: u8 = 300 & 1"#, "E4001", "300"),
+        (r#"fn f() -> u8 { return 1 | 256 }"#, "E4001", "256"),
+    ] {
+        rejects(source, code, text);
+    }
+}

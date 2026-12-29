@@ -226,10 +226,12 @@ macro_rules! edges {
 }
 
 edges! {
+    bitwise_widths,
     unit_returns,
 }
 
 cases! {
+    bitwise_literal_expected_type,
     comparison_parsed_as_generic_call,
     contract_bitwise,
     contract_coalesce,

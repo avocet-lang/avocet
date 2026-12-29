@@ -84,6 +84,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Function types as type arguments.** `Pool.new<fn(i64) -> i64>()` and other calls accept a function type between `<` and `>`.
 - **Chained tuple indexes.** `t.0.1` reads and assigns the element `(t.0).1`.
 - **`return ()`.** A function that returns `()` can return the unit value, also from a call: `return log.add(line)`.
+- **Literals in bit operations.** `let mask: u8 = 1 << 3` and `const MASK: u8 = ~5` take the declared width, as arithmetic does.
 
 ## [0.1.6] - 2026-12-25
 

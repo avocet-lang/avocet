@@ -3604,7 +3604,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     }
                 }
                 ast::UnaryOp::BitNot => {
-                    let inner = self.check_expr(operand, None);
+                    let inner = self.check_expr(operand, expect_ty);
                     if !inner.ty.is_error() && !inner.ty.is_int() {
                         self.lowerer.emit_error(
                             ErrorCode::E4001,
@@ -5285,7 +5285,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             | ast::BinaryOp::BitOr
             | ast::BinaryOp::Shl
             | ast::BinaryOp::Shr => {
-                let l = self.check_expr(left, None);
+                // The operands have the type of the result, as in arithmetic. A shift count
+                // has its own type.
+                let l = self.check_expr(left, expect_ty);
                 let rhs_hint = if matches!(op, ast::BinaryOp::Shl | ast::BinaryOp::Shr) {
                     None
                 } else {
