@@ -98,18 +98,18 @@ fn comparison_temporaries_are_dropped_in_mir() {
         .unwrap();
     // `Duration?` compares through its generated equality function (DESIGN-FE-003), which
     // borrows both operands; the temporary is released after the call.
-    let compared = body.find("_t4 = __eq$opt_std_time_Duration$").expect(body);
+    let compared = body.find("_t6 = __eq$opt_std_time_Duration$").expect(body);
     assert!(
         body[compared..]
             .lines()
             .next()
             .unwrap()
-            .ends_with("(limit, _t3)"),
+            .ends_with("(limit, _t5)"),
         "{body}"
     );
-    let dropped = body.find("drop(_t3)").expect(body);
+    let dropped = body.find("drop(_t5)").expect(body);
     assert!(compared < dropped, "{body}");
-    assert_eq!(body.matches("drop(_t3)").count(), 1, "{body}");
+    assert_eq!(body.matches("drop(_t5)").count(), 1, "{body}");
     assert_eq!(body.matches("drop(limit)").count(), 1, "{body}");
 }
 

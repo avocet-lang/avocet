@@ -2,8 +2,8 @@
 //!
 //! File and path functions call `avocet_rt::sys` through `CORE_FNS`; the runtime returns ready
 //! `Result<T, str>` / `str?` boxes. `std.time.Duration` and `Instant` are plain `i64`
-//! nanosecond counts, so constructors and conversions are inline integer instructions; only the
-//! clock, `sleep` and `to_str` call the runtime. MIR lowers their arithmetic to checked `i64`
+//! nanosecond counts, so conversions are inline integer instructions; only the
+//! clock, `sleep` and `to_str` call the runtime. MIR lowers the constructors and the arithmetic to checked `i64`
 //! operations.
 
 use cranelift_codegen::ir::{FuncRef, InstBuilder, Value, types};
@@ -37,7 +37,6 @@ pub(crate) fn emit_sys_op(
             call(builder, vals)?;
             builder.ins().iconst(types::I64, 0)
         }
-        SysOp::Scale(unit) => builder.ins().imul_imm(vals[0], unit),
         SysOp::SecsF64 => {
             let scale = builder.ins().f64const(NANOS_PER_SEC as f64);
             let ns = builder.ins().fmul(vals[0], scale);

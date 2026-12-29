@@ -1687,13 +1687,35 @@ impl<'a> CfgFnBuilder<'a> {
         )
     }
 
-    /// The methods of `Duration` and `Instant` that are arithmetic on their nanosecond counts.
+    /// The functions of `std.time` and the methods of `Duration` and `Instant` that are
+    /// arithmetic on nanosecond counts.
     fn lower_time_call(
         &mut self,
         expr: &MirExpr,
         callee: &MirCallee,
         args: &[crate::mir::MirCallArg],
     ) -> Option<MirOperand> {
+        if let (MirCallee::ImportedFunction { module, name }, [count]) = (callee, args)
+            && module == "std.time"
+        {
+            let unit = match name.as_str() {
+                "sec" => "1000000000",
+                "ms" => "1000000",
+                "us" => "1000",
+                "ns" => "1",
+                _ => return None,
+            };
+            let count = self.lower_expr(&count.expr);
+            if self.terminated {
+                return Some(MirOperand::ConstUnit);
+            }
+            if unit == "1" {
+                return Some(self.convert_word(count, &expr.ty, expr.span));
+            }
+            let unit = MirOperand::ConstInt(unit.into());
+            let (count, unit) = ((count, &Ty::I64), (unit, &Ty::I64));
+            return Some(self.time_arithmetic(BinaryOp::Mul, count, unit, &expr.ty, expr.span));
+        }
         let MirCallee::Dynamic(callee) = callee else {
             return None;
         };

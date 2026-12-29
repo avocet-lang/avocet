@@ -1,6 +1,6 @@
 # Hotfix: `time.sec`와 `time.ms`가 큰 값을 잘못된 기간으로 바꿈
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S2` | 진단 항목: `STD-2` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/duration_unit_overflow.avo`](../../testset/defects/duration_unit_overflow.avo)
+케이스: [`testset/defects/duration_unit_overflow.avo`](../../../testset/defects/duration_unit_overflow.avo)
 
 ```avocet
 use std.time
@@ -73,23 +73,25 @@ test "the largest whole second count is accepted" ... ok
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/duration_unit_overflow.avo`](../../testset/defects/duration_unit_overflow.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/duration_unit_overflow.avo`](../../../testset/defects/duration_unit_overflow.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 단위 곱셈에 검사를 넣는다. [`Duration` 산술](completed/2026-12-28-duration-arithmetic-overflow.md)과 함께 규칙을 정한다. 포화하는 `secs_f64`의 규칙도 명세에 적는다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 단위 곱셈에 검사를 넣는다. [`Duration` 산술](2026-12-28-duration-arithmetic-overflow.md)과 함께 규칙을 정한다. 포화하는 `secs_f64`의 규칙도 명세에 적는다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “seconds past the nanosecond range trap” `E3021`, “milliseconds past the nanosecond range trap” `E3021`, “the largest whole second count is accepted” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `duration_unit_overflow` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `language_defect_cases_e2e`의 `edges::duration_units`, `stdlib_fs_time_e2e`, `memory_optional_time_values_e2e` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+[`Duration` 산술](2026-12-28-duration-arithmetic-overflow.md)과 같은 방법으로 고쳤다. 단위의 곱셈을 MIR에서 검사하는 `i64` 곱셈으로 낮춘다.
+
+`secs_f64`는 포화하고 NaN은 0이 되는 현재 동작을 유지하고, 이 규칙을 두 명세에 적었다. [`duration_units.avo`](../../../crates/avocet-cli/tests/defect_edges/duration_units.avo)가 단위마다 가장 큰 값과 그다음 값, `secs_f64`의 포화를 네 백엔드에서 확인한다.

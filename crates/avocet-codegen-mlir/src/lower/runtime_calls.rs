@@ -364,34 +364,6 @@ impl FnLowerer<'_> {
                         ops,
                     ));
                 }
-                ("sec" | "ms" | "us" | "ns", [n]) => {
-                    let (v, ty) = self.lower_operand(&n.operand, ops);
-                    let v = self.coerce_type(v, &ty, &MlirType::I64, ops);
-                    let scale = match op {
-                        "sec" => NANOS_PER_SEC,
-                        "ms" => 1_000_000,
-                        "us" => 1_000,
-                        _ => 1,
-                    };
-                    if scale == 1 {
-                        return Some((v, MlirType::I64));
-                    }
-                    let c = self.fresh_val();
-                    ops.push(MlirOp::ConstInt {
-                        result: c.clone(),
-                        value: scale,
-                        ty: MlirType::I64,
-                    });
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::ArithIntBin {
-                        result: res.clone(),
-                        op: ArithIntBinOp::MulI,
-                        lhs: v,
-                        rhs: c,
-                        ty: MlirType::I64,
-                    });
-                    return Some((res, MlirType::I64));
-                }
                 ("secs_f64", [f]) => {
                     let (v, ty) = self.lower_operand(&f.operand, ops);
                     let v = self.coerce_type(v, &ty, &MlirType::F64, ops);

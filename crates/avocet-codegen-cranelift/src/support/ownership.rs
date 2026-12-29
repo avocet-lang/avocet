@@ -2531,8 +2531,6 @@ pub(crate) enum SysOp {
     CoreUnit(&'static str),
     /// `time.sleep(d)`: the runtime call, then `()`.
     Sleep,
-    /// `time.sec(n)`, `ms`, `us`, `ns`: `n` times the unit in nanoseconds.
-    Scale(i64),
     /// `time.secs_f64(x)`: saturating `x * 1e9`.
     SecsF64,
     /// `d.as_nanos()`, `as_micros`, `as_millis`, `as_secs`: `d` divided by the unit.
@@ -2589,10 +2587,6 @@ pub(crate) fn native_sys_call(callee: &str) -> Option<SysOp> {
         "unix_ms" => SysOp::Core("avocet_time_unix_ms"),
         "sleep" => SysOp::Sleep,
         "secs_f64" => SysOp::SecsF64,
-        "sec" => SysOp::Scale(NANOS_PER_SEC),
-        "ms" => SysOp::Scale(1_000_000),
-        "us" => SysOp::Scale(1_000),
-        "ns" => SysOp::Scale(1),
         _ => return None,
     })
 }

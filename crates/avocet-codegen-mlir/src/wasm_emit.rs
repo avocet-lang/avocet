@@ -3800,10 +3800,7 @@ impl<'a> WasmFnCompiler<'a> {
     ) -> Option<WasmValType> {
         let (first, _) = args.first()?;
         let (scale, op) = match callee {
-            "std.time.ns" | "std.time.Duration.as_nanos" => (1, None),
-            "std.time.us" => (1_000, Some(0x7E)),
-            "std.time.ms" => (1_000_000, Some(0x7E)),
-            "std.time.sec" => (1_000_000_000, Some(0x7E)),
+            "std.time.Duration.as_nanos" => (1, None),
             "std.time.Duration.as_micros" => (1_000, Some(0x7F)),
             "std.time.Duration.as_millis" => (1_000_000, Some(0x7F)),
             "std.time.Duration.as_secs" => (1_000_000_000, Some(0x7F)),
