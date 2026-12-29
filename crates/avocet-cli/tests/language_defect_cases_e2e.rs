@@ -232,6 +232,7 @@ edges! {
     compound_assignment_places,
     const_optionals,
     const_order,
+    integer_text: native,
     nested_optionals,
     optional_insertions,
     optional_slots,
@@ -275,6 +276,7 @@ cases! {
     trait_impl_mut_mismatch,
     type_argument_count,
     u64_literal_conversion,
+    u64_to_str: native,
     unit_return_value,
     unit_variant_type_argument,
 }

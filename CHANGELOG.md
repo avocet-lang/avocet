@@ -107,6 +107,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Order of constants.** A constant can use one that is declared later. It was `E4017` or stopped the whole test run.
 - **Cyclic constants.** `check` reports `E4007` at the declaration. They passed when unused, and the build failed without a location.
 - **Optional constants.** `const LIMIT: i64? = none` and `= 5` compile. They were `E4017` and `E4007`. `none ?? 3` compiles too.
+- **`u64.to_str()`.** It returns the same text as `"{n}"`. It was `E4017`.
 
 ## [0.1.6] - 2026-12-25
 

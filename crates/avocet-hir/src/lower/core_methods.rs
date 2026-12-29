@@ -887,6 +887,10 @@ impl BodyChecker<'_, '_> {
     ) -> HirExpr {
         let t = recv.ty.clone();
         match method.name.as_str() {
+            "to_str" if t == Ty::U64 => {
+                self.check_args(method, args, &[]);
+                Self::u64_to_string(recv)
+            }
             "to_str" => {
                 self.check_args(method, args, &[]);
                 b.e(
