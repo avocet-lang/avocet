@@ -1,6 +1,6 @@
 # Hotfix: 서로 다른 `impl` 블록의 중복 메서드를 `E4017`로 보고함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S5` | 진단 항목: `IMP-1` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/duplicate_impl_method.avo`](../../testset/defects/duplicate_impl_method.avo)
+케이스: [`testset/defects/duplicate_impl_method.avo`](../../../testset/defects/duplicate_impl_method.avo)
 
 ```avocet
 struct Counter {
@@ -76,23 +76,25 @@ error: Cranelift JIT failed: native code generation does not support 'read' yet
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/duplicate_impl_method.avo`](../../testset/defects/duplicate_impl_method.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/duplicate_impl_method.avo`](../../../testset/defects/duplicate_impl_method.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 타입 단위로 고유 메서드 이름을 모으고, 같은 트레이트의 중복 구현도 선언 단계에서 거부한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 타입 단위로 고유 메서드 이름을 모으고, 같은 트레이트의 중복 구현도 선언 단계에서 거부한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | `E4004`로 컴파일을 거부 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `duplicate_impl_method` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+중복 검사가 `impl` 블록 안에서만 이름을 모았다. 선언 단계에서 고유 메서드는 대상 타입이 겹치는 블록끼리, 트레이트 구현은 같은 트레이트끼리 비교한다. 제네릭 대상은 타입 매개변수를 와일드카드로 보므로 `impl<T> B<T>`와 `impl B<i64>`는 겹치고 `B<i64>`와 `B<str>`는 겹치지 않는다. [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 이 경우를 확인한다.
+
+다른 트레이트의 같은 이름 메서드는 [트레이트 메서드 이름 중복](../2026-12-28-trait-method-name-overlap.md)에서 다룬다.

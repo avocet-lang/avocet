@@ -222,3 +222,50 @@ fn main_takes_nothing_and_returns_a_status() {
         );
     }
 }
+
+/// Separate `impl` blocks of one type share their method names.
+#[test]
+fn a_type_defines_each_method_once() {
+    for (source, code, text) in [
+        (
+            r#"struct B<T> { v: T }
+impl<T> B<T> { fn get(self) -> i64 { return 1 } }
+impl<U> B<U> { fn get(self) -> i64 { return 2 } }"#,
+            "E4004",
+            "get",
+        ),
+        (
+            r#"struct B<T> { v: T }
+impl<T> B<T> { fn get(self) -> i64 { return 1 } }
+impl B<i64> { fn get(self) -> i64 { return 2 } }"#,
+            "E4004",
+            "get",
+        ),
+        (
+            r#"trait N { fn name(self) -> i64 }
+struct S { v: i64 }
+impl N for S { fn name(self) -> i64 { return 1 } }
+impl N for S { fn name(self) -> i64 { return 2 } }"#,
+            "E4004",
+            "N",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
+
+/// Names are compared only between blocks that can apply to one type.
+#[test]
+fn different_types_reuse_method_names() {
+    for source in [
+        r#"struct A { v: i64 }
+struct B { v: i64 }
+impl A { fn get(self) -> i64 { return 1 } }
+impl B { fn get(self) -> i64 { return 2 } }"#,
+        r#"struct B<T> { v: T }
+impl B<i64> { fn get(self) -> i64 { return 1 } }
+impl B<str> { fn get(self) -> i64 { return 2 } }"#,
+    ] {
+        accepts(source);
+    }
+}

@@ -860,6 +860,7 @@ impl<'a> Lowerer<'a> {
         }
 
         // Pass 1b: collect impl method signatures and trait impl relationships.
+        let mut impl_blocks: Vec<ImplBlock> = Vec::new();
         for item in &program.items {
             if let ast::Item::Impl(imp) = item {
                 let target_type = self.resolve_impl_target(&imp.target_type);
@@ -893,6 +894,17 @@ impl<'a> Lowerer<'a> {
                             .insert((type_name.clone(), canonical_trait));
                     }
                     self.check_field_method_clash(&type_name, &method_names);
+                    let block = ImplBlock {
+                        target: target_type.erase_params(&impl_generics),
+                        trait_impl: imp
+                            .trait_path
+                            .as_ref()
+                            .zip(impl_trait.clone())
+                            .map(|(tpath, name)| (name, tpath.span)),
+                        methods: imp.methods.iter().map(|m| m.name.clone()).collect(),
+                    };
+                    self.check_duplicate_impl(&impl_blocks, &block);
+                    impl_blocks.push(block);
                     for (idx, m) in imp.methods.iter().enumerate() {
                         let sig = self.build_fn_sig(FnId(idx), m);
                         let is_pub = imp.trait_path.is_some() || sig.is_pub;
@@ -2379,6 +2391,40 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Reports a trait that `block` implements for a type a second time, and methods that an
+    /// earlier block without a trait defines too. Blocks for different type arguments
+    /// (`impl Box<i64>` and `impl Box<str>`) do not repeat each other.
+    fn check_duplicate_impl(&mut self, earlier: &[ImplBlock], block: &ImplBlock) {
+        let repeated: Vec<&ImplBlock> = earlier
+            .iter()
+            .filter(|other| {
+                other.target.is_assignable_from(&block.target)
+                    && block.target.is_assignable_from(&other.target)
+            })
+            .collect();
+        if let Some((name, span)) = &block.trait_impl {
+            let first = repeated
+                .iter()
+                .filter_map(|other| other.trait_impl.as_ref())
+                .find(|(prev, _)| prev == name);
+            if let Some((_, prev_span)) = first {
+                let target = block.target.named_type_name().unwrap_or_default();
+                self.emit_duplicate(&format!("impl {name} for {target}"), *span, *prev_span);
+            }
+            return;
+        }
+        for method in &block.methods {
+            let first = repeated
+                .iter()
+                .filter(|other| other.trait_impl.is_none())
+                .flat_map(|other| &other.methods)
+                .find(|prev| prev.name == method.name);
+            if let Some(prev) = first {
+                self.emit_duplicate(&method.name, method.span, prev.span);
+            }
+        }
+    }
+
     fn emit_duplicate(&mut self, name: &str, span: ByteSpan, prev_span: ByteSpan) {
         self.diagnostics.push(
             Diagnostic::builder(
@@ -2419,6 +2465,14 @@ impl<'a> Lowerer<'a> {
                 .build(),
         );
     }
+}
+
+/// An `impl` block, for finding definitions that another block repeats.
+struct ImplBlock {
+    /// The target type with the block's type parameters open.
+    target: Ty,
+    trait_impl: Option<(String, ByteSpan)>,
+    methods: Vec<ast::Ident>,
 }
 
 // Share nested facts across aliases without copying the elements of flat lists.

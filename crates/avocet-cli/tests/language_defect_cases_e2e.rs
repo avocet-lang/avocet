@@ -239,6 +239,7 @@ cases! {
     contract_coalesce,
     contract_list_index,
     double_optional_type,
+    duplicate_impl_method,
     duration_direct_output,
     function_type_argument,
     main_signature,
