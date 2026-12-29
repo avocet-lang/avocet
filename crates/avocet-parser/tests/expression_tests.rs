@@ -49,3 +49,38 @@ fn a_spaced_less_than_compares() {
     assert_eq!(call_shape("pair<A, B>(d)"), (1, 2));
     assert_eq!(call_shape("wrap<Gen<A>>(d)"), (1, 1));
 }
+
+/// Inside parentheses and brackets, a brace after a name in the head of a statement is a struct
+/// literal; outside them it starts the block.
+#[test]
+fn delimiters_in_a_head_allow_struct_literals() {
+    let text = "fn f(s: S) {
+    if area(Size { w: 1, h: 2 }) > 1 {
+        g()
+    }
+    while s.check<i64>(Size { w: 1 }) {
+        g()
+    }
+    for x in all([Size { w: 1 }, Size { w: 2 }]) {
+        g()
+    }
+    for x in [Size { w: 1 }] {
+        g()
+    }
+    if m[Key { k: 1 }] == s {
+        g()
+    }
+    match area(Size {}) {
+        1 => g()
+        _ => g()
+    }
+}
+";
+    let source = SourceFile::new("t.avo", text);
+    let parsed = parse(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(avocet_parser::format_source(&source).unwrap(), text);
+
+    let source = SourceFile::new("t.avo", "fn f() {\n    if s { w: 1 } {\n    }\n}\n");
+    assert!(!parse(&source).diagnostics.is_empty());
+}

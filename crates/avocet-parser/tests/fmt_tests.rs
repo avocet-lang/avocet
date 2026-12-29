@@ -741,7 +741,7 @@ fn f(a: P) -> i64
     for i in 0..(P { x: 3 }).x {
         return i
     }
-    let b = if same((P { x: 1 }), [(P { x: 1 })]) {
+    let b = if same(P { x: 1 }, [P { x: 1 }]) {
         P { x: 4 }
     } else {
         P { x: 5 }

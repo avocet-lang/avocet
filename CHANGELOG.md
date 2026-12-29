@@ -78,6 +78,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Length contract of `std.par.zip_map`.** Lists of different lengths now trap with `E3012` in the JIT, Debug, Release, and GPU builds; the longer list was cut before. The check is left out only when the compiler proves the lengths equal. Programs that relied on the cut now stop. Native executables also print `E3012: contract precondition failed` for every unmet `requires`, which had no code before.
 - **`invariant` checks on transitively reached structs.** Records obtained through an intermediate module without a direct `use` of the defining module now also propagate their definitions, methods, trait impls, and `invariant` checks across JIT, Debug, LLVM Release, WASM, MCP, and LSP. Programs that relied on the missing check now stop.
 - **Comparisons read as type arguments.** `both(a < b, c > (d))` passes two comparisons. A `<` in an expression opens type arguments only when it is attached to the name before it.
+- **Struct literals in the head of `if`, `while`, `for`, and `match`.** A struct literal inside call arguments, an index, a list, or `old(...)` no longer needs parentheses, and `avocet fmt` no longer adds them.
 
 ## [0.1.6] - 2026-12-25
 

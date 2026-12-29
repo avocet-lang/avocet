@@ -36,7 +36,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 12f | P1 | [`T?` 자리의 값에 기대 타입 `T`가 전달되지 않음](2026-12-28-optional-slot-expected-type.md) | `let n: u8? = 5`, `[i64]? = []` 등을 거부하거나 코드 생성에서 실패 | 초안 |
 | 12g | P1 | [네이티브가 여러 종류의 불변식을 거부함](2026-12-28-invariant-conditions.md) | 리스트 길이, 옵션, 중첩 필드 등을 쓰는 불변식이 있으면 구조체를 만들 수 없음 | 초안 |
 | 12h | P1 | [`async` 블록의 `return`을 바깥 함수의 타입으로 검사함](2026-12-28-async-block-return-type.md) | 결과 타입이 바깥 함수와 다른 `async` 블록을 `E4001`로 거부 | 초안 |
-| 12j | P1 | [조건식 안의 호출 인자에 구조체 리터럴을 쓸 수 없음](2026-12-28-struct-literal-in-condition-call.md) | `if fits(Size { w: 1 })`를 `E1025`로 거부 | 초안 |
 | 12k | P1 | [맵 리터럴의 첫 키가 식이면 블록으로 읽음](2026-12-28-map-literal-first-key.md) | `{-1: "below"}`를 `E1023`으로 거부 | 초안 |
 | 12l | P1 | [비트 연산식의 리터럴이 기대 타입을 받지 못함](2026-12-28-bitwise-literal-expected-type.md) | `let mask: u8 = 1 << 3`을 `E4001`로 거부 | 초안 |
 | 12m | P1 | [`contains`와 `index_of`가 구조적 동등성을 지원하지 않음](2026-12-28-contains-structural-equality.md) | 원소가 레코드, 튜플, 옵션, 리스트면 `E4014` | 초안 |

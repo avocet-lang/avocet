@@ -195,4 +195,5 @@ cases! {
     contract_coalesce,
     contract_list_index,
     shift_precedence,
+    struct_literal_in_condition_call,
 }

@@ -2015,6 +2015,29 @@ impl<'a> Parser<'a> {
         Some(entry)
     }
 
+    /// Parses the inside of a delimiter. A brace there cannot start the block of an enclosing
+    /// `if`, `while`, `for` or `match` head, so struct literals need no parentheses.
+    fn parse_delimited<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = std::mem::replace(&mut self.allow_struct_lit, true);
+        let parsed = parse(self);
+        self.allow_struct_lit = prev;
+        parsed
+    }
+
+    /// The arguments of a call after its `(`, and the span of the `)`.
+    fn parse_call_args(&mut self, open: ByteSpan) -> (Vec<Expr>, ByteSpan) {
+        self.parse_delimited(|p| {
+            let mut args = Vec::new();
+            while !p.is_eof() && !p.check(&TokenKind::RParen) {
+                args.push(p.parse_call_arg());
+                if p.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            (args, p.expect_closing(&TokenKind::RParen, open, "'('"))
+        })
+    }
+
     /// One call argument: an expression, or a named argument `name: value`.
     fn parse_call_arg(&mut self) -> Expr {
         let TokenKind::Ident(name) = self.peek_kind().clone() else {
@@ -2043,18 +2066,7 @@ impl<'a> Parser<'a> {
         match self.peek_kind() {
             TokenKind::LParen if !self.current().leading_newline => {
                 let open = self.bump();
-                let mut args = Vec::new();
-                while !self.is_eof() && !self.check(&TokenKind::RParen) {
-                    let before = self.pos;
-                    args.push(self.parse_call_arg());
-                    if self.eat(&TokenKind::Comma).is_none() {
-                        break;
-                    }
-                    if self.pos == before {
-                        break;
-                    }
-                }
-                let close = self.expect_closing(&TokenKind::RParen, open.span, "'('");
+                let (args, close) = self.parse_call_args(open.span);
                 let span = lhs.span.merge(close);
                 Some(Expr {
                     kind: ExprKind::Call {
@@ -2101,18 +2113,7 @@ impl<'a> Parser<'a> {
                     });
                 }
                 let open = self.expect(&TokenKind::LParen, ErrorCode::E1020)?;
-                let mut args = Vec::new();
-                while !self.is_eof() && !self.check(&TokenKind::RParen) {
-                    let before = self.pos;
-                    args.push(self.parse_call_arg());
-                    if self.eat(&TokenKind::Comma).is_none() {
-                        break;
-                    }
-                    if self.pos == before {
-                        break;
-                    }
-                }
-                let close = self.expect_closing(&TokenKind::RParen, open.span, "'('");
+                let (args, close) = self.parse_call_args(open.span);
                 let span = lhs.span.merge(close);
                 Some(Expr {
                     kind: ExprKind::Call {
@@ -2125,7 +2126,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LBracket if !self.current().leading_newline => {
                 let open = self.bump();
-                let index = self.parse_expr();
+                let index = self.parse_delimited(Self::parse_expr);
                 let close = self.expect_closing(&TokenKind::RBracket, open.span, "'['");
                 let span = lhs.span.merge(close);
                 Some(Expr {
@@ -2553,12 +2554,8 @@ impl<'a> Parser<'a> {
                 let open = self.bump();
                 let mut elems = Vec::new();
                 while !self.is_eof() && !self.check(&TokenKind::RBracket) {
-                    let before = self.pos;
-                    elems.push(self.parse_expr());
+                    elems.push(self.parse_delimited(Self::parse_expr));
                     if self.eat(&TokenKind::Comma).is_none() {
-                        break;
-                    }
-                    if self.pos == before {
                         break;
                     }
                 }
@@ -3061,7 +3058,7 @@ impl<'a> Parser<'a> {
                 span: old_tok.span,
             };
         };
-        let inner = self.parse_expr();
+        let inner = self.parse_delimited(Self::parse_expr);
         let close = self.expect_closing(&TokenKind::RParen, open.span, "'('");
         let span = old_tok.span.merge(close);
         let raw_text = self.source.slice(span).trim().to_string();
