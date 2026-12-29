@@ -34,3 +34,4 @@
 | [0028](0028-contract-clause-calls.md) | 계약식에는 판정된 함수와 순수한 내장 연산을 허용한다 |
 | [0029](0029-associated-function-calls.md) | 사용자 타입의 연관 함수를 타입 이름으로 호출한다 |
 | [0030](0030-trait-contract-inheritance.md) | 트레이트 메서드의 계약을 구현 메서드가 물려받는다 |
+| [0031](0031-struct-field-visibility.md) | 구조체의 비공개 필드는 정의 모듈에서만 접근한다 |

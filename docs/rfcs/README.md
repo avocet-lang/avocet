@@ -31,7 +31,7 @@
 | [RFC-0025](0025-unified-value-storage-and-release.md) | 네이티브 값의 저장과 해제 분류 단일화 | Accepted | complete | 0.1.6 | [ADR-0025](../adr/0025-unified-value-storage-and-release.md) · [설계](../design/memory/release-plan.md) |
 | [RFC-0026](0026-avocet-stdlib-and-builtin-bindings.md) | Avocet 표준 라이브러리와 내장 구현 연결 | Draft | not-started | 미정 | 없음 |
 | [RFC-0027](0027-pool64.md) | Compact Pool과 `Pool64<T>` 도입 | Draft | not-started | 미정 | 없음 |
-| [RFC-0028](0028-struct-field-visibility.md) | 구조체 필드의 공개 범위 | Draft | not-started | 미정 | 없음 |
+| [RFC-0028](0028-struct-field-visibility.md) | 구조체 필드의 공개 범위 | Accepted | not-started | 미정 | [ADR-0031](../adr/0031-struct-field-visibility.md) · [설계](../design/frontend/struct-field-visibility.md) |
 | [RFC-0029](0029-native-build-support.md) | 패키지의 C 소스 빌드 | Accepted | not-started | 0.1.10 | [ADR-0027](../adr/0027-declarative-native-builds.md) · [설계](../design/tooling/native-build.md) |
 | [RFC-0030](0030-contract-clause-calls.md) | 계약식에서 허용할 호출 | Accepted | complete | 0.1.8 | [ADR-0028](../adr/0028-contract-clause-calls.md) |
 | [RFC-0031](0031-native-tensor-abi.md) | 패키지 C 커널의 텐서 접근과 런타임 함수 테이블 | Proposed | not-started | 0.1.9 | 없음 |
