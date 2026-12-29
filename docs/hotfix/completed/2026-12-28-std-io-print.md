@@ -1,6 +1,6 @@
 # Hotfix: `std.io.print`와 `std.io.println`이 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-8` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/std_io_print.avo`](../../testset/defects/std_io_print.avo)
+케이스: [`testset/defects/std_io_print.avo`](../../../testset/defects/std_io_print.avo)
 
 ```avocet
 use std.io
@@ -82,23 +82,23 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/std_io_print.avo`](../../testset/defects/std_io_print.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/std_io_print.avo`](../../../testset/defects/std_io_print.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 목록에 두 함수를 추가하고 전역 `print`, `println`과 같은 경로로 낮춘다. 전역으로만 제공할 계획이면 명세의 표를 고친다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 목록에 두 함수를 추가하고 전역 `print`, `println`과 같은 경로로 낮춘다. 전역으로만 제공할 계획이면 명세의 표를 고친다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “std.io writes standard output” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `std_io_print` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `avocet-lsp` 전체 | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+명세의 `std.io` 표에 있는 두 함수가 구현 목록에 없었다. 전역 함수의 검사를 `check_print_call`로 분리해 두 이름이 함께 쓴다. [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 별칭과 전체 경로, 출력할 수 없는 값을 확인한다.

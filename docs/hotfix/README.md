@@ -53,7 +53,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 13m | P1 | [`Ok(none) == Ok(none)`을 컴파일하지 못함](2026-12-28-ok-none-equality.md) | `Ok(none) == Ok(none)`과 `Ok([]) == Ok([])`이 `E4017` | 초안 |
 | 13n | P1 | [`clone()`을 쓸 수 없음](2026-12-28-clone-method.md) | 명세가 안내하는 `clone()`을 `E4008`이나 `E4017`로 거부 | 초안 |
 | 13o | P1 | [`[T?]`와 `Pool<T?>`에 `T` 값을 넣을 수 없음](2026-12-28-optional-element-insertion.md) | `[i64?]`의 `push(3)`이 `E4017`. `push(Some(3))`은 통과 | 초안 |
-| 13p | P1 | [`std.io.print`와 `std.io.println`이 없음](2026-12-28-std-io-print.md) | `std.io.println("x")`를 `E4002`로 거부 | 초안 |
 | 13q | P1 | [`TaskScope`를 받은 함수에서 태스크를 만들 수 없음](2026-12-28-scope-parameter-spawn.md) | `TaskScope` 매개변수의 `spawn`을 `E2044`로 거부 | 초안 |
 | 13r | P1 | [커널이 호출하는 함수에 반복문과 가변 변수를 쓸 수 없음](2026-12-28-kernel-function-body.md) | 커널이 호출하는 함수의 반복문과 가변 변수를 거부 | 초안 |
 | 13s | P1 | [커널에서 제네릭 함수를 호출하면 힙 타입으로 잘못 판단함](2026-12-28-kernel-generic-function.md) | `i64`로 호출한 제네릭 함수를 힙 타입 `T`로 보고 `E5010`으로 거부 | 초안 |

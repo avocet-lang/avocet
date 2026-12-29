@@ -267,7 +267,7 @@ fn functions(module: &str) -> &'static [&'static str] {
             "now", "unix_ms", "sleep", "sec", "ms", "us", "ns", "secs_f64",
         ],
         "std.env" => &["args", "var"],
-        "std.io" => &["eprint", "eprintln", "read_line"],
+        "std.io" => &["print", "println", "eprint", "eprintln", "read_line"],
         "std.process" => &["exit", "run"],
         _ => &[],
     }
@@ -621,6 +621,9 @@ impl BodyChecker<'_, '_> {
         }
         if module == "std.json" || module == "std.http" && field.name == "get_json" {
             return Some(self.check_json_call(module, field, type_args, args, span));
+        }
+        if module == "std.io" && matches!(field.name.as_str(), "print" | "println") {
+            return Some(self.check_print_call(&field.name, args, span));
         }
         let Some((params, ret)) = signature(module, &field.name) else {
             let available = functions(module);

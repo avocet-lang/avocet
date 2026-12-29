@@ -2913,6 +2913,44 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
+    /// `print(value)` and `println(value)`, also spelled `std.io.print` and `std.io.println`.
+    pub(super) fn check_print_call(
+        &mut self,
+        name: &str,
+        args: &[ast::Expr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let mut lowered_args: Vec<HirExpr> =
+            args.iter().map(|a| self.check_expr(a, None)).collect();
+        if lowered_args.len() != 1 {
+            self.lowerer.emit_error(
+                ErrorCode::E4003,
+                format!(
+                    "'{}' expects 1 argument, found {}.",
+                    name,
+                    lowered_args.len()
+                ),
+                span,
+                "expected 1 argument",
+            );
+        } else {
+            lowered_args[0] = self.check_printable_value(lowered_args[0].clone(), "print output");
+            if lowered_args[0].ty == Ty::U64 {
+                lowered_args[0] = Self::u64_to_string(lowered_args[0].clone());
+            }
+        }
+        HirExpr {
+            kind: HirExprKind::Call {
+                callee: HirCallee::BuiltinPrint {
+                    newline: name == "println",
+                },
+                args: lowered_args,
+            },
+            ty: Ty::Unit,
+            span,
+        }
+    }
+
     fn u64_to_string(value: HirExpr) -> HirExpr {
         let span = value.span;
         let spec = HirExpr {
@@ -6939,36 +6977,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 && self.lookup_local(&id.name).is_none()
                 && !self.lowerer.fn_map.contains_key(&id.name)
             {
-                let mut lowered_args: Vec<HirExpr> =
-                    args.iter().map(|a| self.check_expr(a, None)).collect();
-                if lowered_args.len() != 1 {
-                    self.lowerer.emit_error(
-                        ErrorCode::E4003,
-                        format!(
-                            "'{}' expects 1 argument, found {}.",
-                            id.name,
-                            lowered_args.len()
-                        ),
-                        span,
-                        "expected 1 argument",
-                    );
-                } else {
-                    lowered_args[0] =
-                        self.check_printable_value(lowered_args[0].clone(), "print output");
-                    if lowered_args[0].ty == Ty::U64 {
-                        lowered_args[0] = Self::u64_to_string(lowered_args[0].clone());
-                    }
-                }
-                return HirExpr {
-                    kind: HirExprKind::Call {
-                        callee: HirCallee::BuiltinPrint {
-                            newline: id.name == "println",
-                        },
-                        args: lowered_args,
-                    },
-                    ty: Ty::Unit,
-                    span,
-                };
+                return self.check_print_call(&id.name, args, span);
             }
 
             if matches!(id.name.as_str(), "Ok" | "Err" | "Some")

@@ -341,3 +341,30 @@ fn f() -> i64 { let x: S<str> = S.E<i64>
         rejects(source, code, text);
     }
 }
+
+/// `std.io.print` and `println` take what the global functions take.
+#[test]
+fn std_io_writes_like_the_global_functions() {
+    for source in [r#"use std.io
+fn f(x: u8, s: str, d: std.time.Duration) { io.print(x)
+ std.io.println(s)
+ io.println("{x}")
+ io.println(d) }"#]
+    {
+        accepts(source);
+    }
+}
+
+/// The rules are those of the global functions.
+#[test]
+fn std_io_rejects_values_that_cannot_be_printed() {
+    for (source, code, text) in [(
+        r#"use std.io
+struct P { n: i64 }
+fn f(p: P) { io.println(p) }"#,
+        "E4001",
+        "P",
+    )] {
+        rejects(source, code, text);
+    }
+}
