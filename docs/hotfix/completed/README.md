@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [두 트레이트의 메서드 이름이 같으면 제한을 통한 호출도 컴파일하지 못함](2026-12-28-trait-method-name-overlap.md) | `T: Named`로 한 트레이트만 지정한 호출도 `E4017` | 완료 |
 | [타입 매개변수가 있는 트레이트를 구현할 수 없음](2026-12-28-generic-trait-impl.md) | `impl Convert<str> for Celsius`를 `E4001`로 거부 | 완료 |
 | [표준 라이브러리 함수를 값으로 쓸 수 없음](2026-12-28-std-function-value.md) | `let root = std.math.sqrt`를 `E4002`로 거부 | 완료 |
 | [컬렉션 메서드에 variant 생성자와 클로저 변수를 넘길 수 없음](2026-12-28-variant-constructor-adapter.md) | `[1, 2].map(Command.Set)`을 `E4001`로 거부 | 완료 |

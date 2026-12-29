@@ -804,8 +804,12 @@ impl RcStats {
     }
 }
 
-/// A callee as the source spells it, for messages: `b#2.items.push` is `b.items.push`.
+/// A callee as the source spells it, for messages: `b#2.items.push` is `b.items.push`, and the
+/// trait method `.lib--Named-label` is `.label`.
 pub fn source_callee(callee: &str) -> String {
+    if let Some(method) = callee.strip_prefix('.') {
+        return format!(".{}", crate::source_method_name(method));
+    }
     let mut parts = callee.split('#');
     let mut out = parts.next().unwrap_or_default().to_string();
     for part in parts {

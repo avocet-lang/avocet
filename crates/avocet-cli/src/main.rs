@@ -4479,6 +4479,7 @@ fn fallback_cause(reason: &str) -> String {
             .iter()
             .any(|p| op.starts_with(p))
             && let Some((_, method)) = op.rsplit_once('.')
+            && let method = avocet_mir::source_method_name(method)
             && method.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
         {
             return format!("method '.{method}'");

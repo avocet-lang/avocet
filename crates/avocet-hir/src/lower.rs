@@ -3145,6 +3145,36 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         None
     }
 
+    /// `E4008` for `value.method(args)` when several traits of the type `name` declare `method`.
+    fn report_ambiguous_method(
+        &mut self,
+        name: &str,
+        method: &ast::Ident,
+        traits: &BTreeSet<&str>,
+        args: &[ast::Expr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let traits: Vec<String> = traits.iter().map(|t| format!("'{t}'")).collect();
+        self.lowerer.emit_error(
+            ErrorCode::E4008,
+            format!(
+                "Method '{}' of '{name}' is ambiguous: traits {} declare it.",
+                method.name,
+                traits.join(" and ")
+            ),
+            method.span,
+            "call it in a generic function whose bound names one of the traits",
+        );
+        for arg in args {
+            self.check_expr(arg, None);
+        }
+        HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        }
+    }
+
     fn display_show_call(&self, value: HirExpr) -> Option<HirExpr> {
         let type_name = value.ty.named_type_name()?;
         let is_show = |sig: &FnSig| {
@@ -3159,29 +3189,30 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             methods.into_iter().find(|sig| is_show(sig))
         };
         // A type parameter prints when one of its bounds is `Display`.
-        let bound = self
+        let bounds = self
             .active_generic_bounds
             .iter()
             .filter(|(param, _)| param == type_name)
-            .find_map(|(_, trait_name)| display_show(trait_name));
-        let is_mut_self = if let Some(sig) = bound {
-            sig.params[0].is_mut
-        } else {
-            let has_display = self.lowerer.trait_impls.iter().any(|(target, trait_name)| {
-                target == type_name && display_show(trait_name).is_some()
-            });
-            if !has_display {
-                return None;
-            }
-            let methods = self.lowerer.type_methods.get(type_name)?;
-            methods.iter().find(|m| is_show(&m.sig))?.sig.params[0].is_mut
-        };
+            .map(|(_, trait_name)| trait_name);
+        let impls = self
+            .lowerer
+            .trait_impls
+            .iter()
+            .filter(|(target, _)| target == type_name)
+            .map(|(_, trait_name)| trait_name);
+        // The first by name when several modules' `Display` traits apply.
+        let (trait_name, sig) = bounds
+            .chain(impls)
+            .filter_map(|trait_name| Some((trait_name.clone(), display_show(trait_name)?)))
+            .min_by(|a, b| a.0.cmp(&b.0))?;
+        let is_mut_self = sig.params[0].is_mut;
         let span = value.span;
         Some(HirExpr {
             kind: HirExprKind::Call {
                 callee: HirCallee::Method {
                     receiver: Box::new(value),
                     method: "show".into(),
+                    trait_name: Some(trait_name),
                     is_mut_self,
                     param_muts: Vec::new(),
                 },
@@ -5055,6 +5086,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: "len".into(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: Vec::new(),
                                 },
@@ -6810,6 +6842,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: field.name == "remove",
                                     param_muts: vec![false],
                                 },
@@ -6839,6 +6872,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: "keys".into(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: Vec::new(),
                                 },
@@ -6887,6 +6921,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                             callee: HirCallee::Method {
                                                 receiver: Box::new(checked_base),
                                                 method: field.name.clone(),
+                                                trait_name: None,
                                                 is_mut_self: false,
                                                 param_muts: vec![false; args.len()],
                                             },
@@ -6930,6 +6965,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self,
                                     param_muts: vec![false; lowered_args.len()],
                                 },
@@ -6973,6 +7009,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: "spawn".to_string(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: vec![false],
                                 },
@@ -6993,6 +7030,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: "cancel".into(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: Vec::new(),
                                 },
@@ -7060,6 +7098,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: vec![false],
                                 },
@@ -7129,6 +7168,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: vec![false],
                                 },
@@ -7194,6 +7234,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: vec![false],
                                 },
@@ -7283,9 +7324,25 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     _ => {}
                 }
                 if let Ty::Named { name, .. } = &checked_base.ty {
-                    if let Some(methods) = self.lowerer.type_methods.get(name).cloned()
-                        && let Some(mmeta) = methods.iter().find(|m| m.sig.name == field.name)
-                    {
+                    let candidates: Vec<MethodMeta> = self
+                        .lowerer
+                        .type_methods
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .filter(|m| m.sig.name == field.name)
+                        .cloned()
+                        .collect();
+                    // A method of the type itself comes before the methods of its traits.
+                    let own = candidates.iter().find(|m| m.trait_name.is_none());
+                    let declaring: BTreeSet<&str> = candidates
+                        .iter()
+                        .filter_map(|m| m.trait_name.as_deref())
+                        .collect();
+                    if own.is_none() && declaring.len() > 1 {
+                        return self.report_ambiguous_method(name, field, &declaring, args, span);
+                    }
+                    if let Some(mmeta) = own.or(candidates.first()) {
                         if mmeta.module.is_some() && !mmeta.is_pub {
                             self.lowerer.emit_error(
                                 ErrorCode::E4011,
@@ -7351,6 +7408,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: mmeta.trait_name.clone(),
                                     is_mut_self,
                                     param_muts,
                                 },
@@ -7362,12 +7420,21 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     }
 
                     // Check methods from active generic trait bounds (e.g. `x.format()` where `T: Printable`)
-                    let bound_traits: Vec<String> = self
+                    let bound_traits: BTreeSet<String> = self
                         .active_generic_bounds
                         .iter()
-                        .filter(|(p, _)| p == name)
+                        .filter(|(p, t)| {
+                            p == name
+                                && self.lowerer.lookup_trait_methods(t).is_some_and(|methods| {
+                                    methods.iter().any(|m| m.name == field.name)
+                                })
+                        })
                         .map(|(_, t)| t.clone())
                         .collect();
+                    if bound_traits.len() > 1 {
+                        let declaring = bound_traits.iter().map(String::as_str).collect();
+                        return self.report_ambiguous_method(name, field, &declaring, args, span);
+                    }
                     for trait_name in bound_traits {
                         if let Some(tmethods) = self.lowerer.lookup_trait_methods(&trait_name)
                             && let Some(tmethod) = tmethods.iter().find(|m| m.name == field.name)
@@ -7411,6 +7478,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     callee: HirCallee::Method {
                                         receiver: Box::new(checked_base),
                                         method: field.name.clone(),
+                                        trait_name: Some(trait_name),
                                         is_mut_self,
                                         param_muts,
                                     },
@@ -7440,6 +7508,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
                                     method: field.name.clone(),
+                                    trait_name: None,
                                     is_mut_self: false,
                                     param_muts: Vec::new(),
                                 },

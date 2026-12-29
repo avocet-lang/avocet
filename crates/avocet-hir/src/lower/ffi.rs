@@ -1150,6 +1150,7 @@ impl BodyChecker<'_, '_> {
                 callee: HirCallee::Method {
                     receiver: Box::new(receiver),
                     method: method.name.clone(),
+                    trait_name: None,
                     is_mut_self,
                     param_muts: vec![false; lowered.len()],
                 },

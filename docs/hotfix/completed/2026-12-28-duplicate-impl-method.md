@@ -97,4 +97,4 @@ error: Cranelift JIT failed: native code generation does not support 'read' yet
 
 중복 검사가 `impl` 블록 안에서만 이름을 모았다. 선언 단계에서 고유 메서드는 대상 타입이 겹치는 블록끼리, 트레이트 구현은 같은 트레이트끼리 비교한다. 제네릭 대상은 타입 매개변수를 와일드카드로 보므로 `impl<T> B<T>`와 `impl B<i64>`는 겹치고 `B<i64>`와 `B<str>`는 겹치지 않는다. [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 이 경우를 확인한다.
 
-다른 트레이트의 같은 이름 메서드는 [트레이트 메서드 이름 중복](../2026-12-28-trait-method-name-overlap.md)에서 다룬다.
+다른 트레이트의 같은 이름 메서드는 [트레이트 메서드 이름 중복](2026-12-28-trait-method-name-overlap.md)에서 다룬다.

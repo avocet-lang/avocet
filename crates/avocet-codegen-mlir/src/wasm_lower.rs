@@ -13,7 +13,7 @@ use std::fmt::Write;
 
 use crate::dialect::{MlirAttr, MlirModule, MlirOp, MlirType};
 use crate::llvm_lower::{emit_llvm_ir, verify_llvm_ir};
-use crate::wit::{WitGenerationReport, to_wit_ident};
+use crate::wit::{WitGenerationReport, wit_fn_ident};
 
 /// Summary statistics from the single-threaded non-atomic WASM RC pass.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -260,7 +260,7 @@ free_bb:
     out.push_str("attributes #1 = { alwaysinline nounwind willreturn }\n");
     for (idx, func) in module.functions.iter().enumerate() {
         if !func.is_private && func.name != "main" {
-            let wit_fn = to_wit_ident(&func.name);
+            let wit_fn = wit_fn_ident(&func.name);
             let _ = writeln!(
                 out,
                 "; wasm-export[{idx}]: @{} -> \"{}#{}({})\"",

@@ -726,7 +726,8 @@ fn check_fn_orphan_task_escapes(source: &SourceFile, f: &MirFn, diagnostics: &mu
             source,
             format!(
                 "Function '{}' cannot return '{}' (orphan tasks cannot escape their 'task.scope').",
-                f.sig.name, cap
+                crate::source_method_name(&f.sig.name),
+                cap
             ),
             f.sig.span,
             format!("cannot return '{cap}' across function boundary"),

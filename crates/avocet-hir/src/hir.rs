@@ -899,6 +899,8 @@ pub enum HirCallee {
     Method {
         receiver: Box<HirExpr>,
         method: String,
+        /// The trait whose implementation is called, named as [`HirImpl::trait_name`].
+        trait_name: Option<String>,
         is_mut_self: bool,
         param_muts: Vec<bool>,
     },

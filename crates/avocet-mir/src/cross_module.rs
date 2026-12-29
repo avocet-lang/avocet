@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use avocet_hir::{FnId, FnSig, HirEnum, HirEnumVariantKind, HirStruct, ModuleExport, Ty};
 
 use crate::mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirProgram, MirStmt, MirStringPart};
+use crate::mvs::trait_method_name;
 
 /// A concrete instance of a generic function that another module calls.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -105,15 +106,18 @@ impl CrossModuleGenerics {
                 for m in methods {
                     let generic =
                         !m.impl_generic_params.is_empty() || !m.sig.generic_params.is_empty();
-                    // Trait methods are reached through trait dispatch, which keeps the impl.
-                    if m.is_pub && generic && m.trait_name.is_none() {
+                    if m.is_pub && generic {
+                        let mut sig = m.sig.clone();
+                        if let Some(trait_name) = &m.trait_name {
+                            sig.name = trait_method_name(name, trait_name, &sig.name);
+                        }
                         imported_methods.insert(
-                            (ty.clone(), m.sig.name.clone()),
+                            (ty.clone(), sig.name.clone()),
                             ImportedMethod {
                                 module: name.clone(),
                                 impl_params: m.impl_generic_params.clone(),
                                 target: m.target_type.clone(),
-                                sig: m.sig.clone(),
+                                sig,
                             },
                         );
                     }
@@ -437,9 +441,7 @@ pub(crate) fn instance_roots(program: &MirProgram, cx: &CrossModuleGenerics) -> 
                     RootTemplate::Function(program.functions.iter().find(|f| generic(f, i))?.sig.id)
                 }
                 Some(ty) => program.impls.iter().enumerate().find_map(|(imp, block)| {
-                    if block.trait_name.is_some()
-                        || block.target_type.named_type_name() != Some(ty.as_str())
-                    {
+                    if block.target_type.named_type_name() != Some(ty.as_str()) {
                         return None;
                     }
                     let meth = block.methods.iter().position(|m| {

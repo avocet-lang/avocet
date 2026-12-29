@@ -168,7 +168,8 @@ struct Violation {
 #[derive(Default)]
 struct Judged {
     functions: Vec<(String, Option<ContractBlocker>)>,
-    methods: HashMap<(String, String), Option<ContractBlocker>>,
+    /// By type, trait and name.
+    methods: HashMap<(String, Option<String>, String), Option<ContractBlocker>>,
 }
 
 impl Lowerer<'_> {
@@ -188,7 +189,7 @@ impl Lowerer<'_> {
                 if let Some(ty) = imp.target_type.named_type_name() {
                     judged
                         .methods
-                        .entry((ty.to_string(), m.sig.name.clone()))
+                        .entry((ty.to_string(), imp.trait_name.clone(), m.sig.name.clone()))
                         .or_insert_with(|| m.sig.contract_blocker.clone());
                 }
             }
@@ -603,16 +604,19 @@ impl<'a, 'b> Walk<'a, 'b> {
                 self.user_call(name, blocker, span);
             }
             HirCallee::Method {
-                receiver, method, ..
+                receiver,
+                method,
+                trait_name,
+                ..
             } => {
                 self.expr(receiver);
-                self.method(receiver, method, span);
+                self.method(receiver, method, trait_name.as_ref(), span);
             }
             HirCallee::Dynamic(callee) => match &callee.kind {
                 // How expansions of built-in methods call the runtime.
                 HirExprKind::Field { base, field, .. } if callee.ty.is_error() => {
                     self.expr(base);
-                    self.method(base, field, span);
+                    self.method(base, field, None, span);
                 }
                 // A variant constructor only builds a value; the arguments are judged separately.
                 HirExprKind::Error | HirExprKind::EnumVariant { .. } => {}
@@ -630,7 +634,13 @@ impl<'a, 'b> Walk<'a, 'b> {
         }
     }
 
-    fn method(&mut self, receiver: &HirExpr, method: &str, span: ByteSpan) {
+    fn method(
+        &mut self,
+        receiver: &HirExpr,
+        method: &str,
+        trait_name: Option<&String>,
+        span: ByteSpan,
+    ) {
         let owner = match &receiver.ty {
             Ty::Str => "str",
             Ty::List(_) => "[T]",
@@ -645,18 +655,17 @@ impl<'a, 'b> Walk<'a, 'b> {
                         format!("calls a trait method of type parameter '{name}' here"),
                     );
                 }
-                let declared = self
-                    .lowerer
-                    .type_methods
-                    .get(name)
-                    .and_then(|methods| methods.iter().find(|m| m.sig.name == method));
+                let declared = self.lowerer.type_methods.get(name).and_then(|methods| {
+                    methods
+                        .iter()
+                        .find(|m| m.sig.name == method && m.trait_name.as_ref() == trait_name)
+                });
                 if let Some(declared) = declared {
                     if declared.sig.is_async {
                         return;
                     }
-                    let local = self
-                        .clause
-                        .and_then(|judged| judged.methods.get(&(name.clone(), method.into())));
+                    let key = (name.clone(), trait_name.cloned(), method.to_string());
+                    let local = self.clause.and_then(|judged| judged.methods.get(&key));
                     let blocker = match local {
                         Some(blocker) => blocker.clone(),
                         None => declared.sig.contract_blocker.clone(),

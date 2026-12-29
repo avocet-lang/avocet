@@ -33,8 +33,10 @@ pub(crate) fn register_clause_trap(
         .iter()
         .find(|c| c.span == span)
         .ok_or_else(|| format!("unknown contract clause of '{}'", f.sig.name))?;
-    let (name, text) = (f.sig.name.clone(), clause.raw_text.clone());
-    let symbol = f.sig.to_context_symbol();
+    let mut sig = f.sig.clone();
+    sig.name = avocet_mir::source_method_name(&f.sig.name).to_string();
+    let symbol = sig.to_context_symbol();
+    let (name, text) = (sig.name, clause.raw_text.clone());
     let id = match clause.kind {
         ContractKind::Requires => traps.register_precondition(name, text, span, symbol),
         ContractKind::Ensures => traps.register_postcondition(name, text, span, f.sig.span, symbol),

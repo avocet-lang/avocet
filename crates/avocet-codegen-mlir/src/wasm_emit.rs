@@ -19,7 +19,7 @@ use crate::dialect::{
 };
 use crate::wasm_runtime::*;
 use crate::wasm_system::{self, Operation, Return as SystemReturn, Value as SystemValue};
-use crate::wit::{WitGenerationReport, to_wit_ident};
+use crate::wit::{WitGenerationReport, wit_fn_ident};
 
 // ============================================================================
 // WebAssembly Binary Constants (Core 1.0 & Component Model 0.2)
@@ -590,7 +590,7 @@ pub(crate) fn emit_wasm_module(
             exports.push((f.name.clone(), EXPORT_FUNC, fn_idx));
             exported_functions.push(f.name.clone());
         }
-        let kebab = to_wit_ident(&f.name);
+        let kebab = wit_fn_ident(&f.name);
         if kebab != f.name && seen_export_names.insert(kebab.clone()) {
             exports.push((kebab.clone(), EXPORT_FUNC, fn_idx));
             exported_functions.push(kebab);

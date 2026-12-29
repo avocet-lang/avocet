@@ -2,7 +2,8 @@
 //! Debug and an LLVM Release executable and, unless WASM lacks a feature that it uses, in a WASM
 //! component. The `.json` next to a case states the result that every backend must give. The
 //! programs in `defect_edges` cover the forms that the reproductions leave out. Their tests
-//! pass, except those after a comment line with the code of the expected trap (`// E3021`).
+//! pass, except those after a comment line with the code of the expected trap (`// E3021`). The
+//! modules that a program uses are in the directory of its name.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -158,7 +159,8 @@ fn check_source(name: &str, path: &Path, expected: &Expected, wasm: bool) {
     for (test, code) in &expected.tests {
         let result = if code.is_none() { "ok" } else { "FAILED" };
         assert!(
-            text.contains(&format!("test \"{test}\" ... {result} (")),
+            // With other modules, the module's name comes before the test's.
+            text.contains(&format!("{test}\" ... {result} (")),
             "{test}: {text}"
         );
         if let Some(code) = code {
@@ -172,6 +174,14 @@ fn check_source(name: &str, path: &Path, expected: &Expected, wasm: bool) {
     let source = dir.join("main.avo");
     let program = native_program(&fs::read_to_string(path).unwrap(), expected.tests.len());
     fs::write(&source, program).unwrap();
+    let modules = path.with_extension("");
+    if modules.is_dir() {
+        fs::create_dir(dir.join(name)).unwrap();
+        for module in fs::read_dir(&modules).unwrap() {
+            let module = module.unwrap();
+            fs::copy(module.path(), dir.join(name).join(module.file_name())).unwrap();
+        }
+    }
     for (profile, flags) in [("debug", &[][..]), ("release", &["--release"][..])] {
         let target = dir.join(format!("{profile}{}", std::env::consts::EXE_SUFFIX));
         check_program(expected, &source, flags, &target, || Command::new(&target));
@@ -255,6 +265,7 @@ edges! {
     sort_by_function_value: native,
     sorted_widths: native,
     std_function_values,
+    trait_overlap,
     type_bounds,
     unit_returns,
     variant_instances,
@@ -303,6 +314,7 @@ cases! {
     string_compound_assignment,
     struct_literal_in_condition_call,
     trait_impl_mut_mismatch,
+    trait_method_name_overlap,
     type_argument_count,
     type_parameter_bounds,
     u64_literal_conversion,

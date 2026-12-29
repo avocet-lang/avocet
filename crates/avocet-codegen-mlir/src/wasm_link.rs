@@ -302,10 +302,10 @@ impl<'a> Scope<'a> {
                 .iter()
                 .filter(|m| m.sig.generic_params.is_empty())
             {
-                let linked = match &imp.trait_name {
-                    _ if scope.is_entry => m.cfg.name.clone(),
-                    Some(tr) => format!("<{target} as {tr}>.{}", m.sig.name),
-                    None => format!("{target}.{}", m.sig.name),
+                let linked = if scope.is_entry {
+                    m.cfg.name.clone()
+                } else {
+                    format!("{target}.{}", m.sig.name)
                 };
                 if let Some(ty) = target.named_type_name() {
                     scope

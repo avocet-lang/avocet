@@ -10,6 +10,7 @@ use crate::ty::Ty;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportedMethod {
     pub is_pub: bool,
+    /// The trait of the implementation, qualified by its module.
     pub trait_name: Option<String>,
     pub impl_generic_params: Vec<String>,
     pub target_type: Ty,
@@ -134,13 +135,17 @@ impl ModuleExport {
         for imp in &hir.impls {
             let q_target = qualify_ty(&imp.target_type, &local_types, &module_path);
             if let Some(type_name) = q_target.named_type_name() {
-                if let Some(tname) = &imp.trait_name {
-                    let q_trait = if local_types.contains(tname) {
+                let trait_name = imp.trait_name.as_ref().map(|tname| {
+                    if hir.traits.iter().any(|t| t.name == *tname) {
                         format!("{module_path}.{tname}")
                     } else {
                         tname.clone()
-                    };
-                    export.trait_impls.insert((type_name.to_string(), q_trait));
+                    }
+                });
+                if let Some(trait_name) = &trait_name {
+                    export
+                        .trait_impls
+                        .insert((type_name.to_string(), trait_name.clone()));
                 }
                 let entry = export
                     .methods_by_type
@@ -151,7 +156,7 @@ impl ModuleExport {
                     let is_pub = imp.trait_name.is_some() || m.sig.is_pub;
                     entry.push(ExportedMethod {
                         is_pub,
-                        trait_name: imp.trait_name.clone(),
+                        trait_name: trait_name.clone(),
                         impl_generic_params: imp.generic_params.clone(),
                         target_type: q_target.clone(),
                         sig: qualify_fn_sig(&m.sig, &local_types, &module_path),

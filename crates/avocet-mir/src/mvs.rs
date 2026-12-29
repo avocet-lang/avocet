@@ -22,12 +22,22 @@ use crate::mir::{
     MirStructLitField, MirTest, RootPlace,
 };
 
-/// The CFG name of a method, unique among the bodies of its module.
-fn method_name(imp: &HirImpl, m: &HirFn) -> String {
-    match &imp.trait_name {
-        Some(tr) => format!("<{} as {}>.{}", imp.target_type, tr, m.sig.name),
-        None => format!("{}.{}", imp.target_type, m.sig.name),
-    }
+/// The name of method `method` of trait `trait_name` in MIR (`lib--Named-label`). `trait_name` is
+/// as module `module` spells it. The trait is part of the name because a type can implement
+/// several traits that declare the same method. The name has no `.`, which ends the receiver in
+/// a callee, and no identifier has a `-`, so it is never the name of a built-in method.
+pub(crate) fn trait_method_name(module: &str, trait_name: &str, method: &str) -> String {
+    let owner = if module.is_empty() || trait_name.contains('.') {
+        trait_name.replace('.', "--")
+    } else {
+        format!("{module}.{trait_name}").replace('.', "--")
+    };
+    format!("{owner}-{method}")
+}
+
+/// The name in the source of a method that MIR calls `method`.
+pub fn source_method_name(method: &str) -> &str {
+    method.rsplit('-').next().unwrap_or(method)
 }
 
 pub(crate) struct MirBuilder<'a> {
@@ -38,11 +48,13 @@ pub(crate) struct MirBuilder<'a> {
     structs: &'a [HirStruct],
     const_indices: HashMap<String, String>,
     current_fn_ret_has_ref: bool,
+    /// The module being lowered; empty for a single file.
+    module: &'a str,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
 impl<'a> MirBuilder<'a> {
-    pub(crate) fn new(source: &'a SourceFile, hir: &'a HirProgram) -> Self {
+    pub(crate) fn new(source: &'a SourceFile, hir: &'a HirProgram, module: &'a str) -> Self {
         let fn_sigs = hir.functions.iter().map(|f| f.sig.clone()).collect();
         let const_indices =
             collect_const_index_values(hir.imported_consts.iter().chain(&hir.consts));
@@ -54,8 +66,23 @@ impl<'a> MirBuilder<'a> {
             structs: &hir.structs,
             const_indices,
             current_fn_ret_has_ref: false,
+            module,
             diagnostics: Vec::new(),
         }
+    }
+
+    /// The signature of method `m` of `imp`, under the name that calls use.
+    fn method_sig(&self, imp: &HirImpl, m: &HirFn) -> FnSig {
+        let mut sig = m.sig.clone();
+        if let Some(trait_name) = &imp.trait_name {
+            sig.name = trait_method_name(self.module, trait_name, &sig.name);
+        }
+        sig
+    }
+
+    /// The CFG name of a method, unique among the bodies of its module.
+    fn method_body_name(&self, imp: &HirImpl, m: &HirFn) -> String {
+        format!("{}.{}", imp.target_type, self.method_sig(imp, m).name)
     }
 
     /// Generates the functions of the contract clauses of `f` into `clauses`.
@@ -106,7 +133,8 @@ impl<'a> MirBuilder<'a> {
             .iter()
             .flat_map(|imp| imp.methods.iter().map(move |m| (imp, m)))
             .map(|(imp, m)| {
-                self.lower_contracts(m, method_name(imp, m), &imp.generic_params, &mut clauses)
+                let owner = self.method_body_name(imp, m);
+                self.lower_contracts(m, owner, &imp.generic_params, &mut clauses)
             })
             .collect();
         self.fn_sigs.extend(clauses.iter().map(|f| f.sig.clone()));
@@ -161,10 +189,10 @@ impl<'a> MirBuilder<'a> {
                 self.check_escaping_tail_expr(&body, &m.locals);
                 self.current_fn_ret_has_ref = false;
                 let contracts = method_contracts.next().unwrap_or_default();
-                let name = method_name(imp, m);
+                let name = self.method_body_name(imp, m);
                 let cfg = cfg_ctx.build_fn_cfg(name, &m.sig, &m.locals, &contracts, &body);
                 methods.push(MirFn {
-                    sig: m.sig.clone(),
+                    sig: self.method_sig(imp, m),
                     locals: m.locals.clone(),
                     contracts,
                     body,
@@ -582,6 +610,7 @@ impl<'a> MirBuilder<'a> {
             HirCallee::Method {
                 receiver,
                 method,
+                trait_name,
                 is_mut_self,
                 param_muts,
             } => {
@@ -592,7 +621,10 @@ impl<'a> MirBuilder<'a> {
                 (
                     MirCallee::Method {
                         receiver: Box::new(mir_recv),
-                        method: method.clone(),
+                        method: match trait_name {
+                            Some(trait_name) => trait_method_name(self.module, trait_name, method),
+                            None => method.clone(),
+                        },
                         is_mut_self: *is_mut_self,
                     },
                     Some(param_muts.as_slice()),

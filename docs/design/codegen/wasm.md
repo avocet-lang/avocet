@@ -69,7 +69,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - `trim`·`trim_start`·`trim_end`는 UTF-8 코드 포인트를 읽고 Unicode `White_Space`를 양쪽 또는 지정된 쪽에서 제거해 새 문자열을 만든다. 공백 구간은 [`build.rs`](../../../crates/avocet-codegen-mlir/build.rs)가 네이티브와 같은 Rust `char::is_whitespace`에서 빌드 시 생성한다. 공백만 있거나 빈 입력인 경우에도 네이티브와 같은 빈 문자열이다.
 - 다른 모듈의 공개 `const`는 정의한 모듈이 `ModuleExport`에 계산된 리터럴로 싣고, 가져오는 모듈의 HIR·MIR이 `imported_consts`에 `module.NAME`으로 보관한다. 모든 백엔드가 이 값으로 본문, 파생 상수와 계약식의 참조를 푼다. 구조체 `invariant`가 읽는 상수는 정의한 모듈의 값으로 미리 치환해, 가져온 모듈의 같은 이름 상수와 섞이지 않게 한다. 하강 전에 CFG 피연산자의 상수를 리터럴로 바꾸므로 `u64` 비교도 리터럴의 부호를 따른다. [`modules.rs`](../../../crates/avocet-hir/src/modules.rs), [`language_imported_const_e2e.rs`](../../../crates/avocet-cli/tests/language_imported_const_e2e.rs)
 - 여러 모듈은 코어 모듈 하나로 링크한다. 하강 전에 [`wasm_link.rs`](../../../crates/avocet-codegen-mlir/src/wasm_link.rs)가 진입 모듈의 MIR에 다른 모듈의 구체 함수와 메서드를 더한다.
-  - 이름: 함수는 `module.fn`, 메서드는 `module.Type.method`와 `<module.Type as Trait>.method`, 제네릭 메서드 인스턴스는 `module.Type<인자>.method`다. 본문의 타입은 진입 모듈의 표기로 바꾼다. 모듈마다 만든 같은 타입의 동등 비교 함수는 하나만 둔다.
+  - 이름: 함수는 `module.fn`, 메서드는 `module.Type.method`, 트레이트 메서드는 `module.Type.module--Trait-method`, 제네릭 메서드 인스턴스는 `module.Type<인자>.method`다. 본문의 타입은 진입 모듈의 표기로 바꾼다. 모듈마다 만든 같은 타입의 동등 비교 함수는 하나만 둔다.
   - 상수: 본문, 계약식과 `invariant`의 상수는 정의한 모듈의 값으로 먼저 바꾼다.
   - 범위: 진입 모듈의 함수에서 도달하는 본문만 남긴다. 그래서 쓰지 않는 함수의 미지원 기능은 빌드를 막지 않는다. 도달한 본문의 `E4017`은 그 모듈의 소스 위치를 가리킨다.
   - 공개 범위: WIT에는 진입 모듈의 공개 선언과 그 공개 시그니처·필드·분기에서 직접·간접으로 도달하는 다른 모듈의 공개 레코드·enum을 넣는다. 링크한 함수와 공개 시그니처에 나오지 않는 다른 모듈의 타입은 공개하지 않는다. [`wasm_cross_module_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs)

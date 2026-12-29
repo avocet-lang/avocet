@@ -158,32 +158,37 @@ fn imported_fns<'a>(
             imports.push((callee, module_fn_symbol(name, &function.sig.name), function));
             continue;
         }
-        // A method of another module's type: `module.Type::method`.
+        // A method of another module's type: `module.Type::method`. Any other module can implement
+        // a trait for the type.
         let Some((qualified, method)) = callee.split_once("::") else {
             continue;
         };
-        let target = module
+        let mut others = module
             .project
             .iter()
-            .filter(|(name, _)| name != module.name)
-            .filter_map(|(name, mir)| {
-                let ty = qualified.strip_prefix(name.as_str())?.strip_prefix('.')?;
-                mir.impls
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, imp)| {
-                        imp.generic_params.is_empty() && impl_type_name(&imp.target_type) == ty
-                    })
-                    .find_map(|(imp_idx, imp)| {
-                        let (m_idx, m) = imp.methods.iter().enumerate().find(|(_, m)| {
+            .filter(|(name, _)| name != module.name);
+        let target = others.find_map(|(name, mir)| {
+            let own = qualified
+                .strip_prefix(name.as_str())
+                .and_then(|rest| rest.strip_prefix('.'));
+            let implements = |imp: &avocet_mir::MirImpl| {
+                let ty = impl_type_name(&imp.target_type);
+                imp.generic_params.is_empty() && (Some(ty.as_str()) == own || ty == qualified)
+            };
+            mir.impls
+                .iter()
+                .enumerate()
+                .filter(|(_, imp)| implements(imp))
+                .find_map(|(imp_idx, imp)| {
+                    let (m_idx, m) =
+                        imp.methods.iter().enumerate().find(|(_, m)| {
                             m.sig.name == method && m.sig.generic_params.is_empty()
                         })?;
-                        Some((name, ty, imp_idx, m_idx, m))
-                    })
-            })
-            .max_by_key(|(name, ..)| name.len());
-        if let Some((name, ty, imp_idx, m_idx, m)) = target {
-            let symbol = method_symbol(Some(name), imp_idx, m_idx, ty, method);
+                    let ty = impl_type_name(&imp.target_type);
+                    Some((method_symbol(Some(name), imp_idx, m_idx, &ty, method), m))
+                })
+        });
+        if let Some((symbol, m)) = target {
             imports.push((callee.clone(), symbol, m));
         }
     }

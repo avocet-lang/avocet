@@ -79,9 +79,17 @@ pub fn source_function(name: &str) -> String {
         .iter()
         .find_map(|(prefix, part)| {
             let (owner, _) = name.strip_prefix(prefix)?.rsplit_once('$')?;
+            // `Item.lib--Named-label` is `Item.label`.
+            let owner = match owner.rsplit_once('-') {
+                Some((owner, method)) => {
+                    let (ty, _) = owner.rsplit_once('.').unwrap_or((owner, ""));
+                    format!("{ty}.{method}")
+                }
+                None => owner.to_string(),
+            };
             Some(format!("{part} of {}", owner.replace('$', ".")))
         })
-        .unwrap_or_else(|| name.to_string())
+        .unwrap_or_else(|| crate::source_method_name(name).to_string())
 }
 
 /// Whether a call of `callee` leaves the reference counts of its arguments as they were: the

@@ -15,7 +15,7 @@ pub(crate) use fbip::{
 pub(crate) use state::frame_var_offset;
 use state::{AsyncFrameLayout, BodyBindings, BodyConfig, DescriptorTarget};
 
-use avocet_mir::{MirBlock, MirCfgBody, MirFn};
+use avocet_mir::{MirBlock, MirCfgBody, MirFn, source_method_name};
 use cranelift_codegen::ir::{
     AbiParam, InstBuilder, MemFlags, StackSlotData, StackSlotKind, Type, types,
 };
@@ -292,7 +292,7 @@ pub(crate) fn compile_user_fn<M: Module>(
     if mir_fn.sig.is_async && !meta.owned_cfg_fns.contains(&func_id) {
         return Err(format!(
             "async function '{}' needs a native poll frame",
-            mir_fn.sig.name
+            source_method_name(&mir_fn.sig.name)
         ));
     }
     if use_fbip_cfg_path(mir_fn) && meta.cfg_callees.values().any(|(id, _)| *id == func_id) {
@@ -369,11 +369,12 @@ pub(crate) fn compile_user_fn<M: Module>(
     Err(match jit_ownership::rejection(&mir_fn.cfg) {
         Some(rejection) => format!(
             "native code generation does not support {} in '{}' yet",
-            rejection.what, mir_fn.sig.name
+            rejection.what,
+            source_method_name(&mir_fn.sig.name)
         ),
         None => format!(
             "native code generation does not support '{}' yet",
-            mir_fn.sig.name
+            source_method_name(&mir_fn.sig.name)
         ),
     })
 }

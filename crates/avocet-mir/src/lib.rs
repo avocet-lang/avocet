@@ -63,6 +63,7 @@ pub use large_functions::LARGE_FUNCTION_INSTS;
 pub use map_value::{MapValuePlan, MapValuePlanner, UnsupportedMapValue};
 pub use mir::*;
 pub use monomorph::monomorphize_program;
+pub use mvs::source_method_name;
 pub use par_kernel::{
     ImportedKernelFns, KernelFnRejection, KernelFnTemplate, export_kernel_fns, hir_uses_std_par,
 };
@@ -137,7 +138,7 @@ fn lower_with_imports(
         with_foreign = extended;
         &with_foreign
     };
-    let mut builder = mvs::MirBuilder::new(source, hir);
+    let mut builder = mvs::MirBuilder::new(source, hir, &generics.module);
     let mut program = builder.lower_and_verify(hir);
     inline::run_hot_inlining_pass(source, &mut program, true);
     async_lower::run_async_and_task_scope_pass(source, &mut program, &mut builder.diagnostics);
@@ -420,6 +421,7 @@ test "aliasing" {
             "rows[i].items.push"
         );
         assert_eq!(source_callee("xs.push"), "xs.push");
+        assert_eq!(source_callee(".lib--Named-label"), ".label");
     }
 
     #[test]

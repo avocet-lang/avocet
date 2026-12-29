@@ -938,3 +938,55 @@ fn main() {}"#,
         rejects(source, code, text);
     }
 }
+
+/// Hotfix 13a: only a bound says which of the traits a call means.
+#[test]
+fn a_method_of_two_traits_is_ambiguous_on_the_type() {
+    for (source, code, text) in [
+        (
+            r#"trait A {
+    fn label(self) -> str
+}
+trait B {
+    fn label(self) -> str
+}
+struct C {
+    n: i64
+}
+impl A for C {
+    fn label(self) -> str { return "a" }
+}
+impl B for C {
+    fn label(self) -> str { return "b" }
+}
+fn main() {
+    let s = C { n: 1 }.label()
+}"#,
+            "E4008",
+            "traits 'A' and 'B' declare it",
+        ),
+        (
+            r#"trait A {
+    fn label(self) -> str
+}
+trait B {
+    fn label(self) -> str
+}
+struct C {
+    n: i64
+}
+impl A for C {
+    fn label(self) -> str { return "a" }
+}
+impl B for C {
+    fn label(self) -> str { return "b" }
+}
+fn both<T: A + B>(value: T) -> str { return value.label() }
+fn main() {}"#,
+            "E4008",
+            "traits 'A' and 'B' declare it",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

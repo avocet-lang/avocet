@@ -1,0 +1,89 @@
+use trait_overlap.lib as lib
+use trait_overlap.other as other
+
+struct Own {
+    id: i64
+}
+
+trait Named {
+    fn label(self) -> str
+}
+
+trait Counter {
+    fn step(mut self, by: i64)
+        requires by > 0
+}
+
+trait Resetter {
+    fn step(mut self, by: i64)
+}
+
+impl Named for Own {
+    fn label(self) -> str { return "main {self.id}" }
+}
+
+impl lib.Named for Own {
+    fn label(self) -> str { return "lib {self.id}" }
+}
+
+impl other.Named for Own {
+    fn label(self) -> str { return "other {self.id}" }
+}
+
+impl Own {
+    fn label(self) -> str { return "own" }
+}
+
+impl Counter for Own {
+    fn step(mut self, by: i64)
+        requires by > 0
+    {
+        self.id += by
+    }
+}
+
+impl Resetter for Own {
+    fn step(mut self, by: i64) { self.id = by }
+}
+
+fn mine<T: Named>(value: T) -> str { return value.label() }
+
+fn count<T: Counter>(value: mut T, by: i64) { value.step(by) }
+
+fn reset<T: Resetter>(value: mut T, by: i64) { value.step(by) }
+
+test "a type of this module and the traits of three modules" {
+    let own = Own { id: 1 }
+    assert own.label() == "own"
+    assert mine(own) == "main 1"
+    assert lib.name_of(own) == "lib 1"
+    assert other.other_name(own) == "other 1"
+}
+
+test "a type of another module" {
+    let item = lib.Item { id: 2 }
+    assert lib.name_of(item) == "named 2"
+    assert lib.price_of(item) == "priced 2"
+    assert other.other_name(item) == "other 2"
+}
+
+test "a generic implementation of another module" {
+    let boxed = lib.Box { value: 3 }
+    assert boxed.label() == "box"
+    assert lib.name_of(boxed) == "box"
+}
+
+test "methods that change the receiver" {
+    let mut own = Own { id: 1 }
+    count(own, 4)
+    assert own.id == 5
+    reset(own, 0)
+    assert own.id == 0
+}
+
+// E3012
+test "each implementation keeps its contract" {
+    let mut own = Own { id: 1 }
+    reset(own, -1)
+    count(own, -1)
+}
