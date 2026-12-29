@@ -19,7 +19,7 @@
 
 | 범위 | 변경 파일 |
 | --- | --- |
-| MIR과 Cranelift | [`cfg_builder.rs`](../../../crates/avocet-mir/src/cfg_builder.rs), [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs), [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs) |
+| MIR과 Cranelift | [`cfg_builder.rs`](../../../crates/avocet-mir/src/cfg_builder.rs), [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/value_ops.rs), [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs) |
 | LLVM | [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`native_release.rs`](../../../crates/avocet-codegen-mlir/src/native_release.rs) |
 | 런타임 | [`values.rs`](../../../runtime/avocet-rt/src/values.rs), [`collections.rs`](../../../runtime/avocet-rt/src/collections.rs), [`alloc.rs`](../../../runtime/avocet-rt/src/alloc.rs) |
 | 새 테스트 | [`collections_map_borrowed_iteration_e2e.rs`](../../../crates/avocet-cli/tests/collections_map_borrowed_iteration_e2e.rs), [동기 입력](../../../tests/llvm_values/map_borrowed_iteration.avo), [비동기 입력](../../../tests/llvm_values/map_borrowed_iteration_async.avo) |

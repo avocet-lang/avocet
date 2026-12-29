@@ -7,23 +7,29 @@
 //! reference, a shared-atomic or pinned object, a constant or a stack object of another frame)
 //! takes the copy.
 
-use super::{
-    FuncRef, FunctionBuilder, InstBuilder, LocalRtRefs, MemFlags, ProgramMeta, StackSlotData,
-    StackSlotKind, Ty, Value, load_layout_value, store_layout_value,
+use avocet_hir::Ty;
+use avocet_mir::{MirOperand, MirPlace};
+use cranelift_codegen::ir::{
+    Block, FuncRef, InstBuilder, MemFlags, StackSlotData, StackSlotKind, Value, types,
 };
-use super::{jit_ownership, types};
-use cranelift_codegen::ir::Block;
+use cranelift_frontend::FunctionBuilder;
+
+use crate::checked_ops::emit_trap_return;
+use crate::meta::ProgramMeta;
+use crate::runtime_abi::LocalRtRefs;
+use crate::support::ownership as jit_ownership;
+use crate::value_ops::{load_layout_value, store_layout_value};
 
 /// The runtime copies of the `std.collections` and `std.arena` layouts.
 #[derive(Clone, Copy)]
-pub(super) struct CowRefs {
+pub(crate) struct CowRefs {
     map_copy: FuncRef,
-    pub(super) list_copy: FuncRef,
+    pub(crate) list_copy: FuncRef,
     arena_copy: FuncRef,
 }
 
 impl CowRefs {
-    pub(super) fn from_core(mut core: impl FnMut(&str) -> Option<FuncRef>) -> Result<Self, String> {
+    pub(crate) fn from_core(mut core: impl FnMut(&str) -> Option<FuncRef>) -> Result<Self, String> {
         let mut get = |symbol: &str| {
             core(symbol).ok_or_else(|| format!("runtime symbol '{symbol}' is not in CORE_FNS"))
         };
@@ -37,10 +43,10 @@ impl CowRefs {
 
 /// The objects an update of `place` writes into, root first, ending with `place` itself:
 /// `o.inner.items` gives `o`, `o.inner` and `o.inner.items`.
-pub(super) fn place_path(place: &super::MirPlace) -> Vec<&super::MirPlace> {
+pub(crate) fn place_path(place: &MirPlace) -> Vec<&MirPlace> {
     let mut out = vec![place];
     let mut cur = place;
-    while let super::MirPlace::Field { base, .. } | super::MirPlace::Index { base, .. } = cur {
+    while let MirPlace::Field { base, .. } | MirPlace::Index { base, .. } = cur {
         out.push(base.as_ref());
         cur = base;
     }
@@ -50,13 +56,13 @@ pub(super) fn place_path(place: &super::MirPlace) -> Vec<&super::MirPlace> {
 
 /// The receiver a builtin method call updates in place: a list for `push`, `insert`, `remove`,
 /// and `clear`, a pool for `insert`, `set`, `remove` and `clear`. `None` for other calls.
-pub(super) fn updated_receiver<'a>(
+pub(crate) fn updated_receiver<'a>(
     callee: &str,
-    receiver_ty: impl FnOnce(&super::MirPlace) -> Option<Ty>,
+    receiver_ty: impl FnOnce(&MirPlace) -> Option<Ty>,
     args: &'a [avocet_mir::MirCfgArg],
-) -> Option<&'a super::MirPlace> {
+) -> Option<&'a MirPlace> {
     let method = callee.strip_prefix('.')?;
-    let super::MirOperand::Place(place) = &args.first()?.operand else {
+    let MirOperand::Place(place) = &args.first()?.operand else {
         return None;
     };
     let ty = receiver_ty(place)?;
@@ -74,7 +80,7 @@ pub(super) fn updated_receiver<'a>(
 }
 
 /// Whether copy-on-write can copy a value of type `ty`.
-pub(super) fn copyable(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
+pub(crate) fn copyable(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
     matches!(ty, Ty::List(_) | Ty::Tuple(_) | Ty::Map { .. })
         || jit_ownership::pool_elem(ty).is_some()
         || meta.struct_def(ty).is_some()
@@ -83,7 +89,7 @@ pub(super) fn copyable(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
 /// Branches on whether the object `value` points to is shared. Returns `(shared, done)`: the
 /// builder is left in `shared`, which must end with a jump to `done`; a unique (or null) object
 /// goes to `done` directly.
-pub(super) fn branch_if_shared(builder: &mut FunctionBuilder<'_>, value: Value) -> (Block, Block) {
+pub(crate) fn branch_if_shared(builder: &mut FunctionBuilder<'_>, value: Value) -> (Block, Block) {
     let check = builder.create_block();
     let shared = builder.create_block();
     let done = builder.create_block();
@@ -101,7 +107,7 @@ pub(super) fn branch_if_shared(builder: &mut FunctionBuilder<'_>, value: Value) 
 /// `old` was. A failed descriptor copy raises an invariant trap and returns from the function
 /// (`ret_ty`).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn copy_value(
+pub(crate) fn copy_value(
     builder: &mut FunctionBuilder<'_>,
     rt: &LocalRtRefs,
     cow: &CowRefs,
@@ -135,7 +141,7 @@ pub(super) fn copy_value(
         // The failure path does not rejoin: a join here would make every value live across the
         // copy a parameter of the block after each uniqueness check, also on the unique path.
         builder.switch_to_block(failure);
-        super::emit_trap_return(
+        emit_trap_return(
             builder,
             rt.trap,
             ret_ty,

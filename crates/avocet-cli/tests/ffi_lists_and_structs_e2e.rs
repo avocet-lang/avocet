@@ -191,6 +191,11 @@ fn aliased_read_and_mut_c_list_arguments_preserve_read_values() {
     agree_on_every_path("aliased_lists", ALIASED_LISTS);
 }
 
+#[test]
+fn c_str_view_len_agrees_on_every_path() {
+    agree_on_every_path("c_str_view", "5:hello\n");
+}
+
 fn agree_on_every_path(name: &str, expected: &str) {
     let Some(compiler) = compiler() else {
         return;

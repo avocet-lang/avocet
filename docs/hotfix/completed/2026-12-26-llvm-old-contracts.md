@@ -34,7 +34,7 @@ pub async fn main() {
 ## 원인과 수정
 
 - CFG MIR의 `OldSnapshot`은 원문을 가진 표지였다. LLVM은 실행 하강이 없는 `avocet.old`를 생성했고, 사후 조건의 타입 기반 하강은 `old`를 읽지 못했다. 이제 각 발생 위치의 타입 있는 피연산자를 `requires` 뒤에 평가하고, 동기 임시 값 또는 비동기 poll 프레임에 저장한다. 사후 조건은 이 값을 읽고, 정상 반환과 `?` 전파는 검사 뒤 참조를 해제한다. 취소로 종료하는 poll은 소유한 스냅샷을 놓는다. [LLVM 하강](../../../crates/avocet-codegen-mlir/src/lower.rs)
-- Cranelift 계약 래퍼는 이미 스칼라와 비동기 진입 스냅샷을 평가했다. 관리형 값은 포인터만 잡고 있어 본문에서 그 객체를 바꾸거나 해제할 수 있었다. 두 네이티브 경로가 스냅샷 참조를 보유하며, MIR 유일성 분석도 이 공유를 고려해 필요한 리스트 COW 검사를 남긴다. LLVM에 스냅샷 보유만 넣은 중간 구현에서도 리스트가 트랩했고, MIR에 `make_unique(xs)`가 돌아온 뒤 같은 재현이 `9`를 출력했다. [Cranelift 계약 래퍼](../../../crates/avocet-codegen-cranelift/src/jit_contracts.rs) · [MIR 유일성 분석](../../../crates/avocet-mir/src/uniqueness.rs)
+- Cranelift 계약 래퍼는 이미 스칼라와 비동기 진입 스냅샷을 평가했다. 관리형 값은 포인터만 잡고 있어 본문에서 그 객체를 바꾸거나 해제할 수 있었다. 두 네이티브 경로가 스냅샷 참조를 보유하며, MIR 유일성 분석도 이 공유를 고려해 필요한 리스트 COW 검사를 남긴다. LLVM에 스냅샷 보유만 넣은 중간 구현에서도 리스트가 트랩했고, MIR에 `make_unique(xs)`가 돌아온 뒤 같은 재현이 `9`를 출력했다. [Cranelift 계약 래퍼](../../../crates/avocet-codegen-cranelift/src/support/contracts.rs) · [MIR 유일성 분석](../../../crates/avocet-mir/src/uniqueness.rs)
 - 스냅샷 평가의 산술과 수치 변환은 기존 계약식의 단축 평가용 보호 조건과 부호성을 따른다. 생성된 문자열 임시 값을 놓고, Cranelift JIT는 트랩에서 래퍼 소유의 임시 값과 스냅샷도 놓는다. AOT 실행 파일도 사후 조건 위반을 `E3013`으로 보고한다. [선행 계약식 수정](2026-12-27-contract-condition-semantics.md) · [AOT 트랩 런타임](../../../runtime/avocet-rt/src/aot.rs)
 - `?`의 조기 반환 경로는 CFG에 `ensures` 검사를 넣지 않았다. 그래서 `old`가 없는 사후 조건도 LLVM Release와 WASM에서 검사 없이 통과했고, JIT와 Debug는 `E3013`으로 멈췄다. 명세는 `ensures`를 함수 종료 시의 조건으로 정하므로 모든 `?` 반환에서 검사한다. [CFG 하강](../../../crates/avocet-mir/src/cfg_builder.rs)
 

@@ -152,7 +152,7 @@ const CRANELIFT_CANARY_IDENTITY: &str = "avocet-cranelift-functions-closure-env-
 const CRANELIFT_PACK_EXTENSION: &str = "clif-pack";
 
 fn cranelift_identity() -> &'static str {
-    if crate::jit::map_slot_canary_enabled() {
+    if crate::map_ops::map_slot_canary_enabled() {
         CRANELIFT_CANARY_IDENTITY
     } else {
         CRANELIFT_IDENTITY

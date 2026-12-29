@@ -14,11 +14,15 @@ use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlags, Type, Value, types}
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
 
-use super::{ProgramMeta, RtFuncs, TrapTable, clif_val_ty, emit_native_check, zero_value};
+use crate::checked_ops::emit_native_check;
+use crate::meta::ProgramMeta;
+use crate::runtime::TrapTable;
+use crate::runtime_abi::RtFuncs;
+use crate::value_ops::{clif_val_ty, zero_value};
 
 /// Registers the trap of the `requires` or `ensures` clause of `f` at `span`, and returns the
 /// operand to raise it with.
-pub(super) fn register_clause_trap(
+pub(crate) fn register_clause_trap(
     f: &MirFn,
     span: ByteSpan,
     traps: &mut TrapTable,

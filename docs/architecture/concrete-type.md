@@ -38,7 +38,7 @@ Avocet의 모든 하위 공통 계획(`ValueLayouts`, `MapValuePlan`, `ReleasePl
 | 타입 추론·검사 | 인자·기대 타입 양방향 추론, 제네릭 타입 인자 확정, 트레이트 제약 검증, `Ty::Error` 전파 차단 | [`infer.rs`](../../crates/avocet-hir/src/infer.rs), [`lower.rs`](../../crates/avocet-hir/src/lower.rs) |
 | 모듈 내 단형화 | 호출 지점의 구체 타입 인자를 수집해 함수·메서드·요구(`ValueEqRequirement` 등) 인스턴스를 생성하고 CFG 재생성 | [`monomorph.rs`](../../crates/avocet-mir/src/monomorph.rs) |
 | 모듈 간 인스턴스 조율 | 호출 모듈의 인스턴스 요청을 정의 모듈로 전달해 동일 정의·동일 타입 인자를 단일 인스턴스로 생성 | [`cross_module.rs`](../../crates/avocet-mir/src/cross_module.rs), [`main.rs`](../../crates/avocet-cli/src/main.rs) |
-| 백엔드 경계 구체화 | MIR CFG의 제네릭 레코드·컬렉션·함수 값 내부 타입을 백엔드 메타데이터와 동기화 | [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs), [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs) |
+| 백엔드 경계 구체화 | MIR CFG의 제네릭 레코드·컬렉션·함수 값 내부 타입을 백엔드 메타데이터와 동기화 | [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/support/ownership.rs), [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs) |
 
 ## Dependencies
 

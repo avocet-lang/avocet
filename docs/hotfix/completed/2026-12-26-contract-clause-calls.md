@@ -45,7 +45,7 @@ Windows x86-64에서 확인한 결과다.
 ## 영향과 원인
 
 - 영향: 명세의 `requires <expr>`를 따른 프로그램이 검사를 통과한 뒤 빌드에서 실패한다. 오류만으로는 고칠 위치를 알 수 없다.
-- 원인: Cranelift의 [`jit_contracts.rs`](../../../crates/avocet-codegen-cranelift/src/jit_contracts.rs)는 계약식을 따로 하강하며 숫자 변환이 아닌 호출을 처리하지 않는다. MLIR 경로는 이런 계약식을 `avocet.contract_cond`로 남기고 LLVM과 WASM이 이를 하강하지 않는다.
+- 원인: Cranelift의 [`jit_contracts.rs`](../../../crates/avocet-codegen-cranelift/src/support/contracts.rs)는 계약식을 따로 하강하며 숫자 변환이 아닌 호출을 처리하지 않는다. MLIR 경로는 이런 계약식을 `avocet.contract_cond`로 남기고 LLVM과 WASM이 이를 하강하지 않는다.
 - `check`의 네이티브 지원 검사는 `requires`와 `ensures`의 식을 확인하지 않았다.
 
 ## 범위

@@ -57,7 +57,7 @@ test "the largest whole second count is accepted" ... ok
 ## 영향과 원인
 
 - 영향받는 타깃: 위 표에서 확인한 네이티브 경로. WASM은 확인하지 않았다.
-- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/jit_sys.rs`의 `SysOp::Scale`이 단위를 곱할 때 검사 없는 `imul_imm`을 쓴다.
+- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/support/sys.rs`의 `SysOp::Scale`이 단위를 곱할 때 검사 없는 `imul_imm`을 쓴다.
 - 근거: 위 재현 결과와 컴파일러 소스. 소스 경로는 Avocet 컴파일러 저장소 기준이다.
 - 명세 근거: §2 `std.time`: `sec(n)`은 `n`초의 기간을 만든다. §4: 정수 연산의 오버플로는 `E3021`이다. 생성 함수의 범위 밖 입력은 명세에 직접 적혀 있지 않다.
 

@@ -1,21 +1,30 @@
 //! Native callback adapters and capture promotion for structured task scopes.
 
-use super::{
-    AbiParam, FuncId, FunctionBuilder, FunctionBuilderContext, InstBuilder, MemFlags, Module,
-    ProgramMeta, RtFuncs, StringSource, TrapTable, Ty, Type, Value, types,
-};
+use avocet_hir::Ty;
 use avocet_mir::{
     BasicBlock, BlockId, MirCfgBody, MirCfgLocal, MirCfgParam, MirInst, MirPlace, MirTerminator,
     ParamOwnership,
 };
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{AbiParam, FuncRef, InstBuilder, MemFlags, Type, Value, types};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{FuncId, Module};
 
-pub(super) fn closure_call(callee: &str) -> Option<(&str, &str)> {
+use crate::cfg::{compile_native_cfg_body, frame_var_offset};
+use crate::meta::ProgramMeta;
+use crate::runtime::TrapTable;
+use crate::runtime_abi::RtFuncs;
+use crate::strings::StringSource;
+use crate::support::ownership::MapDescriptorCache;
+use crate::value_ops::clif_val_ty;
+
+pub(crate) fn closure_call(callee: &str) -> Option<(&str, &str)> {
     let (kind, target) = callee.strip_prefix("task.__")?.split_once('$')?;
     matches!(kind, "scope" | "spawn" | "timeout").then_some((kind, target))
 }
 
 /// The timeout error representation: plain text, or the tag of a `Timeout(str)` variant.
-pub(super) fn timeout_variant(meta: &ProgramMeta<'_>, result: &Ty) -> Option<Option<i64>> {
+pub(crate) fn timeout_variant(meta: &ProgramMeta<'_>, result: &Ty) -> Option<Option<i64>> {
     let Ty::Result { err, .. } = result else {
         return Some(None);
     };
@@ -87,7 +96,7 @@ fn concurrency_promotable(
     }
 }
 
-pub(super) fn promotable(meta: &ProgramMeta<'_>, ty: &Ty, depth: usize) -> bool {
+pub(crate) fn promotable(meta: &ProgramMeta<'_>, ty: &Ty, depth: usize) -> bool {
     let Ok(plan) = meta.plan_release(ty) else {
         return false;
     };
@@ -99,8 +108,8 @@ fn promote_plan_node(
     node_id: avocet_mir::ReleaseId,
     builder: &mut FunctionBuilder<'_>,
     value: Value,
-    atomic: super::FuncRef,
-    strings: super::FuncRef,
+    atomic: FuncRef,
+    strings: FuncRef,
     ptr_ty: Type,
 ) {
     use avocet_mir::{ReleaseClass, RuntimeRelease};
@@ -134,13 +143,13 @@ fn promote_plan_node(
     }
 }
 
-pub(super) fn promote_capture(
+pub(crate) fn promote_capture(
     meta: &ProgramMeta<'_>,
     builder: &mut FunctionBuilder<'_>,
     value: Value,
     ty: &Ty,
-    atomic: super::FuncRef,
-    strings: super::FuncRef,
+    atomic: FuncRef,
+    strings: FuncRef,
     ptr_ty: Type,
 ) {
     let Ok(plan) = meta.plan_release(ty) else {
@@ -152,7 +161,7 @@ pub(super) fn promote_capture(
 /// Both adapters receive the owned heap frame from the task runtime. The callback borrows
 /// captures while running on a worker, and the cleanup releases them after the scope joins.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn compile_adapters<M: Module>(
+pub(crate) fn compile_adapters<M: Module>(
     module: &mut M,
     target: FuncId,
     result_ty: &Ty,
@@ -161,7 +170,7 @@ pub(super) fn compile_adapters<M: Module>(
     rt: &RtFuncs,
     traps: &mut TrapTable,
     strings: StringSource<'_>,
-    map_descriptors: &mut super::MapDescriptorCache,
+    map_descriptors: &mut MapDescriptorCache,
     ptr_ty: Type,
 ) -> Result<(FuncId, FuncId), String> {
     let mut drop_sig = module.make_signature();
@@ -228,7 +237,7 @@ pub(super) fn compile_adapters<M: Module>(
     };
     let mut ctx = module.make_context();
     let mut builder_ctx = FunctionBuilderContext::new();
-    super::compile_native_cfg_body(
+    compile_native_cfg_body(
         module,
         &mut ctx,
         &mut builder_ctx,
@@ -273,13 +282,13 @@ pub(super) fn compile_adapters<M: Module>(
                 let float = polling && matches!(captures[index], Ty::F32 | Ty::F64);
                 builder.ins().load(
                     if float {
-                        super::clif_val_ty(&captures[index])
+                        clif_val_ty(&captures[index])
                     } else {
                         types::I64
                     },
                     MemFlags::new(),
                     frame,
-                    super::frame_var_offset(index as u32),
+                    frame_var_offset(index as u32),
                 )
             })
             .collect();
@@ -296,19 +305,19 @@ pub(super) fn compile_adapters<M: Module>(
             let trap = builder.inst_results(trap)[0];
             builder.ins().store(MemFlags::new(), result, frame, 0);
             builder.ins().store(MemFlags::new(), trap, frame, 8);
-            let trapped = builder.ins().icmp_imm(super::IntCC::NotEqual, trap, 0);
+            let trapped = builder.ins().icmp_imm(IntCC::NotEqual, trap, 0);
             let failed = builder.create_block();
             let done = builder.create_block();
             if matches!(result_ty, Ty::Result { .. }) {
                 let inspect = builder.create_block();
-                let nonnull = builder.ins().icmp_imm(super::IntCC::NotEqual, result, 0);
+                let nonnull = builder.ins().icmp_imm(IntCC::NotEqual, result, 0);
                 let check = builder.create_block();
                 builder.ins().brif(trapped, failed, &[], check, &[]);
                 builder.switch_to_block(check);
                 builder.ins().brif(nonnull, inspect, &[], done, &[]);
                 builder.switch_to_block(inspect);
                 let tag = builder.ins().load(types::I64, MemFlags::new(), result, 0);
-                let error = builder.ins().icmp_imm(super::IntCC::Equal, tag, 1);
+                let error = builder.ins().icmp_imm(IntCC::Equal, tag, 1);
                 builder.ins().brif(error, failed, &[], done, &[]);
             } else {
                 builder.ins().brif(trapped, failed, &[], done, &[]);

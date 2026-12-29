@@ -46,7 +46,7 @@ wasmtime run -C cache=n modes.component.wasm
 MIR 본문의 `A.step`과 `B.step`은 서로 다른 이름이지만 호출은 `.step`으로 기록한다. `A.step`은 `self`를 빌리고 `B.step`은 같은 타입의 레코드를 갱신해 돌려주므로 FBIP가 `self`를 소유 매개변수로 추론한다. Perceus의 `dup`·`drop` 삽입과 FBIP의 RC 상쇄는 `.step`에서 첫 선언의 매개변수 방식을 읽었다. 네이티브 백엔드는 그 방식과 일치하지 않는 메서드의 호출을 막았고, WASM은 소유 참조의 전달이 빠진 채 메서드를 호출했다.
 
 - [Perceus](../../../crates/avocet-mir/src/perceus.rs)와 [FBIP](../../../crates/avocet-mir/src/fbip.rs)는 같은 타입 기반 조회를 사용한다. `.step`의 첫 인자에서 실제 수신 타입을 구해 해당 CFG 본문의 매개변수 방식을 읽는다. 이 규약은 [Perceus 설계](../../design/memory/perceus.md#algorithms)에 기록했다.
-- [Cranelift](../../../crates/avocet-codegen-cranelift/src/jit.rs)와 [LLVM Release](../../../crates/avocet-codegen-mlir/src/native_release.rs)는 수신 타입으로 한정된 본문을 사용하므로 첫 선언을 기준으로 한 필터를 제거했다. 기존 [모듈 ABI](../../design/codegen/abi-lowering.md#모듈-심볼)로 링크한다. [LLVM 지원 범위](../../design/codegen/llvm.md#known-limitations)와 [CHANGELOG](../../../CHANGELOG.md)를 갱신했다.
+- [Cranelift](../../../crates/avocet-codegen-cranelift/src/cfg/mod.rs)와 [LLVM Release](../../../crates/avocet-codegen-mlir/src/native_release.rs)는 수신 타입으로 한정된 본문을 사용하므로 첫 선언을 기준으로 한 필터를 제거했다. 기존 [모듈 ABI](../../design/codegen/abi-lowering.md#모듈-심볼)로 링크한다. [LLVM 지원 범위](../../design/codegen/llvm.md#known-limitations)와 [CHANGELOG](../../../CHANGELOG.md)를 갱신했다.
 - [영문 명세](../../spec/avocet-spec.md), [한국어 명세](../../spec/avocet-spec.ko.md), [백엔드 일치 기준](../../quality/backend-parity.md)이 정한 값·소유권·트랩 규약에 맞춘 구현 수정이다.
 
 ## 검증

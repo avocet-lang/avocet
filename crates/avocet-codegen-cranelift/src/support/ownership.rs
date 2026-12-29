@@ -1,12 +1,26 @@
-use super::{
-    AbiParam, AssignOp, BinaryOp, FuncId, FunctionBuilder, FunctionBuilderContext, HirStruct,
-    InstBuilder, MemFlags, MirFn, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator, Module,
-    ProgramMeta, RtFuncs, StackSlotData, StackSlotKind, Ty, Type, Value, target_type_name, types,
-};
 use avocet_diag::ByteSpan;
-use avocet_mir::{ContractCheckKind, InvariantPhase, ParamOwnership};
+use avocet_hir::{HirStruct, Ty};
+use avocet_mir::{
+    ContractCheckKind, InvariantPhase, MirFn, MirInst, MirOperand, MirPlace, MirRvalue,
+    MirTerminator, ParamOwnership,
+};
+use avocet_parser::{AssignOp, BinaryOp};
 use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{
+    AbiParam, InstBuilder, MemFlags, StackSlotData, StackSlotKind, Type, Value, types,
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{FuncId, Module};
 use std::collections::{HashMap, HashSet};
+
+use crate::cfg::{contracted_fbip_general, use_fbip_cfg_path};
+use crate::meta::{ProgramMeta, target_type_name};
+use crate::runtime_abi::RtFuncs;
+use crate::support::{
+    core as jit_core, cow as jit_cow, ffi as jit_ffi, json as jit_json, py as jit_py,
+    task as jit_task, values as jit_values,
+};
+use crate::value_ops::clif_val_ty;
 
 /// Selects the functions emitted from ownership-annotated CFG MIR.
 ///
@@ -15,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 /// Native CFG functions therefore borrow heap parameters, and call only other native CFG
 /// functions or FBIP CFG functions. This is the greatest fixed point: mutually recursive
 /// candidates stay selected unless one of them calls an unsupported function.
-pub(super) fn owned_cfg_functions(
+pub(crate) fn owned_cfg_functions(
     candidates: &[(String, FuncId, &MirFn)],
     meta: &ProgramMeta<'_>,
 ) -> (HashSet<FuncId>, HashMap<String, (FuncId, Ty)>) {
@@ -23,8 +37,8 @@ pub(super) fn owned_cfg_functions(
     // calling convention.
     let fbip: HashSet<usize> = (0..candidates.len())
         .filter(|&idx| {
-            (super::use_fbip_cfg_path(candidates[idx].2)
-                || super::contracted_fbip_general(candidates[idx].2).is_some())
+            (use_fbip_cfg_path(candidates[idx].2)
+                || contracted_fbip_general(candidates[idx].2).is_some())
                 && imports_native(&candidates[idx].2.cfg, meta)
         })
         .collect();
@@ -113,7 +127,7 @@ fn imports_native(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMeta<'_>) -> bool 
 /// Whether every `invariant` of `def` is a condition the native emitter evaluates (see
 /// `emit_invariant_condition`): field reads, literals, `-`, `not`, `and`, `or`, `+`, `-`, `*`,
 /// comparisons of numbers and `bool`, `==`/`!=` on `str`, and `.len()` of a `str` field.
-pub(super) fn native_invariants(def: &HirStruct) -> bool {
+pub(crate) fn native_invariants(def: &HirStruct) -> bool {
     fn supported(expr: &avocet_hir::HirExpr, def: &HirStruct) -> bool {
         use avocet_hir::HirExprKind as K;
         let number = |ty: &Ty| matches!(ty, Ty::I64 | Ty::U64 | Ty::F64);
@@ -163,13 +177,13 @@ pub(super) fn native_invariants(def: &HirStruct) -> bool {
 
 /// The callee name a native body uses for method `method` of type `type_name`. No callee
 /// string in CFG MIR contains `::`, so these names never collide with functions.
-pub(super) fn method_key(type_name: &str, method: &str) -> String {
+pub(crate) fn method_key(type_name: &str, method: &str) -> String {
     format!("{type_name}::{method}")
 }
 
 /// The [`method_key`] of a user method call `.m(recv, ...)` whose receiver is a place of a
 /// non-generic named type, when `known` accepts it.
-pub(super) fn user_method_key(
+pub(crate) fn user_method_key(
     cfg: &avocet_mir::MirCfgBody,
     meta: &ProgramMeta<'_>,
     callee: &str,
@@ -214,7 +228,7 @@ fn widen(ty: &mut Ty) {
 }
 
 /// `ty` as a CFG binding holds it (see [`widen`]).
-pub(super) fn widened(ty: &Ty) -> Ty {
+pub(crate) fn widened(ty: &Ty) -> Ty {
     let mut ty = ty.clone();
     widen(&mut ty);
     ty
@@ -236,7 +250,7 @@ fn widen_part(ty: &mut Ty) {
 /// A `mut` parameter takes the caller's slot address on both paths (`spill_mut_args`).
 /// Types the CFG bindings of `cfg` as `i64` wherever they hold an integer of another width,
 /// and as `()` wherever they hold an empty tuple (see `prepare_program`).
-pub(super) fn widen_int_types(cfg: &mut avocet_mir::MirCfgBody) {
+pub(crate) fn widen_int_types(cfg: &mut avocet_mir::MirCfgBody) {
     check_narrow_results(cfg);
     // Preserve declared widths before widening CFG locals to words: foreign output writes may
     // change only the low bytes, which must be extended on subsequent local reads.
@@ -452,7 +466,7 @@ fn check_narrow_results(cfg: &mut avocet_mir::MirCfgBody) {
 
 /// Gives each concrete generic record in CFG MIR its own layout and scanner key.
 /// Tree MIR and public signatures retain the source types.
-pub(super) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
+pub(crate) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
     fn specialize(
         ty: &mut Ty,
         templates: &HashMap<String, HirStruct>,
@@ -634,7 +648,7 @@ fn use_owned_cfg_path(f: &MirFn, meta: &ProgramMeta<'_>, callees: &HashMap<Strin
 
 /// Whether an inline `test` body can be emitted natively: it may call every function
 /// [`owned_cfg_functions`] selected, and reports a failed `assert` through the trap state.
-pub(super) fn use_owned_cfg_test(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMeta<'_>) -> bool {
+pub(crate) fn use_owned_cfg_test(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMeta<'_>) -> bool {
     let callees: HashMap<String, Ty> = meta
         .cfg_callees
         .iter()
@@ -1049,7 +1063,7 @@ fn cfg_body_supported(
                     .or_else(|| (!matches!(a.operand, MirOperand::ConstNone)).then_some(Ty::Error))
             })
             .collect();
-        if let Some(ok) = super::jit_ffi::native_ffi_call(&meta.foreign_fns, callee, &ffi_args) {
+        if let Some(ok) = jit_ffi::native_ffi_call(&meta.foreign_fns, callee, &ffi_args) {
             if callee == "ffi.addr_of" || callee.starts_with("ffi.addr_of$") {
                 return ok
                     && matches!(args, [arg]
@@ -1074,11 +1088,10 @@ fn cfg_body_supported(
                     }
                 });
         }
-        if super::jit_py::module_call(callee).is_some() {
+        if jit_py::module_call(callee).is_some() {
             return args.iter().all(|arg| {
                 arg_supported(arg)
-                    && operand_ty(&arg.operand)
-                        .is_some_and(|ty| super::jit_py::argument_supported(&ty))
+                    && operand_ty(&arg.operand).is_some_and(|ty| jit_py::argument_supported(&ty))
             });
         }
         if matches!(callee, "py.available" | "py.free_threaded" | "py.version") {
@@ -1094,7 +1107,7 @@ fn cfg_body_supported(
             return matches!(args, [arg] if arg_supported(arg));
         }
         if let Some(receiver) = args.first().and_then(|arg| operand_ty(&arg.operand))
-            && super::jit_py::method(&receiver, callee).is_some()
+            && jit_py::method(&receiver, callee).is_some()
         {
             return args.iter().all(arg_supported);
         }
@@ -1110,7 +1123,7 @@ fn cfg_body_supported(
                     MirOperand::Place(MirPlace::Temp(id)) if par_lambda_temps.contains(&id.0)
                 );
         }
-        if let Some(target) = super::jit_values::closure_target(callee) {
+        if let Some(target) = jit_values::closure_target(callee) {
             return callees.contains_key(target)
                 && args.iter().all(|arg| {
                     !arg.pass_by_mut
@@ -1131,16 +1144,16 @@ fn cfg_body_supported(
             return matches!(args, [value, rest @ ..] if args.iter().all(|arg| !arg.pass_by_mut && arg_supported(arg))
                 && matches!(operand_ty(&value.operand), Some(Ty::Fn { params, .. }) if params.len() == rest.len()));
         }
-        if let Some((kind, target)) = super::jit_task::closure_call(callee) {
+        if let Some((kind, target)) = jit_task::closure_call(callee) {
             return callees.get(target).is_some_and(|ret| {
                 // The runtime hands a task result to its reader as one word.
-                (kind == "scope" || super::clif_val_ty(ret) != super::types::I128)
-                    && (kind != "timeout" || super::jit_task::timeout_variant(meta, ret).is_some())
+                (kind == "scope" || clif_val_ty(ret) != types::I128)
+                    && (kind != "timeout" || jit_task::timeout_variant(meta, ret).is_some())
             }) && args.iter().all(arg_supported)
                 && (kind == "scope"
                     || args.iter().skip(1).all(|arg| {
                         operand_ty(&arg.operand)
-                            .is_some_and(|ty| super::jit_task::promotable(meta, &ty, 0))
+                            .is_some_and(|ty| jit_task::promotable(meta, &ty, 0))
                     }));
         }
         if matches!(callee, "task.__await" | "task.__cancel") {
@@ -1168,10 +1181,10 @@ fn cfg_body_supported(
                         && operand_ty(&arg.operand) == Some(Ty::I64)
                 });
         }
-        if super::jit_json::runtime_symbol(callee).is_some() {
+        if jit_json::runtime_symbol(callee).is_some() {
             return matches!(args, [arg] if !arg.pass_by_mut && op_supported(&arg.operand));
         }
-        if super::jit_values::is_native_handle_call(callee) {
+        if jit_values::is_native_handle_call(callee) {
             return native_sys_call(callee).is_some()
                 && args
                     .iter()
@@ -1273,7 +1286,7 @@ fn cfg_body_supported(
                         MethodArg::Same => Some(recv_ty.clone()),
                         MethodArg::Duration => Some(time_ty(DURATION)),
                         MethodArg::Id => elem.clone().map(|t| Ty::Named {
-                            name: super::jit_core::ARENA_ID.to_string(),
+                            name: jit_core::ARENA_ID.to_string(),
                             args: vec![t],
                         }),
                     };
@@ -1419,19 +1432,19 @@ fn cfg_body_supported(
             | MirInst::FfiPin { place, .. }
             | MirInst::FfiUnpin { place, .. } => place_supported(place),
             MirInst::PromoteAtomic { place, ty, .. } =>
-                place_supported(place) && super::jit_task::promotable(meta, ty, 0),
+                place_supported(place) && jit_task::promotable(meta, ty, 0),
             // MVS copy-on-write of a record, tuple, list, map or pool binding (or nested
             // field/list path into one) before an update writes into it (`jit_cow`).
             MirInst::MakeUnique { place, .. } => match place {
                 MirPlace::Local { .. } | MirPlace::Temp(_) => binding_ty(place)
-                    .is_some_and(|ty| supported_ty(&ty) && super::jit_cow::copyable(meta, &ty)),
+                    .is_some_and(|ty| supported_ty(&ty) && jit_cow::copyable(meta, &ty)),
                 MirPlace::Field { .. } | MirPlace::Index { .. } => {
                     let root = cow_root(place);
                     place_supported(place)
                         && !has_map_step(place)
                         && mut_root_ok(root)
                         && operand_ty(&MirOperand::Place(place.clone())).is_some_and(|ty| {
-                            supported_ty(&ty) && super::jit_cow::copyable(meta, &ty)
+                            supported_ty(&ty) && jit_cow::copyable(meta, &ty)
                         })
                 }
                 MirPlace::ReturnSlot => false,
@@ -1992,7 +2005,7 @@ fn assignment<'a>(
 
 /// The first parameter, binding or temporary whose type the native path does not hold.
 fn map_value_rejection(meta: &ProgramMeta<'_>, key: &Ty, value: &Ty) -> Option<String> {
-    if !super::jit_values::map_key(key) {
+    if !jit_values::map_key(key) {
         return Some(format!("unsupported Map key type '{key}'"));
     }
     meta.plan_release(value)
@@ -2089,7 +2102,7 @@ fn describe_inst(
         MirRvalue::Call { callee, .. } if avocet_mir::contracts::is_clause_fn(callee) => {
             "this contract clause".to_string()
         }
-        MirRvalue::Call { callee, .. } => match super::jit_values::closure_target(callee) {
+        MirRvalue::Call { callee, .. } => match jit_values::closure_target(callee) {
             Some(target) if target.starts_with('$') => "this lambda".to_string(),
             Some(target) => format!("the function value '{target}'"),
             None => format!("the call '{}'", avocet_mir::source_callee(callee)),
@@ -2109,7 +2122,7 @@ fn describe_inst(
 /// spelled inside the callee (`"s.trim"`) and the arguments omit it. The receiver is then
 /// recovered only when the spelling names a binding of this body and no module function of the
 /// same path exists.
-pub(super) fn method_call<'a>(
+pub(crate) fn method_call<'a>(
     cfg: &avocet_mir::MirCfgBody,
     meta: &ProgramMeta<'_>,
     callee: &'a str,
@@ -2234,7 +2247,7 @@ fn builtin_callee(locals: &[avocet_mir::MirCfgLocal], callee: &str) -> bool {
 
 /// The callee and arguments a native call emits: builtin methods become `.method` with the
 /// receiver first (see [`method_call`]); every other call is unchanged.
-pub(super) fn native_call_parts(
+pub(crate) fn native_call_parts(
     cfg: &avocet_mir::MirCfgBody,
     meta: &ProgramMeta<'_>,
     callee: &str,
@@ -2278,7 +2291,7 @@ fn record_ty(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
 
 /// The type of the value in `place`: a binding of `cfg` or a path of fields and elements from
 /// one.
-pub(super) fn cfg_place_ty(
+pub(crate) fn cfg_place_ty(
     cfg: &avocet_mir::MirCfgBody,
     meta: &ProgramMeta<'_>,
     place: &MirPlace,
@@ -2300,7 +2313,7 @@ pub(super) fn cfg_place_ty(
     })
 }
 
-pub(super) fn cfg_place_ty_with(
+pub(crate) fn cfg_place_ty_with(
     cfg: &avocet_mir::MirCfgBody,
     place: &MirPlace,
     struct_field: &impl Fn(&str, &str) -> Option<Ty>,
@@ -2335,7 +2348,7 @@ fn cfg_binding_ty(cfg: &avocet_mir::MirCfgBody, place: &MirPlace) -> Option<Ty> 
 
 /// How a builtin `str` / list method is lowered on the native CFG path.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum NativeMethod {
+pub(crate) enum NativeMethod {
     StrLen,
     StrContains,
     StrStartsWith,
@@ -2365,7 +2378,7 @@ pub(super) enum NativeMethod {
 /// `insert` and `set` take a reference for it, `set` releases the value it replaces, `get`
 /// returns a fresh reference in its `Some` box and `remove` moves the pool's reference out.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum ArenaOp {
+pub(crate) enum ArenaOp {
     Insert,
     Get,
     Set,
@@ -2377,7 +2390,7 @@ pub(super) enum ArenaOp {
 }
 
 impl ArenaOp {
-    pub(super) fn symbol(self) -> &'static str {
+    pub(crate) fn symbol(self) -> &'static str {
         match self {
             ArenaOp::Insert => "avocet_arena_insert_owned_v1",
             ArenaOp::Get => "avocet_arena_get_owned_v1",
@@ -2390,7 +2403,7 @@ impl ArenaOp {
     }
 
     /// The register entry point of the operation for a [`trivial_word`] element, if it has one.
-    pub(super) fn word_symbol(self) -> Option<&'static str> {
+    pub(crate) fn word_symbol(self) -> Option<&'static str> {
         match self {
             ArenaOp::Set => Some("avocet_arena_set_word_v1"),
             _ => None,
@@ -2401,7 +2414,7 @@ impl ArenaOp {
 /// Whether a pool element is a trivial one-word value that the word entry points take in a
 /// register: a scalar with no clone or release, stored inline in one word (ADR-0025 Q4). Its
 /// descriptor is the same one the pool was created with; only the calling convention differs.
-pub(super) fn trivial_word(elem: &Ty) -> bool {
+pub(crate) fn trivial_word(elem: &Ty) -> bool {
     matches!(
         elem,
         Ty::I64
@@ -2419,13 +2432,13 @@ pub(super) fn trivial_word(elem: &Ty) -> bool {
 }
 
 /// `std.arena.Id<T>`: a packed `(generation << 32) | index` word.
-pub(super) fn arena_id(ty: &Ty) -> bool {
-    matches!(ty, Ty::Named { name, .. } if name == super::jit_core::ARENA_ID)
+pub(crate) fn arena_id(ty: &Ty) -> bool {
+    matches!(ty, Ty::Named { name, .. } if name == jit_core::ARENA_ID)
 }
 
 /// Machine words Perceus does not count: `std.time` values, arena handles and optional arena
 /// handles, whose `none` is 0 (see `jit_ffi::is_niche_optional`).
-pub(super) fn plain_word(ty: &Ty) -> bool {
+pub(crate) fn plain_word(ty: &Ty) -> bool {
     time_value(ty)
         || arena_id(ty)
         // C pointers (`none` is null) and `ffi.Callback` handles (FFI-8) are raw words.
@@ -2444,15 +2457,15 @@ pub(super) fn plain_word(ty: &Ty) -> bool {
 }
 
 /// The value type of a `std.arena.Pool<T>`.
-pub(super) fn pool_elem(ty: &Ty) -> Option<Ty> {
+pub(crate) fn pool_elem(ty: &Ty) -> Option<Ty> {
     match ty {
-        Ty::Named { name, args } if name == super::jit_core::ARENA_POOL => args.first().cloned(),
+        Ty::Named { name, args } if name == jit_core::ARENA_POOL => args.first().cloned(),
         _ => None,
     }
 }
 
 /// `Pool.new` (`false`) or `Pool.with_capacity` (`true`).
-pub(super) fn pool_ctor(callee: &str) -> Option<bool> {
+pub(crate) fn pool_ctor(callee: &str) -> Option<bool> {
     match callee {
         "std.arena.Pool.new" => Some(false),
         "std.arena.Pool.with_capacity" => Some(true),
@@ -2462,7 +2475,7 @@ pub(super) fn pool_ctor(callee: &str) -> Option<bool> {
 
 /// An integer narrower than a word, or `u32`/`u16`/`u8`: a list stores it at its natural
 /// stride (`widen_int_types` keeps such list elements).
-pub(super) fn narrow_int(ty: &Ty) -> bool {
+pub(crate) fn narrow_int(ty: &Ty) -> bool {
     ty.is_int() && !matches!(ty, Ty::I64 | Ty::U64)
 }
 
@@ -2484,7 +2497,7 @@ fn place_root_local(place: &MirPlace) -> bool {
 
 impl NativeMethod {
     /// The runtime function the method calls, which the native body imports.
-    pub(super) fn symbol(self) -> Option<&'static str> {
+    pub(crate) fn symbol(self) -> Option<&'static str> {
         match self {
             NativeMethod::Core(symbol) | NativeMethod::CoreShared(symbol) => Some(symbol),
             NativeMethod::Sys(op) => op.symbol(),
@@ -2498,7 +2511,7 @@ impl NativeMethod {
 
     /// The register entry point the method calls instead of [`Self::symbol`] for a trivial
     /// one-word pool element, which the native body also imports.
-    pub(super) fn word_symbol(self) -> Option<&'static str> {
+    pub(crate) fn word_symbol(self) -> Option<&'static str> {
         match self {
             NativeMethod::Arena(op) => op.word_symbol(),
             _ => None,
@@ -2518,13 +2531,13 @@ fn time_ty(name: &str) -> Ty {
 
 /// `std.time.Duration` and `Instant`: signed nanosecond counts in one machine word, which
 /// Perceus does not count (see `avocet_mir::needs_rc`).
-pub(super) fn time_value(ty: &Ty) -> bool {
+pub(crate) fn time_value(ty: &Ty) -> bool {
     matches!(ty, Ty::Named { name, args } if args.is_empty() && (name == DURATION || name == INSTANT))
 }
 
 /// A `std.fs`, `std.path` or `std.time` operation, as `jit_sys` lowers it for the tree path.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum SysOp {
+pub(crate) enum SysOp {
     /// A runtime function on 64-bit words; strings and boxes it returns are fresh.
     Core(&'static str),
     /// A runtime function whose C ABI returns void.
@@ -2552,7 +2565,7 @@ pub(super) enum SysOp {
 }
 
 impl SysOp {
-    pub(super) fn symbol(self) -> Option<&'static str> {
+    pub(crate) fn symbol(self) -> Option<&'static str> {
         match self {
             SysOp::Core(symbol) | SysOp::CoreUnit(symbol) => Some(symbol),
             SysOp::Sleep => Some("avocet_time_sleep_ns"),
@@ -2565,7 +2578,7 @@ impl SysOp {
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 
 /// The operation a `std.fs.*`, `std.path.*` or `std.time.*` call lowers to.
-pub(super) fn native_sys_call(callee: &str) -> Option<SysOp> {
+pub(crate) fn native_sys_call(callee: &str) -> Option<SysOp> {
     let runtime = |prefix: &str, name: &str| {
         avocet_rt::core_fn_index(&format!("{prefix}{name}")).map(|idx| {
             let runtime = &avocet_rt::CORE_FNS[idx];
@@ -2610,7 +2623,7 @@ pub(super) fn native_sys_call(callee: &str) -> Option<SysOp> {
 
 /// Receiver types whose runtime methods a native body may call; `compile_native_cfg_body`
 /// imports the runtime symbol of each.
-pub(super) static CORE_RECEIVERS: std::sync::LazyLock<Vec<Ty>> = std::sync::LazyLock::new(|| {
+pub(crate) static CORE_RECEIVERS: std::sync::LazyLock<Vec<Ty>> = std::sync::LazyLock::new(|| {
     vec![
         Ty::Str,
         Ty::I64,
@@ -2627,7 +2640,7 @@ pub(super) static CORE_RECEIVERS: std::sync::LazyLock<Vec<Ty>> = std::sync::Lazy
         time_ty(DURATION),
         time_ty(INSTANT),
         Ty::Named {
-            name: super::jit_core::ARENA_POOL.to_string(),
+            name: jit_core::ARENA_POOL.to_string(),
             args: vec![Ty::I64],
         },
     ]
@@ -2635,7 +2648,7 @@ pub(super) static CORE_RECEIVERS: std::sync::LazyLock<Vec<Ty>> = std::sync::Lazy
 
 /// Argument kinds of a builtin method after its receiver.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MethodArg {
+pub(crate) enum MethodArg {
     Str,
     Int,
     MapKey,
@@ -2652,27 +2665,27 @@ pub(super) enum MethodArg {
 /// Every runtime function borrows its arguments; the ones returning `str` allocate a fresh
 /// string, so the result is owned exactly like a user function's return value. Only scalar
 /// lists are supported, matching the element types the native path stores.
-pub(super) fn native_method(
+pub(crate) fn native_method(
     recv: &Ty,
     method: &str,
 ) -> Option<(NativeMethod, &'static [MethodArg], Ty)> {
     use MethodArg::{Duration, Element, Id, Int, MapKey, Same, Str};
     if let Ty::Map { key, value } = recv {
         return match method {
-            "contains" if super::jit_values::map_key(key) => Some((
+            "contains" if jit_values::map_key(key) => Some((
                 NativeMethod::Core("avocet_map_contains_v1"),
                 &[MapKey],
                 Ty::Bool,
             )),
-            "get" if super::jit_values::map_key(key) => {
+            "get" if jit_values::map_key(key) => {
                 Some((NativeMethod::MapGet, &[MapKey], Ty::Optional(value.clone())))
             }
-            "remove" if super::jit_values::map_key(key) => Some((
+            "remove" if jit_values::map_key(key) => Some((
                 NativeMethod::MapRemove,
                 &[MapKey],
                 Ty::Optional(value.clone()),
             )),
-            "keys" | "__map_for_keys" if super::jit_values::map_key(key) => {
+            "keys" | "__map_for_keys" if jit_values::map_key(key) => {
                 let stride = if **key == Ty::Bool { 1 } else { 8 };
                 Some((NativeMethod::MapKeys(stride), &[], Ty::List(key.clone())))
             }
@@ -2681,7 +2694,7 @@ pub(super) fn native_method(
     }
     if let Some(elem) = pool_elem(recv) {
         let id = Ty::Named {
-            name: super::jit_core::ARENA_ID.to_string(),
+            name: jit_core::ARENA_ID.to_string(),
             args: vec![elem.clone()],
         };
         let optional = Ty::Optional(Box::new(elem));
@@ -2783,7 +2796,7 @@ pub(super) fn native_method(
     })
 }
 
-pub(super) fn stack_object(builder: &mut FunctionBuilder<'_>, ptr_ty: Type, size: usize) -> Value {
+pub(crate) fn stack_object(builder: &mut FunctionBuilder<'_>, ptr_ty: Type, size: usize) -> Value {
     let slot = builder.create_sized_stack_slot(StackSlotData::new(
         StackSlotKind::ExplicitSlot,
         (size + 8) as u32,
@@ -2797,7 +2810,7 @@ pub(super) fn stack_object(builder: &mut FunctionBuilder<'_>, ptr_ty: Type, size
 
 /// Byte size of a non-niche `Optional` or `Result` tagged box (`16` for 0..=8 byte payloads,
 /// `24` for 9..=16 byte payloads), or `None` for enums (sized per active variant) and non-boxes.
-pub(super) fn tagged_box_size(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<i64> {
+pub(crate) fn tagged_box_size(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<i64> {
     meta.layouts()
         .tagged_box_size(ty)
         .ok()
@@ -2805,7 +2818,7 @@ pub(super) fn tagged_box_size(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<i64> {
 }
 
 /// Whether `ty` is one of the type parameters of `def` (`T` in `Maybe<T>`).
-pub(super) fn enum_type_param(def: &avocet_hir::HirEnum, ty: &Ty) -> bool {
+pub(crate) fn enum_type_param(def: &avocet_hir::HirEnum, ty: &Ty) -> bool {
     matches!(ty, Ty::Named { name, args } if args.is_empty() && def.generic_params.contains(name))
 }
 
@@ -2827,7 +2840,7 @@ fn mentions_type_param(def: &avocet_hir::HirEnum, ty: &Ty) -> bool {
 }
 
 /// The tag, enum definition and declared fields of a struct variant `Enum.Variant`.
-pub(super) fn struct_variant<'a>(
+pub(crate) fn struct_variant<'a>(
     meta: &ProgramMeta<'a>,
     type_name: &str,
 ) -> Option<(
@@ -2851,7 +2864,7 @@ pub(super) fn struct_variant<'a>(
 /// The [`ReleasePlan`](avocet_mir::ReleasePlan) of a `Pool<T>` element, or why a pool cannot
 /// store it. Slots take their size from the element's `ValueDescriptorV1`, so a pool holds
 /// every type with a plan.
-pub(super) fn pool_elem_supported(
+pub(crate) fn pool_elem_supported(
     meta: &ProgramMeta<'_>,
     elem: &Ty,
 ) -> Result<avocet_mir::ReleasePlan, String> {
@@ -3437,7 +3450,8 @@ mod map_descriptor_cache_tests {
         )
         .unwrap();
         let mut module = ObjectModule::new(obj_builder);
-        let rt = super::super::declare_runtime_funcs(&mut module, true, false, false).unwrap();
+        let rt =
+            crate::runtime_abi::declare_runtime_funcs(&mut module, true, false, false).unwrap();
         let src = SourceFile::new("cache_test.avo", "struct Item { id: i64, name: str }\n");
         let parsed = avocet_parser::parse(&src);
         assert!(parsed.diagnostics.is_empty());

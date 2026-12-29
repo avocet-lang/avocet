@@ -40,7 +40,7 @@ related: [ARCH-SYS-001, ARCH-TYPE-001, ARCH-MEM-001, ARCH-MEM-002, ARCH-MEM-003,
 | `ValueLayouts` | 구체 타입의 메모리 크기·정렬·간격, 레코드·튜플 필드 오프셋, `tagged_box_size`, `enum_box_layout`, `ValueRepresentation` 계산 | [`value_layout.rs`](../../crates/avocet-hir/src/value_layout.rs) |
 | RC·Niche 판정 | `needs_rc(ty)`(참조 카운팅 필요 여부) 및 `is_niche_optional(ty)`(`Id<T>?`, `ffi.Ptr<T>?` 무상자 표현) 단일 정의 | [`value_layout.rs`](../../crates/avocet-hir/src/value_layout.rs) |
 | MIR 계획 소비자 | `MapValuePlan` 및 향후 `ReleasePlan`의 각 노드에 `MemoryLayout`·`ValueRepresentation` 공급 | [`map_value.rs`](../../crates/avocet-mir/src/map_value.rs) |
-| 백엔드 소비자 | Cranelift·MLIR/LLVM·WASM의 필드 접근, 튜플·레코드 슬롯, 리스트 stride, Map 스테이징 슬롯 load/store 폭 결정 | [`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs), [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`wasm_emit.rs`](../../crates/avocet-codegen-mlir/src/wasm_emit.rs) |
+| 백엔드 소비자 | Cranelift·MLIR/LLVM·WASM의 필드 접근, 튜플·레코드 슬롯, 리스트 stride, Map 스테이징 슬롯 load/store 폭 결정 | [`value_ops.rs`](../../crates/avocet-codegen-cranelift/src/value_ops.rs), [`lower/layout.rs`](../../crates/avocet-codegen-mlir/src/lower/layout.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`wasm_emit.rs`](../../crates/avocet-codegen-mlir/src/wasm_emit.rs) |
 
 ## Dependencies
 

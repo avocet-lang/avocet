@@ -15,18 +15,27 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::FunctionBuilder;
 
-use super::{
-    LocalRtRefs, ProgramMeta, TrapTable, clif_val_ty, emit_bit_not, emit_cfg_bitop,
-    emit_checked_clamp, emit_checked_integer_binop, emit_checked_shift, emit_native_narrow_check,
-    emit_native_numeric_cast, integer_bit_width, list_elem_addr as elem_addr, list_element_stride,
-    load_elem_word, load_layout_value, match_map_affine_expr, match_reduce_add_expr,
-    match_scale_add_expr, match_zip_binop_expr, parse_float_literal, parse_int_literal,
-    sign_extend_narrow, store_elem_word, target_type_name, unsigned_order,
+use avocet_hir::const_eval::{parse_float_literal, parse_int_literal};
+use avocet_mir::par_kernel::{
+    match_map_affine_expr, match_reduce_add_expr, match_scale_add_expr, match_zip_binop_expr,
+};
+
+use crate::checked_ops::{
+    emit_bit_not, emit_cfg_bitop, emit_checked_clamp, emit_checked_integer_binop,
+    emit_checked_shift, emit_native_narrow_check, emit_native_numeric_cast, integer_bit_width,
+    unsigned_order,
+};
+use crate::meta::{ProgramMeta, target_type_name};
+use crate::runtime::TrapTable;
+use crate::runtime_abi::LocalRtRefs;
+use crate::value_ops::{
+    clif_val_ty, list_elem_addr as elem_addr, list_element_stride, load_elem_word,
+    load_layout_value, sign_extend_narrow, store_elem_word,
 };
 
 /// Collects every inline lambda in `block`, indexed by source span, so CFG `MirRvalue::Lambda`
 /// instructions for `std.par` kernels can recover their parameter IDs and kernel body.
-pub(super) fn collect_par_lambdas(
+pub(crate) fn collect_par_lambdas(
     block: &MirBlock,
 ) -> HashMap<ByteSpan, (&[HirLambdaParam], &MirExpr)> {
     let mut out = HashMap::new();
@@ -683,7 +692,7 @@ impl KernelEnv<'_> {
 
 /// Emits a native `std.par.map`, `std.par.zip_map`, or `std.par.reduce` call on the CFG path.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn emit_std_par_call(
+pub(crate) fn emit_std_par_call(
     builder: &mut FunctionBuilder<'_>,
     meta: &ProgramMeta<'_>,
     rt: &LocalRtRefs,

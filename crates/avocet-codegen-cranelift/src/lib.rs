@@ -2,30 +2,40 @@
 //! (`requires` / `old(...)` / `ensures`) and inline `test` execution.
 
 mod aot;
+mod cfg;
+mod checked_ops;
 mod incremental;
 mod jit;
 mod linker;
+mod map_ops;
+mod meta;
 pub mod object_cache;
+mod prepare;
 mod runtime;
+mod runtime_abi;
+mod strings;
+mod support;
+mod value_ops;
 
 pub use aot::{AotObjectArtifact, ObjectOptions};
 pub use incremental::{IncrementalBuildReport, IncrementalProject};
-pub use jit::{MapDescriptorSummary, NativeExport, map_descriptor_summary};
+pub use meta::NativeExport;
+pub use support::ownership::{MapDescriptorSummary, map_descriptor_summary};
 
 /// The MIR the Cranelift object compiler works on: generics instantiated, every sized integer
 /// a 64-bit word with a range check after narrow arithmetic, and constants inlined. A Release
 /// build lowers the same MIR to LLVM so both halves of a mixed executable agree (Week 93).
 pub fn prepare_native_mir(raw: &avocet_mir::MirProgram) -> avocet_mir::MirProgram {
-    jit::prepare_program(raw)
+    prepare::prepare_program(raw)
 }
-pub use jit::jit_ffi::FfiLinkOptions;
-pub use jit::jit_project::native_codegen_diagnostics as memory_coverage_diagnostics;
-pub use jit::jit_project::{
-    NativeSelection, native_codegen_diagnostics, native_codegen_diagnostics_prepared,
-    native_codegen_selection, native_module_selection,
-};
 pub use linker::{
     BuildArtifactKind, BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host,
+};
+pub use support::ffi::FfiLinkOptions;
+pub use support::project::native_codegen_diagnostics as memory_coverage_diagnostics;
+pub use support::project::{
+    NativeSelection, native_codegen_diagnostics, native_codegen_diagnostics_prepared,
+    native_codegen_selection, native_module_selection,
 };
 
 use std::fmt::Write;
@@ -299,7 +309,7 @@ test "withdraw updates balance" {
             i64::MAX,
         ];
         for d in divisors {
-            let (magic, shift, add_lhs) = jit::signed_magic_i64(d);
+            let (magic, shift, add_lhs) = value_ops::signed_magic_i64(d);
             for n in samples {
                 let hi = ((i128::from(n) * i128::from(magic)) >> 64) as i64;
                 let mut q = if add_lhs { hi.wrapping_add(n) } else { hi };

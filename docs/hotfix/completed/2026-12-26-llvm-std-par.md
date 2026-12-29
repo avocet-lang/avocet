@@ -24,10 +24,10 @@ pub fn main() {
 ## 수정
 
 - LLVM은 람다를 객체로 만들지 않고 호출 시 캡처 값을 읽는다. 커널은 스칼라 값과 리스트 저장 폭에 맞춰 원소를 읽고 쓴다. `zip_map`은 기존 길이 검사 뒤에 첫 입력 길이로 순회한다. 입력과 결과의 수명을 MIR이 관리한다. [LLVM 하강](../../../crates/avocet-codegen-mlir/src/native_par.rs) · [공통 MIR 길이 검사](../../../crates/avocet-mir/src/cfg_builder.rs)
-- 정수 산술·변환의 검사와 단축 평가를 유지한다. Cranelift CPU 커널도 일반 네이티브 숫자 변환을 사용한다. SIMD 설치 단계로 올릴 수 있는 계수는 트랩 없는 부동소수점 식으로 제한해 빈 입력에서 람다의 나눗셈을 실행하지 않는다. [정수 검사 결정](../../adr/0007-checked-integer-arithmetic.md) · [공통 커널 패턴](../../../crates/avocet-mir/src/par_kernel.rs) · [Cranelift CPU 커널](../../../crates/avocet-codegen-cranelift/src/jit_par.rs)
+- 정수 산술·변환의 검사와 단축 평가를 유지한다. Cranelift CPU 커널도 일반 네이티브 숫자 변환을 사용한다. SIMD 설치 단계로 올릴 수 있는 계수는 트랩 없는 부동소수점 식으로 제한해 빈 입력에서 람다의 나눗셈을 실행하지 않는다. [정수 검사 결정](../../adr/0007-checked-integer-arithmetic.md) · [공통 커널 패턴](../../../crates/avocet-mir/src/par_kernel.rs) · [Cranelift CPU 커널](../../../crates/avocet-codegen-cranelift/src/support/par.rs)
 - 기존 부동소수점 런타임 SIMD를 사용한다. 내적은 곱 리스트를 만들지 않는다. LLVM은 한 번 쓰는 중간 리스트의 연속 map 계열 연산 또는 map과 reduce도 안전한 부동소수점 커널에서 융합한다. 트랩 가능한 연산은 커널 사이의 실행 순서를 보존한다. [LLVM 설계](../../design/codegen/llvm.md)
 - 호스트 Release의 지원 여부는 실행용 LLVM 모듈로 판단한다. 분석용 모듈은 요약과 전체 Cranelift 전환 시의 분석 IR에 사용한다. [CLI 빌드](../../../crates/avocet-cli/src/main.rs) · [변경 기록](../../../CHANGELOG.md)
-- 커널이 `const`를 읽으면 JIT와 Debug는 소스 위치가 없는 `unsupported expression in std.par kernel: ConstRef`로 실패했다. Cranelift 준비 단계가 CFG 피연산자의 상수만 값으로 바꾸고 커널 본문의 상수는 남겼기 때문이다. 이제 커널 본문도 같은 범위 규칙으로 바꾼다. 두 네이티브 백엔드는 `const` 계수에도 같은 SIMD 런타임을 선택한다. [Cranelift 준비 단계](../../../crates/avocet-codegen-cranelift/src/jit.rs)
+- 커널이 `const`를 읽으면 JIT와 Debug는 소스 위치가 없는 `unsupported expression in std.par kernel: ConstRef`로 실패했다. Cranelift 준비 단계가 CFG 피연산자의 상수만 값으로 바꾸고 커널 본문의 상수는 남겼기 때문이다. 이제 커널 본문도 같은 범위 규칙으로 바꾼다. 두 네이티브 백엔드는 `const` 계수에도 같은 SIMD 런타임을 선택한다. [Cranelift 준비 단계](../../../crates/avocet-codegen-cranelift/src/cfg/rvalues.rs)
 
 ## 검증 결과
 

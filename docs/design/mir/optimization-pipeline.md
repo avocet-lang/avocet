@@ -84,7 +84,7 @@ UTF-8 순회의 값 및 할당은 [JIT 실행 검사](../../../crates/avocet-cod
 
 ## Known Limitations
 
-호스트 네이티브 검사에서는 MIR 검사 후 [Cranelift 선택 분석](../../../crates/avocet-codegen-cranelift/src/jit_project.rs)을 실행한다. 거부된 본문의 진단은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)을 따른다.
+호스트 네이티브 검사에서는 MIR 검사 후 [Cranelift 선택 분석](../../../crates/avocet-codegen-cranelift/src/support/project.rs)을 실행한다. 거부된 본문의 진단은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)을 따른다.
 
 ## Related Documents
 

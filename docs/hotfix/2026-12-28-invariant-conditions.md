@@ -78,7 +78,7 @@ error[E4017]: Native code for 'x86_64-pc-windows-msvc' does not support this ope
 ## 영향과 원인
 
 - 영향받는 타깃: 위 표에서 확인한 네이티브 경로. LLVM Release는 확인하지 않았다. WASM은 확인하지 않았다.
-- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/jit_ownership.rs`의 `native_invariants`가 허용한 식 목록에 이 조건들이 없다. 의도한 부분 구현이지만 명세의 네이티브 제한에는 없다.
+- 원인 판단(확인): `crates/avocet-codegen-cranelift/src/support/ownership.rs`의 `native_invariants`가 허용한 식 목록에 이 조건들이 없다. 의도한 부분 구현이지만 명세의 네이티브 제한에는 없다.
 - 근거: 위 재현 결과와 컴파일러 소스. 소스 경로는 Avocet 컴파일러 저장소 기준이다.
 - 명세 근거: §5: `invariant <expr>`는 생성과 필드 대입에서 검사한다. 지원하지 않는 조건을 `E4017`로 거부한다는 제한은 WASM에만 적혀 있다.
 

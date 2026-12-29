@@ -7,7 +7,9 @@ use avocet_mir::par_kernel::{
     captured_locals, clamp_expr_bounds_proven_valid, float_kernel_without_traps, is_kernel_scalar,
     match_map_affine_expr, match_reduce_add_expr, match_scale_add_expr, match_zip_binop_expr,
 };
+use avocet_parser::{BinaryOp, UnaryOp};
 
+use super::par_kernel::kernel_expr_kind;
 use super::*;
 
 type Value = (MlirValue, MlirType);

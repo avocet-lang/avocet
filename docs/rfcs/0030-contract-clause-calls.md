@@ -135,7 +135,7 @@ error[E4030]: Function 'noisy' cannot be called in a contract clause.
 
 ### 구현 방향
 
-계약식마다 별도의 하강을 두지 않고 함수 본문과 같은 MIR로 하강한다. `assert`가 이미 조건을 이렇게 하강해 결과를 `ContractCheck`에 넘긴다. 제안 당시에는 Cranelift의 [`jit_contracts.rs`](../../crates/avocet-codegen-cranelift/src/jit_contracts.rs)와 MLIR의 [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)가 계약식을 각자 해석해 지원 범위와 결과가 서로 달랐다.
+계약식마다 별도의 하강을 두지 않고 함수 본문과 같은 MIR로 하강한다. `assert`가 이미 조건을 이렇게 하강해 결과를 `ContractCheck`에 넘긴다. 제안 당시에는 Cranelift의 [`jit_contracts.rs`](../../crates/avocet-codegen-cranelift/src/support/contracts.rs)와 MLIR의 [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)가 계약식을 각자 해석해 지원 범위와 결과가 서로 달랐다.
 
 `old(...)` 스냅샷, `ensures`가 읽는 인자의 소유권, `requires`를 이용한 경계 검사 제거와 제자리 갱신의 유지 방법은 [계약식 하강 설계](../design/mir/contract-clauses.md)에 있다.
 

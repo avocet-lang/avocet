@@ -24,9 +24,9 @@ let m: {str: Option<Item>} = {"a": Some(Item { id: 1, name: "a" })}
 
 | 위치 | 제약 |
 | --- | --- |
-| [`jit_values.rs`](../../crates/avocet-codegen-cranelift/src/jit_values.rs), [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs) | `value_kind(V)`가 없으면 맵 자체의 CFG 지원을 거부한다. 이는 타입 검사 오류가 아니다. |
+| [`jit_values.rs`](../../crates/avocet-codegen-cranelift/src/support/values.rs), [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/support/ownership.rs) | `value_kind(V)`가 없으면 맵 자체의 CFG 지원을 거부한다. 이는 타입 검사 오류가 아니다. |
 | [`values.rs`](../../runtime/avocet-rt/src/values.rs) | `NativeMap`의 `Slot { word: u64, kind: ValueKind }`는 한 워드와 정해진 dup/drop 분기만 지원한다. 레코드·태그 값의 타입별 해제와 두 워드 비참조 값을 표현하지 못한다. |
-| [`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`core.rs`](../../runtime/avocet-rt/src/core.rs) | 맵 생성·삽입·조회 ABI가 한 워드 값에 고정되어 있다. 예를 들어 Cranelift 조회 결과 슬롯은 8바이트다. |
+| [`jit.rs`](../../crates/avocet-codegen-cranelift/src/map_ops.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`core.rs`](../../runtime/avocet-rt/src/core.rs) | 맵 생성·삽입·조회 ABI가 한 워드 값에 고정되어 있다. 예를 들어 Cranelift 조회 결과 슬롯은 8바이트다. |
 
 `Ty::Optional`을 `value_kind`에 추가하는 것만으로는 위의 저장 폭, 포인터 구분, 소유권, 조회 ABI가 해결되지 않는다. COR-5에서 트리 방출기를 제거했으므로 트리 경로로 우회하지 않는다.
 

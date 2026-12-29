@@ -38,7 +38,7 @@ pub fn main() {
 
 - 영향받는 사용자·기능·타깃: C가 반환한 구조체 포인터의 필드를 Avocet에서 읽는 Release 빌드. `--allow-cranelift-fallback`으로 우회할 수 있다.
 - 원인 판단: LLVM 하강에 `ffi.read_field`가 없다.
-- 근거: 위 진단. 소스에서 `read_field`는 [Cranelift 백엔드](../../../crates/avocet-codegen-cranelift/src/jit_ffi.rs)와 [HIR 하강](../../../crates/avocet-hir/src/lower/ffi.rs)에만 있고 `avocet-codegen-mlir`에는 없다.
+- 근거: 위 진단. 소스에서 `read_field`는 [Cranelift 백엔드](../../../crates/avocet-codegen-cranelift/src/support/ffi.rs)와 [HIR 하강](../../../crates/avocet-hir/src/lower/ffi.rs)에만 있고 `avocet-codegen-mlir`에는 없다.
 - 명세상 제한인지 구현 결함인지: 백엔드 구현 누락. 명세는 백엔드에 따른 차이를 두지 않는다.
 
 ## 범위

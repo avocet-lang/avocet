@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 use avocet_ffi::{CFnPtr, CFnSig, CType, FFI_CALLBACK, FFI_PIN_GUARD, FFI_PTR, FFI_VIEW};
 
-use super::jit_c_abi::{
+use super::c_abi::{
     ArgPlan, CPart, CRecord, CallPlan, RetPlan, StructPass, buffer_size, clif_ext, clif_scalar,
     plan_call, target_of,
 };
@@ -31,10 +31,11 @@ use cranelift_codegen::ir::{
     StackSlotKind, Type, Value, types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_jit::JITBuilder;
 use cranelift_module::{FuncId, Linkage, Module};
 
-use super::ProgramMeta;
+use crate::meta::ProgramMeta;
+use crate::runtime_abi::declare_import;
+use crate::value_ops::{load_layout_value, store_layout_value};
 
 /// Native libraries and search paths for `use c` imports.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -289,7 +290,7 @@ pub(crate) fn declare_foreign_fns<M: Module>(
 /// for other callees. `args` gives each argument's type, `None` for a `none` constant. A C call
 /// supports C scalars, pointer words, function values, callbacks and by-value C records.
 /// The CFG represents a direct `str.as_c_str()` argument by its string owner.
-pub(super) fn native_ffi_call(
+pub(crate) fn native_ffi_call(
     foreigns: &ForeignFnTable,
     callee: &str,
     args: &[Option<Ty>],
@@ -367,7 +368,7 @@ pub(super) fn native_ffi_call(
 }
 
 /// Loads a `c_layout` struct field of Avocet type `ty` at `base + offset`.
-pub(super) fn load_c_field(
+pub(crate) fn load_c_field(
     builder: &mut FunctionBuilder<'_>,
     ptr_ty: Type,
     base: Value,
@@ -434,8 +435,8 @@ fn store_c_struct(
         let c_offset = *c_offset as i32;
         match part {
             CPart::Scalar(_) => {
-                let v = super::load_layout_value(b, value, offset, field);
-                super::store_layout_value(b, v, buffer, c_offset, field);
+                let v = load_layout_value(b, value, offset, field);
+                store_layout_value(b, v, buffer, c_offset, field);
             }
             CPart::Nested(inner) => {
                 let child = b.ins().load(ptr_ty, MemFlags::new(), value, offset);
@@ -467,13 +468,13 @@ fn load_c_struct(
         let offset = layouts.field_offset(&ty, index)? as i32;
         let c_offset = *c_offset as i32;
         let v = match part {
-            CPart::Scalar(_) => super::load_layout_value(b, buffer, c_offset, field),
+            CPart::Scalar(_) => load_layout_value(b, buffer, c_offset, field),
             CPart::Nested(inner) => {
                 let at = b.ins().iadd_imm(buffer, i64::from(c_offset));
                 load_c_struct(b, meta, alloc, inner, at)?
             }
         };
-        super::store_layout_value(b, v, value, offset, field);
+        store_layout_value(b, v, value, offset, field);
     }
     Ok(value)
 }
@@ -543,7 +544,7 @@ fn c_struct_result(
 /// itself, an `ffi.Callback` the retained trampoline and its handle, `none` null pointers. A
 /// list or string passes its data buffer, pinned with `pin` (enter, exit) for the call
 /// (RFC-0004 rule 1); a `mut` list was made unique before.
-pub(super) fn emit_native_c_call(
+pub(crate) fn emit_native_c_call(
     b: &mut FunctionBuilder<'_>,
     (meta, ptr_ty, alloc): (&ProgramMeta<'_>, Type, FuncRef),
     (func_ref, foreign, trampolines): &ForeignRef,
@@ -693,7 +694,7 @@ fn compile_replay<M: Module>(
     let id = module
         .declare_anonymous_function(&sig)
         .map_err(|e| e.to_string())?;
-    let entry = super::declare_import(module, "avocet_closure_entry", &[i64t], Some(i64t))?;
+    let entry = declare_import(module, "avocet_closure_entry", &[i64t], Some(i64t))?;
     let mut ctx = module.make_context();
     ctx.func.signature = sig;
     let entry = module.declare_func_in_func(entry, &mut ctx.func);
@@ -772,9 +773,9 @@ fn compile_trampoline<M: Module>(
         .declare_anonymous_function(&sig)
         .map_err(|e| e.to_string())?;
     let runner = if retained {
-        super::declare_import(module, "avocet_callback_dispatch", &[i64t; 6], None)?
+        declare_import(module, "avocet_callback_dispatch", &[i64t; 6], None)?
     } else {
-        super::declare_import(module, "avocet_callback_sync", &[i64t; 4], None)?
+        declare_import(module, "avocet_callback_sync", &[i64t; 4], None)?
     };
     let mut ctx = module.make_context();
     ctx.func.signature = sig;
@@ -854,90 +855,6 @@ fn compile_trampoline<M: Module>(
         .define_function(id, &mut ctx)
         .map_err(|e| format!("callback trampoline: {e:?}"))?;
     Ok(id)
-}
-
-/// Native libraries kept loaded for the lifetime of a JIT module.
-pub(crate) struct LoadedLibraries {
-    _libs: Vec<libloading::Library>,
-}
-
-/// Loads the program's C libraries and registers every called symbol with the JIT. Symbols
-/// missing from the loaded libraries fall back to the JIT's process-wide lookup (C runtime).
-#[allow(unsafe_code)]
-pub(crate) fn load_foreign_symbols(
-    jit_builder: &mut JITBuilder,
-    mir: &MirProgram,
-    opts: &FfiLinkOptions,
-) -> Result<LoadedLibraries, String> {
-    let mut libs = Vec::new();
-    if !has_foreign_calls(mir) {
-        return Ok(LoadedLibraries { _libs: libs });
-    }
-    let mut dirs: Vec<&PathBuf> = Vec::new();
-    for dir in opts.lib_dirs.iter().chain(&opts.runtime_dirs) {
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
-        }
-    }
-    for name in opts.libraries_for(mir) {
-        let file = libloading::library_filename(&name);
-        let mut candidates: Vec<PathBuf> = dirs.iter().map(|d| d.join(&file)).collect();
-        candidates.push(PathBuf::from(&file));
-        if !cfg!(windows) {
-            // `-lfoo` conventionally resolves `libfoo.so` / `libfoo.dylib`.
-            let prefixed = libloading::library_filename(format!("lib{name}"));
-            candidates.extend(dirs.iter().map(|d| d.join(&prefixed)));
-            candidates.push(PathBuf::from(prefixed));
-        }
-        let loaded = candidates.iter().find_map(|c| load_library(c));
-        match loaded {
-            Some(lib) => libs.push(lib),
-            None => {
-                return Err(format!(
-                    "cannot load native library '{name}' for `use c` (tried {}); declare it in the package's `[native]` table or pass --link / -L",
-                    candidates
-                        .iter()
-                        .map(|c| c.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-        }
-    }
-    for import in &mir.imports {
-        let Some(foreign) = &import.foreign else {
-            continue;
-        };
-        for sig in &foreign.functions {
-            let mut sym = sig.name.as_bytes().to_vec();
-            sym.push(0);
-            for lib in &libs {
-                // SAFETY: only the address is taken; the signature is fixed by the header.
-                if let Ok(f) = unsafe { lib.get::<*const u8>(&sym) } {
-                    jit_builder.symbol(sig.name.clone(), *f);
-                    break;
-                }
-            }
-        }
-    }
-    Ok(LoadedLibraries { _libs: libs })
-}
-
-/// Loads one native library. On Windows a library given by path also has the libraries it
-/// depends on searched in its own directory, as for an executable beside its DLLs.
-#[allow(unsafe_code)]
-fn load_library(path: &std::path::Path) -> Option<libloading::Library> {
-    #[cfg(windows)]
-    if path.is_absolute() {
-        use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
-        // SAFETY: loading a user-requested native library runs its initializers, exactly as
-        // linking it into an executable would.
-        return unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }
-            .ok()
-            .map(Into::into);
-    }
-    // SAFETY: as above.
-    unsafe { libloading::Library::new(path) }.ok()
 }
 
 pub(crate) use avocet_hir::is_niche_optional;
