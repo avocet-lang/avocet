@@ -13,6 +13,7 @@
   - `E4xxx`: 타입 불일치
   - `E5xxx`: GPU/병렬 커널 안전 규칙 위반 (`E5010`)
   - `E6xxx` / `W6xxx`: FFI 안전 규칙 위반 (`E6010`, `E6022`, `W6030`)
+  - `W7xxx`: 컴파일 비용 경고 (`W7001: large_function`)
   - `W9xxx`: MCP 가드레일 경고 (`W9001: contract_weakened`)
 - 기계 적용 가능 패치(`patches[].edits`, `confidence`, `safe_auto_apply`) 생성
 

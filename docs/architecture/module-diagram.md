@@ -13,7 +13,7 @@ related: [ARCH-SYS-001, ARCH-COMP-001, ARCH-RT-001]
 
 ## Overview
 
-Cargo 패키지 17개와 그 안의 Rust 모듈 227개가 서로 무엇을 쓰는지 보인다. 먼저 패키지 사이의 관계를, 이어서 패키지마다 모듈 사이의 관계를 그린다. 패키지의 책임은 [시스템 전체 구조](system-overview.md#크레이트), 모듈별 소스 파일과 줄 수는 [Rust 모듈 목록](../refactoring/module-list.md)에 있다.
+Cargo 패키지 17개와 그 안의 Rust 모듈 228개가 서로 무엇을 쓰는지 보인다. 먼저 패키지 사이의 관계를, 이어서 패키지마다 모듈 사이의 관계를 그린다. 패키지의 책임은 [시스템 전체 구조](system-overview.md#크레이트), 모듈별 소스 파일과 줄 수는 [Rust 모듈 목록](../refactoring/module-list.md)에 있다.
 
 ### 읽는 방법
 
@@ -247,6 +247,7 @@ flowchart TB
     end
     subgraph n_g_소비_인터페이스["소비 인터페이스"]
         n_codegen_support["codegen_support"]
+        n_large_functions["large_functions"]
         n_incremental["incremental"]
     end
     n_cfg --> n_cfg_locals & n_dominators & n_perceus
@@ -259,6 +260,7 @@ flowchart TB
     n_ffi_safety --> n_release_plan
     n_inline --> n_cfg_builder & n_ffi_safety & n_perceus
     n_kernel_safety --> n_par_kernel
+    n_large_functions --> n_cfg & n_contracts
     n_map_value --> n_release_plan
     n_mir --> n_async_lower & n_cfg & n_contracts & n_inline & n_promote
     n_monomorph --> n_contracts & n_cross_module

@@ -118,6 +118,10 @@ pub enum ErrorCode {
     E6022,
     W6030,
 
+    // W7xxx: Compile-time cost
+    /// A function so large that `--release` compiles it slowly.
+    W7001,
+
     // W9xxx: MCP Guardrails
     W9001,
 }
@@ -197,15 +201,20 @@ impl ErrorCode {
             Self::E6022 => "E6022",
             Self::W6030 => "W6030",
             Self::W5011 => "W5011",
+            Self::W7001 => "W7001",
             Self::W9001 => "W9001",
         }
     }
 
     pub const fn severity(self) -> Severity {
         match self {
-            Self::W4013 | Self::W4025 | Self::W4026 | Self::W5011 | Self::W6030 | Self::W9001 => {
-                Severity::Warning
-            }
+            Self::W4013
+            | Self::W4025
+            | Self::W4026
+            | Self::W5011
+            | Self::W6030
+            | Self::W7001
+            | Self::W9001 => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -280,6 +289,7 @@ impl ErrorCode {
             Self::E6022 => "ffi_unchecked_null",
             Self::W6030 => "ffi_missing_defer",
             Self::W5011 => "hal_transfer_ping_pong",
+            Self::W7001 => "large_function",
             Self::W9001 => "contract_weakened",
         }
     }

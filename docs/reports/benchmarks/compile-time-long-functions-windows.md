@@ -62,5 +62,5 @@ cargo test -p avocet-codegen-mlir --test contract_opt_and_scf_tests -- --nocaptu
 ## 미확인 항목
 
 - 전체 회귀 테스트와 Linux·macOS 측정을 실행하지 않았다.
-- 이후의 Cranelift 변수 축소는 [후속 보고서](large-function-policy-windows.md)에 있다.
+- 이후의 Cranelift 변수 축소와 큰 함수 경고는 [후속 보고서](large-function-policy-windows.md)에 있다.
 - 남은 비선형 비용은 [기술 부채](../../roadmap/technical-debt.md)에 있다.

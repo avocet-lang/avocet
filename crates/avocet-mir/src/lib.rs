@@ -16,6 +16,7 @@ pub mod ffi_safety;
 pub mod incremental;
 pub mod inline;
 pub mod kernel_safety;
+mod large_functions;
 pub mod map_value;
 pub mod mir;
 pub mod monomorph;
@@ -55,6 +56,7 @@ pub use incremental::{
 };
 pub use inline::{InliningStats, MAX_INLINE_EXPR_NODES, MAX_INLINE_STMTS, run_hot_inlining_pass};
 pub use kernel_safety::{is_device_scalar, run_kernel_safety_pass};
+pub use large_functions::LARGE_FUNCTION_INSTS;
 pub use map_value::{MapValuePlan, MapValuePlanner, UnsupportedMapValue};
 pub use mir::*;
 pub use monomorph::monomorphize_program;
@@ -328,6 +330,11 @@ pub fn lower_module_with_generics_and_kernels(
         &lowered.result.program,
         &lowered.e5010_kernels,
         &lowered.kernel_rejections,
+        &mut lowered.result.diagnostics,
+    );
+    large_functions::run_large_function_pass(
+        source,
+        &lowered.result.program,
         &mut lowered.result.diagnostics,
     );
     (lowered.result, lowered.requests)

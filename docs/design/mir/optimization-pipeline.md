@@ -50,6 +50,7 @@ Map 항목 안의 필드나 원소는 항목을 임시 변수로 읽어 고친 �
 | 10 | [`escape`](../memory/stack-promotion.md) | 탈출하지 않는 값을 스택으로 | 남은 힙 할당만 11의 대상이 된다. |
 | 11 | [`uniqueness`](../memory/copy-on-write.md) | 제자리 갱신 전에 `make_unique` 삽입 | 스택에 둔 값에는 검사가 필요 없다. |
 | 12 | `codegen_support` | 미지원 조합을 `E4017`로 보고 | 실제로 코드 생성할 형태를 본다. |
+| 13 | [`large_functions`](../codegen/llvm.md#매우-큰-함수) | 매우 큰 함수를 `W7001`로 경고 | 백엔드가 받는 명령을 센다. |
 
 CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 바이트 오프셋 루프로 하강한다. 순회 원본을 한 번 평가해 루프 동안 소유 참조를 보존하고, 연속 바이트는 건너뛴다. 바이트 읽기는 오프셋이 원본 길이보다 작다고 확인한 경로에서만 실행한다. 본문이 `str` 값을 사용하면 스칼라 하나의 바이트만 복사해 독립적인 문자열로 만든다. 바인딩의 모든 사용이 단일 ASCII 리터럴과의 동등 비교일 때는 첫 바이트로 비교한다. ASCII 바이트와 멀티바이트 스칼라의 첫 바이트 범위는 겹치지 않는다. 리스트 값으로 사용하는 `chars()` 호출은 기존 방식으로 하강한다. CFG 생성에서 도입한 참조와 문자 값의 수명은 Perceus가 분석한다.
 
@@ -63,7 +64,7 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 
 ## Invariants
 
-- 오류 검사는 사용자의 프로그램을 근거로 한다. 최적화가 진단을 바꾸지 않는다.
+- 오류 검사는 사용자의 프로그램을 근거로 한다. 최적화가 진단을 바꾸지 않는다. 예외는 컴파일 비용을 알리는 경고 `W7001`이며, 백엔드가 받는 크기를 근거로 한다.
 - 7 이후의 패스는 각 값의 소유 개수를 보존한다. 어떤 실행 경로에서도 소유한 값은 정확히 한 번 소비되거나 해제된다.
 - CFG의 지역 변수 이름은 본문 안에서 하나의 변수만 가리킨다. 내장 메서드 호출은 수신자와 그 안의 첨자를 이름으로 적기 때문이다(`b.items.push`, `t[i].push`). [CFG 생성](../../../crates/avocet-mir/src/cfg_builder.rs)이 매개변수의 이름은 그대로 두고, 이미 쓰인 이름이거나 임시 값처럼 보이는 이름(`_t0`)의 변수는 `이름#번호`로 바꾼다. 계약 식의 이름은 매개변수를 가리킨다. 사용자에게 보이는 메시지에는 `source_callee`로 원래 이름을 쓴다.
 - 패스와 백엔드는 지역 변수를 [`MirCfgLocals`](../../../crates/avocet-mir/src/cfg_locals.rs)의 `by_id`, `by_name`, `position`으로 찾고, callee에 적힌 이름은 `MirCfgBody::named_place`로 해소한다. 명령마다 목록을 훑으면 긴 함수의 컴파일 시간이 길이의 제곱으로 는다. 색인은 첫 조회에서 만들고 목록을 가변으로 빌리면 버리므로, 한 순회 안에서 조회와 변경을 번갈아 하지 않는다. 색인은 직렬화와 동등 비교에 들어가지 않는다.
@@ -74,6 +75,8 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 ## Testing and Verification
 
 피연산자의 순서와 값은 [`value_eq_evaluation.avo`](../../../tests/llvm_values/value_eq_evaluation.avo)를 네 실행 경로에서 돌리는 [`language_generated_equality_functions_e2e.rs`](../../../crates/avocet-cli/tests/language_generated_equality_functions_e2e.rs)와 [`value_eq_mir_tests.rs`](../../../crates/avocet-mir/tests/value_eq_mir_tests.rs)가 확인한다.
+
+큰 함수의 기준과 대상은 [`large_function_tests.rs`](../../../crates/avocet-mir/tests/large_function_tests.rs)가 확인한다.
 
 지역 변수 조회, 순환 판정, 긴 함수의 처리 시간은 [`cfg_lookup_and_cycle_tests.rs`](../../../crates/avocet-mir/tests/cfg_lookup_and_cycle_tests.rs)가 확인한다.
 

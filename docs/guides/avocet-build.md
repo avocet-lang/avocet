@@ -125,6 +125,8 @@ Built [release] ...\target\release\checkout.exe
   LLVM -O3:   C:\Program Files\LLVM\bin\clang.exe, cfg-bce=0/0, llvm-modules=2/2, llvm-fns=3/3
 ```
 
+매우 큰 함수가 있으면 `W7001` 경고가 나옵니다. LLVM 최적화 시간은 함수 길이보다 빠르게 늘어나므로 함수를 나누면 Release 빌드가 빨라집니다. 최적화 수준은 자동으로 낮추지 않습니다.
+
 `LLVM -O3` 줄의 `llvm-fns=3/3`은 전체 함수 중 LLVM이 컴파일한 함수의 수입니다. 호스트 네이티브 실행 파일 `--release` 빌드에서 LLVM 도구를 찾지 못하거나 하강할 수 없는 함수가 하나라도 있으면 기본값으로 오류(종료 코드 2)로 실패하며 실행 파일을 쓰지 않습니다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md)). 오류 메시지는 함수마다 LLVM이 처음 만난 미지원 연산이나 타입을 원인으로 묶어, 원인별 함수 수와 함수 이름을 최대 세 개까지 보여 줍니다. 메서드는 receiver와 관계없이 이름으로(`method '.chars'`), 타입은 매개변수·반환값·지역 값 어디에 나와도 한 원인으로, C 함수 호출은 하나로 묶입니다.
 
 ```text
