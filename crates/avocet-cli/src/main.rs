@@ -1509,45 +1509,9 @@ fn compile_workspace_to_mir_stages(
     });
     let hir_diagnostics = diagnostics;
 
-    // A module that calls another module's generic function requests a concrete instance of it,
-    // which the defining module (lowered earlier) exports. Lower again until no module requests
-    // an instance it was not lowered with. Instances can request further instances, so the
-    // round count is bounded to stop runaway polymorphic recursion.
-    const MAX_GENERIC_ROUNDS: usize = 16;
-    let mut instances: Vec<avocet_mir::GenericInstance> = Vec::new();
-    let mut lowered: Vec<Option<LoweredModule>> = inputs.iter().map(|_| None).collect();
-    let mut round = 0;
-    let (mut diagnostics, mut mir_programs) = loop {
-        round += 1;
-        let (diagnostics, requests) = profile::stage("MIR", || {
-            lower_workspace_mir(&inputs, &hirs, &exports, &instances, &mut lowered)
-        });
-        let fresh: Vec<_> = requests
-            .into_iter()
-            .filter(|r| !instances.contains(r))
-            .collect();
-        if fresh.is_empty() {
-            let mut all = hir_diagnostics;
-            all.extend(diagnostics);
-            let programs: Vec<_> = lowered
-                .into_iter()
-                .map(|module| module.expect("every module lowered").program)
-                .collect();
-            break (all, programs);
-        }
-        if round == MAX_GENERIC_ROUNDS {
-            eprintln!(
-                "error: generic functions instantiate each other across modules more than {MAX_GENERIC_ROUNDS} levels deep; last request: {}.{}",
-                fresh[0].module, fresh[0].template
-            );
-            return Err(CompileFailure::Exit(ExitCode::from(2)));
-        }
-        for r in fresh {
-            if !instances.contains(&r) {
-                instances.push(r);
-            }
-        }
-    };
+    let (mir_diagnostics, mut mir_programs) = lower_workspace_rounds(&inputs, &hirs, &exports)?;
+    let mut diagnostics = hir_diagnostics;
+    diagnostics.extend(mir_diagnostics);
 
     // `avocet test`: errors inside test blocks fail those tests alone.
     let mut isolated = None;
@@ -1556,11 +1520,11 @@ fn compile_workspace_to_mir_stages(
     {
         let mut candidates: Vec<test_isolation::TestModule<'_>> = inputs
             .iter()
-            .zip(mir_programs.iter_mut())
+            .zip(hirs.iter_mut())
             .filter(|(input, _)| selection.runs(input.package))
-            .map(|(input, mir)| test_isolation::TestModule {
+            .map(|(input, hir)| test_isolation::TestModule {
                 source: &input.source,
-                mir,
+                tests: &mut hir.tests,
                 prefix: format!("{}::", input.module.name),
             })
             .collect();
@@ -1569,6 +1533,11 @@ fn compile_workspace_to_mir_stages(
             &mut candidates,
             selection.filter,
         );
+        if isolated.is_some() {
+            let (again, programs) = lower_workspace_rounds(&inputs, &hirs, &exports)?;
+            diagnostics.extend(again.into_iter().filter(is_error));
+            mir_programs = programs;
+        }
     }
 
     // Warnings do not stop the workspace build or test run; the command reports them.
@@ -1604,6 +1573,52 @@ fn compile_workspace_to_mir_stages(
         diagnostics,
         isolated,
     })
+}
+
+/// Lowers every module of a workspace to MIR, with the instances of its generic functions that
+/// the other modules use. Returns the diagnostics and the programs.
+fn lower_workspace_rounds(
+    inputs: &[workspace_modules::WorkspaceModule<'_>],
+    hirs: &[avocet_hir::HirProgram],
+    exports: &std::collections::HashMap<String, avocet_hir::ModuleExport>,
+) -> Result<(Vec<avocet_diag::Diagnostic>, Vec<avocet_mir::MirProgram>), ExitCode> {
+    // A module that calls another module's generic function requests a concrete instance of it,
+    // which the defining module (lowered earlier) exports. Lower again until no module requests
+    // an instance it was not lowered with. Instances can request further instances, so the
+    // round count is bounded to stop runaway polymorphic recursion.
+    const MAX_GENERIC_ROUNDS: usize = 16;
+    let mut instances: Vec<avocet_mir::GenericInstance> = Vec::new();
+    let mut lowered: Vec<Option<LoweredModule>> = inputs.iter().map(|_| None).collect();
+    let mut round = 0;
+    loop {
+        round += 1;
+        let (diagnostics, requests) = profile::stage("MIR", || {
+            lower_workspace_mir(inputs, hirs, exports, &instances, &mut lowered)
+        });
+        let fresh: Vec<_> = requests
+            .into_iter()
+            .filter(|r| !instances.contains(r))
+            .collect();
+        if fresh.is_empty() {
+            let programs = lowered
+                .into_iter()
+                .map(|module| module.expect("every module lowered").program)
+                .collect();
+            return Ok((diagnostics, programs));
+        }
+        if round == MAX_GENERIC_ROUNDS {
+            eprintln!(
+                "error: generic functions instantiate each other across modules more than {MAX_GENERIC_ROUNDS} levels deep; last request: {}.{}",
+                fresh[0].module, fresh[0].template
+            );
+            return Err(ExitCode::from(2));
+        }
+        for r in fresh {
+            if !instances.contains(&r) {
+                instances.push(r);
+            }
+        }
+    }
 }
 
 /// Lowers every module of a workspace to MIR in dependency order, exporting the requested
@@ -3339,7 +3354,7 @@ fn run_test(path: &Path, filter: Option<&str>, error_format: ErrorFormat) -> Exi
         return emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format);
     }
 
-    let hir = lower_hir(&source, &parsed.program);
+    let mut hir = lower_hir(&source, &parsed.program);
     diagnostics.extend(hir.diagnostics);
     let mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
     diagnostics.extend(mir.diagnostics);
@@ -3353,12 +3368,17 @@ fn run_test(path: &Path, filter: Option<&str>, error_format: ErrorFormat) -> Exi
             &mut diagnostics,
             &mut [test_isolation::TestModule {
                 source: &source,
-                mir: &mut program,
+                tests: &mut hir.program.tests,
                 prefix: String::new(),
             }],
             filter,
         );
-        if isolated.is_none() {
+        if isolated.is_some() {
+            let again = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
+            diagnostics.extend(again.diagnostics.into_iter().filter(is_error));
+            program = again.program;
+        }
+        if has_errors(&diagnostics) {
             return emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format);
         }
     }
@@ -3444,9 +3464,11 @@ fn compile_to_mir_or_emit(
 }
 
 fn has_errors(diagnostics: &[avocet_diag::Diagnostic]) -> bool {
-    diagnostics
-        .iter()
-        .any(|d| d.severity == avocet_diag::Severity::Error)
+    diagnostics.iter().any(is_error)
+}
+
+fn is_error(diagnostic: &avocet_diag::Diagnostic) -> bool {
+    diagnostic.severity == avocet_diag::Severity::Error
 }
 
 fn is_wasm_target(target: Option<&str>) -> bool {

@@ -132,6 +132,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Generic functions in `std.par` kernels.** A kernel that called `pick<T>` with numbers was `E5010` ("heap type 'T'"), and so was a kernel in a generic function. Both are checked with the type arguments of the call. A generic function of another module was `E4017` in a kernel.
 - **Task scopes as parameters.** `s.spawn(..)` in a function that takes `s: TaskScope` was `E2044`. A helper now spawns in the scope of its caller. A `task.scope` inside another one can use the outer scope, which failed in the build. Assigning a `TaskHandle<T>` or `TaskScope` to a `mut` parameter, or returning one from a closure, is `E2044`.
 - **Loops in `std.par` kernels.** A kernel could not use `while`, `for`, `match`, a `mut` variable or a contract, nor call a function that did (`E4017`). Such kernels now run as an ordinary loop on the CPU. A kernel that changes a captured variable is still `E4017`.
+- **Failing tests stay alone.** A test with an error next to a closure or a generic call (`[1].flat_map(|x| [x])`) ended `avocet test` with "Cranelift JIT failed" and no location. Only that test fails now, with its own diagnostic.
 
 ## [0.1.6] - 2026-12-25
 

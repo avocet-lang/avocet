@@ -432,6 +432,109 @@ test "last works" {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Hotfix 13w: the closures and generic instances of a test that does not compile go with it.
+#[test]
+fn functions_generated_for_a_failing_test_do_not_stop_the_others() {
+    let dir = scratch("isolation_generated");
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "Avocet.toml",
+        "[package]\nname = \"iso\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        "src/util.avo",
+        r#"pub fn pick<T>(a: T, b: T, first: bool) -> T {
+    return if first { a } else { b }
+}
+
+test "ok in util" {
+    assert pick(1, 2, true) == 1
+}
+
+test "bad closure value" {
+    let f = |x: i64| x.nope()
+    assert pick(f(1), 2, true) == 1
+}
+"#,
+    );
+    let tests = r#"
+fn wrap<T>(x: T) -> [T] {
+    return [x]
+}
+
+test "ok with a closure" {
+    let k = 3
+    assert [1, 2].map(|x| x + k) == [4, 5]
+}
+
+test "bad closure result" {
+    let items = [1].flat_map(|x| [x])
+}
+
+test "bad type argument" {
+    assert wrap([1].zork()).len() == 1
+}
+
+test "bad capture" {
+    let mut n = 1
+    let f = || [n].map(|x| x + 1)
+    assert f() == [2]
+}
+
+test "bad task" {
+    let r = await task.scope(|s| {
+        let h = s.spawn(zork(1))
+        await h
+    })
+}
+
+test "ok with a generic function" {
+    assert wrap("a") == ["a"]
+}
+"#;
+    let imported = r#"
+test "bad type argument of another module" {
+    assert util.pick([1].zork(), 2, true) == 1
+}
+
+test "ok with another module" {
+    assert util.pick("a", "b", false) == "b"
+}
+"#;
+    write("src/main.avo", &format!("use util\n{tests}{imported}"));
+    write("alone.avo", tests);
+
+    let run = |args: &[&str]| {
+        let output = avocet()
+            .arg("test")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+        text(&output)
+    };
+    for (out, passed, failed) in [
+        (run(&["alone.avo"]), 2, 4),
+        (run(&["--manifest-path", "Avocet.toml"]), 4, 6),
+    ] {
+        assert!(!out.contains("JIT failed"), "{out}");
+        assert!(
+            out.contains(&format!("{passed} passed; {failed} failed")),
+            "{out}"
+        );
+        for line in out.lines().filter(|line| line.starts_with("test \"")) {
+            let expected = if line.contains("ok ") { "ok" } else { "FAILED" };
+            assert!(line.contains(&format!("... {expected}")), "{out}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 const INVARIANT_LIB: &str = r#"// The definition sits after some text, so its offsets differ from the importer's.
 pub struct Plain {
     pub n: i64
