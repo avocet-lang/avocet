@@ -180,6 +180,17 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 | 6b | `4eeb47a` | `32069d7` | 0건 (`manifest.json`: `d0c47fb1…`) | 통과 (17모듈, `pub(super)` 82) | `lower/rvalues.rs` 내 `lower_variant_field`, `lower_unwrap_try`, `lower_propagate_try` 추출, enum/values E2E 23/23 |
 | 6c | `32069d7` | `6626512` | 0건 (`manifest.json`: `5c41e51d…`) | 통과 (18모듈, `pub(super)` 85) | `lower/aggregates.rs` 생성 (`lower_alloc_at`, `lower_struct_init`, `lower_stack_struct_init`), 스토리지 매트릭스/워크스페이스/WASM E2E 36/36 (`AVOCET_STRICT_ALLOC_AUDIT=1`) |
 | 6d | `6626512` | `06cb215` | 0건 (`manifest.json`: `ae4f963a…`) | 통과 (18모듈, `pub(super)` 90) | `lower/aggregates.rs`에 `lower_list_init`, `lower_stack_list_init`, `lower_tuple_init`, `lower_map_init`, `lower_string_interp` 추출, Map/매트릭스/WASM E2E 54/54 (`AVOCET_STRICT_ALLOC_AUDIT=1`) |
+| 7a | `06cb215` | `2d6dddd` | 0건 (`manifest.json`: `e86ae1de…`) | 통과 (19모듈, `pub(super)` 91) | `lower/calls.rs` 생성 (`Call` 암 전체를 `lower_call`로 추출), `llvm_values_and_traps_e2e` 20/20 + `wasm_cli_e2e` 95/95 |
+| 7b | `2d6dddd` | `eecea8d` | 0건 (`manifest.json`: `1d6a68ad…`) | 통과 (20모듈, `pub(super)` 93) | `lower/collection_calls.rs` 생성 (Map 분배 1, 6번), Map/WASM E2E 35/35 |
+| 7c | `eecea8d` | `902fa47` | 0건 (`manifest.json`: `aa0277df…`) | 통과 (20모듈, `pub(super)` 96) | 리스트·문자열 분배 5, 12, 13번 추출, 힙 해제/MVS/WASM E2E 138/138 |
+| 7d | `902fa47` | `da61f51` | 0건 (`manifest.json`: `39daa53a…`) | 통과 (20모듈, `pub(super)` 98) | native Pool(15번)과 WASM 메서드(16번) 추출. 16번은 시스템 호출(`calls`) → `len`·Pool(`collection_calls`) 순서를 유지, Pool·Map/WASM E2E 151/151 |
+| 7e | `da61f51` | `04ab839` | 0건 (`manifest.json`: `df631be9…`) | 통과 (20모듈, `pub(super)` 98) | `calls.rs` 안에서 clamp, 클로저, 니치 `Some`, enum 생성자(4, 7, 8, 11번) 추출, 클로저/함수 값/재귀 enum E2E 12/12 |
+| 7f | `04ab839` | `fd9fb87` | 0건 (`manifest.json`: `b98e0b44…`) | 통과 (20모듈, `pub(super)` 98) | 대상 해석과 일반 호출(17-20번) 추출. `lower_call`은 순서표대로 분배만 한다, 모듈 간 WASM/진단/비동기/`std.par` E2E 22/22 |
+| 8a | `fd9fb87` | `6162882` | 0건 (`manifest.json`: `080a2019…`) | 통과 (20모듈, `pub(super)` 100) | `FnLowerer::new`의 슬롯 분석을 `slots::analyze_slots`로 이동. 고치는 타입 표 3개는 `&mut` 인자로 드러냄, `ffi.addr_of`/가변 장소/MVS E2E 21/21 |
+| 8b | `6162882` | `af144b4` | 0건 (`manifest.json`: `3a473b0a…`) | 통과 (20모듈, `pub(super)` 104) | 진입 프롤로그와 비동기 프레임을 `slots::lower_entry_frame`으로 이동 (`EntryFrame` 반환). `slotted`는 `slots`만 쓰므로 `deps`의 `lower.rs` 예외 제거, 비동기 프레임/타임아웃/스택 값 E2E 13/13 |
+| 9a | `af144b4` | `8cecfca` | 0건 (`manifest.json`: `975ed1f7…`) | 통과 (20모듈, `pub(super)` 103) | `ContractCheck`를 `contracts::lower_contract_check`로 이동, 계약 조건/이전 값 E2E 9/9 |
+| 9b | `8cecfca` | `d3db91a` | 0건 (`manifest.json`: `d6819d35…`) | 통과 (21모듈, `pub(super)` 104) | `lower/insts.rs` 생성 (`lower_inst`, 대입·복합 대입·`promote_atomic` 메서드), 시프트/Map 순서/MVS/힙 해제 E2E 66/66 |
+| 9c | `d3db91a` | `ffda121` | 실행하지 않음 | 통과 (21모듈, `pub(super)` 104) | `terminators::lower_terminator` 추출. `lower_cfg_body`는 조율만 한다, 비동기 프레임/LLVM 값 E2E 25/25 |
 
 ### 중간 검증 시점 (단계 5b `5dc774f`)
 
@@ -187,3 +198,14 @@ AVOCET_LOWERING_BASELINE=<OUT_DIR> cargo test --offline -p avocet-codegen-mlir -
 - **성능 (`measure`, 15표본 Release, 단계 0 대비)**: `inspect` 787.397 ms (+2.28%), `wasm` 855.038 ms (+2.54%), `native` 1032.319 ms (+2.91%), 합계 2692.241 ms (+2.96%, 기준 5% 이내), Peak RSS 219.832 MiB (-0.20%, 기준 3% 이내).
 - **객체 캐시 재사용 (`AVOCET_TEST_REQUIRE_LLVM=1`)**: `packages_object_cache_e2e` + `llvm_workspace_records_e2e` 19/19 통과.
 - **모듈 줄 수**: `lower.rs` 1,706줄(원래 ~9,000줄), `rvalues.rs` 2,081줄, `places.rs` 885줄, `runtime_calls.rs` 721줄, `descriptors.rs` 618줄, `layout.rs` 581줄, `par_kernel.rs` 574줄, `contracts.rs` 554줄, `checked_ops.rs` 445줄, `py.rs` 390줄, `ffi.rs` 377줄, `consts.rs` 245줄, `promote.rs` 195줄, `slots.rs` 174줄, `coerce.rs` 155줄, `terminators.rs` 96줄. (전체 CI 회귀 및 WSL ASAN은 사용자 합의에 따라 단계 9 완료 후 최종 검증에서 일괄 실행.)
+
+### 단계 7 완료 시점 (`fd9fb87`)
+
+- **성능 (`measure`, 15표본 Release, 단계 0 대비)**: `inspect` 774.047 ms (+0.55%), `wasm` 839.609 ms (+0.69%), `native` 1005.225 ms (+0.20%), 합계 2620.711 ms (+0.22%), Peak RSS 224.375 MiB (+1.87%). 기준은 시간 5%, Peak RSS 3% 이내다.
+
+### 단계 9 완료 시점 (`ffda121`)
+
+- **기준선 연결**: `42943e5`부터 `9b`까지 모든 하위 단계가 직전 단계와 0건 차이다. `9c`는 검증 범위를 줄여 단위 테스트와 종결자 관련 E2E만 실행했고 기준선은 비교하지 않았다.
+- **성능**: 단계 9의 `measure`는 실행하지 않았다.
+- **모듈 줄 수**: `lower.rs` 832줄, `slots.rs` 693줄, `collection_calls.rs` 689줄, `calls.rs` 676줄, `contracts.rs` 665줄, `insts.rs` 342줄, `terminators.rs` 228줄.
+- **남은 항목**: [계획 6.19절](mlir-lower-structure.md#619-최종-검증과-문서--필수)의 전체 회귀(Windows, WSL), `9c`의 기준선 비교, 단계 9 성능 측정, WSL ASAN, 대표 프로그램의 빌드 시간과 결정성 측정은 아직 실행하지 않았다. 따라서 이 리팩터링은 완료가 아니다.

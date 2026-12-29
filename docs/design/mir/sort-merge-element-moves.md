@@ -120,7 +120,7 @@ CFG 생성이 `__list_move` 호출을 이 명령으로 바꾼다. 덤프 형식�
 ## Backend-specific Considerations
 
 - **Cranelift(JIT, Debug AOT).** [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs)의 지원 판정과 [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/cfg/insts.rs)의 CFG 하강에 추가했다. 범위 검사는 런타임의 기존 리스트 길이·범위 트랩 인터페이스를 쓴다.
-- **MLIR·LLVM Release.** [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)가 두 `AvocetBoundsCheck`와 `avocet.list_move` 연산을 만든다. [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)는 데이터 포인터 적재에 `list.header`, 원소 적재·저장에 `list.elem` 태그를 붙인다. [`native_release.rs`](../../../crates/avocet-codegen-mlir/src/native_release.rs)는 두 리스트가 `AvocetList`이고 간격이 8일 때 받는다. 범위 검사의 제거는 기존 `bounds_flow` 규칙을 따른다.
+- **MLIR·LLVM Release.** [`lower/insts.rs`](../../../crates/avocet-codegen-mlir/src/lower/insts.rs)가 두 `AvocetBoundsCheck`와 `avocet.list_move` 연산을 만든다. [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)는 데이터 포인터 적재에 `list.header`, 원소 적재·저장에 `list.elem` 태그를 붙인다. [`native_release.rs`](../../../crates/avocet-codegen-mlir/src/native_release.rs)는 두 리스트가 `AvocetList`이고 간격이 8일 때 받는다. 범위 검사의 제거는 기존 `bounds_flow` 규칙을 따른다.
 - **WASM.** [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)가 기존 `emit_memref_addr`로 두 주소를 계산해 적재·저장한다. 다만 현재 WASM 하강은 작업 버퍼를 만드는 `__slice` 호출을 지원하지 않아, 힙 원소 `sort_by` 프로그램은 `list_move` 실행까지 도달하지 못한다.
 - 어느 백엔드든 하강할 수 없으면 기존 함수 단위 대체 규칙을 따른다.
 

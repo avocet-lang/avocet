@@ -1,6 +1,6 @@
 # Rust 모듈 목록
 
-저장소의 Cargo 패키지 17개에서 크레이트 루트와 별도 파일로 선언된 Rust 모듈 204개(소스 파일 202개)를 집계했다. 루트는 `crate`로 표기하고, 하위 모듈은 선언 경로를 사용한다. 여러 패키지에서 공유하는 파일은 각 패키지의 모듈로 표시한다.
+저장소의 Cargo 패키지 17개에서 크레이트 루트와 별도 파일로 선언된 Rust 모듈 224개(소스 파일 222개)를 집계했다. 루트는 `crate`로 표기하고, 하위 모듈은 선언 경로를 사용한다. 여러 패키지에서 공유하는 파일은 각 패키지의 모듈로 표시한다.
 
 줄 수는 연결된 파일의 전체 물리적 줄 수이며 빈 줄과 주석을 포함한다. 인라인 모듈은 해당 파일의 줄 수에 포함된다. 집계 범위는 패키지의 `src/`에서 시작하는 모듈이며, 별도 테스트 타깃과 빌드 스크립트, 생성 코드는 제외한다.
 
@@ -63,8 +63,28 @@
 | `avocet-codegen-mlir` | [`hot_opt`](../../crates/avocet-codegen-mlir/src/hot_opt.rs) | 238 |
 | `avocet-codegen-mlir` | [`linalg_vector_lower`](../../crates/avocet-codegen-mlir/src/linalg_vector_lower.rs) | 2336 |
 | `avocet-codegen-mlir` | [`llvm_lower`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs) | 8708 |
-| `avocet-codegen-mlir` | [`lower`](../../crates/avocet-codegen-mlir/src/lower.rs) | 9562 |
-| `avocet-codegen-mlir` | [`lower::native_par`](../../crates/avocet-codegen-mlir/src/native_par.rs) | 983 |
+| `avocet-codegen-mlir` | [`lower`](../../crates/avocet-codegen-mlir/src/lower.rs) | 832 |
+| `avocet-codegen-mlir` | [`lower::aggregates`](../../crates/avocet-codegen-mlir/src/lower/aggregates.rs) | 455 |
+| `avocet-codegen-mlir` | [`lower::baseline`](../../crates/avocet-codegen-mlir/src/lower/baseline.rs) | 1981 |
+| `avocet-codegen-mlir` | [`lower::calls`](../../crates/avocet-codegen-mlir/src/lower/calls.rs) | 676 |
+| `avocet-codegen-mlir` | [`lower::checked_ops`](../../crates/avocet-codegen-mlir/src/lower/checked_ops.rs) | 445 |
+| `avocet-codegen-mlir` | [`lower::coerce`](../../crates/avocet-codegen-mlir/src/lower/coerce.rs) | 155 |
+| `avocet-codegen-mlir` | [`lower::collection_calls`](../../crates/avocet-codegen-mlir/src/lower/collection_calls.rs) | 689 |
+| `avocet-codegen-mlir` | [`lower::consts`](../../crates/avocet-codegen-mlir/src/lower/consts.rs) | 245 |
+| `avocet-codegen-mlir` | [`lower::contracts`](../../crates/avocet-codegen-mlir/src/lower/contracts.rs) | 665 |
+| `avocet-codegen-mlir` | [`lower::descriptors`](../../crates/avocet-codegen-mlir/src/lower/descriptors.rs) | 618 |
+| `avocet-codegen-mlir` | [`lower::ffi`](../../crates/avocet-codegen-mlir/src/lower/ffi.rs) | 377 |
+| `avocet-codegen-mlir` | [`lower::insts`](../../crates/avocet-codegen-mlir/src/lower/insts.rs) | 342 |
+| `avocet-codegen-mlir` | [`lower::layout`](../../crates/avocet-codegen-mlir/src/lower/layout.rs) | 581 |
+| `avocet-codegen-mlir` | [`lower::native_par`](../../crates/avocet-codegen-mlir/src/native_par.rs) | 985 |
+| `avocet-codegen-mlir` | [`lower::par_kernel`](../../crates/avocet-codegen-mlir/src/lower/par_kernel.rs) | 574 |
+| `avocet-codegen-mlir` | [`lower::places`](../../crates/avocet-codegen-mlir/src/lower/places.rs) | 885 |
+| `avocet-codegen-mlir` | [`lower::promote`](../../crates/avocet-codegen-mlir/src/lower/promote.rs) | 195 |
+| `avocet-codegen-mlir` | [`lower::py`](../../crates/avocet-codegen-mlir/src/lower/py.rs) | 390 |
+| `avocet-codegen-mlir` | [`lower::runtime_calls`](../../crates/avocet-codegen-mlir/src/lower/runtime_calls.rs) | 721 |
+| `avocet-codegen-mlir` | [`lower::rvalues`](../../crates/avocet-codegen-mlir/src/lower/rvalues.rs) | 727 |
+| `avocet-codegen-mlir` | [`lower::slots`](../../crates/avocet-codegen-mlir/src/lower/slots.rs) | 693 |
+| `avocet-codegen-mlir` | [`lower::terminators`](../../crates/avocet-codegen-mlir/src/lower/terminators.rs) | 228 |
 | `avocet-codegen-mlir` | [`native_release`](../../crates/avocet-codegen-mlir/src/native_release.rs) | 2231 |
 | `avocet-codegen-mlir` | [`noalias`](../../crates/avocet-codegen-mlir/src/noalias.rs) | 105 |
 | `avocet-codegen-mlir` | [`scf_memref_lower`](../../crates/avocet-codegen-mlir/src/scf_memref_lower.rs) | 1229 |

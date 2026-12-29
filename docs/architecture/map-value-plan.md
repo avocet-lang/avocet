@@ -38,7 +38,7 @@ related: [ARCH-SYS-001, ARCH-MEM-001, ARCH-RT-001, ARCH-TYPE-001, ARCH-TYPE-002,
 | --- | --- | --- |
 | `MapValuePlanner` / `MapValuePlan` | 구체 타입의 유한 해제 그래프 생성, 재귀 순환 닫기, 깊이(128)·노드(4096) 상한 및 네이티브 해제 지원 검증 | [`map_value.rs`](../../crates/avocet-mir/src/map_value.rs) |
 | Cranelift 소비·캐시 | `MapDescriptorCache`로 `(구체 타입, ABI v1)`별 `ValueDescriptorV1`·typed callback 재사용 및 공통 Map 연산 하강 | [`support/ownership.rs`](../../crates/avocet-codegen-cranelift/src/support/ownership.rs), [`map_ops.rs`](../../crates/avocet-codegen-cranelift/src/map_ops.rs) |
-| LLVM 소비 | `MapValuePlan`의 크기·정렬·해제 계획으로 모듈 상수 descriptor·callback 생성 및 `avocet_map_*_v1` 하강 | [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs) |
+| LLVM 소비 | `MapValuePlan`의 크기·정렬·해제 계획으로 모듈 상수 descriptor·callback 생성 및 `avocet_map_*_v1` 하강 | [`lower/descriptors.rs`](../../crates/avocet-codegen-mlir/src/lower/descriptors.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs) |
 | 런타임 저장소 | Map당 descriptor 1개, 크기·정렬 기반 `MapTable`(`ZeroSized`/`Inline8`/`Inline16`/`Indirect`), 빌린 문자열 키 조회 및 RAII `OwnedSlot` | [`values.rs`](../../runtime/avocet-rt/src/values.rs) |
 | JSON 연계 | JSON 디코드 시 스키마의 `ValueLayouts`와 동일한 `ValueDescriptorV1`로 Map 생성 | [`json.rs`](../../runtime/avocet-rt/src/json.rs) |
 

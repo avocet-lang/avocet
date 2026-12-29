@@ -34,7 +34,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - 크기가 0인 원소(`()`)는 리스트 리터럴에서도 저장하지 않는다([값 배치](../memory/value-layout.md)). 값은 `i64` 0이지만 간격이 1바이트라, 저장하면 버퍼 끝을 넘어 선형 메모리 끝에서 trap이 난다. [실행 검증](../../../tests/llvm_values/zero_sized_list_literals.avo)
 - 주소가 스칼라 `memref.load`·`memref.store` 밖으로 나가지 않는 0차원 `memref.alloca` 슬롯은 WASM 로컬로 둔다. 호출 인자, 분기·`yield` 값, 반환값, 커널 캡처로 쓰이거나 다른 슬롯에 저장되는 슬롯만 [프레임 스택](#wasm-공통-메모리-관리)에 둔다. `i1`·`i8`·`i16` 슬롯은 저장할 때 메모리 저장과 같은 폭으로 잘라 읽는 값이 같게 한다. [`register_scalar_slots`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)
 - 검사된 정수 곱셈은 넘침 조건을 분기 없이 계산한 뒤 트랩 분기 하나만 둔다. 중첩 분기로 나누면 Wasmtime이 분기마다 피연산자를 다시 계산했다.
-- `i32` 워드는 `i32`와 `u32`를 구별하지 않는다. MLIR 하강은 RFC-0022 시프트(`avocet.checked_shift`), `clamp`(`avocet.checked_clamp`), `print` 인자, `i64`·`u64`·`f32`·`f64` 변환의 좁은 정수를 선언된 부호로 `i64`까지 넓히고, 결과를 다시 선언 폭으로 좁힌다. 시프트 횟수는 부호 없는 64비트 값으로 `width`와 비교하므로 음수 횟수도 `E3024`가 되며, 검사가 시프트보다 먼저 실행되어 WASM의 횟수 마스킹이 적용되지 않는다. 실수에서 정수로의 변환은 네이티브와 같이 `i64`로 포화하고, `u64` 변환은 `i64`와 같은 비트로 범위 검사 없이 변환한다. [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)
+- `i32` 워드는 `i32`와 `u32`를 구별하지 않는다. MLIR 하강은 RFC-0022 시프트(`avocet.checked_shift`), `clamp`(`avocet.checked_clamp`), `print` 인자, `i64`·`u64`·`f32`·`f64` 변환의 좁은 정수를 선언된 부호로 `i64`까지 넓히고, 결과를 다시 선언 폭으로 좁힌다. 시프트 횟수는 부호 없는 64비트 값으로 `width`와 비교하므로 음수 횟수도 `E3024`가 되며, 검사가 시프트보다 먼저 실행되어 WASM의 횟수 마스킹이 적용되지 않는다. 실수에서 정수로의 변환은 네이티브와 같이 `i64`로 포화하고, `u64` 변환은 `i64`와 같은 비트로 범위 검사 없이 변환한다. [`lower/checked_ops.rs`](../../../crates/avocet-codegen-mlir/src/lower/checked_ops.rs), [`lower/calls.rs`](../../../crates/avocet-codegen-mlir/src/lower/calls.rs), [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)
 
 ## Interfaces and Contracts
 
@@ -73,7 +73,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
   - 상수: 본문, 계약식과 `invariant`의 상수는 정의한 모듈의 값으로 먼저 바꾼다.
   - 범위: 진입 모듈의 함수에서 도달하는 본문만 남긴다. 그래서 쓰지 않는 함수의 미지원 기능은 빌드를 막지 않는다. 도달한 본문의 `E4017`은 그 모듈의 소스 위치를 가리킨다.
   - 공개 범위: WIT에는 진입 모듈의 공개 선언과 그 공개 시그니처·필드·분기에서 직접·간접으로 도달하는 다른 모듈의 공개 레코드·enum을 넣는다. 링크한 함수와 공개 시그니처에 나오지 않는 다른 모듈의 타입은 공개하지 않는다. [`wasm_cross_module_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs)
-- 같은 모듈의 전역·지역 `const`(스칼라·문자열·비유한 `f32`/`f64` 특수값 `inf`·`-inf`·`NaN` 포함)는 HIR 상수 평가기로 어휘 블록 범위와 선언 순서에 따라 계산하고, CFG `ConstRef`에 보존된 `(name, decl_span)`으로 이름 가리기를 구별해 리터럴로 하강한다. 평가하지 못한 참조는 빌드에서 거부한다. [`cfg.rs`](../../../crates/avocet-mir/src/cfg.rs), [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`const_local_and_floats.avo`](../../../tests/wasm/const_local_and_floats.avo)
+- 같은 모듈의 전역·지역 `const`(스칼라·문자열·비유한 `f32`/`f64` 특수값 `inf`·`-inf`·`NaN` 포함)는 HIR 상수 평가기로 어휘 블록 범위와 선언 순서에 따라 계산하고, CFG `ConstRef`에 보존된 `(name, decl_span)`으로 이름 가리기를 구별해 리터럴로 하강한다. 평가하지 못한 참조는 빌드에서 거부한다. [`cfg.rs`](../../../crates/avocet-mir/src/cfg.rs), [`lower/consts.rs`](../../../crates/avocet-codegen-mlir/src/lower/consts.rs), [`const_local_and_floats.avo`](../../../tests/wasm/const_local_and_floats.avo)
 - 공개 함수는 스칼라, 문자열, 리스트, 튜플, 레코드, enum, 옵션, `Result`를 주고받을 수 있다. `mut` 매개변수의 변경 결과는 WIT 반환값에 들어간다.
 - 맵, 함수 값, 제네릭 명명 타입, 값으로 쓰는 `()`는 컴포넌트 인터페이스로 내보낼 수 없다.
 - 매개변수와 반환값이 없는 `main`은 `wasi:cli/run`으로 실행한다.

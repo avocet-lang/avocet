@@ -52,7 +52,7 @@ related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 
 ## Implementation Status
 
-[`uniqueness.rs`](../../../crates/avocet-mir/src/uniqueness.rs)가 명령을 넣고 [`jit_cow.rs`](../../../crates/avocet-codegen-cranelift/src/support/cow.rs)와 LLVM 하강이 런타임의 `avocet_cow_*`를 호출한다. WASM은 [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)가 모듈 안에 같은 규칙의 함수를 넣는다. `push`의 `make_unique`는 LLVM과 WASM이 [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)의 한 하강을 함께 쓴다.
+[`uniqueness.rs`](../../../crates/avocet-mir/src/uniqueness.rs)가 명령을 넣고 [`jit_cow.rs`](../../../crates/avocet-codegen-cranelift/src/support/cow.rs)와 LLVM 하강이 런타임의 `avocet_cow_*`를 호출한다. WASM은 [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)가 모듈 안에 같은 규칙의 함수를 넣는다. `push`의 `make_unique`는 LLVM과 WASM이 [`lower/places.rs`](../../../crates/avocet-codegen-mlir/src/lower/places.rs)의 한 하강을 함께 쓴다.
 
 ## Related Documents
 
