@@ -512,140 +512,9 @@ impl FnLowerer<'_> {
                 operand,
                 variant,
                 index,
-            } => {
-                let (v, ty) = self.lower_operand(operand, ops);
-                // `ffi.Ptr?` and `Id<T>?` use the zero niche: the value is its own payload.
-                if (self.native_release || self.wasm && ty == MlirType::I128)
-                    && let MirOperand::Place(place) = operand
-                    && let Some(box_ty) = self.place_avo_ty(place)
-                    && avocet_hir::is_niche_optional(&box_ty)
-                {
-                    return (v, ty);
-                }
-                let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
-                let res = self.fresh_val();
-                let mut attrs = vec![("index".to_string(), MlirAttr::Int(*index as i64))];
-                if let Some(offset) = self.payload_offset(operand, *variant, *index) {
-                    attrs.push(("offset".to_string(), MlirAttr::Int(offset as i64)));
-                }
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.variant_field".to_string(),
-                    result: Some((res.clone(), out_ty.clone())),
-                    operands: vec![(v, ty)],
-                    attrs,
-                });
-                (res, out_ty)
-            }
-            MirRvalue::UnwrapTry(op) => {
-                let (v, ty) = self.lower_operand(op, ops);
-                // `ffi.Ptr?` and `Id<T>?` use the zero niche: the value is its own payload
-                // (Week 97).
-                if self.native_release
-                    && let MirOperand::Place(place) = op
-                    && let Some(Ty::Optional(inner)) = self.place_avo_ty(place)
-                    && matches!(
-                        inner.named_type_name(),
-                        Some(avocet_ffi::FFI_PTR | "std.arena.Id")
-                    )
-                {
-                    return (v, ty);
-                }
-                let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
-                let res = self.fresh_val();
-                // Cranelift's native path hands the box to the unwrap: a heap payload is kept
-                // and the box released, so a native Release build needs its layout.
-                let mut attrs = Vec::new();
-                if self.wasm
-                    && let MirOperand::Place(place) = op
-                    && let Some(box_ty) = self.place_avo_ty(place)
-                    && let Ty::Optional(inner) | Ty::Result { ok: inner, .. } = box_ty
-                {
-                    attrs.push((
-                        "payload_rc".to_string(),
-                        MlirAttr::Bool(avocet_mir::needs_rc(&inner)),
-                    ));
-                }
-                if self.native_release
-                    && let MirOperand::Place(place) = op
-                    && let Some(box_ty) = self.place_avo_ty(place)
-                    && let Some(layout) =
-                        release_layout(self.value_layouts, self.enum_defs, &box_ty)
-                    && matches!(layout.chars().next(), Some('O' | 'X'))
-                {
-                    let payload_rc = match &box_ty {
-                        Ty::Optional(inner) | Ty::Result { ok: inner, .. } => {
-                            avocet_mir::needs_rc(inner)
-                        }
-                        _ => false,
-                    };
-                    attrs.push(("box_layout".to_string(), MlirAttr::Str(layout)));
-                    attrs.push(("payload_rc".to_string(), MlirAttr::Bool(payload_rc)));
-                }
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.unwrap_try".to_string(),
-                    result: Some((res.clone(), out_ty.clone())),
-                    operands: vec![(v, ty)],
-                    attrs,
-                });
-                (res, out_ty)
-            }
-            MirRvalue::PropagateTry(op) => {
-                let (v, ty) = self.lower_operand(op, ops);
-                let out_ty = self.return_ty.clone().unwrap_or(MlirType::AvocetObj);
-                let res = self.fresh_val();
-                // Cranelift's native path returns `none` for an optional and the `Err` box
-                // itself for a `Result`, re-boxing when source and return `Result` box sizes
-                // differ (16B <-> 24B).
-                let mut attrs = Vec::new();
-                if (self.native_release || self.wasm)
-                    && let MirOperand::Place(place) = op
-                    && let Some(source) = self.place_avo_ty(place)
-                {
-                    let optional = matches!(source, Ty::Optional(_));
-                    attrs.push(("optional".to_string(), MlirAttr::Bool(optional)));
-                    if self.wasm
-                        && let Ty::Result { err, .. } = &source
-                        && let (Ok(src_size), Ok(dst_size)) = (
-                            self.value_layouts.tagged_box_size(&source),
-                            self.value_layouts.tagged_box_size(&self.return_avo_ty),
-                        )
-                    {
-                        attrs.push(("source_box_size".into(), MlirAttr::Int(src_size as i64)));
-                        attrs.push(("target_box_size".into(), MlirAttr::Int(dst_size as i64)));
-                        attrs.push(("err_ty".into(), MlirAttr::Type(ty_to_mlir(err))));
-                        attrs.push(("err_rc".into(), MlirAttr::Bool(avocet_mir::needs_rc(err))));
-                    }
-                    if self.native_release
-                        && !optional
-                        && let Ty::Result { err, .. } = &source
-                        && let (Ok(src_size), Ok(dst_size)) = (
-                            self.value_layouts.tagged_box_size(&source),
-                            self.value_layouts.tagged_box_size(&self.return_avo_ty),
-                        )
-                        && src_size != dst_size
-                        && let Some(source_layout) =
-                            release_layout(self.value_layouts, self.enum_defs, &source)
-                    {
-                        attrs.push((
-                            "target_box_size".to_string(),
-                            MlirAttr::Int(dst_size as i64),
-                        ));
-                        attrs.push(("source_layout".to_string(), MlirAttr::Str(source_layout)));
-                        attrs.push(("err_ty".to_string(), MlirAttr::Type(ty_to_mlir(err))));
-                        attrs.push((
-                            "err_rc".to_string(),
-                            MlirAttr::Bool(avocet_mir::needs_rc(err)),
-                        ));
-                    }
-                }
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.propagate_try".to_string(),
-                    result: Some((res.clone(), out_ty.clone())),
-                    operands: vec![(v, ty)],
-                    attrs,
-                });
-                (res, out_ty)
-            }
+            } => self.lower_variant_field(operand, *variant, *index, expected_ty, ops),
+            MirRvalue::UnwrapTry(op) => self.lower_unwrap_try(op, expected_ty, ops),
+            MirRvalue::PropagateTry(op) => self.lower_propagate_try(op, ops),
             MirRvalue::IterNext(op) => {
                 let (v, ty) = self.lower_operand(op, ops);
                 let out_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
@@ -2088,6 +1957,156 @@ impl FnLowerer<'_> {
         }
         let signs = [self.operand_signed(left), self.operand_signed(right)];
         self.lower_binop(op, (lv, lty), (rv, rty), signs, ops)
+    }
+
+    fn lower_variant_field(
+        &mut self,
+        operand: &MirOperand,
+        variant: usize,
+        index: usize,
+        expected_ty: Option<&MlirType>,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let (v, ty) = self.lower_operand(operand, ops);
+        // `ffi.Ptr?` and `Id<T>?` use the zero niche: the value is its own payload.
+        if (self.native_release || self.wasm && ty == MlirType::I128)
+            && let MirOperand::Place(place) = operand
+            && let Some(box_ty) = self.place_avo_ty(place)
+            && avocet_hir::is_niche_optional(&box_ty)
+        {
+            return (v, ty);
+        }
+        let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
+        let res = self.fresh_val();
+        let mut attrs = vec![("index".to_string(), MlirAttr::Int(index as i64))];
+        if let Some(offset) = self.payload_offset(operand, variant, index) {
+            attrs.push(("offset".to_string(), MlirAttr::Int(offset as i64)));
+        }
+        ops.push(MlirOp::AvocetGeneric {
+            op_name: "avocet.variant_field".to_string(),
+            result: Some((res.clone(), out_ty.clone())),
+            operands: vec![(v, ty)],
+            attrs,
+        });
+        (res, out_ty)
+    }
+
+    fn lower_unwrap_try(
+        &mut self,
+        op: &MirOperand,
+        expected_ty: Option<&MlirType>,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let (v, ty) = self.lower_operand(op, ops);
+        // `ffi.Ptr?` and `Id<T>?` use the zero niche: the value is its own payload
+        // (Week 97).
+        if self.native_release
+            && let MirOperand::Place(place) = op
+            && let Some(Ty::Optional(inner)) = self.place_avo_ty(place)
+            && matches!(
+                inner.named_type_name(),
+                Some(avocet_ffi::FFI_PTR | "std.arena.Id")
+            )
+        {
+            return (v, ty);
+        }
+        let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
+        let res = self.fresh_val();
+        // Cranelift's native path hands the box to the unwrap: a heap payload is kept
+        // and the box released, so a native Release build needs its layout.
+        let mut attrs = Vec::new();
+        if self.wasm
+            && let MirOperand::Place(place) = op
+            && let Some(box_ty) = self.place_avo_ty(place)
+            && let Ty::Optional(inner) | Ty::Result { ok: inner, .. } = box_ty
+        {
+            attrs.push((
+                "payload_rc".to_string(),
+                MlirAttr::Bool(avocet_mir::needs_rc(&inner)),
+            ));
+        }
+        if self.native_release
+            && let MirOperand::Place(place) = op
+            && let Some(box_ty) = self.place_avo_ty(place)
+            && let Some(layout) = release_layout(self.value_layouts, self.enum_defs, &box_ty)
+            && matches!(layout.chars().next(), Some('O' | 'X'))
+        {
+            let payload_rc = match &box_ty {
+                Ty::Optional(inner) | Ty::Result { ok: inner, .. } => avocet_mir::needs_rc(inner),
+                _ => false,
+            };
+            attrs.push(("box_layout".to_string(), MlirAttr::Str(layout)));
+            attrs.push(("payload_rc".to_string(), MlirAttr::Bool(payload_rc)));
+        }
+        ops.push(MlirOp::AvocetGeneric {
+            op_name: "avocet.unwrap_try".to_string(),
+            result: Some((res.clone(), out_ty.clone())),
+            operands: vec![(v, ty)],
+            attrs,
+        });
+        (res, out_ty)
+    }
+
+    fn lower_propagate_try(
+        &mut self,
+        op: &MirOperand,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let (v, ty) = self.lower_operand(op, ops);
+        let out_ty = self.return_ty.clone().unwrap_or(MlirType::AvocetObj);
+        let res = self.fresh_val();
+        // Cranelift's native path returns `none` for an optional and the `Err` box
+        // itself for a `Result`, re-boxing when source and return `Result` box sizes
+        // differ (16B <-> 24B).
+        let mut attrs = Vec::new();
+        if (self.native_release || self.wasm)
+            && let MirOperand::Place(place) = op
+            && let Some(source) = self.place_avo_ty(place)
+        {
+            let optional = matches!(source, Ty::Optional(_));
+            attrs.push(("optional".to_string(), MlirAttr::Bool(optional)));
+            if self.wasm
+                && let Ty::Result { err, .. } = &source
+                && let (Ok(src_size), Ok(dst_size)) = (
+                    self.value_layouts.tagged_box_size(&source),
+                    self.value_layouts.tagged_box_size(&self.return_avo_ty),
+                )
+            {
+                attrs.push(("source_box_size".into(), MlirAttr::Int(src_size as i64)));
+                attrs.push(("target_box_size".into(), MlirAttr::Int(dst_size as i64)));
+                attrs.push(("err_ty".into(), MlirAttr::Type(ty_to_mlir(err))));
+                attrs.push(("err_rc".into(), MlirAttr::Bool(avocet_mir::needs_rc(err))));
+            }
+            if self.native_release
+                && !optional
+                && let Ty::Result { err, .. } = &source
+                && let (Ok(src_size), Ok(dst_size)) = (
+                    self.value_layouts.tagged_box_size(&source),
+                    self.value_layouts.tagged_box_size(&self.return_avo_ty),
+                )
+                && src_size != dst_size
+                && let Some(source_layout) =
+                    release_layout(self.value_layouts, self.enum_defs, &source)
+            {
+                attrs.push((
+                    "target_box_size".to_string(),
+                    MlirAttr::Int(dst_size as i64),
+                ));
+                attrs.push(("source_layout".to_string(), MlirAttr::Str(source_layout)));
+                attrs.push(("err_ty".to_string(), MlirAttr::Type(ty_to_mlir(err))));
+                attrs.push((
+                    "err_rc".to_string(),
+                    MlirAttr::Bool(avocet_mir::needs_rc(err)),
+                ));
+            }
+        }
+        ops.push(MlirOp::AvocetGeneric {
+            op_name: "avocet.propagate_try".to_string(),
+            result: Some((res.clone(), out_ty.clone())),
+            operands: vec![(v, ty)],
+            attrs,
+        });
+        (res, out_ty)
     }
 }
 
