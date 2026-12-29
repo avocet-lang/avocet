@@ -2,10 +2,10 @@
 //!
 //! File and path functions call `avocet_rt::sys` through `CORE_FNS`; the runtime returns ready
 //! `Result<T, str>` / `str?` boxes. `std.time.Duration` and `Instant` are plain `i64`
-//! nanosecond counts, so constructors, conversions and `Instant` arithmetic are inline
-//! integer instructions; only the clock, `sleep` and `to_str` call the runtime.
+//! nanosecond counts, so constructors and conversions are inline integer instructions; only the
+//! clock, `sleep` and `to_str` call the runtime. MIR lowers their arithmetic to checked `i64`
+//! operations.
 
-use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{FuncRef, InstBuilder, Value, types};
 use cranelift_frontend::FunctionBuilder;
 
@@ -50,17 +50,5 @@ pub(crate) fn emit_sys_op(
             let scale = builder.ins().f64const(NANOS_PER_SEC as f64);
             builder.ins().fdiv(f, scale)
         }
-        SysOp::Mul => builder.ins().imul(vals[0], vals[1]),
-        SysOp::Abs => {
-            let neg = builder.ins().ineg(vals[0]);
-            let is_neg = builder.ins().icmp_imm(IntCC::SignedLessThan, vals[0], 0);
-            builder.ins().select(is_neg, neg, vals[0])
-        }
-        SysOp::Elapsed => {
-            let now = call(builder, &[])?;
-            builder.ins().isub(now, vals[0])
-        }
-        SysOp::Since => builder.ins().isub(vals[0], vals[1]),
-        SysOp::Plus => builder.ins().iadd(vals[0], vals[1]),
     })
 }

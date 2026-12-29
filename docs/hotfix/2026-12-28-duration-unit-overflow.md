@@ -79,7 +79,7 @@ test "the largest whole second count is accepted" ... ok
 ## 수정 계획
 
 1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 단위 곱셈에 검사를 넣는다. [`Duration` 산술](2026-12-28-duration-arithmetic-overflow.md)과 함께 규칙을 정한다. 포화하는 `secs_f64`의 규칙도 명세에 적는다.
+2. [ ] 단위 곱셈에 검사를 넣는다. [`Duration` 산술](completed/2026-12-28-duration-arithmetic-overflow.md)과 함께 규칙을 정한다. 포화하는 `secs_f64`의 규칙도 명세에 적는다.
 3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
 4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
 

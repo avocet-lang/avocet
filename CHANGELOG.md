@@ -114,6 +114,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`clone()`.** It works on every value type. It was `E4008` or `E4017`, although the `E2041` advice recommends it.
 - **Narrow integers in JSON tuples.** `std.json.encode((level, true))` with a `u8` reads that `u8`. It read the bytes after it as well and wrote an unrelated number, and decoding such a tuple stopped the program.
 - **Float to integer.** `i64(1e19)`, `i64(nan)` and `i8(nan)` raise `E3021` on every backend and in constants. They gave the nearest limit or `0`. WASM also checks `u64`.
+- **`Duration` arithmetic.** `+`, `-`, `mul`, `abs`, `Instant.plus` and `since` raise `E3021` when the result is outside 64-bit nanoseconds. They wrapped in the JIT and in Debug builds, and `mul` wrapped in Release too.
 
 ## [0.1.6] - 2026-12-25
 

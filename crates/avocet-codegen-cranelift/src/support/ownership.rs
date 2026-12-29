@@ -1280,7 +1280,6 @@ fn cfg_body_supported(
                         },
                         MethodArg::Element => elem.clone(),
                         MethodArg::Same => Some(recv_ty.clone()),
-                        MethodArg::Duration => Some(time_ty(DURATION)),
                         MethodArg::Id => elem.clone().map(|t| Ty::Named {
                             name: jit_core::ARENA_ID.to_string(),
                             args: vec![t],
@@ -1759,8 +1758,18 @@ fn cfg_body_supported(
                     }
                     MirRvalue::Call { callee, args } => call_supported(callee, args, false),
                     MirRvalue::NumericConvert { target, operand } => {
-                        target.is_numeric() && op_supported(operand)
-                            && matches!(operand_ty(operand), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
+                        // A time value converts to and from its `i64` nanosecond count.
+                        op_supported(operand)
+                            && if target.is_time_scalar() {
+                                operand_ty(operand) == Some(Ty::I64)
+                            } else if *target == Ty::I64
+                                && operand_ty(operand).is_some_and(|ty| ty.is_time_scalar())
+                            {
+                                true
+                            } else {
+                                target.is_numeric()
+                                    && matches!(operand_ty(operand), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
+                            }
                     }
                     MirRvalue::Unary { op, operand } => {
                         op_supported(operand)
@@ -2530,16 +2539,6 @@ pub(crate) enum SysOp {
     Div(i64),
     /// `d.as_secs_f64()`.
     AsSecsF64,
-    /// `d.mul(n)`.
-    Mul,
-    /// `d.abs()`.
-    Abs,
-    /// `t.elapsed()`: the clock minus `t`.
-    Elapsed,
-    /// `t.since(u)`.
-    Since,
-    /// `t.plus(d)`.
-    Plus,
 }
 
 impl SysOp {
@@ -2547,7 +2546,6 @@ impl SysOp {
         match self {
             SysOp::Core(symbol) | SysOp::CoreUnit(symbol) => Some(symbol),
             SysOp::Sleep => Some("avocet_time_sleep_ns"),
-            SysOp::Elapsed => Some("avocet_time_now_ns"),
             _ => None,
         }
     }
@@ -2631,8 +2629,6 @@ pub(crate) enum MethodArg {
     Int,
     MapKey,
     Element,
-    /// A `std.time.Duration`.
-    Duration,
     /// An `Id<T>` of the receiver pool.
     Id,
     /// A value of the receiver's own type (`a.concat(b)`).
@@ -2647,7 +2643,7 @@ pub(crate) fn native_method(
     recv: &Ty,
     method: &str,
 ) -> Option<(NativeMethod, &'static [MethodArg], Ty)> {
-    use MethodArg::{Duration, Element, Id, Int, MapKey, Same, Str};
+    use MethodArg::{Element, Id, Int, MapKey, Same, Str};
     if let Ty::Map { key, value } = recv {
         return match method {
             "contains" if jit_values::map_key(key) => Some((
@@ -2701,13 +2697,8 @@ pub(crate) fn native_method(
             (true, "as_millis") => (Sys(SysOp::Div(1_000_000)), &[], Ty::I64),
             (true, "as_secs") => (Sys(SysOp::Div(NANOS_PER_SEC)), &[], Ty::I64),
             (true, "as_secs_f64") => (Sys(SysOp::AsSecsF64), &[], Ty::F64),
-            (true, "mul") => (Sys(SysOp::Mul), &[Int], duration()),
             (true, "div") => (NativeMethod::DurationDiv, &[Int], duration()),
-            (true, "abs") => (Sys(SysOp::Abs), &[], duration()),
             (true, "to_str") => (Core("avocet_duration_fmt"), &[], Ty::Str),
-            (false, "elapsed") => (Sys(SysOp::Elapsed), &[], duration()),
-            (false, "since") => (Sys(SysOp::Since), &[Same], duration()),
-            (false, "plus") => (Sys(SysOp::Plus), &[Duration], recv.clone()),
             _ => return None,
         });
     }

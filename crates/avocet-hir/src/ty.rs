@@ -346,6 +346,12 @@ impl Ty {
     }
 
     /// Returns `true` when this type mentions [`Ty::Error`] anywhere.
+    /// `std.time.Duration` or `std.time.Instant`: a signed 64-bit count of nanoseconds.
+    pub fn is_time_scalar(&self) -> bool {
+        matches!(self, Self::Named { name, args }
+            if args.is_empty() && (name == "std.time.Duration" || name == "std.time.Instant"))
+    }
+
     pub fn contains_error(&self) -> bool {
         match self {
             Self::Error => true,

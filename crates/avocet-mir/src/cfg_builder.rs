@@ -897,15 +897,26 @@ impl<'a> CfgFnBuilder<'a> {
                         span: *span,
                     });
                 } else if let (Some(operator), Some(old)) = (operator, &early_read) {
-                    let result = self.assign_temp(
-                        target.ty.clone(),
-                        MirRvalue::Binary {
-                            op: operator,
-                            left: MirOperand::Place(old.clone()),
-                            right: val_op,
-                        },
-                        *span,
-                    );
+                    let old = MirOperand::Place(old.clone());
+                    let result = if target.ty.is_time_scalar() {
+                        self.time_arithmetic(
+                            operator,
+                            (old, &target.ty),
+                            (val_op, &value.ty),
+                            &target.ty,
+                            *span,
+                        )
+                    } else {
+                        self.assign_temp(
+                            target.ty.clone(),
+                            MirRvalue::Binary {
+                                op: operator,
+                                left: old,
+                                right: val_op,
+                            },
+                            *span,
+                        )
+                    };
                     self.push_inst(MirInst::Assign {
                         place: place.clone(),
                         rvalue: MirRvalue::Use(result),
@@ -1643,6 +1654,139 @@ impl<'a> CfgFnBuilder<'a> {
         }
     }
 
+    /// `left op right` on the nanosecond counts of `Duration` and `Instant` values, as checked
+    /// `i64` arithmetic, so that every backend traps on overflow (`E3021`).
+    fn time_arithmetic(
+        &mut self,
+        op: BinaryOp,
+        left: (MirOperand, &Ty),
+        right: (MirOperand, &Ty),
+        ty: &Ty,
+        span: ByteSpan,
+    ) -> MirOperand {
+        let [left, right] = [left, right].map(|(operand, from)| {
+            if from.is_time_scalar() {
+                self.convert_word(operand, &Ty::I64, span)
+            } else {
+                operand
+            }
+        });
+        let nanos = self.assign_temp(Ty::I64, MirRvalue::Binary { op, left, right }, span);
+        self.convert_word(nanos, ty, span)
+    }
+
+    /// Reads a time value as its `i64` nanosecond count, or the other way round.
+    fn convert_word(&mut self, operand: MirOperand, target: &Ty, span: ByteSpan) -> MirOperand {
+        self.assign_temp(
+            target.clone(),
+            MirRvalue::NumericConvert {
+                target: target.clone(),
+                operand,
+            },
+            span,
+        )
+    }
+
+    /// The methods of `Duration` and `Instant` that are arithmetic on their nanosecond counts.
+    fn lower_time_call(
+        &mut self,
+        expr: &MirExpr,
+        callee: &MirCallee,
+        args: &[crate::mir::MirCallArg],
+    ) -> Option<MirOperand> {
+        let MirCallee::Dynamic(callee) = callee else {
+            return None;
+        };
+        let MirExprKind::Field { base, field } = &callee.kind else {
+            return None;
+        };
+        if !base.ty.is_time_scalar() {
+            return None;
+        }
+        let op = match (field.as_str(), args) {
+            ("mul", [_]) => BinaryOp::Mul,
+            ("plus", [_]) => BinaryOp::Add,
+            ("since", [_]) => BinaryOp::Sub,
+            ("abs", []) => return Some(self.lower_duration_abs(base, expr)),
+            ("elapsed", []) => {
+                let start = self.lower_expr(base);
+                if self.terminated {
+                    return Some(MirOperand::ConstUnit);
+                }
+                let now = self.assign_temp(
+                    base.ty.clone(),
+                    MirRvalue::Call {
+                        callee: "std.time.now".to_string(),
+                        args: Vec::new(),
+                    },
+                    expr.span,
+                );
+                let (now, start) = ((now, &base.ty), (start, &base.ty));
+                return Some(self.time_arithmetic(BinaryOp::Sub, now, start, &expr.ty, expr.span));
+            }
+            _ => return None,
+        };
+        let arg = &args[0].expr;
+        let left = self.lower_operand(base, &[arg]);
+        let right = self.lower_expr(arg);
+        if self.terminated {
+            return Some(MirOperand::ConstUnit);
+        }
+        let (left, right) = ((left, &base.ty), (right, &arg.ty));
+        Some(self.time_arithmetic(op, left, right, &expr.ty, expr.span))
+    }
+
+    /// `d.abs()`: `0 - d` when `d` is negative.
+    fn lower_duration_abs(&mut self, value: &MirExpr, expr: &MirExpr) -> MirOperand {
+        let value_op = self.lower_expr(value);
+        if self.terminated {
+            return MirOperand::ConstUnit;
+        }
+        let nanos = self.convert_word(value_op, &Ty::I64, expr.span);
+        let zero = || MirOperand::ConstInt("0".into());
+        let result = self.new_temp(Ty::I64);
+        let set = |place, rvalue| MirInst::Assign {
+            place: MirPlace::Temp(place),
+            rvalue,
+            span: expr.span,
+        };
+        self.push_inst(set(result, MirRvalue::Use(nanos.clone())));
+        let negative = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Lt,
+                left: nanos.clone(),
+                right: zero(),
+            },
+            expr.span,
+        );
+        let negate = self.new_block("abs.negate");
+        let merge = self.new_block("abs.merge");
+        self.set_terminator(MirTerminator::SwitchBool {
+            cond: negative,
+            then_bb: negate,
+            else_bb: merge,
+        });
+        self.switch_to(negate);
+        let negated = self.assign_temp(
+            Ty::I64,
+            MirRvalue::Binary {
+                op: BinaryOp::Sub,
+                left: zero(),
+                right: nanos,
+            },
+            expr.span,
+        );
+        self.push_inst(set(result, MirRvalue::Use(negated)));
+        self.set_terminator(MirTerminator::Goto { target: merge });
+        self.switch_to(merge);
+        self.convert_word(
+            MirOperand::Place(MirPlace::Temp(result)),
+            &expr.ty,
+            expr.span,
+        )
+    }
+
     /// The operand a branch tests. A bare `none` has no type of its own, so the test reads it
     /// from a temporary of the type of `expr`.
     fn tested_operand(&mut self, operand: MirOperand, expr: &MirExpr) -> MirOperand {
@@ -2301,6 +2445,15 @@ impl<'a> CfgFnBuilder<'a> {
                 }
                 let lhs = self.lower_operand(left, &[&**right]);
                 let rhs = self.lower_expr(right);
+                if expr.ty.is_time_scalar() && !self.terminated {
+                    return self.time_arithmetic(
+                        *op,
+                        (lhs, &left.ty),
+                        (rhs, &right.ty),
+                        &expr.ty,
+                        expr.span,
+                    );
+                }
                 let span = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
                     right.span
                 } else if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
@@ -2332,6 +2485,9 @@ impl<'a> CfgFnBuilder<'a> {
                 self.assign_temp(expr.ty.clone(), rvalue, span)
             }
             MirExprKind::Call { callee, args } => {
+                if let Some(result) = self.lower_time_call(expr, callee, args) {
+                    return result;
+                }
                 let arg_exprs: Vec<&MirExpr> = args.iter().map(|arg| &arg.expr).collect();
                 // A receiver inside a Map entry, updated through a temporary.
                 let mut map_receiver: Option<(&MirExpr, MirPlace)> = None;

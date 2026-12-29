@@ -1,0 +1,45 @@
+use std.time
+
+fn longest() -> time.Duration { return time.ns(9223372036854775807) }
+
+fn shortest() -> time.Duration { return time.ns(-9223372036854775808) }
+
+test "the ends of the range" {
+    assert longest() - time.ns(1) + time.ns(1) == longest()
+    assert shortest() + longest() == time.ns(-1)
+    assert longest().mul(-1).abs() == longest()
+    assert time.ns(-5).abs() == time.ns(5)
+}
+
+test "compound assignment" {
+    let mut total = time.ms(2)
+    total += time.us(500)
+    total -= time.ms(1)
+    assert total == time.us(1500)
+}
+
+test "instants" {
+    let start = time.now()
+    let later = start.plus(time.sec(2))
+    assert later.since(start) == time.sec(2)
+    assert start.since(later) == time.sec(-2)
+    assert start.elapsed() >= time.ns(0)
+}
+
+// E3021
+test "a compound sum past the longest duration traps" {
+    let mut total = longest()
+    total += time.ns(1)
+    assert total == longest()
+}
+
+// E3021
+test "the shortest duration has no absolute value" {
+    assert shortest().abs() > shortest()
+}
+
+// E3021
+test "an instant past the range traps" {
+    let later = time.now().plus(longest()).plus(longest())
+    assert later.since(time.now()) > time.ns(0)
+}

@@ -1,6 +1,6 @@
 # Hotfix: `Duration`의 덧셈과 뺄셈이 넘치면 부호가 바뀜
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S2` | 진단 항목: `STD-2` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@ JIT와 Debug에서 가장 긴 기간에 1ns를 더하면 가장 짧은 음수 �
 
 ### 재현
 
-케이스: [`testset/defects/duration_arithmetic_overflow.avo`](../../testset/defects/duration_arithmetic_overflow.avo)
+케이스: [`testset/defects/duration_arithmetic_overflow.avo`](../../../testset/defects/duration_arithmetic_overflow.avo)
 
 ```avocet
 use std.time
@@ -79,23 +79,25 @@ test "durations in range add up" ... ok
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/duration_arithmetic_overflow.avo`](../../testset/defects/duration_arithmetic_overflow.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/duration_arithmetic_overflow.avo`](../../../testset/defects/duration_arithmetic_overflow.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 오버플로 규칙을 두 명세에 적고, `Duration.div`처럼 검사하는 정수 하강(`emit_checked_integer_binop`)을 쓴다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 오버플로 규칙을 두 명세에 적고, `Duration.div`처럼 검사하는 정수 하강(`emit_checked_integer_binop`)을 쓴다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “adding past the longest duration traps” `E3021`, “subtracting past the shortest duration traps” `E3021`, “multiplying past the longest duration traps” `E3021`, “durations in range add up” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `duration_arithmetic_overflow` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `language_defect_cases_e2e`의 `edges::duration_ranges`, `stdlib_duration_div_e2e`, `stdlib_fs_time_e2e` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+백엔드마다 따로 만든 검사 없는 연산이 원인이었다. 이제 MIR이 이 연산을 검사하는 `i64` 연산으로 낮춘다. 정수와 같은 코드가 검사하므로 세 코드 생성기의 결과가 다를 수 없다. 쓰지 않게 된 백엔드별 연산은 지웠다.
+
+명세에는 `div`의 규칙만 있었다. 나머지 연산도 같은 규칙을 따른다고 두 명세에 적었다. [`duration_ranges.avo`](../../../crates/avocet-cli/tests/defect_edges/duration_ranges.avo)가 범위의 끝값, 복합 대입, `abs`와 `Instant`의 트랩을 네 백엔드에서 확인한다.
