@@ -84,6 +84,9 @@ static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// `build`/`run --verbose`: list every function a Release build leaves to Cranelift and print
 /// the time of each build stage.
 static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `build --verbose` with human output: the only output that has the `MLIR->LLVM` summary line,
+/// and so the only one that needs the MLIR analysis behind it.
+static ANALYSIS_SUMMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// `build`/`run --allow-cranelift-fallback`: permit a host Release executable build to fall back
 /// to Cranelift (partially or wholly) with a warning instead of failing closed (ADR-0026).
 static ALLOW_CRANELIFT_FALLBACK: std::sync::atomic::AtomicBool =
@@ -440,7 +443,7 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
         /// List every function a Release build leaves to Cranelift, with its reason, and print
-        /// the time of each build stage.
+        /// the MLIR analysis counts and the time of each build stage.
         #[arg(long)]
         verbose: bool,
     },
@@ -633,6 +636,14 @@ fn main() -> ExitCode {
         &cli.command
     {
         VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if let Commands::Build {
+        verbose: true,
+        error_format: ErrorFormat::Human,
+        ..
+    } = &cli.command
+    {
+        ANALYSIS_SUMMARY.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if let Commands::Build {
         allow_cranelift_fallback: true,
@@ -4130,38 +4141,28 @@ fn build_with_profile(
         });
     let strict_release = release && !allow_fallback && exempt_reason.is_none();
 
-    let analysis = profile::stage("MLIR analysis", || match build.target_triple.as_deref() {
-        Some(spec) => {
-            let ct = avocet_codegen_mlir::CompileTarget::parse(spec)?;
-            avocet_codegen_mlir::emit_llvm_for_target(mir, &opts, ct)
-        }
-        None => avocet_codegen_mlir::emit_llvm_release(mir, &opts),
-    });
-    // Host Release compiles a separate, ownership-aware module. The optional inspection
-    // pipeline cannot decide whether that module has executable lowering.
-    if (!release || exempt_reason.is_some())
-        && let Err(err) = &analysis
-    {
-        if emit_llvm_ir.is_none() {
-            eprintln!("warning: LLVM Release unavailable: {err}; falling back to Cranelift");
-            return Ok((cranelift_stage(fallback)?, vec![cranelift_fallback()]));
-        }
+    // Host Release compiles a separate, ownership-aware module, so this inspection pipeline
+    // decides neither the backend nor the outcome of a build. It runs only for the summary line
+    // of `build --verbose` and for the analysis IR of a build that Cranelift compiles.
+    let analyze = || {
+        profile::stage("MLIR analysis", || match build.target_triple.as_deref() {
+            Some(spec) => {
+                let ct = avocet_codegen_mlir::CompileTarget::parse(spec)?;
+                avocet_codegen_mlir::emit_llvm_for_target(mir, &opts, ct)
+            }
+            None => avocet_codegen_mlir::emit_llvm_release(mir, &opts),
+        })
+    };
+    let writes_analysis_ir = emit_llvm_ir.is_some() && (!release || exempt_reason.is_some());
+    let show_summary = ANALYSIS_SUMMARY.load(Ordering::Relaxed);
+    let analysis = (show_summary || writes_analysis_ir).then(analyze);
+    if writes_analysis_ir && let Some(Err(err)) = &analysis {
         return Err(err.clone());
     }
-    let summary = analysis.as_ref().ok().map(|rel| {
-        (
-            "MLIR->LLVM",
-            format!(
-                "noalias={}, bce={}/{}, assumes={}, inline={}, folded={}",
-                rel.llvm.noalias_stats.total_noalias_params,
-                rel.contract_opt.eliminated_bounds_checks,
-                rel.contract_opt.total_bounds_checks,
-                rel.llvm.assume_intrinsics,
-                rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
-                rel.hot_opt.folded_arith_ops,
-            ),
-        )
-    });
+    let summary = analysis
+        .as_ref()
+        .filter(|_| show_summary)
+        .map(|result| ("MLIR->LLVM", describe_analysis(result)));
     let write_ir = |ir: &str| -> Result<(), String> {
         if let Some(path) = emit_llvm_ir {
             if let Some(parent) = path.parent()
@@ -4376,13 +4377,32 @@ fn build_with_profile(
         }
     }
     if emit_llvm_ir.is_some() {
-        write_ir(&analysis?.llvm.llvm_ir)?;
+        write_ir(&analysis.unwrap_or_else(analyze)?.llvm.llvm_ir)?;
     }
     let mut lines: Vec<_> = summary.into_iter().collect();
     if release {
         lines.push(cranelift_fallback());
     }
     Ok((cranelift_stage(fallback)?, lines))
+}
+
+/// The `MLIR->LLVM` summary value: what the analysis counted, or why it has no result.
+#[cfg(feature = "mlir")]
+fn describe_analysis(
+    result: &Result<avocet_codegen_mlir::ReleasePipelineReport, String>,
+) -> String {
+    match result {
+        Ok(rel) => format!(
+            "noalias={}, bce={}/{}, assumes={}, inline={}, folded={}",
+            rel.llvm.noalias_stats.total_noalias_params,
+            rel.contract_opt.eliminated_bounds_checks,
+            rel.contract_opt.total_bounds_checks,
+            rel.llvm.assume_intrinsics,
+            rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
+            rel.hot_opt.folded_arith_ops,
+        ),
+        Err(err) => format!("unavailable: {err}"),
+    }
 }
 
 /// The summary line of a Release build that Cranelift compiled entirely.

@@ -441,7 +441,7 @@ fn multi_package_workspace_test_build_and_release_e2e_native_executables() {
     assert!(run_debug.status.success());
     assert_eq!(String::from_utf8_lossy(&run_debug.stdout).trim(), "55");
 
-    // 5. `avocet build --release` verifies MLIR->LLVM release pass & produces working binary.
+    // 5. `avocet build --release` compiles with LLVM & produces working binary.
     let out_rel = Command::new(avocet_bin())
         .args(["build", "--release"])
         .current_dir(&root)
@@ -454,7 +454,8 @@ fn multi_package_workspace_test_build_and_release_e2e_native_executables() {
         String::from_utf8_lossy(&out_rel.stderr)
     );
     assert!(rel_stdout.contains("[release]"));
-    assert!(rel_stdout.contains("MLIR->LLVM:"));
+    assert!(!rel_stdout.contains("MLIR->LLVM:"), "{rel_stdout}");
+    assert!(rel_stdout.contains("LLVM -O3:"), "{rel_stdout}");
 
     let rel_bin = root.join("target/release").join(exe_name);
     assert!(

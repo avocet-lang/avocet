@@ -44,7 +44,8 @@ C 구조체 포인터 필드 읽기는 HIR이 대상 데이터 모델에서 계�
 | --- | --- |
 | 빌드 요약 | `llvm-modules=i/m`은 LLVM이 전부 만든 모듈 수, `llvm-fns=k/n`은 LLVM이 만든 함수 수 |
 | 도구 탐색 | `AVOCET_LLVM_CLANG`, `PATH`, Windows 기본 설치 경로 순서 |
-| `--emit-llvm-ir` | LLVM이 컴파일한 IR을 저장한다. 전체가 Cranelift로 빌드되면 분석용 IR을 저장한다. |
+| `MLIR->LLVM` 요약 | 실행 모듈과 별개인 분석 파이프라인의 통계다. `--verbose`일 때만 분석을 실행한다. 백엔드 선택, 지원 여부, 종료 코드에 영향을 주지 않으며, 분석이 실패하면 이유를 요약에 적는다. |
+| `--emit-llvm-ir` | LLVM이 컴파일한 IR을 저장한다. 전체가 Cranelift로 빌드되면 분석을 실행해 분석용 IR을 저장하고, 이때 분석이 실패하면 빌드도 실패한다. |
 
 이름이 같은 `impl` 메서드는 수신 타입으로 한정한 CFG 본문과 각각의 네이티브 심볼로 컴파일한다. 호출이 참조를 빌리는지 넘기는지는 [Perceus](../memory/perceus.md#algorithms)가 해당 메서드의 매개변수 방식으로 정한다. [실행 검증](../../../crates/avocet-cli/tests/memory_impl_method_ownership_e2e.rs)
 

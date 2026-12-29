@@ -342,7 +342,7 @@ pub fn main() {
     // 1. Strict Release includes the entry snapshot in withdraw's executable LLVM IR.
     let build = |fallback| {
         let mut command = Command::new(avocet_bin());
-        command.args(["build", "--release"]);
+        command.args(["build", "--release", "--verbose"]);
         if fallback {
             command.arg("--allow-cranelift-fallback");
         }
@@ -442,6 +442,69 @@ pub fn main() {
     let _ = fs::remove_file(&src_path);
     let _ = fs::remove_file(&exe_path);
     let _ = fs::remove_file(&ll_path);
+}
+
+/// The MLIR analysis only informs: `--verbose` runs it, and an ordinary build has the same
+/// backend, exit code and artifact without it.
+#[test]
+fn mlir_analysis_runs_only_on_request() {
+    let dir = temp_file("avocet_mlir_analysis", "dir");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("app.avo");
+    fs::write(
+        &src,
+        "fn half(xs: [i64], i: i64) -> i64 {\n    return xs[i] / 2\n}\n\n\
+         fn main() {\n    println(\"{half([4, 6], 1)}\")\n}\n",
+    )
+    .unwrap();
+    let build = |args: &[&str], out: &str| {
+        let out = dir.join(out);
+        let output = Command::new(avocet_bin())
+            .args(["build", "--release", "--allow-cranelift-fallback"])
+            .args(args)
+            .arg(&src)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .expect("run avocet build --release");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{args:?}:\n{stdout}\n{stderr}");
+        (stdout, stderr, fs::read(out).unwrap())
+    };
+
+    // Debug information names the output, so both builds write the same path. An object file is
+    // a Cranelift build; an executable is an LLVM build where clang exists.
+    for (kind, ext) in [(&[][..], "exe"), (&["--emit-obj"][..], "obj")] {
+        let (stdout, stderr, plain) = build(kind, &format!("app.{ext}"));
+        assert!(!stdout.contains("MLIR->LLVM:"), "{stdout}");
+        assert!(!stderr.contains("MLIR analysis"), "{stderr}");
+        let backend = |out: &str| out.contains("backend:");
+
+        let args = [kind, &["--verbose"]].concat();
+        let (stdout_verbose, stderr, verbose) = build(&args, &format!("app.{ext}"));
+        assert!(
+            stdout_verbose.contains("MLIR->LLVM:") && stdout_verbose.contains("bce="),
+            "{stdout_verbose}"
+        );
+        assert!(stderr.contains("MLIR analysis"), "{stderr}");
+        assert_eq!(backend(&stdout), backend(&stdout_verbose));
+        if ext == "obj" {
+            assert!(plain == verbose, "--verbose changed the object");
+        }
+    }
+
+    // The analysis IR of a build that Cranelift compiles needs the analysis, not its summary.
+    let ll = dir.join("app.ll");
+    let ll_arg = ll.to_string_lossy();
+    let (stdout, _, _) = build(&["--emit-obj", "--emit-llvm-ir", &ll_arg], "app.obj");
+    assert!(!stdout.contains("MLIR->LLVM:"), "{stdout}");
+    assert!(
+        fs::read_to_string(&ll)
+            .unwrap()
+            .contains("define i64 @half(")
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

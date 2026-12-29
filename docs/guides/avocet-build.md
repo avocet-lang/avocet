@@ -26,7 +26,8 @@ Built [debug] hello
 | `packages` | 작업 공간 빌드의 패키지 수 |
 | `object` | 오브젝트 크기와 사용한 링커(또는 정적 라이브러리 아카이버). Linux에서 `AVOCET_CC`를 지정하지 않았고 `ld.lld`가 있으면 `cc + lld`로 링크합니다. |
 | `time` | 전체 빌드 시간과 프런트엔드, 네이티브 검사, 코드 생성, 링크(또는 아카이브) 시간 |
-| `MLIR->LLVM`, `LLVM -O3` | Release의 MLIR 분석 결과와 LLVM 컴파일 결과 |
+| `LLVM -O3` | Release의 LLVM 컴파일 결과 |
+| `MLIR->LLVM` | `--release --verbose`에서만 출력하는 MLIR 분석 통계. 빌드 결과에는 영향이 없다. |
 | `backend` | `--allow-cranelift-fallback` 또는 교차·오브젝트·GPU 경로로 Release가 전체를 Cranelift로 빌드했을 때 `Cranelift fallback` |
 
 ### 단계별 시간 측정
@@ -121,7 +122,6 @@ Built [release] ...\target\release\checkout.exe
   packages:   2
   object:     ...
   time:       ...
-  MLIR->LLVM: noalias=0, bce=0/0, assumes=0, inline=1, folded=0
   LLVM -O3:   C:\Program Files\LLVM\bin\clang.exe, cfg-bce=0/0, llvm-modules=2/2, llvm-fns=3/3
 ```
 
