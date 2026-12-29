@@ -1,6 +1,6 @@
 //! Evaluation of scalar constant initializers before backend lowering.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use avocet_diag::{
     ByteSpan, Diagnostic, SourceFile, build_division_by_zero, build_integer_overflow,
@@ -521,6 +521,69 @@ pub fn eval_const_expr(
         }
         other => Err(format!("unsupported const expression: {other:?}").into()),
     }
+}
+
+/// Calls `visit` with the name of each constant that the initializer `expr` reads.
+fn each_const_ref<'a>(expr: &'a HirExpr, visit: &mut impl FnMut(&'a str)) {
+    match &expr.kind {
+        HirExprKind::ConstRef { name, .. } => visit(name),
+        HirExprKind::Unary { operand, .. } => each_const_ref(operand, visit),
+        HirExprKind::Binary { left, right, .. } => {
+            each_const_ref(left, visit);
+            each_const_ref(right, visit);
+        }
+        HirExprKind::Call { callee, args } => {
+            if let HirCallee::BuiltinClamp(receiver)
+            | HirCallee::BuiltinFloatUnary(_, receiver)
+            | HirCallee::BuiltinFloatMinMax { receiver, .. } = callee
+            {
+                each_const_ref(receiver, visit);
+            }
+            args.iter().for_each(|arg| each_const_ref(arg, visit));
+        }
+        _ => {}
+    }
+}
+
+/// The constants of a module in the order in which their values can be computed.
+pub(crate) struct ConstOrder {
+    /// Positions such that every constant follows the ones it reads. Constants without a
+    /// dependency between them keep their source order.
+    pub sorted: Vec<usize>,
+    /// The remaining constants, which are on a cycle or read one that is.
+    pub unresolved: Vec<usize>,
+}
+
+pub(crate) fn const_order(consts: &[HirConst]) -> ConstOrder {
+    let index: HashMap<&str, usize> = consts
+        .iter()
+        .enumerate()
+        .map(|(at, c)| (c.name.as_str(), at))
+        .collect();
+    let mut reads = vec![Vec::new(); consts.len()];
+    let mut readers = vec![Vec::new(); consts.len()];
+    for (at, c) in consts.iter().enumerate() {
+        each_const_ref(&c.value, &mut |name| {
+            if let Some(&read) = index.get(name) {
+                reads[at].push(read);
+                readers[read].push(at);
+            }
+        });
+    }
+    let mut waiting: Vec<usize> = reads.iter().map(Vec::len).collect();
+    let mut ready: BTreeSet<usize> = (0..consts.len()).filter(|&at| waiting[at] == 0).collect();
+    let mut sorted = Vec::with_capacity(consts.len());
+    while let Some(at) = ready.pop_first() {
+        sorted.push(at);
+        for &reader in &readers[at] {
+            waiting[reader] -= 1;
+            if waiting[reader] == 0 {
+                ready.insert(reader);
+            }
+        }
+    }
+    let unresolved = (0..consts.len()).filter(|&at| waiting[at] > 0).collect();
+    ConstOrder { sorted, unresolved }
 }
 
 /// The value of each constant of `consts`, a list in which every constant follows the ones it

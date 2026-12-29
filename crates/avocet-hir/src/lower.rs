@@ -8,7 +8,7 @@ use avocet_parser as ast;
 use crate::exhaustiveness::{EnumShape, VariantPatternShape, check_match_exhaustiveness};
 
 use crate::attributes::{self, ApiKey, ApiStatusTable, ApiUse, ApiUseKind};
-use crate::const_eval::{ConstVal, eval_const_expr};
+use crate::const_eval::{ConstVal, const_order, eval_const_expr};
 use crate::hir::{
     BindingOrigin, EnumId, FnId, FnSig, HirBlock, HirCallee, HirConst, HirContract, HirEnum,
     HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirInvariant,
@@ -938,8 +938,11 @@ impl<'a> Lowerer<'a> {
 
         self.check_public_signatures(program);
 
-        // Check globals in declaration order before any body can refer to them.
+        // Check globals before any body can refer to them. A constant can read one that is
+        // declared later, so their values are computed in dependency order, and the later
+        // stages receive them in that order.
         let mut consts = Vec::new();
+        let mut const_names = Vec::new();
         for item in &program.items {
             let ast::Item::Const(c) = item else {
                 continue;
@@ -949,7 +952,8 @@ impl<'a> Lowerer<'a> {
             let mut value = ctx.check_expr(&c.value, Some(&expected_ty));
             ctx.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
             coerce_optional(&mut value, &expected_ty);
-            ctx.validate_const_initializer(c.name.span, &value);
+            ctx.validate_const_expr(&value);
+            const_names.push(c.name.span);
             consts.push(HirConst {
                 is_pub: c.is_pub,
                 name: c.name.name.clone(),
@@ -958,6 +962,17 @@ impl<'a> Lowerer<'a> {
                 span: c.span,
             });
         }
+
+        let order = const_order(&consts);
+        for &at in &order.sorted {
+            BodyChecker::new(self, Ty::Unit).evaluate_const(const_names[at], &consts[at].value);
+        }
+        let consts: Vec<HirConst> = order
+            .sorted
+            .iter()
+            .chain(&order.unresolved)
+            .map(|&at| consts[at].clone())
+            .collect();
 
         // Pass 2: type-check structs/invariants, enums, traits, impls, functions, and tests.
         let mut structs = Vec::new();
@@ -2694,6 +2709,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
     fn validate_const_initializer(&mut self, decl_span: ByteSpan, expr: &HirExpr) {
         self.validate_const_expr(expr);
+        self.evaluate_const(decl_span, expr);
+    }
+
+    fn evaluate_const(&mut self, decl_span: ByteSpan, expr: &HirExpr) {
         match eval_const_expr(expr, &|name, span| self.lowerer.const_value(name, span)) {
             Ok(value) => {
                 self.lowerer.const_values.insert(decl_span, value);

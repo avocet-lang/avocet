@@ -1,6 +1,6 @@
 # Hotfix: 뒤에 선언한 상수를 참조하면 빌드가 실패함
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `CST-4` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/const_forward_reference.avo`](../../testset/defects/const_forward_reference.avo)
+케이스: [`testset/defects/const_forward_reference.avo`](../../../testset/defects/const_forward_reference.avo)
 
 ```avocet
 const TIMEOUT: i64 = BASE * 3
@@ -74,23 +74,23 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/const_forward_reference.avo`](../../testset/defects/const_forward_reference.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/const_forward_reference.avo`](../../../testset/defects/const_forward_reference.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 의존 순서로 평가한다. [순환 참조](2026-12-28-const-cycle.md)와 같은 의존 그래프를 쓸 수 있다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 의존 순서로 평가한다. [순환 참조](../2026-12-28-const-cycle.md)와 같은 의존 그래프를 쓸 수 있다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a constant can use a later constant” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `const_forward_reference` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::const_order` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+상수를 선언 순서대로 평가해 뒤에 선언한 이름을 모르는 상수로 처리했다. 초기화 식의 검사와 진단은 선언 순서대로 하고, 평가는 `const_order`가 정한 의존 순서로 한다. 백엔드도 이 순서로 상수를 받는다. [`const_order.avo`](../../../crates/avocet-cli/tests/defect_edges/const_order.avo)가 여러 단계의 의존과 함수, 문자열, `bool`, `u8` 상수를 네 백엔드에서 확인한다.

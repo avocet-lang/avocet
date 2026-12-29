@@ -459,3 +459,24 @@ fn a_literal_in_an_optional_slot_keeps_its_range() {
         rejects(source, code, text);
     }
 }
+
+/// The order of evaluation does not move or repeat a diagnostic.
+#[test]
+fn a_late_constant_is_checked_where_it_is_wrong() {
+    for (source, code, text) in [
+        (
+            r#"const A: i64 = B + 1
+const B: i64 = MISSING"#,
+            "E4002",
+            "MISSING",
+        ),
+        (
+            r#"const A: u8 = B
+const B: i64 = 1"#,
+            "E4001",
+            "",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
