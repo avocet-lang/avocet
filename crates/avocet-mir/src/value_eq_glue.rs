@@ -59,8 +59,7 @@ pub fn map_equality_callees(cfg: &MirCfgBody) -> Vec<String> {
     let local_ty = |place: &MirPlace| match place {
         MirPlace::Local { id, .. } => cfg
             .locals
-            .iter()
-            .find(|local| local.id == *id)
+            .by_id(*id)
             .map(|local| &local.ty)
             .or_else(|| cfg.params.iter().find(|p| p.local == *id).map(|p| &p.ty)),
         MirPlace::Temp(id) => cfg.temps.iter().find(|t| t.id == *id).map(|t| &t.ty),

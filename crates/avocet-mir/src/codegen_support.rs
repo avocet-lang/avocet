@@ -355,11 +355,7 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
     for cfg in bodies {
         let fn_ty = |place: &MirPlace| {
             match place {
-                MirPlace::Local { id, .. } => cfg
-                    .locals
-                    .iter()
-                    .find(|l| l.id == *id)
-                    .map(|l| l.ty.clone()),
+                MirPlace::Local { id, .. } => cfg.locals.by_id(*id).map(|l| l.ty.clone()),
                 MirPlace::Temp(id) => cfg.temps.get(id.0).map(|t| t.ty.clone()),
                 _ => None,
             }

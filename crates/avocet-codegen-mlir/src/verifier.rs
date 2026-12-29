@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use crate::dialect::{
     MlirFunc, MlirModule, MlirOp, MlirPrintMode, MlirTerminator, MlirType, MlirValue,
 };
+use crate::dominators::Dominators;
 
 /// Outcome of running external `mlir-opt --allow-unregistered-dialect` verification.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,54 +112,8 @@ fn verify_mlir_func(func: &MlirFunc) -> Result<(), String> {
         }
     }
 
-    // 3. Compute reachability from entry block 0 and exact dominator sets.
-    let mut reachable = vec![false; n];
-    let mut stack = vec![0usize];
-    reachable[0] = true;
-    while let Some(cur) = stack.pop() {
-        let targets: Vec<&str> = match &func.blocks[cur].terminator {
-            MlirTerminator::Br { target } => vec![target.as_str()],
-            MlirTerminator::CondBr {
-                then_target,
-                else_target,
-                ..
-            } => vec![then_target.as_str(), else_target.as_str()],
-            MlirTerminator::Return { .. } => Vec::new(),
-        };
-        for t in targets {
-            let t_idx = label_to_idx[t];
-            if !reachable[t_idx] {
-                reachable[t_idx] = true;
-                stack.push(t_idx);
-            }
-        }
-    }
-
-    let all_blocks: HashSet<usize> = (0..n).collect();
-    let mut dom: Vec<HashSet<usize>> = vec![all_blocks.clone(); n];
-    dom[0] = HashSet::from([0usize]);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for b in 1..n {
-            if !reachable[b] {
-                continue;
-            }
-            let r_preds: Vec<usize> = preds[b].iter().copied().filter(|&p| reachable[p]).collect();
-            if r_preds.is_empty() {
-                continue;
-            }
-            let mut new_dom = dom[r_preds[0]].clone();
-            for &p in &r_preds[1..] {
-                new_dom.retain(|x| dom[p].contains(x));
-            }
-            new_dom.insert(b);
-            if new_dom != dom[b] {
-                dom[b] = new_dom;
-                changed = true;
-            }
-        }
-    }
+    // 3. Compute reachability from entry block 0 and the dominator tree.
+    let dom = Dominators::new(&preds);
 
     // 4. First pass: record every top-level SSA definition `(def_block, def_op_idx, MlirType)`
     //    and check single-definition SSA property.
@@ -220,7 +175,7 @@ fn verify_mlir_func(func: &MlirFunc) -> Result<(), String> {
                 func.name, val
             ));
         }
-        if !reachable[use_bb] {
+        if !dom.is_reachable(use_bb) {
             return Ok(());
         }
         let dominates = if *def_bb == use_bb {
@@ -230,7 +185,7 @@ fn verify_mlir_func(func: &MlirFunc) -> Result<(), String> {
                 (Some(d), Some(u)) => d < u,
             }
         } else {
-            dom[use_bb].contains(def_bb)
+            dom.dominates(*def_bb, use_bb)
         };
         if !dominates {
             return Err(format!(

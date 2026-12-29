@@ -1304,14 +1304,7 @@ fn mark_mutated_receiver(
 /// Marks the root binding of a receiver that CFG MIR spells in the callee (`b.items`).
 fn mark_spelled_receiver(receiver: &str, body: &MirCfgBody, out: &mut HashSet<VarKey>) {
     let root = receiver.split(['.', '[']).next().unwrap_or(receiver);
-    for l in body.locals.iter().filter(|l| l.name == root) {
-        out.insert(VarKey::Local(l.id.0));
-    }
-    for t in &body.temps {
-        if MirPlace::Temp(t.id).to_string() == root {
-            out.insert(VarKey::Temp(t.id.0));
-        }
-    }
+    out.extend(body.named_place(root).as_ref().and_then(exact_key));
 }
 
 /// Stack slot lifetime invariant (DESIGN-MEM-005):
@@ -1339,31 +1332,7 @@ fn keep_values_outliving_their_slot_on_heap(
     }
 
     // 1. Identify blocks that can reach themselves via >= 1 CFG edges (i.e. inside a loop/cycle).
-    let mut in_cycle = vec![false; n];
-    for start in 0..n {
-        let mut visited = vec![false; n];
-        let mut stack: Vec<usize> = body.blocks[start]
-            .terminator
-            .successors()
-            .into_iter()
-            .filter_map(|s| (s.0 < n).then_some(s.0))
-            .collect();
-        while let Some(cur) = stack.pop() {
-            if cur == start {
-                in_cycle[start] = true;
-                break;
-            }
-            if visited[cur] {
-                continue;
-            }
-            visited[cur] = true;
-            for succ in body.blocks[cur].terminator.successors() {
-                if succ.0 < n && !visited[succ.0] {
-                    stack.push(succ.0);
-                }
-            }
-        }
-    }
+    let in_cycle = body.blocks_on_cycles();
 
     // Collect candidate allocation sites: inside cyclic blocks, or anywhere in a body that
     // suspends.

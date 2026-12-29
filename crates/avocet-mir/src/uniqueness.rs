@@ -614,7 +614,7 @@ fn containers(place: &MirPlace) -> Vec<&MirPlace> {
 /// Whether `place` starts at a stack-promoted binding.
 fn stack_root(body: &MirCfgBody, place: &MirPlace) -> bool {
     match place {
-        MirPlace::Local { id, .. } => body.locals.iter().any(|l| l.id == *id && l.stack_promoted),
+        MirPlace::Local { id, .. } => body.locals.by_id(*id).is_some_and(|l| l.stack_promoted),
         MirPlace::Temp(id) => body.temps.get(id.0).is_some_and(|t| t.stack_promoted),
         MirPlace::Field { base, .. } | MirPlace::Index { base, .. } => stack_root(body, base),
         MirPlace::ReturnSlot => false,
@@ -628,17 +628,12 @@ pub(crate) fn place_ty(
     place: &MirPlace,
 ) -> Option<Ty> {
     match place {
-        MirPlace::Local { id, .. } => body
-            .locals
-            .iter()
-            .find(|l| l.id == *id)
-            .map(|l| l.ty.clone())
-            .or_else(|| {
-                body.params
-                    .iter()
-                    .find(|p| p.local == *id)
-                    .map(|p| p.ty.clone())
-            }),
+        MirPlace::Local { id, .. } => body.locals.by_id(*id).map(|l| l.ty.clone()).or_else(|| {
+            body.params
+                .iter()
+                .find(|p| p.local == *id)
+                .map(|p| p.ty.clone())
+        }),
         MirPlace::Temp(id) => body.temps.get(id.0).map(|t| t.ty.clone()),
         MirPlace::ReturnSlot => Some(body.return_type.clone()),
         MirPlace::Index { base, .. } => match place_ty(body, structs, base)? {

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use avocet_hir::Ty;
+use avocet_hir::{LocalId, Ty};
 use avocet_mir::{
     MirCfgBody, MirCfgParam, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator,
     ParamOwnership,
@@ -580,8 +580,7 @@ impl FnLowerer<'_> {
             let name = match k {
                 SlotKey::Local(id) => cfg
                     .locals
-                    .iter()
-                    .find(|l| l.id.0 == id)
+                    .by_id(LocalId(id))
                     .map(|l| l.name.clone())
                     .or_else(|| {
                         cfg.params

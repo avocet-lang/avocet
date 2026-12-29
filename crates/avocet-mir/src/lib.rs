@@ -5,6 +5,7 @@ pub mod aliasing;
 pub mod async_lower;
 pub mod cfg;
 mod cfg_builder;
+mod cfg_locals;
 pub mod codegen_support;
 pub mod contracts;
 pub mod cross_module;

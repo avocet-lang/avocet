@@ -1473,7 +1473,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
         let cfg = MirCfgBody {
             name: "synth_coalesce".to_string(),
             params: vec![param(0, "x", Ty::Optional(Box::new(Ty::I64)))],
-            locals: Vec::new(),
+            locals: Vec::new().into(),
             return_type: Ty::I64,
             temps: vec![MirTempInfo {
                 id: TempId(0),
@@ -1513,7 +1513,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
         let cfg = MirCfgBody {
             name: "synth_switch_match".to_string(),
             params: vec![param(0, "s", Ty::I64)],
-            locals: Vec::new(),
+            locals: Vec::new().into(),
             return_type: Ty::I64,
             temps: Vec::new(),
             blocks: vec![
@@ -1586,7 +1586,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
         let caller_cfg = MirCfgBody {
             name: "synth_bad_mut_arg".to_string(),
             params: Vec::new(),
-            locals: Vec::new(),
+            locals: Vec::new().into(),
             return_type: Ty::I64,
             temps: vec![MirTempInfo {
                 id: TempId(0),
@@ -1627,7 +1627,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
                 is_mut: true,
                 ownership: ParamOwnership::Borrowed,
             }],
-            locals: Vec::new(),
+            locals: Vec::new().into(),
             return_type: Ty::I64,
             temps: Vec::new(),
             blocks: vec![bb(
@@ -1677,7 +1677,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
         let cfg = MirCfgBody {
             name: "caller".to_string(),
             params: vec![param(0, "tag", Ty::Str)],
-            locals: Vec::new(),
+            locals: Vec::new().into(),
             return_type: Ty::Unit,
             temps: Vec::new(),
             blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
@@ -1803,7 +1803,8 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
                 stack_promoted: false,
                 borrowed: false,
                 inline_arg: false,
-            }],
+            }]
+            .into(),
             return_type: Ty::Unit,
             temps: Vec::new(),
             blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
@@ -1873,7 +1874,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
         let cfg = MirCfgBody {
             name: "slice_caller".to_string(),
             params: vec![param(0, "xs", Ty::List(Box::new(Ty::I64)))],
-            locals: Vec::new(),
+            locals: Vec::new().into(),
             return_type: Ty::List(Box::new(Ty::I64)),
             temps: Vec::new(),
             blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],

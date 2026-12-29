@@ -3,10 +3,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use avocet_codegen_mlir::{
     ContractOptStats, MlirLowerOptions, MlirModule, MlirPrintMode, ScfMemRefLowerStats,
-    emit_scf_memref_mlir, verify_mlir_module_full,
+    emit_scf_memref_mlir, lower_mir_to_mlir, run_contract_range_opt_pass, verify_mlir_module,
+    verify_mlir_module_full,
 };
 use avocet_diag::SourceFile;
 
@@ -316,4 +318,70 @@ fn lowers_bulk_ui_pass_suite_to_verified_scf_memref_mlir() {
         assert!(!module.functions.is_empty());
         assert!(text.starts_with("module @"));
     }
+}
+
+#[test]
+fn guards_reach_every_dominated_block_and_no_other() {
+    let (_, _, stats, _) = compile_scf_memref(
+        "dominated_guards.avo",
+        r#"
+pub fn pick(xs: [i64], i: i64, flag: bool) -> i64 {
+    let mut out = 0
+    if i >= 0 {
+        if flag {
+            out += 1
+        }
+        if i < xs.len {
+            if flag {
+                out += 2
+            }
+            out += xs[i]
+        }
+        if flag {
+            out += xs[i]
+        }
+    }
+    return out
+}
+"#,
+    );
+    // Blocks without facts lie between the two guards and the first read. The second read is
+    // dominated by `i >= 0` alone.
+    assert_eq!(stats.total_bounds_checks, 2);
+    assert_eq!(stats.eliminated_bounds_checks, 1);
+}
+
+/// A dominator set per block makes both passes take 64 times as long here, a dominator tree about
+/// 8 times. The bound leaves room for a busy machine; the best of three runs counts.
+#[test]
+fn verification_and_contract_time_follow_the_length_of_a_function() {
+    let best = |count: usize| {
+        let copies: String = (0..count)
+            .map(|at| {
+                format!("    let a{at} = t % 1000 + {at}\n    if a{at} > {at} {{\n        t += 1\n    }}\n")
+            })
+            .collect();
+        let source = SourceFile::new(
+            "long_function.avo",
+            format!("fn big(n: i64) -> i64 {{\n    let mut t = n\n{copies}    return t\n}}\n"),
+        );
+        let parsed = avocet_parser::parse(&source);
+        let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+        let mir = avocet_mir::lower_and_check(&source, &hir.program);
+        assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+        let mut module = lower_mir_to_mlir(&mir.program, &MlirLowerOptions::default());
+        (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                verify_mlir_module(&module).expect("the module is valid");
+                run_contract_range_opt_pass(&mut module);
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (short, long) = (best(200), best(1600));
+    let ratio = long.as_secs_f64() / short.as_secs_f64();
+    println!("{short:?} -> {long:?} (x{ratio:.1})");
+    assert!(ratio < 24.0, "{short:?} -> {long:?} (x{ratio:.1})");
 }

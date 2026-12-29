@@ -15,6 +15,8 @@ use avocet_hir::{EnumId, FloatUnaryOp, FnId, LocalId, StructId, Ty};
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 
+pub use crate::cfg_locals::MirCfgLocals;
+
 /// Identifier of a basic block within a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlockId(pub usize);
@@ -845,7 +847,7 @@ pub struct MirCfgBody {
     pub name: String,
     pub params: Vec<MirCfgParam>,
     #[serde(default)]
-    pub locals: Vec<MirCfgLocal>,
+    pub locals: MirCfgLocals,
     pub return_type: Ty,
     pub temps: Vec<MirTempInfo>,
     pub blocks: Vec<BasicBlock>,
@@ -854,6 +856,92 @@ pub struct MirCfgBody {
 }
 
 impl MirCfgBody {
+    /// The binding or temporary that a callee spells as `name`: a local by its CFG name, or a
+    /// temporary as `_tN`.
+    pub fn named_place(&self, name: &str) -> Option<MirPlace> {
+        if let Some(local) = self.locals.by_name(name) {
+            return Some(MirPlace::Local {
+                id: local.id,
+                name: local.name.clone(),
+            });
+        }
+        let id: usize = name.strip_prefix("_t")?.parse().ok()?;
+        self.temps.get(id)?;
+        let place = MirPlace::Temp(TempId(id));
+        // Rejects other spellings of the number, such as `_t01`.
+        (place.to_string() == name).then_some(place)
+    }
+
+    /// For each block, whether some path leads from the block back to itself.
+    ///
+    /// Such a block shares its strongly connected component with another block or jumps to
+    /// itself. Tarjan's algorithm finds the components in one traversal, with a stack of its own
+    /// because a long function has a path as long as its block list.
+    pub fn blocks_on_cycles(&self) -> Vec<bool> {
+        struct Visit {
+            block: usize,
+            succs: std::vec::IntoIter<BlockId>,
+        }
+        let n = self.blocks.len();
+        let visit = |block: usize| Visit {
+            block,
+            succs: self.blocks[block].terminator.successors().into_iter(),
+        };
+        let mut on_cycle = vec![false; n];
+        // The visit order of each block, and the earliest open block its subtree reaches.
+        let mut order: Vec<Option<usize>> = vec![None; n];
+        let mut reach = vec![0; n];
+        // Visited blocks whose component is not complete yet.
+        let mut open = Vec::new();
+        let mut is_open = vec![false; n];
+        let mut visited = 0;
+        for root in 0..n {
+            if order[root].is_some() {
+                continue;
+            }
+            let mut path = vec![visit(root)];
+            while let Some(Visit { block, succs }) = path.last_mut() {
+                let block = *block;
+                if order[block].is_none() {
+                    order[block] = Some(visited);
+                    reach[block] = visited;
+                    visited += 1;
+                    open.push(block);
+                    is_open[block] = true;
+                }
+                if let Some(BlockId(succ)) = succs.next() {
+                    if succ >= n {
+                        continue;
+                    }
+                    match order[succ] {
+                        None => path.push(visit(succ)),
+                        Some(at) if is_open[succ] => {
+                            reach[block] = reach[block].min(at);
+                            on_cycle[block] |= succ == block;
+                        }
+                        Some(_) => {}
+                    }
+                    continue;
+                }
+                path.pop();
+                if let Some(parent) = path.last() {
+                    reach[parent.block] = reach[parent.block].min(reach[block]);
+                }
+                if order[block] == Some(reach[block]) {
+                    let is_single = open.last() == Some(&block);
+                    while let Some(member) = open.pop() {
+                        is_open[member] = false;
+                        on_cycle[member] |= !is_single;
+                        if member == block {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        on_cycle
+    }
+
     /// Verifies structural CFG well-formedness (valid entry block and successor IDs).
     pub fn verify(&self) -> Result<(), String> {
         if self.blocks.is_empty() {
@@ -885,33 +973,25 @@ impl MirCfgBody {
                 } = inst
                 {
                     let place_ty = |place: &MirPlace| match place {
-                        MirPlace::Local { id, .. } => self
-                            .locals
-                            .iter()
-                            .find(|local| local.id == *id)
-                            .map(|local| &local.ty)
-                            .or_else(|| {
+                        MirPlace::Local { id, .. } => {
+                            self.locals.by_id(*id).map(|local| &local.ty).or_else(|| {
                                 self.params
                                     .iter()
                                     .find(|param| param.local == *id)
                                     .map(|param| &param.ty)
-                            }),
+                            })
+                        }
                         MirPlace::Temp(id) => self.temps.get(id.0).map(|temp| &temp.ty),
                         _ => None,
                     };
                     let index_is_i64 = |op: &MirOperand| match op {
                         MirOperand::Place(MirPlace::Local { id, .. }) => {
-                            self.locals
-                                .iter()
-                                .find(|local| local.id == *id)
-                                .map(|local| &local.ty)
-                                .or_else(|| {
-                                    self.params
-                                        .iter()
-                                        .find(|param| param.local == *id)
-                                        .map(|param| &param.ty)
-                                })
-                                == Some(&Ty::I64)
+                            self.locals.by_id(*id).map(|local| &local.ty).or_else(|| {
+                                self.params
+                                    .iter()
+                                    .find(|param| param.local == *id)
+                                    .map(|param| &param.ty)
+                            }) == Some(&Ty::I64)
                         }
                         MirOperand::Place(MirPlace::Temp(id)) => {
                             self.temps.get(id.0).is_some_and(|temp| temp.ty == Ty::I64)

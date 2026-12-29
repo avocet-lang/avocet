@@ -67,6 +67,35 @@ struct VarMeta {
     borrow_source: Option<VarKey>,
 }
 
+/// The RC-tracked bindings of one body, by key and by the name a callee spells.
+struct VarTable {
+    vars: BTreeMap<VarKey, VarMeta>,
+    names: HashMap<String, VarKey>,
+}
+
+impl VarTable {
+    fn new(vars: BTreeMap<VarKey, VarMeta>) -> Self {
+        let mut names = HashMap::with_capacity(vars.len());
+        for (&key, meta) in &vars {
+            // Locals come before temporaries, so a local keeps a name spelled like a temporary.
+            names.entry(meta.place.to_string()).or_insert(key);
+        }
+        Self { vars, names }
+    }
+
+    fn get_mut(&mut self, key: &VarKey) -> Option<&mut VarMeta> {
+        self.vars.get_mut(key)
+    }
+}
+
+impl std::ops::Deref for VarTable {
+    type Target = BTreeMap<VarKey, VarMeta>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.vars
+    }
+}
+
 /// Runs Perceus Borrowing Inference and Exact Liveness RC insertion across every function,
 /// impl method, and inline test in `program`.
 pub fn run_perceus_pass(program: &mut MirProgram) {
@@ -313,6 +342,7 @@ fn transform_body(
     if vars.is_empty() {
         return;
     }
+    let mut vars = VarTable::new(vars);
 
     // Build predecessor map for branch-entry dead drops.
     let n = body.blocks.len();
@@ -600,7 +630,7 @@ fn infer_inline_borrows(
     modes: &HashMap<String, Vec<ParamOwnership>>,
     structs: &StructFields<'_>,
     overwrites: &[Vec<Option<VarKey>>],
-    vars: &mut BTreeMap<VarKey, VarMeta>,
+    vars: &mut VarTable,
 ) {
     let mut candidates: BTreeMap<_, _> = body
         .locals
@@ -715,10 +745,7 @@ fn infer_inline_borrows(
     }
 }
 
-fn borrow_invalidations(
-    inst: &MirInst,
-    vars: &BTreeMap<VarKey, VarMeta>,
-) -> (BTreeSet<VarKey>, bool) {
+fn borrow_invalidations(inst: &MirInst, vars: &VarTable) -> (BTreeSet<VarKey>, bool) {
     let mut changed = BTreeSet::new();
     let rvalue = match inst {
         MirInst::StorageLive { local, .. } | MirInst::StorageDead { local, .. } => {
@@ -798,7 +825,7 @@ fn call_consumes_replaced_local(
 
 fn compute_liveness(
     body: &MirCfgBody,
-    vars: &BTreeMap<VarKey, VarMeta>,
+    vars: &VarTable,
     overwrites: &[Vec<Option<VarKey>>],
 ) -> (Vec<BTreeSet<VarKey>>, Vec<BTreeSet<VarKey>>) {
     let n = body.blocks.len();
@@ -839,7 +866,7 @@ fn compute_liveness(
 fn apply_inst_liveness(
     inst: &MirInst,
     overwrite: Option<VarKey>,
-    vars: &BTreeMap<VarKey, VarMeta>,
+    vars: &VarTable,
     live: &mut BTreeSet<VarKey>,
 ) {
     if let Some(def) = direct_def_var(inst) {
@@ -873,11 +900,7 @@ fn root_var_key(place: &MirPlace) -> Option<VarKey> {
     }
 }
 
-fn collect_place_uses(
-    place: &MirPlace,
-    vars: &BTreeMap<VarKey, VarMeta>,
-    out: &mut BTreeSet<VarKey>,
-) {
+fn collect_place_uses(place: &MirPlace, vars: &VarTable, out: &mut BTreeSet<VarKey>) {
     match place {
         MirPlace::Local { id, .. } => add_var_use(VarKey::Local(id.0), vars, out),
         MirPlace::Temp(t) => add_var_use(VarKey::Temp(t.0), vars, out),
@@ -890,7 +913,7 @@ fn collect_place_uses(
     }
 }
 
-fn add_var_use(key: VarKey, vars: &BTreeMap<VarKey, VarMeta>, out: &mut BTreeSet<VarKey>) {
+fn add_var_use(key: VarKey, vars: &VarTable, out: &mut BTreeSet<VarKey>) {
     let mut next = Some(key);
     while let Some(key) = next
         && let Some(meta) = vars.get(&key)
@@ -900,11 +923,7 @@ fn add_var_use(key: VarKey, vars: &BTreeMap<VarKey, VarMeta>, out: &mut BTreeSet
     }
 }
 
-fn collect_operand_uses(
-    op: &MirOperand,
-    vars: &BTreeMap<VarKey, VarMeta>,
-    out: &mut BTreeSet<VarKey>,
-) {
+fn collect_operand_uses(op: &MirOperand, vars: &VarTable, out: &mut BTreeSet<VarKey>) {
     if let MirOperand::Place(p) = op {
         collect_place_uses(p, vars, out);
     }
@@ -915,36 +934,21 @@ fn collect_operand_uses(
 /// call still reads the receiver, so its root variable must stay live until the call;
 /// otherwise its `drop` lands before the call and frees the value the call reads.
 /// A CFG name identifies one binding, so a shadowed binding is not kept live with it.
-fn collect_callee_receiver_uses(
-    callee: &str,
-    vars: &BTreeMap<VarKey, VarMeta>,
-    out: &mut BTreeSet<VarKey>,
-) {
+fn collect_callee_receiver_uses(callee: &str, vars: &VarTable, out: &mut BTreeSet<VarKey>) {
     if let Some(key) = callee_receiver(callee, vars) {
         add_var_use(key, vars, out);
     }
 }
 
-fn callee_receiver(callee: &str, vars: &BTreeMap<VarKey, VarMeta>) -> Option<VarKey> {
+fn callee_receiver(callee: &str, vars: &VarTable) -> Option<VarKey> {
     let root = callee.split(['.', '[']).next().unwrap_or("");
     if root.is_empty() {
         return None;
     }
-    vars.iter().find_map(|(&key, meta)| {
-        let named = match &meta.place {
-            MirPlace::Local { name, .. } => name.as_str() == root,
-            MirPlace::Temp(_) => meta.place.to_string() == root,
-            _ => false,
-        };
-        named.then_some(key)
-    })
+    vars.names.get(root).copied()
 }
 
-fn collect_rvalue_uses(
-    rv: &MirRvalue,
-    vars: &BTreeMap<VarKey, VarMeta>,
-    out: &mut BTreeSet<VarKey>,
-) {
+fn collect_rvalue_uses(rv: &MirRvalue, vars: &VarTable, out: &mut BTreeSet<VarKey>) {
     match rv {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
@@ -1000,7 +1004,7 @@ fn collect_rvalue_uses(
     }
 }
 
-fn collect_inst_uses(inst: &MirInst, vars: &BTreeMap<VarKey, VarMeta>, out: &mut BTreeSet<VarKey>) {
+fn collect_inst_uses(inst: &MirInst, vars: &VarTable, out: &mut BTreeSet<VarKey>) {
     match inst {
         MirInst::Assign { place, rvalue, .. } => {
             // If assigning to a field/index (`p.x = v`), `p` itself is used as a base!
@@ -1050,11 +1054,7 @@ fn collect_inst_uses(inst: &MirInst, vars: &BTreeMap<VarKey, VarMeta>, out: &mut
     }
 }
 
-fn collect_terminator_uses(
-    term: &MirTerminator,
-    vars: &BTreeMap<VarKey, VarMeta>,
-    out: &mut BTreeSet<VarKey>,
-) {
+fn collect_terminator_uses(term: &MirTerminator, vars: &VarTable, out: &mut BTreeSet<VarKey>) {
     match term {
         MirTerminator::SwitchBool { cond, .. } => collect_operand_uses(cond, vars, out),
         MirTerminator::SwitchTry { scrutinee, .. }
@@ -1072,7 +1072,7 @@ fn collect_terminator_uses(
 /// Resolves the type of a [`MirPlace`] using local/temp metadata and struct field types.
 fn resolve_place_ty(
     place: &MirPlace,
-    vars: &BTreeMap<VarKey, VarMeta>,
+    vars: &VarTable,
     struct_fields: &crate::uniqueness::StructFields<'_>,
 ) -> Option<Ty> {
     match place {
@@ -1096,7 +1096,7 @@ fn resolve_place_ty(
 
 fn push_if_rc_place(
     op: &MirOperand,
-    vars: &BTreeMap<VarKey, VarMeta>,
+    vars: &VarTable,
     struct_fields: &crate::uniqueness::StructFields<'_>,
     out: &mut Vec<(MirPlace, Ty)>,
 ) {
@@ -1118,7 +1118,7 @@ fn push_if_rc_place(
 fn collect_owning_sources(
     inst: &MirInst,
     calls: &CallOwnership<'_>,
-    vars: &BTreeMap<VarKey, VarMeta>,
+    vars: &VarTable,
 ) -> Vec<(MirPlace, Ty)> {
     let struct_fields = calls.structs;
     let mut out = Vec::new();

@@ -725,11 +725,7 @@ fn cfg_body_supported(
     }
 
     let binding_ty = |place: &MirPlace| match place {
-        MirPlace::Local { id, .. } => cfg
-            .locals
-            .iter()
-            .find(|l| l.id == *id)
-            .map(|l| l.ty.clone()),
+        MirPlace::Local { id, .. } => cfg.locals.by_id(*id).map(|l| l.ty.clone()),
         MirPlace::Temp(id) => cfg.temps.get(id.0).map(|t| t.ty.clone()),
         MirPlace::ReturnSlot => Some(cfg.return_type.clone()),
         _ => None,
@@ -2145,20 +2141,6 @@ pub(crate) fn method_call<'a>(
     receiver_path(cfg, callee, args)
 }
 
-/// A local by its CFG name, which identifies one binding, or a temp by its `_tN` spelling.
-fn named_binding(cfg: &avocet_mir::MirCfgBody, name: &str) -> Option<MirPlace> {
-    if let Some(local) = cfg.locals.iter().find(|l| l.name == name) {
-        return Some(MirPlace::Local {
-            id: local.id,
-            name: local.name.clone(),
-        });
-    }
-    let id: usize = name.strip_prefix("_t")?.parse().ok()?;
-    cfg.temps.get(id)?;
-    let place = MirPlace::Temp(avocet_mir::TempId(id));
-    (place.to_string() == name).then_some(place)
-}
-
 /// The method and receiver of a builtin method callee that names its receiver, such as
 /// `s.label.len`, `rows[i].name.len`, or `state.history[_t0].tags.push`.
 fn receiver_path<'a>(
@@ -2176,7 +2158,7 @@ fn receiver_path<'a>(
             let index = if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) {
                 MirOperand::ConstInt(index.to_string())
             } else {
-                MirOperand::Place(named_binding(cfg, index)?)
+                MirOperand::Place(cfg.named_place(index)?)
             };
             place = MirPlace::Index {
                 site: (0, 0),
@@ -2193,7 +2175,7 @@ fn receiver_path<'a>(
     if root.is_empty() {
         return None;
     }
-    let mut place = indexed(named_binding(cfg, root)?, rest)?;
+    let mut place = indexed(cfg.named_place(root)?, rest)?;
     for segment in segments {
         let (field, rest) = split(segment);
         if field.is_empty() {
@@ -2220,7 +2202,7 @@ fn receiver_path<'a>(
 /// or a `task`/`py` module function. A method on a local named `value`, `task` or `py`
 /// (`value.__fmt`, `task.__find`, `py.len`) is neither: builtin method names never contain
 /// `$`, and a local shadows the module of the same name.
-fn builtin_callee(locals: &[avocet_mir::MirCfgLocal], callee: &str) -> bool {
+fn builtin_callee(locals: &avocet_mir::MirCfgLocals, callee: &str) -> bool {
     if matches!(
         callee,
         "value.__invoke"
@@ -2242,7 +2224,7 @@ fn builtin_callee(locals: &[avocet_mir::MirCfgLocal], callee: &str) -> bool {
     }) else {
         return false;
     };
-    !locals.iter().any(|local| local.name == root)
+    locals.by_name(root).is_none()
 }
 
 /// The callee and arguments a native call emits: builtin methods become `.method` with the
@@ -2336,11 +2318,7 @@ pub(crate) fn cfg_place_ty_with(
 /// The type of a binding of `cfg`.
 fn cfg_binding_ty(cfg: &avocet_mir::MirCfgBody, place: &MirPlace) -> Option<Ty> {
     match place {
-        MirPlace::Local { id, .. } => cfg
-            .locals
-            .iter()
-            .find(|l| l.id == *id)
-            .map(|l| l.ty.clone()),
+        MirPlace::Local { id, .. } => cfg.locals.by_id(*id).map(|l| l.ty.clone()),
         MirPlace::Temp(id) => cfg.temps.get(id.0).map(|t| t.ty.clone()),
         _ => None,
     }

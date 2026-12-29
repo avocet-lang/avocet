@@ -70,7 +70,7 @@ impl AsyncFrameLayout {
     }
 
     pub(super) fn local(&self, cfg: &MirCfgBody, id: avocet_hir::LocalId) -> Option<i32> {
-        let index = cfg.locals.iter().position(|local| local.id == id)?;
+        let index = cfg.locals.position(id)?;
         Some(self.vars[index])
     }
 }
