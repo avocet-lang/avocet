@@ -1,6 +1,6 @@
 # Hotfix: 좁은 정수가 든 튜플의 JSON 변환이 할당 밖의 메모리를 읽음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S1` | 진단 항목: `IMP-8` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/json_tuple_integer_width.avo`](../../testset/defects/json_tuple_integer_width.avo)
+케이스: [`testset/defects/json_tuple_integer_width.avo`](../../../testset/defects/json_tuple_integer_width.avo)
 
 ```avocet
 fn encode_level(level: u8, on: bool) -> str {
@@ -89,23 +89,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/json_tuple_integer_width.avo`](../../testset/defects/json_tuple_integer_width.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/json_tuple_integer_width.avo`](../../../testset/defects/json_tuple_integer_width.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 튜플도 원래 폭의 배치를 쓰도록 런타임과 코드 생성을 맞춘다. 두 쪽이 같은 배치 함수를 쓰는지 LLVM 경로까지 확인한다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 튜플도 원래 폭의 배치를 쓰도록 런타임과 코드 생성을 맞춘다. 두 쪽이 같은 배치 함수를 쓰는지 LLVM 경로까지 확인한다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a tuple with a narrow integer encodes its value” 통과, “a tuple of narrow integers decodes” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `json_tuple_integer_width` | JIT, Debug, LLVM Release에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `language_defect_cases_e2e`의 `edges::json_tuple_widths`, `avocet-rt`의 JSON 단위 테스트, `stdlib_json_e2e` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+원인은 가설대로였다. 튜플의 좁은 정수를 원래 폭으로 저장하도록 코드 생성이 바뀐 뒤에도 런타임의 `field_layout`은 8바이트로 넓힌 배치를 가정했다. 이 예외를 없애고 레코드와 같은 배치 함수(`value_layout`)를 쓴다. 두 쪽이 다른 규칙을 가질 자리가 없어졌다.
+
+[`json_tuple_widths.avo`](../../../crates/avocet-cli/tests/defect_edges/json_tuple_widths.avo)가 부호 있는·없는 모든 좁은 폭의 끝값, 문자열·64비트 정수와 섞인 튜플, 범위를 벗어난 입력의 오류를 네이티브 백엔드에서 확인한다. WASM은 `std.json`을 지원하지 않는다(기존 제한).

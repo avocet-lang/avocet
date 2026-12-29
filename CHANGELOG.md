@@ -112,6 +112,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`Ok(none) == Ok(none)`.** Comparisons whose contents have no type of their own, also `Ok([]) == Ok([])`, compile. They were `E4017`.
 - **`contains` and `index_of`.** They compare elements with `==`, so lists of records, tuples, enums, optionals and lists work. They were `E4014`.
 - **`clone()`.** It works on every value type. It was `E4008` or `E4017`, although the `E2041` advice recommends it.
+- **Narrow integers in JSON tuples.** `std.json.encode((level, true))` with a `u8` reads that `u8`. It read the bytes after it as well and wrote an unrelated number, and decoding such a tuple stopped the program.
 
 ## [0.1.6] - 2026-12-25
 
