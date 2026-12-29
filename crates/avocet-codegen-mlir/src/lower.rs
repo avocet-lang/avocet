@@ -21,7 +21,7 @@ use avocet_diag::ByteSpan;
 use avocet_hir::{FnSig, HirLambdaParam, Ty, ValueLayouts};
 use avocet_mir::{
     BlockId, MirBlock, MirCallee, MirCfgBody, MirExpr, MirExprKind, MirInst, MirOperand, MirPlace,
-    MirProgram, MirRvalue, MirStmt, MirTerminator, ParamOwnership,
+    MirProgram, MirRvalue, MirStmt, ParamOwnership,
 };
 
 use crate::dialect::{
@@ -65,7 +65,6 @@ use promote::lower_promote_fn_spec;
 use slots::{
     EntryFrame, SlotAnalysis, SlotMode, analyze_slots, direct_list_params, place_root_slot,
 };
-use terminators::lower_switch_match;
 
 /// Options controlling MIR → `avocet` MLIR lowering.
 #[derive(Clone, Debug)]
@@ -769,124 +768,12 @@ fn lower_cfg_body(
             lowerer.lower_inst(cfg, inst, &entry_frame, &mut async_sleep_state, &mut ops);
         }
 
-        let terminator = match &bb.terminator {
-            MirTerminator::Goto { target } => MlirTerminator::Br {
-                target: format!("bb{}", target.0),
-            },
-            MirTerminator::SwitchBool {
-                cond,
-                then_bb,
-                else_bb,
-            } => {
-                let (cv, cty) = lowerer.lower_operand(cond, &mut ops);
-                let c_bool = lowerer.coerce_type(cv, &cty, &MlirType::I1, &mut ops);
-                MlirTerminator::CondBr {
-                    cond: c_bool,
-                    then_target: format!("bb{}", then_bb.0),
-                    else_target: format!("bb{}", else_bb.0),
-                }
-            }
-            MirTerminator::SwitchTry {
-                scrutinee,
-                ok_bb,
-                err_bb,
-            } => {
-                let (sv, sty) = lowerer.lower_operand(scrutinee, &mut ops);
-                let is_ok = lowerer.fresh_val();
-                let optional = match scrutinee {
-                    MirOperand::Place(place) => {
-                        matches!(lowerer.place_avo_ty(place), Some(Ty::Optional(_)))
-                    }
-                    MirOperand::ConstNone => true,
-                    _ => false,
-                };
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.try_is_ok".to_string(),
-                    result: Some((is_ok.clone(), MlirType::I1)),
-                    operands: vec![(sv, sty)],
-                    attrs: if wasm || native_release {
-                        vec![("optional".into(), MlirAttr::Bool(optional))]
-                    } else {
-                        vec![]
-                    },
-                });
-                MlirTerminator::CondBr {
-                    cond: is_ok,
-                    then_target: format!("bb{}", ok_bb.0),
-                    else_target: format!("bb{}", err_bb.0),
-                }
-            }
-            MirTerminator::SwitchReuse {
-                token,
-                reuse_bb,
-                cow_bb,
-            } => {
-                let (tv, tty) = lowerer.lower_operand(token, &mut ops);
-                let tok = lowerer.coerce_type(tv, &tty, &MlirType::AvocetReuseToken, &mut ops);
-                let is_valid = lowerer.fresh_val();
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.token_is_valid".to_string(),
-                    result: Some((is_valid.clone(), MlirType::I1)),
-                    operands: vec![(tok, MlirType::AvocetReuseToken)],
-                    attrs: Vec::new(),
-                });
-                MlirTerminator::CondBr {
-                    cond: is_valid,
-                    then_target: format!("bb{}", reuse_bb.0),
-                    else_target: format!("bb{}", cow_bb.0),
-                }
-            }
-            MirTerminator::SwitchMatch {
-                scrutinee,
-                arms,
-                otherwise,
-            } => lower_switch_match(&mut lowerer, bb_idx, scrutinee, arms, *otherwise, &mut ops),
-            MirTerminator::Return { value } => match (&lowerer.return_ty.clone(), value) {
-                (Some(rty), Some(op)) => {
-                    let (v, vty) = lowerer.lower_operand(op, &mut ops);
-                    let signed = lowerer.operand_signed(op);
-                    let rv = lowerer.coerce_int(v, &vty, rty, signed, &mut ops);
-                    MlirTerminator::Return {
-                        value: Some((rv, rty.clone())),
-                    }
-                }
-                (Some(rty), None) => {
-                    if entry_frame.async_poll_frame {
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.async_exit_none".to_string(),
-                            result: None,
-                            operands: Vec::new(),
-                            attrs: Vec::new(),
-                        });
-                    }
-                    let v = lowerer.emit_default_value(rty, &mut ops);
-                    MlirTerminator::Return {
-                        value: Some((v, rty.clone())),
-                    }
-                }
-                (None, _) => MlirTerminator::Return { value: None },
-            },
-            MirTerminator::Unreachable => {
-                ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.trap".to_string(),
-                    result: None,
-                    operands: Vec::new(),
-                    attrs: vec![(
-                        "reason".to_string(),
-                        MlirAttr::Str("unreachable".to_string()),
-                    )],
-                });
-                match lowerer.return_ty.clone() {
-                    Some(rty) => {
-                        let v = lowerer.emit_default_value(&rty, &mut ops);
-                        MlirTerminator::Return {
-                            value: Some((v, rty)),
-                        }
-                    }
-                    None => MlirTerminator::Return { value: None },
-                }
-            }
-        };
+        let terminator = lowerer.lower_terminator(
+            bb_idx,
+            &bb.terminator,
+            entry_frame.async_poll_frame,
+            &mut ops,
+        );
 
         blocks.push(MlirBlock {
             label: format!("bb{}", bb.id.0),
