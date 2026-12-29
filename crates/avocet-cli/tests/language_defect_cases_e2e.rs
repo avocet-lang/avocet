@@ -243,6 +243,7 @@ cases! {
     nested_tuple_index,
     old_outside_ensures,
     pattern_literal_range,
+    scope_handle_function_type,
     shift_precedence,
     struct_literal_in_condition_call,
     u64_literal_conversion,

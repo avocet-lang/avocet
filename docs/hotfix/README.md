@@ -63,7 +63,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 13s | P1 | [커널에서 제네릭 함수를 호출하면 힙 타입으로 잘못 판단함](2026-12-28-kernel-generic-function.md) | `i64`로 호출한 제네릭 함수를 힙 타입 `T`로 보고 `E5010`으로 거부 | 초안 |
 | 13t | P1 | [서로 다른 `impl` 블록의 중복 메서드를 `E4017`로 보고함](2026-12-28-duplicate-impl-method.md) | 오류가 중복을 언급하지 않고 네이티브 미지원으로 나옴 | 초안 |
 | 13u | P1 | [타입 표기의 타입 인자 개수를 검사하지 않음](2026-12-28-type-argument-count.md) | `Holder<i64, str>`의 오류가 인자 개수 대신 네이티브 미지원으로 나옴 | 초안 |
-| 13v | P1 | [함수 타입 안의 `[TaskHandle<T>]`를 `E4017`로 보고함](2026-12-28-scope-handle-function-type.md) | `E2044` 대신 호출 규약 미지원으로 보고 | 초안 |
 | 13w | P1 | [오류가 있는 테스트 하나 때문에 다른 테스트까지 실행되지 않음](2026-12-28-test-error-isolation.md) | `avocet test`가 위치 없는 내부 오류로 끝나고 정상 테스트도 실행하지 않음 | 초안 |
 | 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 갓 만든 실행 파일의 실행이나 덮어쓰기가 간헐적으로 실패. Windows CI에서도 발생 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |

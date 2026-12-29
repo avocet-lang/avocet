@@ -89,6 +89,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Direct output of `Duration`.** `println(d)` prints the text that `"{d}"` gives, such as `1.5s`.
 - **Integer patterns.** A pattern literal that does not fit the matched type, such as `300` for a `u8`, is `E4001`. The arm could never run.
 - **`old(...)` outside `ensures`.** It is now `E1027`. In a function body it returned the changed value, and in `requires` the build failed without a location.
+- **Scope handles in function types.** `fn(i64) -> [TaskHandle<i64>]` is `E2044` (`E6010` for FFI types) on every target; it was `E4017` for the native ABI.
 
 ## [0.1.6] - 2026-12-25
 

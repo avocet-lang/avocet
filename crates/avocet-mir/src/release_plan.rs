@@ -174,9 +174,9 @@ impl StoredScopedValue<'_> {
 
 /// The first scope-bound capability that `ty` stores inside an optional, `Result`, tuple,
 /// collection, or generic type argument (RFC-0025 §4). A capability that is `ty` itself is not
-/// stored, a capability's own type arguments are not storage (`TaskHandle<i64?>` is a task
-/// whose result is optional), and a function type only describes calls, so none of them is
-/// searched. Record and enum definitions are checked at their declarations, so a named type is
+/// stored, and a capability's own type arguments are not storage (`TaskHandle<i64?>` is a task
+/// whose result is optional), so neither is searched. A function type takes and returns values:
+/// `fn(TaskScope)` stores nothing, and `fn() -> [TaskHandle<i64>]` returns a list that does. Record and enum definitions are checked at their declarations, so a named type is
 /// searched only through its type arguments and the search always ends. The front end reports
 /// this as `E6010` or `E2044`; [`ReleasePlanner`] rejects the same types again.
 pub fn find_stored_scoped(ty: &Ty) -> Option<StoredScopedValue<'_>> {
@@ -209,6 +209,18 @@ pub fn find_stored_scoped(ty: &Ty) -> Option<StoredScopedValue<'_>> {
             .iter()
             .enumerate()
             .find_map(|(i, a)| step(a, format!("type argument {i} of '{name}'"))),
+        Ty::Fn { params, ret } => {
+            let part = |ty, label: String| {
+                let mut found = find_stored_scoped(ty)?;
+                found.path.insert(0, label);
+                Some(found)
+            };
+            params
+                .iter()
+                .enumerate()
+                .find_map(|(i, p)| part(p, format!("function parameter {i}")))
+                .or_else(|| part(ret, "function result".into()))
+        }
         _ => None,
     }
 }
