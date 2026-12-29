@@ -190,6 +190,7 @@ macro_rules! cases {
 }
 
 cases! {
+    contract_bitwise,
     contract_coalesce,
     shift_precedence,
 }
