@@ -22,7 +22,7 @@ use crate::cfg::{
 };
 use crate::meta::{NativeExport, ProgramMeta, index_by_name, target_type_name};
 use crate::prepare::{eval_consts, prepare_program};
-use crate::runtime::{TrapTable, clear_trap_state, take_trap};
+use crate::runtime::{TaskTrapScope, Trap, TrapTable, clear_trap_state, take_trap};
 use crate::runtime_abi::{RtFuncs, declare_runtime_funcs};
 use crate::strings::{StringPool, StringSource};
 use crate::support::ffi::{FfiLinkOptions, declare_foreign_fns};
@@ -303,9 +303,7 @@ pub(crate) fn compile_and_run_tests(
                 continue;
             }
         };
-        let diagnostic = run
-            .trap
-            .map(|(trap_id, cs)| traps.to_diagnostic(source, trap_id, cs));
+        let diagnostic = run.trap.map(|trap| traps.to_diagnostic(source, trap));
         outcomes.push(TestOutcome {
             name,
             passed: diagnostic.is_none(),
@@ -379,11 +377,11 @@ struct CompiledTest<'a> {
 
 struct TestRun {
     duration_ms: f64,
-    trap: Option<(u32, Option<u32>)>,
+    trap: Option<Trap>,
 }
 
-/// Runs the tests that compiled one after another, on one thread: the state of a trap belongs
-/// to its thread.
+/// Runs the tests that compiled one after another. They can run on another thread than the
+/// caller, so a [`TestRun`] holds all that a report needs; no state of the thread outlives it.
 fn execute_tests(tests: Vec<Option<CompiledTest<'_>>>) -> Result<Vec<Option<TestRun>>, String> {
     let run = |test: CompiledTest<'_>| {
         #[allow(unsafe_code)]
@@ -403,6 +401,7 @@ fn execute_tests(tests: Vec<Option<CompiledTest<'_>>>) -> Result<Vec<Option<Test
         check_jit_audit(test.name, &audit, trap.is_some(), test.native)?;
         Ok(TestRun { duration_ms, trap })
     };
+    let _task_traps = TaskTrapScope::enter();
     avocet_diag::stack::with_program_stack(|| {
         tests
             .into_iter()
@@ -813,7 +812,7 @@ pub(crate) fn compile_and_run_project_tests(
         };
         let diagnostic = run
             .trap
-            .map(|(trap_id, cs)| traps.to_diagnostic_multi(&sources, trap_id, cs));
+            .map(|trap| traps.to_diagnostic_multi(&sources, trap));
         outcomes.push(TestOutcome {
             name,
             passed: diagnostic.is_none(),

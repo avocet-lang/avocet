@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::sync::Mutex;
 
 use avocet_diag::{
     ByteSpan, ContextSymbol, Diagnostic, SourceFile, build_assertion_violation,
@@ -9,38 +10,110 @@ use avocet_diag::{
 };
 use avocet_mir::MirContract;
 
+/// A failed check with everything its diagnostic needs from the run. The thread that fails
+/// records it as one value, so it can be reported after other tests or by another thread.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Trap {
+    id: u32,
+    call_site: Option<u32>,
+    operands: TrapOperands,
+}
+
+/// The values that a check compared, for the traps whose diagnostics name them.
+#[derive(Clone, Copy, Debug)]
+enum TrapOperands {
+    None,
+    ListBounds(ListBounds),
+    Shift { count: i64, type_code: i64 },
+    Clamp { lo: i64, hi: i64, type_code: i64 },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ListBounds {
+    index: i64,
+    len: i64,
+    line: u32,
+    col: u32,
+}
+
+impl TrapOperands {
+    /// Takes what this thread recorded immediately before a trap.
+    fn take_recorded() -> Self {
+        let bounds = LIST_BOUNDS.take();
+        let shift = avocet_rt::aot::take_shift_context();
+        let clamp = avocet_rt::aot::take_clamp_context();
+        if let Some(bounds) = bounds {
+            Self::ListBounds(bounds)
+        } else if let Some((count, _, type_code, _)) = shift {
+            Self::Shift { count, type_code }
+        } else if let Some((lo, hi, type_code)) = clamp {
+            Self::Clamp { lo, hi, type_code }
+        } else {
+            Self::None
+        }
+    }
+}
+
 thread_local! {
-    /// Records `(trap_id, call_site_id)` for the first contract/assertion failure in a test run.
-    static ACTIVE_TRAP: Cell<Option<(u32, i32)>> = const { Cell::new(None) };
-    static BOUNDS: Cell<Option<(i64,i64,u32,u32)>> = const { Cell::new(None) };
+    /// The first contract, assertion or runtime check that failed in a test run.
+    static ACTIVE_TRAP: Cell<Option<Trap>> = const { Cell::new(None) };
+    /// The operands of a list bounds check that failed, until `avocet_rt_trap` takes them.
+    static LIST_BOUNDS: Cell<Option<ListBounds>> = const { Cell::new(None) };
     /// Tracks the active call-site ID immediately prior to a user function call.
     static CURRENT_CALL_SITE: Cell<i32> = const { Cell::new(-1) };
 }
 
-// The JIT unwinds to its caller via avocet_rt_trap instead of exiting the host.
-pub(crate) extern "C" fn jit_list_bounds(index: i64, len: i64, line: u32, col: u32) {
-    if avocet_rt_has_trap() == 0 {
-        BOUNDS.set(Some((index, len, line, col)));
+/// The traps of tasks. The runtime passes one word from the worker to the threads that wait for
+/// the task, and it can pass the same word twice (`await`, then the end of the scope).
+struct TaskTraps {
+    runs: usize,
+    traps: Vec<Trap>,
+}
+
+static TASK_TRAPS: Mutex<TaskTraps> = Mutex::new(TaskTraps {
+    runs: 0,
+    traps: Vec::new(),
+});
+
+/// Keeps the traps of tasks while tests run. A test joins its tasks, so none is needed after the
+/// last run ends.
+pub(crate) struct TaskTrapScope;
+
+impl TaskTrapScope {
+    pub(crate) fn enter() -> Self {
+        TASK_TRAPS.lock().unwrap().runs += 1;
+        Self
     }
 }
 
-pub(crate) fn clear_trap_state() {
-    BOUNDS.set(None);
-    ACTIVE_TRAP.with(|cell| cell.set(None));
-    CURRENT_CALL_SITE.with(|cell| cell.set(-1));
+impl Drop for TaskTrapScope {
+    fn drop(&mut self) {
+        let mut tasks = TASK_TRAPS.lock().unwrap();
+        tasks.runs -= 1;
+        if tasks.runs == 0 {
+            tasks.traps = Vec::new();
+        }
+    }
 }
 
-pub(crate) fn take_trap() -> Option<(u32, Option<u32>)> {
-    ACTIVE_TRAP.with(|cell| {
-        cell.take().map(|(trap_id, call_site)| {
-            let cs = if call_site >= 0 {
-                Some(call_site as u32)
-            } else {
-                None
-            };
-            (trap_id, cs)
-        })
-    })
+// The JIT unwinds to its caller via avocet_rt_trap instead of exiting the host.
+pub(crate) extern "C" fn jit_list_bounds(index: i64, len: i64, line: u32, col: u32) {
+    LIST_BOUNDS.set(Some(ListBounds {
+        index,
+        len,
+        line,
+        col,
+    }));
+}
+
+pub(crate) fn clear_trap_state() {
+    let _ = TrapOperands::take_recorded();
+    ACTIVE_TRAP.set(None);
+    CURRENT_CALL_SITE.set(-1);
+}
+
+pub(crate) fn take_trap() -> Option<Trap> {
+    ACTIVE_TRAP.take()
 }
 
 /// Called from JIT-compiled code just before invoking a user function. Returns the previous
@@ -49,14 +122,17 @@ pub(crate) extern "C" fn avocet_rt_set_call_site(call_site_id: i64) -> i64 {
     i64::from(CURRENT_CALL_SITE.replace(call_site_id as i32))
 }
 
-/// Called from JIT-compiled code when a `requires`, `ensures`, or `assert` fails.
+/// Called from JIT-compiled code when a `requires`, `ensures`, `assert` or runtime check fails.
 pub(crate) extern "C" fn avocet_rt_trap(trap_id: i64) {
-    ACTIVE_TRAP.with(|cell| {
-        if cell.get().is_none() {
-            let cs = CURRENT_CALL_SITE.with(Cell::get);
-            cell.set(Some((trap_id as u32, cs)));
-        }
-    });
+    // Taken also when an earlier trap is reported: they must not stay for a later one.
+    let operands = TrapOperands::take_recorded();
+    if avocet_rt_has_trap() == 0 {
+        ACTIVE_TRAP.set(Some(Trap {
+            id: trap_id as u32,
+            call_site: u32::try_from(CURRENT_CALL_SITE.get()).ok(),
+            operands,
+        }));
+    }
 }
 
 /// Called from JIT-compiled code after a user function call to unwind cleanly on trap.
@@ -64,21 +140,20 @@ pub(crate) extern "C" fn avocet_rt_has_trap() -> i64 {
     ACTIVE_TRAP.with(|cell| i64::from(cell.get().is_some()))
 }
 
+/// Ends the trap of a task on its worker. Returns zero without one, or the word that
+/// `restore_task_trap` accepts.
 pub(crate) extern "C" fn take_task_trap() -> u64 {
-    ACTIVE_TRAP.with(|cell| {
-        cell.take().map_or(0, |(trap, site)| {
-            ((u64::from(trap) + 1) << 32) | u64::from(site as u32)
-        })
+    take_trap().map_or(0, |trap| {
+        let mut tasks = TASK_TRAPS.lock().unwrap();
+        tasks.traps.push(trap);
+        tasks.traps.len() as u64
     })
 }
 
+/// Continues the trap of a task on the thread that waited for it.
 pub(crate) extern "C" fn restore_task_trap(word: u64) {
-    if word != 0 {
-        ACTIVE_TRAP.with(|cell| {
-            if cell.get().is_none() {
-                cell.set(Some((((word >> 32) - 1) as u32, word as i32)));
-            }
-        });
+    if word != 0 && avocet_rt_has_trap() == 0 {
+        ACTIVE_TRAP.set(Some(TASK_TRAPS.lock().unwrap().traps[word as usize - 1]));
     }
 }
 
@@ -423,15 +498,20 @@ impl TrapTable {
         &self,
         source: &SourceFile,
         sources: &[&SourceFile],
-        trap_id: u32,
-        call_site_id: Option<u32>,
+        trap: Trap,
     ) -> Diagnostic {
-        match &self.traps[trap_id as usize] {
+        match &self.traps[trap.id as usize] {
             TrapEntry::ListBounds => {
                 use avocet_diag::{ErrorCode, SpanRole};
                 let mut message = String::from("index_out_of_bounds");
                 let mut span = None;
-                if let Some((index, len, line, col)) = BOUNDS.take() {
+                if let TrapOperands::ListBounds(ListBounds {
+                    index,
+                    len,
+                    line,
+                    col,
+                }) = trap.operands
+                {
                     message.push_str(&format!(" (index={index}, len={len})"));
                     span = source.character_span(line as usize, col as usize);
                 }
@@ -448,8 +528,9 @@ impl TrapTable {
                 contract_span,
                 callee_symbol,
             } => {
-                let call_span =
-                    call_site_id.and_then(|id| self.call_sites.get(id as usize).copied());
+                let call_span = trap
+                    .call_site
+                    .and_then(|id| self.call_sites.get(id as usize).copied());
                 build_precondition_violation(
                     source,
                     fn_name,
@@ -492,23 +573,25 @@ impl TrapTable {
                 count_ty,
                 width,
             } => {
-                let count = avocet_rt::aot::take_shift_context()
-                    .map(|(raw, _, code, _)| match code {
-                        5..=8 => match code {
-                            5 => (raw as u8).to_string(),
-                            6 => (raw as u16).to_string(),
-                            7 => (raw as u32).to_string(),
-                            _ => (raw as u64).to_string(),
-                        },
-                        _ => raw.to_string(),
-                    })
-                    .unwrap_or_else(|| "unknown".to_string());
+                let count = match trap.operands {
+                    TrapOperands::Shift { count, type_code } => match type_code {
+                        5 => (count as u8).to_string(),
+                        6 => (count as u16).to_string(),
+                        7 => (count as u32).to_string(),
+                        8 => (count as u64).to_string(),
+                        _ => count.to_string(),
+                    },
+                    _ => "unknown".to_string(),
+                };
                 build_invalid_shift_count(source, *span, value_ty, *width, count_ty, &count)
             }
             TrapEntry::InvalidClampBounds { span, ty } => {
-                let (lo_raw, hi_raw, type_code) =
-                    avocet_rt::aot::take_clamp_context().unwrap_or((0, 0, 0));
-                let (lo, hi) = format_clamp_values(lo_raw, hi_raw, type_code);
+                let (lo, hi) = match trap.operands {
+                    TrapOperands::Clamp { lo, hi, type_code } => {
+                        format_clamp_values(lo, hi, type_code)
+                    }
+                    _ => ("unknown".to_string(), "unknown".to_string()),
+                };
                 build_invalid_clamp_bounds(source, *span, ty, ty, &lo, ty, &hi)
             }
             TrapEntry::PoolIdentityExhausted {
@@ -536,34 +619,28 @@ impl TrapTable {
         }
     }
 
-    pub(crate) fn to_diagnostic(
-        &self,
-        source: &SourceFile,
-        trap_id: u32,
-        call_site_id: Option<u32>,
-    ) -> Diagnostic {
-        self.to_diagnostic_in(source, &[source], trap_id, call_site_id)
+    pub(crate) fn to_diagnostic(&self, source: &SourceFile, trap: Trap) -> Diagnostic {
+        self.to_diagnostic_in(source, &[source], trap)
     }
 
-    pub(crate) fn to_diagnostic_multi(
-        &self,
-        sources: &[&SourceFile],
-        trap_id: u32,
-        call_site_id: Option<u32>,
-    ) -> Diagnostic {
+    pub(crate) fn to_diagnostic_multi(&self, sources: &[&SourceFile], trap: Trap) -> Diagnostic {
         let trap_mod = self
             .trap_modules
-            .get(trap_id as usize)
+            .get(trap.id as usize)
             .copied()
             .unwrap_or(0);
         let source = sources[trap_mod.min(sources.len().saturating_sub(1))];
-        let same_mod_call_site = call_site_id.filter(|&id| {
+        let same_mod_call_site = trap.call_site.filter(|&id| {
             self.call_site_modules
                 .get(id as usize)
                 .copied()
                 .unwrap_or(usize::MAX)
                 == trap_mod
         });
-        self.to_diagnostic_in(source, sources, trap_id, same_mod_call_site)
+        let trap = Trap {
+            call_site: same_mod_call_site,
+            ..trap
+        };
+        self.to_diagnostic_in(source, sources, trap)
     }
 }

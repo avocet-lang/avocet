@@ -12,12 +12,12 @@
 | [RFC-0006](0006-self-hosting-compiler.md) | 셀프 호스팅 컴파일러 | Draft | not-started | 미정 | 없음 |
 | [RFC-0007](0007-checked-integer-arithmetic.md) | 모든 정수 타입의 산술 오버플로 검사 | Accepted | verified | 0.1.2 | [정수 산술 ADR](../adr/0007-checked-integer-arithmetic.md) · [값 표현](../design/codegen/value-representation.md) |
 | [RFC-0008](0008-generic-map-value-storage.md) | 범용 Map 값 저장과 복합 자료형의 소유권 관리 | Accepted | complete | 0.1.5 | [ADR-0018](../adr/0018-generic-map-value-storage.md) · [설계](../design/memory/generic-map-value-storage.md) |
-| [RFC-0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 진단 | Accepted | partial | 0.1.3 | [ADR-0009](../adr/0009-list-index-out-of-bounds.md) |
+| [RFC-0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 진단 | Accepted | verified | 0.1.3 | [ADR-0009](../adr/0009-list-index-out-of-bounds.md) |
 | [RFC-0010](0010-document-comments.md) | 문서 주석과 API 문서 설명 | Accepted | verified | 0.1.3 | [결정 기록](../adr/0010-document-comments.md) · [설계](../design/tooling/documentation-comments.md) |
 | [RFC-0011](0011-borrowed-sort-comparator-elements.md) | `sort_by` 클로저 매개변수의 읽기 전용 빌림 | Accepted | verified | 0.1.3 | [ADR-0011](../adr/0011-borrowed-sort-comparator-elements.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
 | [RFC-0012](0012-llvm-list-alias-metadata.md) | LLVM 리스트 헤더와 원소 저장소의 별칭 메타데이터 | Accepted | verified | 0.1.3 | [ADR-0012](../adr/0012-llvm-list-tbaa.md) · [LLVM 백엔드](../design/codegen/llvm.md) |
 | [RFC-0013](0013-sort-merge-element-moves.md) | `sort_by` 병합의 참조 카운트 없는 원소 이동 | Accepted | partial | 0.1.3 | [ADR-0013](../adr/0013-sort-merge-element-moves.md) · [설계](../design/mir/sort-merge-element-moves.md) |
-| [RFC-0014](0014-list-index-write-bounds.md) | 리스트 인덱스 쓰기의 범위 검사 | Accepted | partial | 0.1.3 | [ADR-0014](../adr/0014-list-index-write-bounds.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
+| [RFC-0014](0014-list-index-write-bounds.md) | 리스트 인덱스 쓰기의 범위 검사 | Accepted | verified | 0.1.3 | [ADR-0014](../adr/0014-list-index-write-bounds.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
 | [RFC-0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 네이티브 선택 분석 재사용 | Accepted | partial | 0.1.3 | [ADR-0015](../adr/0015-incremental-mcp-native-selection.md) · [설계](../design/tooling/incremental-native-selection.md) |
 | [RFC-0016](0016-incremental-mcp-project-index.md) | 증분 MCP 프로젝트 인덱스 재구성 비용 줄이기 | Accepted | complete | 0.1.3 | [ADR-0016](../adr/0016-mcp-project-index-cache.md) · [설계](../design/tooling/incremental-project-index.md) |
 | [RFC-0017](0017-functional-iteration-and-early-termination.md) | 함수형 반복 연산과 조기 종료 | Draft | not-started | 미정 | [ADR-0017 검토안](../adr/0017-defer-lang-2-until-iteration-rfc-review.md) |
@@ -44,7 +44,6 @@
 | --- | --- | --- |
 | RFC-0003 | 호스트가 아닌 타깃과 `--emit-obj`의 LLVM 코드 생성 | [타깃 지원표](../reference/target-support.md#실행-방식) |
 | RFC-0005 | CUDA에서 PyTorch DLPack 왕복 검증 | [이기종 실행 구조](../architecture/heterogeneous-computing.md#현재-범위) |
-| RFC-0009, RFC-0014 | JIT의 `E3023` 진단에서 사라진 위치, 인덱스, 길이 복구 | [`llvm_values_and_traps_e2e.rs`](../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)의 JIT 테스트 2개 실패(2026-12-30) |
 | RFC-0013 | WASM의 `sort_by` 지원, 할당과 회수 감사 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
 | RFC-0015 | 전체 계산과의 차등 검증, Linux ASAN과 LSAN 검증 | [설계](../design/tooling/incremental-native-selection.md#implementation-status) |
 | RFC-0018 | 일반 어댑터의 콜백 분석과 융합 | [IterationPlan 설계](../design/mir/iteration-plan.md#implementation-status) |
