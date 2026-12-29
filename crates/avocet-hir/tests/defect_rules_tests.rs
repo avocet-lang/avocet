@@ -68,3 +68,44 @@ fn a_converted_literal_can_use_the_whole_u64_range() {
         accepts(source);
     }
 }
+
+/// Integer patterns follow the range rule of integer expressions at any depth.
+#[test]
+fn pattern_literals_must_fit_the_matched_type() {
+    for (source, code, text) in [
+        (
+            r#"fn f(x: u8) -> i64 { return match x { -1 => 1
+ _ => 2 } }"#,
+            "E4001",
+            "-1",
+        ),
+        (
+            r#"fn f(x: (u8, i64)) -> i64 { return match x { (256, _) => 1
+ _ => 2 } }"#,
+            "E4001",
+            "256",
+        ),
+        (
+            r#"fn f(x: i8?) -> i64 { return match x { Some(128) => 1
+ _ => 2 } }"#,
+            "E4001",
+            "128",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}
+
+/// The least and greatest values are valid patterns.
+#[test]
+fn pattern_literals_reach_the_limits_of_the_type() {
+    for source in [
+        r#"fn f(x: i8) -> i64 { return match x { -128 => 1
+ 127 => 2
+ _ => 3 } }"#,
+        r#"fn f(x: u64) -> i64 { return match x { 18446744073709551615 => 1
+ _ => 2 } }"#,
+    ] {
+        accepts(source);
+    }
+}

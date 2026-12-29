@@ -241,6 +241,7 @@ cases! {
     function_type_argument,
     map_literal_first_key,
     nested_tuple_index,
+    pattern_literal_range,
     shift_precedence,
     struct_literal_in_condition_call,
     u64_literal_conversion,

@@ -3306,8 +3306,18 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             Some(t) if t.is_int() => t.clone(),
             _ => Ty::I64,
         };
+        self.check_int_literal_range(&raw, &ty, span);
+        HirExpr {
+            kind: HirExprKind::IntLit(raw),
+            ty,
+            span,
+        }
+    }
+
+    /// An integer literal, in an expression or a pattern, must fit its type.
+    fn check_int_literal_range(&mut self, raw: &str, ty: &Ty, span: ByteSpan) {
         if let Some((lo, hi)) = ty.int_range()
-            && !crate::ty::int_literal_value(&raw).is_some_and(|v| (lo..=hi).contains(&v))
+            && !crate::ty::int_literal_value(raw).is_some_and(|v| (lo..=hi).contains(&v))
         {
             self.lowerer.emit_error(
                 ErrorCode::E4001,
@@ -3315,11 +3325,6 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 span,
                 format!("out of range for '{ty}'"),
             );
-        }
-        HirExpr {
-            kind: HirExprKind::IntLit(raw),
-            ty,
-            span,
         }
     }
 
@@ -7659,6 +7664,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     Ty::I64
                 };
                 self.expect_assignable(expected, &lit_ty, pat.span, "integer pattern");
+                self.check_int_literal_range(v, &lit_ty, pat.span);
                 HirPattern {
                     kind: HirPatternKind::IntLit(v.clone()),
                     ty: lit_ty,

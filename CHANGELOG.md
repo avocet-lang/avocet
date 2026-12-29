@@ -87,6 +87,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **Literals in bit operations.** `let mask: u8 = 1 << 3` and `const MASK: u8 = ~5` take the declared width, as arithmetic does.
 - **Large literals in conversions.** `f64(18446744073709551615)` and other conversions accept literals above the `i64` range as `u64`.
 - **Direct output of `Duration`.** `println(d)` prints the text that `"{d}"` gives, such as `1.5s`.
+- **Integer patterns.** A pattern literal that does not fit the matched type, such as `300` for a `u8`, is `E4001`. The arm could never run.
 
 ## [0.1.6] - 2026-12-25
 
