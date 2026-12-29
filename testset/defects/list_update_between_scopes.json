@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "list_update_between_scopes.avo",
+      "name": "a list changes between task scopes",
+      "status": "success"
+    }
+  ]
+}

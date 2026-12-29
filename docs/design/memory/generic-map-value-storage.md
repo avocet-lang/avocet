@@ -129,13 +129,13 @@ Map 엔트리에 스칼라, 복합 값, 다중 워드 값을 자료형별 `Value
 
 ## Algorithms
 
-- **공통 하강 (`emit_map_insert_owned`, `emit_map_read`, `emit_map_make_some`):** Cranelift([`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs))와 LLVM([`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)) 모두 `MapValuePlan`의 `(size, align)`으로 스택 스테이징 슬롯을 만들고, 삽입 시 `store_layout_value` → `avocet_map_insert_owned_v1`, 읽기·삭제 시 `avocet_map_get_owned_v1` / `avocet_map_remove_owned_v1` → `load_layout_value` → (`[]` 부재 트랩 또는 `make_some`) 순서로 하강한다.
+- **공통 하강 (`emit_map_insert_owned`, `emit_map_read`, `emit_map_make_some`):** Cranelift([`jit.rs`](../../../crates/avocet-codegen-cranelift/src/map_ops.rs))와 LLVM([`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)) 모두 `MapValuePlan`의 `(size, align)`으로 스택 스테이징 슬롯을 만들고, 삽입 시 `store_layout_value` → `avocet_map_insert_owned_v1`, 읽기·삭제 시 `avocet_map_get_owned_v1` / `avocet_map_remove_owned_v1` → `load_layout_value` → (`[]` 부재 트랩 또는 `make_some`) 순서로 하강한다.
 - **삽입·교체:** 커밋 전에 키/값 준비와 `try_reserve_exact`를 끝내고 커밋 뒤에는 실패 가능한 연산을 두지 않는다. 중복 키면 기존 키를 유지하고 기존 값만 `drop_at` 1회 호출 후 새 값을 이동한다.
 - **복사·COW:** 독점 Map(`ref_count == 0`)은 `avocet_map_cow_owned_v1`이 원본을 그대로 반환한다. 명시적 복사와 공유 COW는 같은 복사 경로를 쓴다. 두 callback이 모두 없는 `ZeroSized`·`Inline8`·`Inline16` 테이블은 원본과 버킷 수가 같은 빈 테이블을 먼저 실패 가능하게 할당한다. `hashbrown`의 버킷 복제로 해시 시드, 제어 바이트, 삭제 표시, 엔트리 위치를 보존한다. 값은 인라인 슬롯으로 복사하고 문자열 키는 살아 있는 엔트리마다 참조를 하나 늘린다. 따라서 할당된 용량이 큰 희소 테이블도 그 용량을 복제한다. Map 순회 순서의 공개 계약은 [명세](../../spec/avocet-spec.ko.md)를 따른다.
 - **복사 실패:** 콜백을 가진 값과 `Indirect` 값은 엔트리별로 복제해 독립 저장소와 callback 계약을 유지한다. 테이블 또는 Map 객체의 할당 실패는 `MAP_ALLOC`을 반환하며 출력 위치에 쓰지 않는다. 실패 시 `NativeMap::drop`과 `OwnedSlot::drop`이 부분 복사본을 정리한다. 공유 COW가 소비한 입력 참조도 해제한다.
 - **재배치·해제:** HashMap 재배치는 raw move로 소유권을 이전한다. 마지막 참조 해제 시 모든 초기화된 엔트리에 `drop_at`을 적용하고 깊은 중첩 구조는 [지연 해제](deferred-drop.md)를 따른다.
 
-버킷·시드·키 소유권은 [런타임 단위 테스트](../../../runtime/avocet-rt/src/values.rs)와 [할당 실패 테스트](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)가 검사한다. 공통 동작은 [네 백엔드 종단 간 테스트](../../../crates/avocet-cli/tests/collections_map_cow_trivial_e2e.rs)와 [hotfix 검증 기록](../../hotfix/2026-12-26-map-cow-trivial-clone.md)에 연결한다.
+버킷·시드·키 소유권은 [런타임 단위 테스트](../../../runtime/avocet-rt/src/values.rs)와 [할당 실패 테스트](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)가 검사한다. 공통 동작은 [네 백엔드 종단 간 테스트](../../../crates/avocet-cli/tests/collections_map_cow_trivial_e2e.rs)와 [hotfix 검증 기록](../../hotfix/completed/2026-12-26-map-cow-trivial-clone.md)에 연결한다.
 
 ## Interfaces and Contracts
 
@@ -147,7 +147,7 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 
 ## Backend-specific Considerations
 
-- **Cranelift:** [`MapDescriptorCache`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)가 모듈당 `(구체 타입, ABI v1)`별 읽기 전용 `ValueDescriptorV1` 데이터 객체와 관리형 callback(공유 포인터 clone 1개 + 타입별 drop 1개)을 재사용하고 trivial 값에는 callback을 생성하지 않는다. 테스트 전용 `AVOCET_MAP_SLOT_CANARY=1`로 스테이징 슬롯 앞뒤 8B canary와 `0xA5` 오염을 검증할 수 있다(기본 비활성, 비용 0, 별도 캐시 식별자).
+- **Cranelift:** [`MapDescriptorCache`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs)가 모듈당 `(구체 타입, ABI v1)`별 읽기 전용 `ValueDescriptorV1` 데이터 객체와 관리형 callback(공유 포인터 clone 1개 + 타입별 drop 1개)을 재사용하고 trivial 값에는 callback을 생성하지 않는다. 테스트 전용 `AVOCET_MAP_SLOT_CANARY=1`로 스테이징 슬롯 앞뒤 8B canary와 `0xA5` 오염을 검증할 수 있다(기본 비활성, 비용 0, 별도 캐시 식별자).
 - **LLVM:** `MapValuePlan`의 `value_size`/`value_align`과 `MlirAttr::Type`으로 모듈 상수 descriptor와 callback을 타입별 중복 제거해 생성하며 COW에 `avocet_map_cow_owned_v1`을 사용한다.
 - **혼합 실행 ABI:** Map은 생성 백엔드의 callback을 보유하고 소비 백엔드는 `ValueLayouts` 크기·정렬만 일치시킨다(I14). 함수·모듈·패키지 경계 양방향 호출에서 복제·해제·COW·RC 횟수가 예상과 일치한다.
 - **WASM:** [WASM 런타임의 Map](../codegen/wasm.md#wasm-map)이 값 타입의 크기와 정적 해제 설명자로 같은 계약을 구현한다. [함수 값](../codegen/wasm.md#wasm-함수-값)의 설명자는 각 클로저의 캡처 레이아웃을 읽어 해제한다.
@@ -199,7 +199,7 @@ See [native LLVM Map cursor](../mir/iteration-plan.md#native-llvm-map-cursor) fo
 
 - 동적 JIT 모듈 해제는 지원하지 않으며 descriptor/callback 수명은 프로그램 또는 JIT 세션 전체다.
 - 미지원 맵 키(`{u8: i64}`)나 이를 포함한 함수 시그니처(`fn({u8: i64}) -> ()`) 등 언어 공통 값 표현/ABI 제한 대상은 `E4017`을 유지한다.
-- 상자 없는 `Option`/`Result`(PERF-2)와 Cranelift의 `map[k].field` 빌린 투영은 후속 최적화 항목이다. LLVM 순회의 실행 및 성능 검증은 [hotfix 기록](../../hotfix/2026-12-26-llvm-map-borrowed-iteration.md)을 따른다.
+- 상자 없는 `Option`/`Result`(PERF-2)와 Cranelift의 `map[k].field` 빌린 투영은 후속 최적화 항목이다. LLVM 순회의 실행 및 성능 검증은 [hotfix 기록](../../hotfix/completed/2026-12-26-llvm-map-borrowed-iteration.md)을 따른다.
 
 ## Related Documents
 

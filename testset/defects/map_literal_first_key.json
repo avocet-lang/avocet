@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "map_literal_first_key.avo",
+      "name": "a map literal can start with a negative key",
+      "status": "success"
+    },
+    {
+      "file": "map_literal_first_key.avo",
+      "name": "a map literal can start with a computed key",
+      "status": "success"
+    }
+  ]
+}

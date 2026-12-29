@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "double_optional_type.avo",
+      "name": "a stored none differs from a missing value",
+      "status": "success"
+    }
+  ]
+}

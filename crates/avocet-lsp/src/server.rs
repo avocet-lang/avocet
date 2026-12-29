@@ -10,9 +10,9 @@ use std::time::SystemTime;
 use avocet_diag::{Diagnostic, SourceFile};
 use avocet_hir::{ModuleIndex, ProjectSymbolIndex, module_name_from_path};
 use avocet_mcp::db::{
-    VirtualDeps, VirtualFile, VirtualImport, analyze_virtual_file, check_virtual_file,
-    definition_sites, index_virtual_file, parse_virtual_file, prepare_package_deps,
-    update_virtual_deps,
+    PreparedPackageDeps, VirtualDeps, VirtualFile, VirtualImport, analyze_virtual_file,
+    check_virtual_file, definition_sites, index_virtual_file, parse_virtual_file,
+    prepare_package_deps_all, update_virtual_deps,
 };
 use salsa::Setter;
 use serde_json::{Value, json};
@@ -556,14 +556,16 @@ impl LspServer {
     }
 
     /// Prepares dependencies before the files that `use` them, so each input is stored once with
-    /// the inputs of its imports. Files that import each other form a group (Tarjan's strongly
-    /// connected components); an import inside a group stores no input, which keeps the inputs
-    /// acyclic and the same whichever file the walk starts from. Returns the lowest visit number
-    /// `file` reaches among the open files.
+    /// the inputs of its imports. Files that import each other (or themselves) form a group
+    /// (Tarjan's strongly connected components); imports inside a group are recorded as cyclic
+    /// import errors instead of `VirtualImport` edges, which keeps the inputs acyclic and the
+    /// same whichever file the walk starts from. Returns the lowest visit number `file` reaches
+    /// among the open files.
     fn prepare_deps(&mut self, file: VirtualFile, walk: &mut DepsWalk) -> usize {
         let key = file.path(&self.db).clone();
-        if let Some(deps) = self.package_deps_for(&key, file, walk) {
-            walk.prepared.insert(file, deps);
+        if let Some(prepared) = self.package_deps_for(&key, file, walk) {
+            walk.prepared.extend(prepared.modules);
+            walk.prepared.insert(file, prepared.root);
             return usize::MAX;
         }
         let number = walk.visited.len();
@@ -586,20 +588,26 @@ impl LspServer {
         if lowest == number {
             let mut group = Vec::new();
             for (member, imports) in walk.open.split_off(position) {
-                let imports = imports
-                    .into_iter()
-                    .map(|(written, file)| VirtualImport {
-                        written,
-                        file,
-                        deps: walk.prepared.get(&file).copied(),
-                    })
-                    .collect();
+                let mut resolved_imports = Vec::new();
+                let mut errors = Vec::new();
+                for (written, dep_file) in imports {
+                    if let Some(&dep_deps) = walk.prepared.get(&dep_file) {
+                        resolved_imports.push(VirtualImport {
+                            written,
+                            file: dep_file,
+                            deps: Some(dep_deps),
+                        });
+                    } else {
+                        let reason = format!("Cyclic import of module '{written}'.");
+                        errors.push((written, reason));
+                    }
+                }
                 let deps = update_virtual_deps(
                     &mut self.db,
                     &mut self.file_deps,
                     member,
-                    imports,
-                    Vec::new(),
+                    resolved_imports,
+                    errors,
                     Vec::new(),
                 );
                 group.push((member, deps));
@@ -615,7 +623,7 @@ impl LspServer {
         file_key: &str,
         vfile: VirtualFile,
         walk: &mut DepsWalk,
-    ) -> Option<VirtualDeps> {
+    ) -> Option<PreparedPackageDeps> {
         self.sync_manifest_for(file_key, walk);
         if let Some(Some(manifest_key)) = self.file_manifest.get(file_key)
             && let Some(workspace) = self
@@ -633,7 +641,7 @@ impl LspServer {
                 vfile.set_module(&mut self.db).to(name);
                 self.index_dirty = true;
             }
-            return Some(prepare_package_deps(
+            return Some(prepare_package_deps_all(
                 &mut self.db,
                 &mut self.file_deps,
                 workspace,
@@ -680,7 +688,6 @@ impl LspServer {
                 _ => None,
             };
             if let Some(dep_key) = dep_key
-                && dep_key != file_key
                 && let Some(&dep_vf) = self.files.get(&dep_key)
             {
                 resolved.push((imp.clone(), dep_vf));
@@ -1202,17 +1209,17 @@ mod tests {
     }
 
     /// The CLI rejects these files. The server must neither recurse forever nor store inputs
-    /// that depend on which file was asked about.
+    /// that depend on which file was asked about, and must report `E4002` at the cyclic `use`.
     #[test]
     fn files_that_import_each_other_have_one_stable_form() {
         let mut lsp = LspServer::new();
         open(&mut lsp, "leaf", "pub fn one() -> i64 { return 1 }\n");
-        open(
+        let a_diags = open(
             &mut lsp,
             "a",
             "use b\nuse leaf\npub fn fa(n: i64) -> i64 { return b.fb(n) + leaf.one() }\n",
         );
-        open(
+        let b_diags = open(
             &mut lsp,
             "b",
             "use a\nuse leaf\npub fn fb(n: i64) -> i64 { return a.fa(n) + leaf.one() }\n",
@@ -1222,6 +1229,21 @@ mod tests {
             "main",
             "use a\n\npub fn main() { println(a.fa(1)) }\n",
         );
+        assert!(
+            b_diags[0]["params"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "E4002"
+                    && d["range"]["start"] == json!({"line": 0, "character": 4})),
+            "{b_diags:?}"
+        );
+        assert!(
+            !a_diags[0]["params"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         for name in ["main", "a", "b"] {
             hover(&mut lsp, name);
         }
@@ -1230,19 +1252,125 @@ mod tests {
             hover(&mut lsp, name);
             let file = lsp.files[&uri_to_normalized_path(&uri(name))];
             let deps = lsp.deps_for(file);
-            lsp.check_native_file(file, deps);
+            let checked = lsp.check_native_file(file, deps);
+            if matches!(name, "a" | "b") {
+                assert!(
+                    checked.diagnostics.iter().all(|d| d.code != "E4017"),
+                    "{name}: {:?}",
+                    checked.diagnostics
+                );
+                assert!(
+                    checked.diagnostics.iter().any(|d| d.code == "E4002"
+                        && d.spans[0].line == 1
+                        && d.spans[0].col_start == 5),
+                    "{name}: {:?}",
+                    checked.diagnostics
+                );
+            }
         }
         assert_eq!(revision(&lsp), before);
         assert_eq!(stored_deps(&lsp), stored);
         for (key, imports) in stored {
             let known: Vec<_> = imports.iter().map(Option::is_some).collect();
             let expected: &[bool] = match key.rsplit('/').next().unwrap() {
-                "a.avo" | "b.avo" => &[false, true],
-                "main.avo" => &[true],
+                "a.avo" | "b.avo" | "main.avo" => &[true],
                 _ => &[],
             };
             assert_eq!(known, expected, "{key}");
+            let errors = lsp.file_deps[&key].errors(&lsp.db);
+            match key.rsplit('/').next().unwrap() {
+                "a.avo" => assert_eq!(errors.len(), 1, "{key}: {errors:?}"),
+                "b.avo" => assert_eq!(errors.len(), 1, "{key}: {errors:?}"),
+                _ => assert!(errors.is_empty(), "{key}: {errors:?}"),
+            }
         }
+    }
+
+    #[test]
+    fn cyclic_imports_report_e4002_and_update_on_edit() {
+        let diag_array = |messages: &[Value]| {
+            messages[0]["params"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let assert_e4002_at_use = |diags: &[Value], label: &str| {
+            assert!(
+                diags.iter().all(|d| d["code"] != "E4017"),
+                "{label}: unexpected E4017 in {diags:?}"
+            );
+            assert!(
+                diags.iter().any(|d| d["code"] == "E4002"
+                    && d["range"]["start"] == json!({"line": 0, "character": 4})),
+                "{label}: expected E4002 at 0:4 in {diags:?}"
+            );
+        };
+
+        // 1. Self-import outside a package.
+        let mut self_lsp = LspServer::new();
+        let diags = diag_array(&open(
+            &mut self_lsp,
+            "self_mod",
+            "use self_mod\npub fn f(n: i64) -> i64 { return self_mod.f(n) }\n",
+        ));
+        assert_e4002_at_use(&diags, "self_mod");
+
+        // 2. Three-file cycle outside a package: a -> b -> c -> a.
+        let mut three_lsp = LspServer::new();
+        open(
+            &mut three_lsp,
+            "a",
+            "use b\npub fn fa(n: i64) -> i64 { return b.fb(n) }\n",
+        );
+        open(
+            &mut three_lsp,
+            "b",
+            "use c\npub fn fb(n: i64) -> i64 { return c.fc(n) }\n",
+        );
+        let c_diags = diag_array(&open(
+            &mut three_lsp,
+            "c",
+            "use a\npub fn fc(n: i64) -> i64 { return a.fa(n) }\n",
+        ));
+        assert_e4002_at_use(&c_diags, "c");
+        for (name, text) in [
+            ("a", "use b\npub fn fa(n: i64) -> i64 { return b.fb(n) }\n"),
+            ("b", "use c\npub fn fb(n: i64) -> i64 { return c.fc(n) }\n"),
+        ] {
+            let diags = diag_array(&change(&mut three_lsp, name, text));
+            assert_e4002_at_use(&diags, name);
+        }
+
+        // 3. Edit to create and break a two-file cycle without changing unrelated inputs.
+        let mut edit_lsp = LspServer::new();
+        let unrelated = "pub fn square(x: i64) -> i64 { return x * x }\n";
+        let a_clean = "pub fn fa(n: i64) -> i64 { return n + 1 }\n";
+        let a_cyclic = "use b\npub fn fa(n: i64) -> i64 { return b.fb(n) }\n";
+        let b_src = "use a\npub fn fb(n: i64) -> i64 { return a.fa(n) }\n";
+
+        assert!(diag_array(&open(&mut edit_lsp, "unrelated", unrelated)).is_empty());
+        assert!(diag_array(&open(&mut edit_lsp, "a", a_clean)).is_empty());
+        assert!(diag_array(&open(&mut edit_lsp, "b", b_src)).is_empty());
+
+        let unrelated_key = uri_to_normalized_path(&uri("unrelated"));
+        let unrelated_deps = edit_lsp.file_deps[&unrelated_key];
+
+        // Create cycle by editing `a`.
+        assert_e4002_at_use(
+            &diag_array(&change(&mut edit_lsp, "a", a_cyclic)),
+            "a cyclic",
+        );
+        assert_e4002_at_use(&diag_array(&change(&mut edit_lsp, "b", b_src)), "b cyclic");
+
+        // Break cycle by editing `a`.
+        assert!(diag_array(&change(&mut edit_lsp, "a", a_clean)).is_empty());
+        assert!(diag_array(&change(&mut edit_lsp, "b", b_src)).is_empty());
+
+        // Unrelated module's `VirtualDeps` stayed intact and causes zero revisions on hover.
+        assert_eq!(edit_lsp.file_deps[&unrelated_key], unrelated_deps);
+        let before = revision(&edit_lsp);
+        hover(&mut edit_lsp, "unrelated");
+        assert_eq!(revision(&edit_lsp), before);
     }
 
     /// An indirectly imported invariant still reaches the diagnostics after an edit.

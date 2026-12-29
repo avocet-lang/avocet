@@ -1,0 +1,19 @@
+struct Counter {
+    value: i64
+}
+
+impl Counter {
+    fn read(self) -> i64 {
+        return self.value
+    }
+}
+
+impl Counter {
+    fn read(self) -> i64 {
+        return self.value + 1
+    }
+}
+
+test "a method is defined once per type" {
+    assert Counter { value: 1 }.read() == 1
+}

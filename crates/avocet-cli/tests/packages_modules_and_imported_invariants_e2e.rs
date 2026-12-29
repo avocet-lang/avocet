@@ -432,6 +432,284 @@ test "last works" {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Hotfix 13w: the closures and generic instances of a test that does not compile go with it.
+#[test]
+fn functions_generated_for_a_failing_test_do_not_stop_the_others() {
+    let dir = scratch("isolation_generated");
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "Avocet.toml",
+        "[package]\nname = \"iso\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        "src/util.avo",
+        r#"pub fn pick<T>(a: T, b: T, first: bool) -> T {
+    return if first { a } else { b }
+}
+
+test "ok in util" {
+    assert pick(1, 2, true) == 1
+}
+
+test "bad closure value" {
+    let f = |x: i64| x.nope()
+    assert pick(f(1), 2, true) == 1
+}
+"#,
+    );
+    let tests = r#"
+fn wrap<T>(x: T) -> [T] {
+    return [x]
+}
+
+test "ok with a closure" {
+    let k = 3
+    assert [1, 2].map(|x| x + k) == [4, 5]
+}
+
+test "bad closure result" {
+    let items = [1].flat_map(|x| [x])
+}
+
+test "bad type argument" {
+    assert wrap([1].zork()).len() == 1
+}
+
+test "bad capture" {
+    let mut n = 1
+    let f = || [n].map(|x| x + 1)
+    assert f() == [2]
+}
+
+test "bad task" {
+    let r = await task.scope(|s| {
+        let h = s.spawn(zork(1))
+        await h
+    })
+}
+
+test "ok with a generic function" {
+    assert wrap("a") == ["a"]
+}
+"#;
+    let imported = r#"
+test "bad type argument of another module" {
+    assert util.pick([1].zork(), 2, true) == 1
+}
+
+test "ok with another module" {
+    assert util.pick("a", "b", false) == "b"
+}
+"#;
+    write("src/main.avo", &format!("use util\n{tests}{imported}"));
+    write("alone.avo", tests);
+
+    let run = |args: &[&str]| {
+        let output = avocet()
+            .arg("test")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+        text(&output)
+    };
+    for (out, passed, failed) in [
+        (run(&["alone.avo"]), 2, 4),
+        (run(&["--manifest-path", "Avocet.toml"]), 4, 6),
+    ] {
+        assert!(!out.contains("JIT failed"), "{out}");
+        assert!(
+            out.contains(&format!("{passed} passed; {failed} failed")),
+            "{out}"
+        );
+        for line in out.lines().filter(|line| line.starts_with("test \"")) {
+            let expected = if line.contains("ok ") { "ok" } else { "FAILED" };
+            assert!(line.contains(&format!("... {expected}")), "{out}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Hotfix 11y: `E4031` for a generic function that needs endless instances, with the call.
+#[test]
+fn endless_generic_instances_are_rejected_at_the_call() {
+    let dir = scratch("endless_instances");
+    let source = dir.join("main.avo");
+    let check = |args: &[&str]| {
+        let output = avocet()
+            .args(["check", "--error-format", "ai-json"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let errors = report["diagnostics"].as_array().unwrap().clone();
+        assert_eq!(errors.len(), 1, "{report}");
+        assert_eq!(errors[0]["code"], "E4031", "{report}");
+        let span = &errors[0]["spans"][0];
+        assert_eq!(span["line"], 5, "{report}");
+        span["file"].as_str().unwrap().to_string()
+    };
+    // The type grows by one level, doubles, or grows through a method.
+    for body in [
+        "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 {\n        return 0\n    }\n    return f([x], n - 1)\n}\n",
+        "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 {\n        return 0\n    }\n    return f((x, x), n - 1)\n}\n",
+        "struct Box<T> { v: T }\nfn f<T>(x: T, n: i64) -> i64 { return Box { v: x }.go(n) }\nimpl<T> Box<T> {\n    fn go(self, n: i64) -> i64 {\n        return Box { v: self }.go(n - 1)\n    }\n}\n",
+    ] {
+        fs::write(
+            &source,
+            format!("{body}pub fn main() {{\n    println(f(1, 3))\n}}\n"),
+        )
+        .unwrap();
+        check(&["main.avo"]);
+    }
+
+    // Two modules that call each other through a trait.
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"endless\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/util.avo"),
+        "pub trait Step {\n    fn go(self, n: i64) -> i64\n}\npub fn walk<T: Step>(x: T, n: i64) -> i64 {\n    return x.go(n)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.avo"),
+        "use util\nstruct W<T> { v: T }\nimpl<T> util.Step for W<T> {\n    fn go(self, n: i64) -> i64 {\n        return util.walk(W { v: self }, n - 1)\n    }\n}\npub fn main() {\n    println(util.walk(W { v: 1 }, 3))\n}\n",
+    )
+    .unwrap();
+    let file = check(&["--manifest-path", "Avocet.toml"]);
+    assert!(file.ends_with("main.avo"), "{file}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Hotfix 11y: the number of modules a generic call passes through is not limited.
+#[test]
+fn generic_calls_pass_through_many_modules() {
+    let dir = scratch("generic_chain");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"chain\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/m0.avo"),
+        "pub fn f<T>(x: T) -> i64 {\n    return 1\n}\n",
+    )
+    .unwrap();
+    for i in 1..=20 {
+        let before = i - 1;
+        let text = format!(
+            "use m{before}\npub fn f<T>(x: T) -> i64 {{\n    return m{before}.f([x]) + 1\n}}\n"
+        );
+        fs::write(dir.join(format!("src/m{i}.avo")), text).unwrap();
+    }
+    fs::write(
+        dir.join("src/main.avo"),
+        "use m20\npub fn main() {\n    println(m20.f(\"a\"))\n}\n",
+    )
+    .unwrap();
+    let run = avocet()
+        .args(["run", "--manifest-path", "Avocet.toml"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "21");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Hotfix 11w: diagnostics of a contract that a trait of another module declares name its file.
+#[test]
+fn inherited_contracts_are_reported_in_the_module_of_the_trait() {
+    let dir = scratch("trait_contracts");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"inherit\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let library = |bound: &str| {
+        format!(
+            "const LEAST: i64 = 0\n\npub trait Take {{\n    fn take(self, amount: i64) -> i64\n        requires amount > {bound}\n        ensures result >= LEAST\n    fn left(self) -> i64\n}}\n"
+        )
+    };
+    let main = |own: &str| {
+        format!(
+            "use util\n\nstruct Purse {{ n: i64 }}\n\nimpl util.Take for Purse {{\n    fn take(self, by: i64) -> i64 {{\n        return self.n - by\n    }}\n    fn left(self) -> i64\n        {own}\n    {{\n        return self.n\n    }}\n}}\n\ntest \"before\" {{\n    println(Purse {{ n: 5 }}.take(0))\n}}\n\ntest \"after\" {{\n    println(Purse {{ n: 5 }}.take(6))\n}}\n\npub fn main() {{\n    println(Purse {{ n: 5 }}.take(2))\n}}\n"
+        )
+    };
+    fs::write(dir.join("src/util.avo"), library("LEAST")).unwrap();
+    fs::write(dir.join("src/main.avo"), main("ensures result > 0")).unwrap();
+    let run = |args: &[&str]| avocet().args(args).current_dir(&dir).output().unwrap();
+    let locations = |args: &[&str]| {
+        let output = run(args);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut found: Vec<(String, Vec<(String, u64)>)> = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                let spans = d["spans"].as_array().unwrap().iter().map(|span| {
+                    let file = span["file"].as_str().unwrap().replace('\\', "/");
+                    let name = file.rsplit('/').next().unwrap().to_string();
+                    (name, span["line"].as_u64().unwrap())
+                });
+                (d["code"].as_str().unwrap().to_string(), spans.collect())
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let at = |file: &str, line: u64| (file.to_string(), line);
+    assert_eq!(
+        locations(&["test", "--error-format", "ai-json"]),
+        [
+            (
+                "E3012".to_string(),
+                vec![at("main.avo", 17), at("util.avo", 5)]
+            ),
+            (
+                "E3013".to_string(),
+                vec![at("util.avo", 6), at("main.avo", 6)]
+            ),
+        ]
+    );
+
+    // A cached build of the implementation follows the trait.
+    for flags in [&["run"][..], &["run", "--release"]] {
+        fs::write(dir.join("src/util.avo"), library("LEAST")).unwrap();
+        let output = run(flags);
+        assert!(output.status.success(), "{flags:?}: {}", text(&output));
+        fs::write(dir.join("src/util.avo"), library("2")).unwrap();
+        let output = run(flags);
+        assert!(
+            text(&output).contains("E3012"),
+            "{flags:?}: {}",
+            text(&output)
+        );
+    }
+
+    fs::write(dir.join("src/main.avo"), main("requires self.n > 0")).unwrap();
+    assert_eq!(
+        locations(&["check", "--error-format", "ai-json"]),
+        [(
+            "E4032".to_string(),
+            vec![at("main.avo", 10), at("util.avo", 7)]
+        )]
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
 const INVARIANT_LIB: &str = r#"// The definition sits after some text, so its offsets differ from the importer's.
 pub struct Plain {
     pub n: i64
@@ -806,16 +1084,16 @@ fn three_hop_transitive_nested_field_assign_checks_invariant() {
 }
 
 #[test]
-fn transitive_record_generic_entry_exit_emits_invariants() {
+fn transitive_record_update_emits_invariants() {
     let base = "pub struct Acc {\n    pub v: i64\n    invariant v < 42\n}\n";
     let mid = "use base\npub fn make() -> base.Acc { return base.Acc { v: 1 } }\n";
-    let dir = scratch("transitive_invariant_entry_exit");
+    let dir = scratch("transitive_invariant_update");
     fs::write(dir.join("base.avo"), base).unwrap();
     fs::write(dir.join("mid2.avo"), mid).unwrap();
     let entry = dir.join("main.avo");
     fs::write(
         &entry,
-        "use mid2\n\nfn touch<T>(x: mut T) -> T { return x }\n\npub fn main() {\n    let mut a = mid2.make()\n    let b = touch(a)\n    println(b.v)\n}\n",
+        "use mid2\n\nfn touch<T>(x: mut T) -> T { return x }\n\npub fn main() {\n    let mut a = mid2.make()\n    a.v = 2\n    let b = touch(a)\n    println(b.v)\n}\n",
     )
     .unwrap();
     let dump = avocet()
@@ -825,14 +1103,21 @@ fn transitive_record_generic_entry_exit_emits_invariants() {
         .unwrap();
     assert!(dump.status.success(), "{}", text(&dump));
     let mir = text(&dump);
-    assert!(
-        mir.contains("check_invariant[base.Acc@entry]"),
-        "missing entry invariant in MIR:\n{mir}"
+    // Only the assignment changes the record: `touch` does not check it.
+    let checks: Vec<_> = mir
+        .lines()
+        .filter(|line| line.contains("check_invariant[base.Acc"))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            "check_invariant[base.Acc@construct](v < 42)",
+            "check_invariant[base.Acc@field_assign](v < 42)"
+        ],
+        "{mir}"
     );
-    assert!(
-        mir.contains("check_invariant[base.Acc@exit]"),
-        "missing exit invariant in MIR:\n{mir}"
-    );
+    assert!(mir.contains("= base.Acc$invariant$0(a.v)"), "{mir}");
     fs::remove_dir_all(dir).unwrap();
 }
 

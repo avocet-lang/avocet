@@ -53,7 +53,8 @@ pub fn run_make_unique_pass(program: &mut MirProgram) {
     let infos = function_infos(&bodies);
     elide_program_list_checks(&mut bodies, &infos);
     for test in &mut program.tests {
-        elide_list_checks(&mut test.cfg, HashSet::new(), &infos);
+        let flow = list_uniqueness_flow(&test.cfg, HashSet::new(), &infos);
+        remove_redundant_checks(&mut test.cfg, &flow);
     }
 }
 
@@ -137,24 +138,49 @@ fn binding(place: &MirPlace) -> Option<Binding> {
     }
 }
 
-/// Native contract lowering keeps a managed entry value alive through the body. A
-/// projected value can share a list through an argument other than the one being updated.
-fn snapshot_may_share(body: &MirCfgBody, inst: &MirInst) -> bool {
-    matches!(
-        inst,
-        MirInst::Assign { place: MirPlace::Temp(temp), rvalue: MirRvalue::OldSnapshot(_), .. }
-            if body.temps.get(temp.0).is_some_and(|temp| crate::needs_rc(&temp.ty))
-    )
-}
-
 #[derive(Clone)]
 struct FunctionInfo {
     params: Vec<(Binding, bool)>,
     preserves_unique: Vec<bool>,
 }
 
-fn function_infos(bodies: &[&mut MirCfgBody]) -> HashMap<String, FunctionInfo> {
-    let mut infos: HashMap<_, _> = bodies
+/// The functions and methods of a program, by the names a call can use.
+struct FunctionInfos {
+    by_name: HashMap<String, FunctionInfo>,
+    /// The full name of the only function that ends in `::` and the key; `None` when several do.
+    by_suffix: HashMap<String, Option<String>>,
+}
+
+impl FunctionInfos {
+    fn new(by_name: HashMap<String, FunctionInfo>) -> Self {
+        let mut by_suffix = HashMap::new();
+        for name in by_name.keys() {
+            for (at, _) in name.char_indices() {
+                if let Some(suffix) = name[at..].strip_prefix("::") {
+                    by_suffix
+                        .entry(suffix.to_string())
+                        .and_modify(|only| *only = None)
+                        .or_insert_with(|| Some(name.clone()));
+                }
+            }
+        }
+        Self { by_name, by_suffix }
+    }
+
+    /// The function that `callee` names, in full or by an unambiguous last part.
+    fn resolve(&self, callee: &str) -> Option<(&str, &FunctionInfo)> {
+        let name = if self.by_name.contains_key(callee) {
+            callee
+        } else {
+            self.by_suffix.get(callee)?.as_deref()?
+        };
+        let (name, info) = self.by_name.get_key_value(name)?;
+        Some((name, info))
+    }
+}
+
+fn function_infos(bodies: &[&mut MirCfgBody]) -> FunctionInfos {
+    let by_name = bodies
         .iter()
         .map(|body| {
             let params = body
@@ -177,10 +203,11 @@ fn function_infos(bodies: &[&mut MirCfgBody]) -> HashMap<String, FunctionInfo> {
             )
         })
         .collect();
+    let mut infos = FunctionInfos::new(by_name);
     loop {
         let mut changed = false;
         for body in bodies {
-            let Some(info) = infos.get(&body.name) else {
+            let Some(info) = infos.by_name.get(&body.name) else {
                 continue;
             };
             let mut next = info.preserves_unique.clone();
@@ -190,7 +217,7 @@ fn function_infos(bodies: &[&mut MirCfgBody]) -> HashMap<String, FunctionInfo> {
                 }
             }
             if next != info.preserves_unique {
-                infos.get_mut(&body.name).unwrap().preserves_unique = next;
+                infos.by_name.get_mut(&body.name).unwrap().preserves_unique = next;
                 changed = true;
             }
         }
@@ -200,16 +227,9 @@ fn function_infos(bodies: &[&mut MirCfgBody]) -> HashMap<String, FunctionInfo> {
     }
 }
 
-fn body_preserves_unique_param(
-    body: &MirCfgBody,
-    param: Binding,
-    infos: &HashMap<String, FunctionInfo>,
-) -> bool {
+fn body_preserves_unique_param(body: &MirCfgBody, param: Binding, infos: &FunctionInfos) -> bool {
     for block in &body.blocks {
         for inst in &block.insts {
-            if snapshot_may_share(body, inst) {
-                return false;
-            }
             match inst {
                 MirInst::Dup { place, .. } | MirInst::Drop { place, .. }
                     if binding(place) == Some(param) =>
@@ -267,7 +287,7 @@ fn call_preserves_param(
     callee: &str,
     args: &[crate::cfg::MirCfgArg],
     param: Binding,
-    infos: &HashMap<String, FunctionInfo>,
+    infos: &FunctionInfos,
 ) -> bool {
     if [
         ".push",
@@ -285,7 +305,10 @@ fn call_preserves_param(
                 && matches!(&arg.operand, MirOperand::Place(place) if binding(place) == Some(param))
         });
     }
-    let Some(info) = resolve_function_info(callee, infos) else {
+    if crate::contracts::shares_nothing(callee) {
+        return true;
+    }
+    let Some((_, info)) = infos.resolve(callee) else {
         return false;
     };
     args.iter().enumerate().all(|(index, arg)| {
@@ -311,31 +334,6 @@ fn rvalue_contains_owned_param(rvalue: &MirRvalue, param: Binding) -> bool {
     }
 }
 
-fn resolve_function_info<'a>(
-    callee: &str,
-    infos: &'a HashMap<String, FunctionInfo>,
-) -> Option<&'a FunctionInfo> {
-    infos.get(callee).or_else(|| {
-        let suffix = format!("::{callee}");
-        let mut matches = infos.iter().filter(|(name, _)| name.ends_with(&suffix));
-        let (_, info) = matches.next()?;
-        matches.next().is_none().then_some(info)
-    })
-}
-
-fn resolve_named_info<'a>(
-    callee: &str,
-    infos: &'a HashMap<String, FunctionInfo>,
-) -> Option<(&'a str, &'a FunctionInfo)> {
-    if let Some((name, info)) = infos.get_key_value(callee) {
-        return Some((name.as_str(), info));
-    }
-    let suffix = format!("::{callee}");
-    let mut matches = infos.iter().filter(|(name, _)| name.ends_with(&suffix));
-    let (name, info) = matches.next()?;
-    matches.next().is_none().then_some((name.as_str(), info))
-}
-
 fn call_in_inst(inst: &MirInst) -> Option<(&str, &[crate::cfg::MirCfgArg])> {
     let rvalue = match inst {
         MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => rvalue,
@@ -348,53 +346,47 @@ fn call_in_inst(inst: &MirInst) -> Option<(&str, &[crate::cfg::MirCfgArg])> {
 }
 
 /// Carries proof of uniqueness across CFG edges and direct, ownership-preserving calls.
-fn elide_program_list_checks(
-    bodies: &mut [&mut MirCfgBody],
-    infos: &HashMap<String, FunctionInfo>,
-) {
+fn elide_program_list_checks(bodies: &mut [&mut MirCfgBody], infos: &FunctionInfos) {
     let mut entry_unique: HashMap<String, HashSet<Binding>> = HashMap::new();
+    let mut flows: Vec<ListFlow> = bodies
+        .iter()
+        .map(|body| list_uniqueness_flow(body, HashSet::new(), infos))
+        .collect();
     loop {
-        let mut incoming: HashMap<(String, usize), Vec<bool>> = HashMap::new();
-        for body in bodies.iter() {
-            let initial = entry_unique.get(&body.name).cloned().unwrap_or_default();
-            let (_, facts) = list_uniqueness_flow(body, initial, infos, false);
-            for (callee, index, unique) in facts {
-                incoming.entry((callee, index)).or_default().push(unique);
-            }
+        // Whether every call passes a unique list to the parameter.
+        let mut incoming: HashMap<(&str, usize), bool> = HashMap::new();
+        for (callee, index, unique) in flows.iter().flat_map(|flow| &flow.calls) {
+            *incoming.entry((callee, *index)).or_insert(true) &= unique;
         }
-        let mut next = HashMap::new();
-        for ((callee, index), facts) in incoming {
-            if !facts.is_empty()
-                && facts.iter().all(|fact| *fact)
-                && let Some((name, info)) = resolve_named_info(&callee, infos)
-                && info
-                    .params
-                    .get(index)
-                    .is_some_and(|(_, is_mut_list)| *is_mut_list)
-            {
-                next.entry(name.to_string())
-                    .or_insert_with(HashSet::new)
-                    .insert(info.params[index].0);
+        let mut next: HashMap<String, HashSet<Binding>> = HashMap::new();
+        for ((callee, index), unique) in incoming {
+            if unique && let Some((binding, true)) = infos.by_name[callee].params.get(index) {
+                next.entry(callee.to_string()).or_default().insert(*binding);
             }
         }
         if next == entry_unique {
             break;
         }
+        // A flow depends on its body and the bindings unique on entry, and the bodies do not
+        // change here: only a body whose entry changed needs a new one.
+        for (body, flow) in bodies.iter().zip(&mut flows) {
+            let entry = next.get(&body.name);
+            if entry != entry_unique.get(&body.name) {
+                *flow = list_uniqueness_flow(body, entry.cloned().unwrap_or_default(), infos);
+            }
+        }
         entry_unique = next;
     }
-    for body in bodies {
-        let initial = entry_unique.get(&body.name).cloned().unwrap_or_default();
-        elide_list_checks(body, initial, infos);
+    for (body, flow) in bodies.iter_mut().zip(&flows) {
+        remove_redundant_checks(body, flow);
     }
 }
 
-fn elide_list_checks(
-    body: &mut MirCfgBody,
-    initial: HashSet<Binding>,
-    infos: &HashMap<String, FunctionInfo>,
-) {
-    let (redundant, _) = list_uniqueness_flow(body, initial, infos, true);
-    for (block, redundant) in body.blocks.iter_mut().zip(redundant) {
+fn remove_redundant_checks(body: &mut MirCfgBody, flow: &ListFlow) {
+    for (block, redundant) in body.blocks.iter_mut().zip(&flow.redundant) {
+        if redundant.is_empty() {
+            continue;
+        }
         let mut index = 0;
         block.insts.retain(|_| {
             let remove = redundant.contains(&index);
@@ -404,17 +396,24 @@ fn elide_list_checks(
     }
 }
 
-type RedundantListChecks = Vec<HashSet<usize>>;
-type ListCallUniquenessFacts = Vec<(String, usize, bool)>;
+/// Where lists are known to be unique in one body, given the bindings unique on entry.
+struct ListFlow {
+    /// The instructions of each block that check a list already known to be unique.
+    redundant: Vec<HashSet<usize>>,
+    /// Each `mut` list argument of a call: the callee's full name, the parameter's position and
+    /// whether the list is unique there.
+    calls: Vec<(String, usize, bool)>,
+}
 
 fn list_uniqueness_flow(
     body: &MirCfgBody,
     initial: HashSet<Binding>,
-    infos: &HashMap<String, FunctionInfo>,
-    collect_redundant: bool,
-) -> (RedundantListChecks, ListCallUniquenessFacts) {
+    infos: &FunctionInfos,
+) -> ListFlow {
+    let mut redundant = vec![HashSet::new(); body.blocks.len()];
+    let mut calls = Vec::new();
     if body.blocks.is_empty() {
-        return (Vec::new(), Vec::new());
+        return ListFlow { redundant, calls };
     }
     let mut incoming = vec![None; body.blocks.len()];
     incoming[0] = Some(initial);
@@ -422,7 +421,7 @@ fn list_uniqueness_flow(
     while let Some(id) = pending.pop_front() {
         let mut unique = incoming[id.0].clone().unwrap();
         for inst in &body.blocks[id.0].insts {
-            update_list_uniqueness(body, inst, &mut unique, infos);
+            update_list_uniqueness(inst, &mut unique, infos);
         }
         for successor in body.blocks[id.0].terminator.successors() {
             match &mut incoming[successor.0] {
@@ -440,50 +439,40 @@ fn list_uniqueness_flow(
             }
         }
     }
-    let mut redundant = vec![HashSet::new(); body.blocks.len()];
-    let mut calls = Vec::new();
     for (block_index, (block, incoming)) in body.blocks.iter().zip(incoming).enumerate() {
-        if let Some(mut unique) = incoming {
-            for (inst_index, inst) in block.insts.iter().enumerate() {
-                if !collect_redundant
-                    && let Some((callee, args)) = call_in_inst(inst)
-                    && let Some((name, info)) = resolve_named_info(callee, infos)
-                {
-                    for (arg_index, arg) in args.iter().enumerate() {
-                        if arg.pass_by_mut
-                            && info
-                                .params
-                                .get(arg_index)
-                                .is_some_and(|(_, is_list)| *is_list)
-                        {
-                            let is_unique = matches!(
-                                &arg.operand,
-                                MirOperand::Place(place)
-                                    if binding(place).is_some_and(|b| unique.contains(&b))
-                            );
-                            calls.push((name.to_string(), arg_index, is_unique));
-                        }
+        let Some(mut unique) = incoming else {
+            continue;
+        };
+        for (inst_index, inst) in block.insts.iter().enumerate() {
+            if let Some((callee, args)) = call_in_inst(inst)
+                && args.iter().any(|arg| arg.pass_by_mut)
+                && let Some((name, info)) = infos.resolve(callee)
+            {
+                for (arg_index, arg) in args.iter().enumerate() {
+                    if arg.pass_by_mut && matches!(info.params.get(arg_index), Some((_, true))) {
+                        let is_unique = matches!(
+                            &arg.operand,
+                            MirOperand::Place(place)
+                                if binding(place).is_some_and(|b| unique.contains(&b))
+                        );
+                        calls.push((name.to_string(), arg_index, is_unique));
                     }
                 }
-                if update_list_uniqueness(body, inst, &mut unique, infos) && collect_redundant {
-                    redundant[block_index].insert(inst_index);
-                }
+            }
+            if update_list_uniqueness(inst, &mut unique, infos) {
+                redundant[block_index].insert(inst_index);
             }
         }
     }
-    (redundant, calls)
+    ListFlow { redundant, calls }
 }
 
 /// Returns true if the instruction is a check whose list is already known to be unique.
 fn update_list_uniqueness(
-    body: &MirCfgBody,
     inst: &MirInst,
     unique: &mut HashSet<Binding>,
-    infos: &HashMap<String, FunctionInfo>,
+    infos: &FunctionInfos,
 ) -> bool {
-    if snapshot_may_share(body, inst) {
-        unique.clear();
-    }
     match inst {
         MirInst::MakeUnique {
             place,
@@ -577,7 +566,7 @@ fn update_call_uniqueness(
     callee: &str,
     args: &[crate::cfg::MirCfgArg],
     unique: &mut HashSet<Binding>,
-    infos: &HashMap<String, FunctionInfo>,
+    infos: &FunctionInfos,
 ) -> bool {
     if [
         ".push",
@@ -597,7 +586,10 @@ fn update_call_uniqueness(
         unique.insert(binding);
         return true;
     }
-    let Some(info) = resolve_function_info(callee, infos) else {
+    if crate::contracts::shares_nothing(callee) {
+        return true;
+    }
+    let Some((_, info)) = infos.resolve(callee) else {
         return false;
     };
     unique.retain(|known| {
@@ -625,7 +617,7 @@ fn containers(place: &MirPlace) -> Vec<&MirPlace> {
 /// Whether `place` starts at a stack-promoted binding.
 fn stack_root(body: &MirCfgBody, place: &MirPlace) -> bool {
     match place {
-        MirPlace::Local { id, .. } => body.locals.iter().any(|l| l.id == *id && l.stack_promoted),
+        MirPlace::Local { id, .. } => body.locals.by_id(*id).is_some_and(|l| l.stack_promoted),
         MirPlace::Temp(id) => body.temps.get(id.0).is_some_and(|t| t.stack_promoted),
         MirPlace::Field { base, .. } | MirPlace::Index { base, .. } => stack_root(body, base),
         MirPlace::ReturnSlot => false,
@@ -639,17 +631,12 @@ pub(crate) fn place_ty(
     place: &MirPlace,
 ) -> Option<Ty> {
     match place {
-        MirPlace::Local { id, .. } => body
-            .locals
-            .iter()
-            .find(|l| l.id == *id)
-            .map(|l| l.ty.clone())
-            .or_else(|| {
-                body.params
-                    .iter()
-                    .find(|p| p.local == *id)
-                    .map(|p| p.ty.clone())
-            }),
+        MirPlace::Local { id, .. } => body.locals.by_id(*id).map(|l| l.ty.clone()).or_else(|| {
+            body.params
+                .iter()
+                .find(|p| p.local == *id)
+                .map(|p| p.ty.clone())
+        }),
         MirPlace::Temp(id) => body.temps.get(id.0).map(|t| t.ty.clone()),
         MirPlace::ReturnSlot => Some(body.return_type.clone()),
         MirPlace::Index { base, .. } => match place_ty(body, structs, base)? {
@@ -693,6 +680,7 @@ fn substitute(ty: &Ty, generics: &[String], args: &[Ty]) -> Ty {
         },
         Ty::List(e) => Ty::List(Box::new(sub(e))),
         Ty::Optional(e) => Ty::Optional(Box::new(sub(e))),
+        Ty::Mut(e) => Ty::Mut(Box::new(sub(e))),
         Ty::Tuple(es) => Ty::Tuple(es.iter().map(sub).collect()),
         Ty::Map { key, value } => Ty::Map {
             key: Box::new(sub(key)),

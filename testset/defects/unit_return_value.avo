@@ -1,0 +1,13 @@
+fn record(log: mut [str], entry: str) -> () {
+    if entry == "" {
+        return ()
+    }
+    log.push(entry)
+}
+
+test "a unit function returns the unit value" {
+    let mut log: [str] = []
+    record(log, "")
+    record(log, "start")
+    assert log == ["start"]
+}

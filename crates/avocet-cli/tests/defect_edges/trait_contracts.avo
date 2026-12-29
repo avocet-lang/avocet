@@ -1,0 +1,177 @@
+use trait_contracts.shapes as shapes
+
+const LIMIT: i64 = 100
+
+fn valid(n: i64) -> bool {
+    return n < LIMIT
+}
+
+trait Account {
+    fn withdraw(self, amount: i64) -> i64
+        requires amount > 0
+        requires valid(amount) and amount < LIMIT
+        ensures result >= 0
+        ensures result != old(amount) + 1000
+    fn add(mut self, items: [i64], label: str) -> [i64]
+        requires items.len > 0
+        ensures result.len == old(items.len) and label.len() > 0
+        ensures old(items) == items
+}
+
+struct Wallet {
+    balance: i64
+}
+
+impl Account for Wallet {
+    // The names of the parameters differ, and one is the name of a constant.
+    fn withdraw(self, LIMIT: i64) -> i64
+        ensures result < 50
+    {
+        return self.balance - LIMIT
+    }
+    fn add(mut self, xs: [i64], name: str) -> [i64] {
+        self.balance += xs.len
+        return xs.map(|x| x + 1)
+    }
+}
+
+struct Box<T> {
+    v: T
+}
+
+impl<T> Account for Box<T> {
+    fn withdraw(self, amount: i64) -> i64 {
+        return amount - 5
+    }
+    fn add(mut self, items: [i64], label: str) -> [i64] {
+        return items
+    }
+}
+
+impl<T> Box<T> {
+    fn at_least(self, n: i64) -> i64
+        requires n > 0
+    {
+        return n
+    }
+}
+
+trait Size {
+    fn grow(self, by: i64) -> i64
+        requires by > 0
+}
+
+impl Size for i64 {
+    fn grow(self, n: i64) -> i64 {
+        return self + n
+    }
+}
+
+impl Size for [i64] {
+    fn grow(self, n: i64) -> i64 {
+        return self.len + n
+    }
+}
+
+struct Cell<T> {
+    v: T
+}
+
+impl<T> shapes.Sink<T> for Cell<T> {
+    fn put(self, value: T, count: i64) -> T {
+        return if count == 7 { self.v } else { value }
+    }
+}
+
+impl shapes.Counter for Wallet {
+    fn count(self, item: shapes.Item) -> i64 {
+        return item.n - 1
+    }
+}
+
+fn take<T: Account>(a: T, n: i64) -> i64 {
+    return a.withdraw(n)
+}
+
+test "calls that keep the inherited contracts succeed" {
+    let mut w = Wallet { balance: 10 }
+    assert w.withdraw(4) == 6
+    assert take(w, 4) == 6
+    assert w.add([1, 2], "a").len == 2
+    assert w.balance == 12
+    assert take(Box { v: "s" }, 6) == 1
+    assert Box { v: "s" }.at_least(2) == 2
+    assert 5.grow(2) == 7
+    assert [1].grow(2) == 3
+    assert Cell { v: "a" }.put("b", 1) == "b"
+    assert shapes.count(w, shapes.Item { n: 3 }) == 2
+}
+
+// E3012
+test "a direct call" {
+    let w = Wallet { balance: 10 }
+    assert w.withdraw(-5) == 15
+}
+
+// E3012
+test "a condition that calls a function of the trait's module" {
+    let w = Wallet { balance: 1000 }
+    assert w.withdraw(200) == 800
+}
+
+// E3012
+test "a generic call" {
+    let w = Wallet { balance: 10 }
+    assert take(w, 0) == 10
+}
+
+// E3012
+test "a parameter that the method changes" {
+    let mut w = Wallet { balance: 10 }
+    assert w.add([], "a").len == 0
+}
+
+// E3012
+test "a built-in type" {
+    let n = 0
+    assert 5.grow(n) == 5
+}
+
+// E3012
+test "a trait of another module" {
+    assert Cell { v: 1 }.put(1, 0) == 1
+}
+
+// E3013
+test "the inherited condition" {
+    let w = Wallet { balance: 10 }
+    assert w.withdraw(11) == -1
+}
+
+// E3013
+test "the added condition" {
+    let w = Wallet { balance: 90 }
+    assert w.withdraw(1) == 89
+}
+
+// E3013
+test "a generic implementation" {
+    assert take(Box { v: "s" }, 1) == -4
+}
+
+// E3013
+test "old and a parameter" {
+    let mut w = Wallet { balance: 10 }
+    assert w.add([1], "").len == 1
+}
+
+// E3013
+test "old of a trait of another module" {
+    assert Cell { v: 1 }.put(2, 7) == 1
+}
+
+// E3013
+test "a call in another module" {
+    let w = Wallet { balance: 1 }
+    assert shapes.count(w, shapes.Item { n: 0 }) == -1
+}

@@ -41,7 +41,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 - `check`, Cranelift, LLVM이 동일한 `ReleasePlan`과 구조적 `E4017` 거부 사유를 소비한다.
 - Map(`MapValuePlan`)·옵션·`Result`·튜플·레코드·enum·리스트·풀·클로저 캡처에 걸친 분산 분류 함수를 제거한다.
 - 기존 고속 리스트 해제 ABI를 유지하면서 `avocet_list_drop_with_drop_at` 1개로 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`)와 임의 중첩·컨테이너 원소 리스트를 지원한다.
-- 태스크 캡처 승격(`jit_task::promotable`, `promote_capture`)이 `ReleasePlan`의 소유권 그래프를 재사용하되 별도의 동시성 안전성 정책으로 승격 가능성을 판정하도록 분리한다.
+- 태스크 캡처 승격(`capture_table`, `avocet_promote_value`)이 `ReleasePlan`의 소유권 그래프를 재사용하되 별도의 동시성 안전성 정책으로 승격 가능성을 판정하도록 분리한다.
 
 **비목표**
 
@@ -62,7 +62,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
    - `ValueLayouts`: 메모리 바이트 배치·`needs_rc`·`is_niche_optional`
    - `ReleasePlan`: 위치 중립 소유권·해제 그래프 (`MapValuePlan`은 그 위의 Map 뷰)
    - `ValueEqPlan`: 구조적 동등 비교 의미와 `__eq$...` 생성 (직교)
-   - 동시성 정책(`jit_task`): `ReleasePlan` 그래프 위에서 스레드 안전성·스코프 제약·원자적 RC 승격 가능성을 별도 판정
+   - 동시성 정책(`capture_table`): `ReleasePlan` 그래프 위에서 스레드 안전성·스코프 제약·원자적 RC 승격 가능성을 별도 판정
 2. **명시적 실패:** 계획을 도출할 수 없는 타입은 반드시 구조적 거부 사유(`UnsupportedRelease`)를 반환하며, 백엔드가 이를 무시하거나 `Trivial`로 대체하지 않는다.
 3. **고속 경로 보존:** 스칼라·문자열·고정/가변 상자·클로저·2중 스칼라/문자열 리스트는 기존 직접 런타임 함수를 유지하고, 그 외 리스트 원소만 `avocet_list_drop_with_drop_at`으로 위임한다.
 
@@ -72,7 +72,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 - **R2 (위치 독립성):** 동일한 구체 타입 `ty`는 레코드 필드, 튜플, enum payload, 리스트, 맵, 풀, 클로저 어디에서 조회해도 동일한 `ReleasePlan`을 반환한다.
 - **R3 (유한 그래프 및 재귀 종료):** 재귀 레코드·enum은 `ReleaseId` 인덱스로 참조하며, 탐색 깊이 상한(128) 또는 노드 상한(4096)을 넘기는 다형 재귀는 `UnsupportedRelease`로 종료한다.
 - **R4 (거부 비은폐):** `Err(UnsupportedRelease)`는 `check`와 코드 생성에서 동일한 `E4017` 진단으로 보고되며, 어떠한 백엔드도 이를 "해제 없음"으로 치환하지 않는다.
-- **R5 (해제 가능성과 동시성 안전성의 분리):** `ReleasePlan` 도출 성공은 해당 타입의 스레드 간 전송이나 `task.spawn` 캡처 승격 가능을 보장하지 않는다. `jit_task::promotable`은 `ReleasePlan` 그래프를 순회하면서 별도의 동시성 안전성 술어를 통과한 타입만 허용한다.
+- **R5 (해제 가능성과 동시성 안전성의 분리):** `ReleasePlan` 도출 성공은 해당 타입의 스레드 간 전송이나 `task.spawn` 캡처 승격 가능을 보장하지 않는다. `capture_table`은 `ReleasePlan` 그래프를 순회하면서 별도의 동시성 안전성 술어를 통과한 타입만 허용한다.
 - **R6 (지연 해제 비재귀성):** `avocet_list_drop_with_drop_at`이 호출하는 `drop_at` 내부에서 발생하는 상자 해제는 `avocet_enqueue_deferred_child` / `avocet_drain_deferred`의 재진입 가드를 거쳐 O(1) 스택 깊이를 유지한다.
 - **R7 (스코프 한정 타입의 이중 거부):** 스코프 한정 타입의 분류는 `scoped_capability_kind` 하나다. 프런트엔드는 이 분류로 `find_stored_scoped`가 찾은 저장 위치를 `E6010`/`E2044`로 거부하고, `ReleasePlanner`는 프런트엔드 결과와 무관하게 같은 타입의 계획을 거부한다. 백엔드는 저장 허용 여부를 따로 분류하지 않는다.
 - **R8 (함수 시그니처 검증):** 함수 값이 사용하는 구체 매개변수와 반환 타입도 저장·해제 계획을 가져야 한다. 레코드 필드, enum payload, 제네릭 대입 및 중첩 컬렉션은 같은 유한 그래프에서 확인한다. 이 타입들은 검증 의존성이다. 함수 값 자체의 해제는 기존 클로저 런타임과 캡처 descriptor가 맡는다.
@@ -129,14 +129,18 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 
 ### 태스크 캡처 승격 (Q3)
 
-`jit_task::promotable(plan)`은 `ReleasePlan` 그래프를 DFS(깊이 상한 8, 순환 방지)로 검사한다:
+[`capture_table(plan)`](../../../crates/avocet-mir/src/capture_table.rs)은 태스크가 값을 공유할 수 있는지 판정하고, 가능하면 런타임이 읽을 승격 표를 만든다. 판정은 두 네이티브 백엔드가 함께 쓰는 Cranelift 소유권 검사에서 하고, 두 백엔드는 같은 표를 상수로 넣는다.
 
-- `Trivial` → 허용 (승격 연산 없음)
-- `Runtime(String | Network | Database | Tensor)` → 허용 (`avocet_promote_atomic`)
-- `Runtime(Map | Closure | Pool | PythonObject | PythonError)` → 거부 (스레드 안전/원자적 RC 정책 미충족)
-- `List(elem)` → 현재 보수적 정책: `elem`이 `Trivial` 또는 `Runtime(String)`일 때만 허용 (`avocet_promote_atomic` / `avocet_promote_strings`)
-- `Product { fields }` (비제네릭 레코드; `promote_capture`는 `fields`의 `(offset, child_id)`를 그대로 사용) → 모든 자식이 동시성 정책을 통과할 때 허용
-- `Variant { .. }` → 현재 보수적 정책 유지(안전성 검증 후 단계적 확장)
+| 노드 | 판정 | 표 |
+| --- | --- | --- |
+| `Trivial` | 허용. 캡처 자체라면 8바이트 이하만 | 없음 |
+| `Runtime(String \| Network \| Database \| Tensor)` | 허용 | 객체 하나 |
+| `Runtime(Map \| Closure \| Pool \| PythonObject \| PythonError)` | 거부. 내부 참조를 한 스레드에서만 센다 | 없음 |
+| `List`, `Product`, `Variant` | 모든 자식이 허용될 때 허용 | 자식 포인터의 위치와 자식 노드 |
+
+- 표는 노드 번호로 자식을 가리키므로 재귀 타입도 유한하다. 형식은 [`promote.rs`](../../../runtime/avocet-rt/src/promote.rs)에 있다.
+- `avocet_promote_value(value, table)`은 작업 목록으로 값을 순회한다. 이미 원자적인 객체에서도 멈추지 않는다. 객체는 스코프가 끝나도 원자적인 채로 남고, 제자리 갱신이 스레드 전용 자식을 넣을 수 있기 때문이다.
+- 참조가 둘 이상인 객체는 한 번만 방문한다. 스폰마다 캡처한 객체 수에 비례하는 시간이 든다. 문자열과 숫자 리스트는 객체 하나다.
 
 ## Interfaces and Contracts
 
@@ -192,8 +196,8 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 `0.1.6-w3` 완료 (`RFC-0025` 1~2단계):
 - MIR 공통 계획 및 캐시: [`crates/avocet-mir/src/release_plan.rs`](../../../crates/avocet-mir/src/release_plan.rs), Map 뷰 [`crates/avocet-mir/src/map_value.rs`](../../../crates/avocet-mir/src/map_value.rs)
 - 런타임 범용 리스트 해제(Q1): `avocet_list_drop_with_drop_at` ([`runtime/avocet-rt/src/collections.rs`](../../../runtime/avocet-rt/src/collections.rs), [`core.rs`](../../../runtime/avocet-rt/src/core.rs))
-- Cranelift 단일화: [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs), [`jit_values.rs`](../../../crates/avocet-codegen-cranelift/src/jit_values.rs), [`jit_task.rs`](../../../crates/avocet-codegen-cranelift/src/jit_task.rs), [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)
-- MLIR/LLVM 단일화: [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)
+- Cranelift 단일화: [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs), [`jit_values.rs`](../../../crates/avocet-codegen-cranelift/src/support/values.rs), [`jit_task.rs`](../../../crates/avocet-codegen-cranelift/src/support/task.rs), [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/cfg/places.rs)
+- MLIR/LLVM 단일화: [`lower/descriptors.rs`](../../../crates/avocet-codegen-mlir/src/lower/descriptors.rs), [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)
 - 검증 테스트: [`release_plan_tests.rs`](../../../crates/avocet-mir/tests/release_plan_tests.rs), [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs), [`memory_release_plan_e2e.rs`](../../../crates/avocet-cli/tests/memory_release_plan_e2e.rs) (`AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1` 통과)
 
 `0.1.6-w4`에서 `Pool`, `0.1.6-w5`에서 `Tuple`/`Enum`의 두 워드 payload와 클로저 캡처를 같은 계획으로 옮겼다(3~4단계). 검증: [`memory_pool_id_layout_e2e.rs`](../../../crates/avocet-cli/tests/memory_pool_id_layout_e2e.rs), [`memory_multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/memory_multiword_boxes_closures_e2e.rs).

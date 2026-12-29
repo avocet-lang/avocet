@@ -1,0 +1,7 @@
+fn label(id: u64) -> str {
+    return id.to_str()
+}
+
+test "the largest u64 converts to text" {
+    assert label(18446744073709551615) == "18446744073709551615"
+}

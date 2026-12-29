@@ -1,0 +1,10 @@
+const NO_LIMIT: i64? = none
+const LIMIT: i64? = 5
+
+test "a constant holds none" {
+    assert (NO_LIMIT ?? 3) == 3
+}
+
+test "a constant wraps a plain value" {
+    assert (LIMIT ?? 3) == 5
+}

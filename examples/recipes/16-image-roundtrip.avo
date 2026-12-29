@@ -57,7 +57,7 @@ async fn roundtrip(source: str, destination: str, h2: bool) -> Result<(), str> {
     })
 }
 
-pub async fn main() -> i64 {
+pub async fn main() -> i32 {
     let args = env.args()
     if args.len != 3 and args.len != 4 {
         println("usage: image-roundtrip INPUT OUTPUT [h2]")

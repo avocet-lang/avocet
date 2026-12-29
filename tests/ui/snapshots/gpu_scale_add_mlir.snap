@@ -1,6 +1,5 @@
 ---
 source: crates/avocet-codegen-mlir/tests/gpu_kernel_tests.rs
-assertion_line: 129
 expression: rep.mlir
 ---
 module @scale_add attributes {gpu.container_module} {
@@ -13,23 +12,21 @@ module @scale_add attributes {gpu.container_module} {
       %gid = arith.addi %base, %tid : index
       %inb = arith.cmpi ult, %gid, %n : index
       scf.if %inb {
-        %x_4 = memref.load %in0[%gid] : memref<?xf32>
-        %y_5 = memref.load %in1[%gid] : memref<?xf32>
-        %6 = arith.mulf %cap0, %x_4 : f32
-        %7 = arith.addf %6, %y_5 : f32
-        memref.store %7, %out[%gid] : memref<?xf32>
+        %x_2 = memref.load %in0[%gid] : memref<?xf32>
+        %y_3 = memref.load %in1[%gid] : memref<?xf32>
+        %4 = arith.mulf %cap0, %x_2 : f32
+        %5 = arith.addf %4, %y_3 : f32
+        memref.store %5, %out[%gid] : memref<?xf32>
       }
       gpu.return
     }
   }
 
   func.func @scale_add(%arg0: tensor<?xf32> {avocet.name = "a", avocet.ownership = "borrowed"}, %arg1: tensor<?xf32> {avocet.name = "b", avocet.ownership = "borrowed"}, %arg2: f32 {avocet.name = "alpha", avocet.ownership = "borrowed"}) -> tensor<?xf32> attributes {avocet.dialect_version = "0.1", avocet.proven_eq_lens = ["a=b"]} {
-    %0 = "avocet.len"(%arg0) {base = "a"} : (tensor<?xf32>) -> i64
-    %1 = "avocet.len"(%arg1) {base = "b"} : (tensor<?xf32>) -> i64
-    %2 = arith.cmpi eq, %0, %1 : i64
-    "avocet.assume"(%2) {contract = "requires", expr = "a.len == b.len"} : (i1) -> ()
-    %8 = "avocet.gpu.launch"(%arg0, %arg1, %arg2) {kernel = "avocet_kernels::scale_add_kernel_0", block_size = "256", source = "std.par.zip_map"} : (tensor<?xf32>, tensor<?xf32>, f32) -> tensor<?xf32>
-    func.return %8 : tensor<?xf32>
+    %0 = func.call @"$requires$scale_add$0"(%arg0, %arg1) : (tensor<?xf32>, tensor<?xf32>) -> i1
+    "avocet.assume"(%0) {contract = "requires", expr = "a.len == b.len"} : (i1) -> ()
+    %6 = "avocet.gpu.launch"(%arg0, %arg1, %arg2) {kernel = "avocet_kernels::scale_add_kernel_0", block_size = "256", source = "std.par.zip_map"} : (tensor<?xf32>, tensor<?xf32>, f32) -> tensor<?xf32>
+    func.return %6 : tensor<?xf32>
   }
 
   func.func @main() attributes {avocet.dialect_version = "0.1", avocet.bounds_checks_eliminated = 0 : i64, avocet.bounds_checks_retained = 1 : i64} {
@@ -110,5 +107,12 @@ module @scale_add attributes {gpu.container_module} {
     %41 = arith.addi %39, %40 : i64
     "avocet.store"(%41, %slot_l2) : (i64, !avocet.ptr) -> ()
     cf.br ^bb1
+  }
+
+  func.func @"$requires$scale_add$0"(%arg0: tensor<?xf32> {avocet.name = "a", avocet.ownership = "borrowed"}, %arg1: tensor<?xf32> {avocet.name = "b", avocet.ownership = "borrowed"}) -> i1 attributes {avocet.dialect_version = "0.1"} {
+    %0 = "avocet.len"(%arg0) {base = "a"} : (tensor<?xf32>) -> i64
+    %1 = "avocet.len"(%arg1) {base = "b"} : (tensor<?xf32>) -> i64
+    %2 = arith.cmpi eq, %0, %1 : i64
+    func.return %2 : i1
   }
 }

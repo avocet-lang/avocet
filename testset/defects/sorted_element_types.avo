@@ -1,0 +1,15 @@
+test "narrow integers sort by value" {
+    let levels: [u8] = [200, 3, 100]
+    let offsets: [i32] = [5, -7, 0]
+    assert levels.sorted() == [3, 100, 200]
+    assert offsets.sorted() == [-7, 0, 5]
+}
+
+test "bool sorts false before true" {
+    assert [true, false, true].sorted() == [false, true, true]
+}
+
+test "f32 sorts by value" {
+    let ratios: [f32] = [1.5, -0.5]
+    assert ratios.sorted() == [-0.5, 1.5]
+}

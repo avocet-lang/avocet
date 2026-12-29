@@ -2,7 +2,10 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::{MlirAttr, MlirFunc, MlirOp, MlirTerminator};
+use avocet_mir::ControlFlow;
+
+use crate::control_flow::{block_positions, control_flow};
+use crate::{MlirAttr, MlirFunc, MlirOp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Value<'a> {
@@ -14,7 +17,8 @@ enum Value<'a> {
 type Checked<'a> = HashSet<(Value<'a>, Value<'a>)>;
 
 /// Returns the positions of checks whose base and index were already checked on every path.
-pub(crate) fn redundant_checks(func: &MlirFunc) -> HashSet<(usize, usize)> {
+/// `flow` is the control flow of `func`.
+pub(crate) fn redundant_checks(func: &MlirFunc, flow: &ControlFlow) -> HashSet<(usize, usize)> {
     let slots: HashSet<_> = func
         .blocks
         .iter()
@@ -28,31 +32,6 @@ pub(crate) fn redundant_checks(func: &MlirFunc) -> HashSet<(usize, usize)> {
             _ => None,
         })
         .collect();
-    let mut predecessors = vec![Vec::new(); func.blocks.len()];
-    let mut successors = vec![Vec::new(); func.blocks.len()];
-    let labels: HashMap<_, _> = func
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| (block.label.as_str(), index))
-        .collect();
-    for (index, block) in func.blocks.iter().enumerate() {
-        let targets = match &block.terminator {
-            MlirTerminator::Br { target } => [Some(target), None],
-            MlirTerminator::CondBr {
-                then_target,
-                else_target,
-                ..
-            } => [Some(then_target), Some(else_target)],
-            MlirTerminator::Return { .. } => [None, None],
-        };
-        for target in targets.into_iter().flatten() {
-            if let Some(&next) = labels.get(target.as_str()) {
-                successors[index].push(next);
-                predecessors[next].push(index);
-            }
-        }
-    }
     let mut inputs = vec![None; func.blocks.len()];
     let mut outputs: Vec<Option<Checked<'_>>> = vec![None; func.blocks.len()];
     let mut queue = VecDeque::from([0]);
@@ -60,7 +39,8 @@ pub(crate) fn redundant_checks(func: &MlirFunc) -> HashSet<(usize, usize)> {
         let input = if index == 0 {
             Checked::new()
         } else {
-            let mut edges = predecessors[index]
+            let mut edges = flow
+                .predecessors(index)
                 .iter()
                 .filter_map(|&pred| outputs[pred].as_ref());
             let Some(first) = edges.next().cloned() else {
@@ -78,7 +58,7 @@ pub(crate) fn redundant_checks(func: &MlirFunc) -> HashSet<(usize, usize)> {
         let output = transfer(func, &slots, index, input, |_, _| {});
         if outputs[index].as_ref() != Some(&output) {
             outputs[index] = Some(output);
-            queue.extend(successors[index].iter().copied());
+            queue.extend(flow.successors(index));
         }
     }
     let mut redundant = HashSet::new();
@@ -223,7 +203,8 @@ pub(crate) fn eliminate_redundant_checks(
         if func.blocks.is_empty() {
             continue;
         }
-        let redundant = redundant_checks(func);
+        let flow = control_flow(&func.blocks, &block_positions(&func.blocks));
+        let redundant = redundant_checks(func, &flow);
         for (block_idx, block) in func.blocks.iter_mut().enumerate() {
             let mut op_idx = 0;
             block.ops.retain(|op| {

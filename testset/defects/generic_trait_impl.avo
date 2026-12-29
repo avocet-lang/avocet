@@ -1,0 +1,17 @@
+trait Convert<T> {
+    fn convert(self) -> T
+}
+
+struct Celsius {
+    degrees: i64
+}
+
+impl Convert<str> for Celsius {
+    fn convert(self) -> str {
+        return "{self.degrees}C"
+    }
+}
+
+test "a generic trait is implemented with a type argument" {
+    assert Celsius { degrees: 20 }.convert() == "20C"
+}

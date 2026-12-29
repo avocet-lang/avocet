@@ -1,97 +1,97 @@
-# 0.1.9 주간 일정 — 패키지의 C 소스 빌드
+# 0.1.9 주간 일정 — 패키지 C 커널의 텐서 접근
 
 ## Objective
 
-[RFC-0029](../rfcs/0029-native-build-support.md)의 1단계를 구현해 C 소스를 포함한 패키지를 수동 빌드 없이 사용할 수 있게 한다. patch 범위와 완료 조건은 [0.1 마일스톤](milestone-0.1.md#019--패키지의-c-소스-빌드)에 둔다. 내부 구조는 [네이티브 빌드 설계](../design/tooling/native-build.md)를 따른다.
+[RFC-0031](../rfcs/0031-native-tensor-abi.md)의 1단계를 구현해 패키지의 C 공유 라이브러리가 `std.tensor`의 CPU 버퍼를 복사 없이 읽고 쓸 수 있게 한다. patch 범위와 완료 조건은 [0.1 마일스톤](milestone-0.1.md#019--패키지-c-커널의-텐서-접근)에 둔다.
+
+RFC-0031의 2단계(`parallel_for`)와 3단계(CUDA)는 계산용 스레드 풀과 장치 스트림의 RFC가 먼저 필요하므로 포함하지 않는다.
 
 ## Related Documents
 
-- [0.1 마일스톤](milestone-0.1.md) · [RFC-0029](../rfcs/0029-native-build-support.md) · [ADR-0027](../adr/0027-declarative-native-builds.md)
-- [네이티브 빌드 설계](../design/tooling/native-build.md) · [패키지 관리자 설계](../design/tooling/package-manager.md) · [작업 공간 빌드 캐시](../design/tooling/workspace-build-cache.md) · [FFI 설계](../design/runtime/ffi.md)
-- [매니페스트 표준](../spec/package-manifest.ko.md) · [CLI 레퍼런스](../reference/cli.md) · [빌드 안내서](../guides/avocet-build.md)
+- [0.1 마일스톤](milestone-0.1.md) · [RFC-0031](../rfcs/0031-native-tensor-abi.md) · [리스트 FFI 결함](../hotfix/completed/2026-12-28-ffi-list-argument-aliasing.md) · [헤더 조건부 컴파일 결함](../hotfix/completed/2026-12-28-c-header-conditionals.md)
+- [FFI 설계](../design/runtime/ffi.md) · [ABI 하강](../design/codegen/abi-lowering.md) · [Copy-on-Write](../design/memory/copy-on-write.md) · [`std.tensor`](../../stdlib/std/tensor.md)
+- [언어 명세](../spec/avocet-spec.ko.md#71-c-ffi-use-c) · [진단 레퍼런스](../reference/diagnostics.md) · [타깃 지원](../reference/target-support.md)
 - [릴리스 기준](../quality/release-criteria.md)과 [릴리스 절차](../guides/contributing/release-process.md)
 
 ## Tasks
 
-0.1.8의 PKG-1, PKG-2, TOOL-5를 마친 뒤 시작한다. 주차는 작업 순서이며 달력 날짜는 착수할 때 정한다.
+### 선행 작업
 
-w6에서 통합할 때까지 `build`, `run`, `test`는 대상 플랫폼에 적용되는 `[[native.build]]`를 지원하지 않는다는 오류로 거부한다. 선언을 조용히 무시하거나 캐시 검증 없이 빌드하지 않는다.
+| 작업 | 먼저 끝나야 하는 작업 | 이유 |
+| --- | --- | --- |
+| w2 이후 | w1의 RFC-0031 승인 | 대여와 투영의 계약을 확정해야 한다. w1의 결함 수정은 승인을 기다리지 않는다. |
+| w3의 헤더 배포 | w1의 헤더 조건부 컴파일 수정 | 지금 스캐너는 `dlpack.h` 뒤의 선언을 읽지 못한다. |
+| w3의 배포 패키지 스모크 | [0.1.8-w13](schedule-0.1.8.md#018-w13--일반-ci의-배포-패키지-스모크-tool-3)(TOOL-3) | 배포 패키지의 헤더를 일반 CI에서 검사한다. |
+| w4의 C 구조체 필드 읽기 | w1의 헤더 조건부 컴파일 수정 | 잘못 고른 구조체 배치로는 결과를 검증할 수 없다. |
+| w4의 텐서 대여 | w2, w3 | 백엔드가 런타임의 대여 함수와 투영된 시그니처를 쓴다. |
+| w6의 Windows 배포 패키지 검증 | [0.1.8-w11](schedule-0.1.8.md#018-w11--rust-없는-windows-네이티브-빌드-tool-5)(TOOL-5) | 지금은 같은 버전의 `rustc`가 있어야 빌드된다. |
 
-`native_build_e2e`는 이 patch에서 새로 만드는 CLI 테스트다. 별도 표시가 없으면 Windows와 Linux에서 모두 실행한다.
+w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이므로 먼저 진행해도 된다. [0.1.10](schedule-0.1.10.md)의 C 소스 빌드는 선행 조건이 아니다.
 
-### 0.1.9-w1 — 선언 파싱과 검증 (PKG-6)
+### 작업 순서
 
-- [ ] `[[native.build]]`의 모든 키를 파싱하고, 필수 키 누락, 모르는 키와 값, 잘못된 이름, 미지원 `cpp`·`static`을 줄 번호와 함께 거부한다.
-- [ ] 대상 플랫폼의 항목을 고르고 패키지 경로 규칙, 소스 존재, 라이브러리 이름 충돌을 검사한다.
-- [ ] 선언이 직렬화 왕복에서 유지되고, 선언이 없는 기존 매니페스트의 직렬화 결과와 declaration fingerprint가 바뀌지 않는다.
-  - 검증: `cargo test -p avocet-pkg`
+주차는 작업 순서이며 달력 날짜는 착수할 때 정한다. `ffi_tensors_e2e`는 이 patch에서 새로 만드는 CLI 테스트다. C 공유 라이브러리를 직접 빌드해 사용하며, 별도 표시가 없으면 Windows와 Linux에서 모두 실행한다.
 
-### 0.1.9-w2 — 도구 체인 탐색 (PKG-7)
+### 0.1.9-w1 — FFI 결함 수정과 설계 확정 (FFI-10, FFI-13)
 
-- [ ] Windows에서 `INCLUDE`와 `LIB`가 없는 일반 셸과 개발자 명령 프롬프트 모두 MSVC와 Windows SDK를 찾는다. 여러 버전에서 올바른 버전을 고르고 불완전한 SDK를 건너뛴다.
-- [ ] 기존 `lib.exe` 탐색을 같은 모듈로 합치고 정적 라이브러리 빌드 회귀를 통과한다.
-- [ ] Linux에서 `AVOCET_CC`와 `cc`를 순서대로 찾는다.
-- [ ] 도구 누락, 낮은 버전, 다른 아키텍처를 `NATIVE_TOOLCHAIN_UNAVAILABLE`로 보고한다.
-  - 검증: `cargo test -p avocet-codegen-cranelift`; `cargo test -p avocet-cli --test library_package_build_e2e`; PowerShell, `cmd`, Git Bash에서 탐색 확인
+- [x] C 호출의 읽기 인자가 같은 호출의 `mut` 갱신을 보지 않게 고치고 [hotfix 계획](../hotfix/completed/2026-12-28-ffi-list-argument-aliasing.md)의 완료 조건을 통과한다.
+- [x] `use c`가 헤더의 조건부 컴파일을 평가하게 고치고 [hotfix 계획](../hotfix/completed/2026-12-28-c-header-conditionals.md)의 완료 조건을 통과한다. 실제 `dlpack.h`를 읽는 회귀 테스트를 포함한다.
+- [ ] RFC-0031을 승인하고 결정 이유를 ADR에 남긴다. 승인하지 않으면 이후 주차를 시작하지 않는다. 위의 두 결함은 승인과 관계없이 고친다.
+- [ ] FFI 설계에 텐서 대여, 단독 소유 판정, `to_dlpack`과의 관계를 반영한다.
+- [ ] 영문·한국어 명세에 텐서 인자의 규칙을 쓰고, 구현하기 전까지 미구현으로 표시한다.
+  - 검증: `cargo nextest run -p avocet-ffi -p avocet-hir`; `cargo nextest run -p avocet-cli --test ffi_lists_and_structs_e2e`; `python tools/check-docs.py`
 
-### 0.1.9-w3 — C 공유 라이브러리 빌드 (PKG-7)
+### 0.1.9-w2 — 런타임의 대여와 텐서 API (FFI-11, FFI-12)
 
-- [ ] 셸 없이 컴파일러와 링커를 호출해 Debug와 Release 공유 라이브러리를 만든다. 옵션을 바꾸는 환경 변수가 결과에 영향을 주지 않는다.
-- [ ] Windows DLL이 두 프로필에서 `/MD`를 쓰고 import library를 만들며, `user32`가 필요한 DLL을 링크한다.
-- [ ] Linux 라이브러리에 `soname`이 있고, 정의되지 않은 심볼이 링크 오류가 된다.
-- [ ] 이름이 같은 소스, 공백과 한글이 있는 경로, 컴파일·링크 실패의 진단을 확인한다.
-  - 검증: `cargo test -p avocet-cli`; `dumpbin /dependents`와 `readelf -d`로 산출물 확인
+- [ ] 저장소의 대여 수와 읽기·쓰기 대여를 구현한다. 대여 중인 저장소의 `to_dlpack`은 `Err`를 반환한다.
+- [ ] 쓰기 대여는 단독 소유한 저장소를 제자리에서 쓰고, 공유하거나 DLPack으로 가져온 저장소는 복사한다.
+- [ ] `tensor.zeros`와 `is_exported`를 JIT, Debug, Release에 추가하고 심볼 인덱스와 `std.tensor` 문서를 갱신한다.
+- [ ] `f32` 400만 개의 출력 텐서를 만드는 시간을 리스트와 `from_list`를 쓰는 방법과 비교해 보고서에 남긴다.
+  - 검증: `cargo nextest run -p avocet-rt`; 여러 스레드에서 대여와 `to_dlpack`을 겹치는 런타임 테스트
 
-### 0.1.9-w4 — 헤더 추적과 캐시 키 (PKG-8)
+### 0.1.9-w3 — 매개변수 투영과 헤더 배포 (FFI-13)
 
-- [ ] MSVC JSON과 GCC·Clang 의존 파일을 해석한다. 의존 정보를 얻지 못한 빌드는 실패한다.
-- [ ] 입력이 같으면 컴파일러를 실행하지 않고, 소스, 직접·간접 헤더, 옵션, 도구, 먼저 검색되는 새 헤더의 변경마다 다시 빌드한다.
-- [ ] 의존 패키지 밖의 헤더를 읽으면 `NATIVE_INPUT_OUTSIDE_PACKAGE`로 실패한다.
-  - 검증: `cargo test -p avocet-cli`; 컴파일러 실행 횟수를 확인하는 회귀 테스트
+- [ ] `const DLTensor *`와 `DLTensor *` 매개변수를 `Tensor<T>`와 `mut Tensor<T>`로 투영한다. 배치가 다른 `DLTensor`와 잘못된 `mut` 인자는 `check`가 진단한다.
+- [ ] `ffi.Ptr<DLTensor>?`를 넘기는 기존 호출이 그대로 동작한다.
+- [ ] `avocet_native.h`와 `dlpack.h`를 툴체인에 넣고 `use c`가 추가 옵션 없이 찾는다. 배포 아카이브에도 포함한다.
+- [ ] MCP의 `avocet_query_symbol`이 투영된 시그니처를 반환한다.
+  - 검증: `cargo nextest run -p avocet-ffi -p avocet-hir -p avocet-mcp`; 배포 패키지 스모크에서 `use c "avocet_native.h"`의 `check`. 텐서를 넘기는 실행은 w4 뒤에 w6에서 확인한다.
 
-### 0.1.9-w5 — 게시와 동시 실행 (PKG-8)
+### 0.1.9-w4 — MIR과 네이티브 백엔드 (FFI-14)
 
-- [ ] 완성한 산출물만 원자적으로 게시하고, 같은 입력의 동시 빌드는 결과 하나를 공유한다.
-- [ ] 컴파일 중, 게시 직전, 게시 직후의 강제 종료 뒤에도 다음 빌드가 성공한다.
-- [ ] 산출물이나 `build-info.json`이 손상되면 다시 빌드한다. 빌드 중 입력이 바뀌면 게시하지 않는다.
-- [ ] Git 스냅샷과 path 패키지의 소스 디렉터리가 변하지 않고, 변조한 스냅샷은 `SOURCE_INTEGRITY`를 유지한다.
-  - 검증: `cargo test -p avocet-cli --test native_build_e2e`의 다중 프로세스·장애 주입 테스트
+- [ ] 공통 MIR이 C 호출 앞뒤에 대여의 시작과 끝을 넣고, Cranelift와 LLVM이 이를 같은 런타임 호출로 하강한다.
+- [ ] 같은 변수를 `mut`과 읽기 인자로 넘기면 읽기 인자가 이전 값을 유지한다.
+- [ ] 이미 넘긴 텐서와 CUDA 텐서는 C를 호출하지 않고 `E3027`로 트랩한다.
+- [ ] LLVM Release가 Cranelift 전환 없이 텐서를 넘기는 함수를 컴파일한다. WASM 대상은 기존 진단을 유지한다.
+- [x] LLVM Release가 C 구조체 포인터의 필드 읽기를 하강하게 하고 [hotfix 계획](../hotfix/completed/2026-12-28-llvm-c-struct-field-read.md)의 완료 조건을 통과한다. 텐서 대여와 독립적이며, 필드 배치가 정확하도록 w1의 헤더 수정 뒤에 한다.
+- [x] LLVM Release가 재귀 `enum`을 만들고 해제하게 하고 [hotfix 계획](../hotfix/completed/2026-12-28-llvm-recursive-enum.md)의 완료 조건을 통과한다.
+  - 검증: `cargo nextest run -p avocet-codegen-mlir`; `cargo nextest run -p avocet-cli --test ffi_tensors_e2e --test ffi_lists_and_structs_e2e --test llvm_values_and_traps_e2e`
 
-### 0.1.9-w6 — `build`와 `run` 통합 (PKG-6, PKG-9)
+### 0.1.9-w5 — `std.par` 커널의 함수 호출
 
-- [ ] Git·path 패키지의 `build`와 `run`이 Cranelift Debug와 LLVM Release에서 같은 결과를 낸다. 실행 파일과 공유 라이브러리를 다른 디렉터리로 옮겨도 실행된다.
-- [ ] 라이브러리 패키지의 `build`가 C 소스를 빌드하고 C 오류를 보고하며 산출물 경로를 출력한다.
-- [ ] C 소스나 헤더만 바꿔도 작업 공간 빌드 캐시가 빗나가고, 바뀐 것이 없으면 적중한다.
-- [ ] `-l`과 헤더에서 추론한 라이브러리 이름이 생성한 라이브러리와 충돌하지 않고, 기존 `[native]` 패키지의 동작이 유지된다.
-- [ ] 기능을 활성화하는 변경에서 [매니페스트 표준](../spec/package-manifest.ko.md)의 영문·한국어판을 함께 갱신한다. 이 항목까지 마쳐야 PKG-6이 완료된다.
-  - 검증: `cargo test -p avocet-cli --test native_build_e2e`; `cargo test -p avocet-cli --test week90_native_deps_e2e`
+- [x] `map`, `zip_map`, `reduce` 커널에서 부동소수점 `min`·`max`, `clamp`, 비재귀 사용자 함수 호출이 두 네이티브 백엔드로 빌드되게 한다.
+- [x] 지원하지 않는 커널 호출은 빌드가 아니라 `check`에서 진단한다.
+- [x] [hotfix 계획](../hotfix/completed/2026-12-28-par-kernel-calls.md)의 경계 조건과 성능 비교를 포함한 완료 조건을 통과한다.
+  - 검증: `cargo nextest run -p avocet-cli --test compute_llvm_std_par_e2e --test cli_check_build_parity_e2e`; `scale_add`와 `dot_reduce` 전후 비교
 
-### 0.1.9-w7 — `test`와 도구 계약 (PKG-9)
+### 0.1.9-w6 — 검증과 릴리스 (FFI-15)
 
-- [ ] `test`의 JIT가 생성한 라이브러리를 절대 경로로 읽고, 이름이 같은 시스템 라이브러리로 대신하지 않는다.
-- [ ] `check`, `doc`, `pkg`, `--emit-obj`, LSP, MCP, WASM 빌드가 컴파일러를 실행하지 않는다.
-- [ ] macOS와 크로스 컴파일 대상은 `NATIVE_TARGET_UNSUPPORTED`를 보고한다. 적용되는 선언이 없으면 기존처럼 빌드된다.
-- [ ] `--offline`, `--locked`, `--frozen`에서 네이티브 빌드가 동작한다.
-- [ ] CLI 레퍼런스와 안내서에 명령별 동작, 오류, 필요한 도구, Visual C++ 재배포 가능 패키지, 캐시 삭제 방법을 적는다.
-  - 검증: `cargo test -p avocet-cli --test native_build_e2e`; `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`; macOS CI
-
-### 0.1.9-w8 — `terminal` 이전과 릴리스 검증 (PKG-10)
-
-- [ ] `terminal`의 별도 브랜치에서 새 선언으로 옮기고 `build`와 `test`를 통과한다. 최소 Avocet 버전을 `README.md`에 적는다.
-- [ ] `todo`가 이 브랜치를 Git 의존성으로 사용해 `build`, `run`, `test`를 수동 빌드 단계 없이 통과한다. TUI의 화면, 키 입력과 클립보드도 확인한다.
-- [ ] `terminal`의 처음 빌드와 캐시 적중 시간, 선언이 없는 작업 공간의 빌드 시간 변화를 측정한다.
+- [ ] [RFC-0031의 1단계 검증 표](../rfcs/0031-native-tensor-abi.md#verification)를 Windows와 Linux에서 통과한다. 할당 감사와 ASan에서 누수와 해제 후 사용이 없다.
+- [ ] `ml` 패키지의 실제 커널 하나를 미리 빌드한 라이브러리로 실행하고, 리스트를 거치는 방법과 결과와 시간을 비교한다. 커널은 패키지 저장소와 정한다.
+- [ ] 배포 패키지로 텐서를 넘기는 프로그램을 빌드하고 실행한다. Windows에서는 Rust가 없는 환경에서도 확인한다.
+- [ ] w1에 쓴 영문·한국어 명세의 미구현 표시를 지우고, 명세, 진단 레퍼런스, 타깃 지원 표, 변경 기록을 구현과 맞춘다.
 - [ ] 결과를 보고서에 남기고 설계 문서의 구현 상태를 근거에 맞게 갱신한다.
-- [ ] Avocet 0.1.9를 배포한 뒤 `terminal`의 기본 브랜치에 병합한다. 이전 Avocet은 새 선언을 읽지 못하므로 먼저 병합하지 않는다.
-  - 검증: 공통 릴리스 기준의 전체 테스트; 실제 Git 의존성으로 두 플랫폼에서 실행
+  - 검증: 공통 릴리스 기준의 전체 테스트; `python tools/verify-map-asan.py`와 같은 방식의 텐서 대여 ASan 검사
 
 ## Acceptance Criteria
 
-- [ ] PKG-6~10이 [마일스톤](milestone-0.1.md#작업-정의-및-완료-조건)의 완료 조건과 테스트 또는 보고서로 연결된다.
-- [ ] [RFC-0029의 검증 표](../rfcs/0029-native-build-support.md#verification)를 Windows MSVC와 Linux GNU에서 모두 통과한다.
-- [ ] 매니페스트 표준의 영문·한국어판, 설계, CLI 레퍼런스, 안내서가 구현과 일치한다.
+- [ ] FFI-10~15가 [마일스톤](milestone-0.1.md#작업-정의-및-완료-조건)의 완료 조건과 테스트 또는 보고서로 연결된다.
+- [ ] 이 일정에 배정한 hotfix 계획 다섯 건의 완료 조건을 통과한다.
+- [ ] JIT, Debug, LLVM Release의 결과가 같다.
+- [ ] 명세의 영문·한국어판, 설계, `std.tensor` 문서가 구현과 일치한다.
 - [ ] `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 통과한다.
 - [ ] 실행하지 못한 플랫폼 검증과 미완료 조건은 이유와 후속 작업을 기록하고 완료로 표시하지 않는다.
 
 ## Status
 
-제안. 구현을 시작하지 않았다. 선행 작업인 0.1.8의 PKG-1, PKG-2, TOOL-5가 아직 완료되지 않았다.
+제안. 구현을 시작하지 않았다. RFC-0031은 검토 중(Proposed)이며 w1에서 승인 여부를 정한다. 패키지의 C 소스 빌드는 [0.1.10](schedule-0.1.10.md)에 있으므로, 이 patch에서는 미리 빌드한 라이브러리를 사용한다.

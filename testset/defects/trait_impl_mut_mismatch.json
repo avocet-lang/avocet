@@ -1,0 +1,8 @@
+{
+  "compile": {
+    "status": "failure",
+    "file": "trait_impl_mut_mismatch.avo",
+    "error_code": "E4001"
+  },
+  "tests": []
+}

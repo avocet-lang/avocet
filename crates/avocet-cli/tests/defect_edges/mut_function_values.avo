@@ -1,0 +1,78 @@
+use mut_function_values.lib as lib
+
+struct Op {
+    apply: fn(mut i64, i64) -> bool
+}
+
+fn increment(x: mut i64) { x += 1 }
+
+fn add(x: mut i64, by: i64) -> bool {
+    x += by
+    return x > 10
+}
+
+fn append(xs: mut [i64]) { xs.push(9) }
+
+fn fill(xs: mut [i64]) {
+    for i in 0..xs.len() {
+        xs[i] = 7
+    }
+}
+
+fn set<T>(x: mut T, y: T) { x = y }
+
+fn run(step: fn(mut i64), n: i64) -> i64 {
+    let mut value = n
+    step(value)
+    return value
+}
+
+test "functions of this and another module" {
+    let step = increment
+    let mut n = 1
+    step(n)
+    assert n == 2
+    assert run(increment, 4) == 5
+    assert run(lib.double, 4) == 8
+    let steps = [increment, |x: mut i64| { x *= 2 }, lib.double]
+    for step in steps { step(n) }
+    assert n == 12
+}
+
+test "stored functions" {
+    let mut n = 6
+    let op = Op { apply: add }
+    let apply = op.apply
+    assert not apply(n, 2)
+    assert apply(n, 5)
+    assert n == 13
+}
+
+test "lists and records" {
+    let mut xs = [1, 2]
+    let kept = xs
+    let push = append
+    push(xs)
+    assert xs == [1, 2, 9] and kept == [1, 2]
+    let replace = fill
+    let copy = xs
+    replace(xs)
+    fill(xs)
+    assert xs == [7, 7, 7] and copy == [1, 2, 9]
+    let mut c = lib.Counter { total: 0, names: [] }
+    let other = c
+    let rename = lib.rename
+    assert rename(c, "x") == 1
+    assert rename(c, "y") == 2
+    assert c.names == ["x", "y"] and c.total == 2 and other.total == 0
+}
+
+test "generic functions" {
+    let mut n = 3
+    lib.twice(n, increment)
+    assert n == 5
+    let store = set<str>
+    let mut s = "a"
+    store(s, "b")
+    assert s == "b"
+}

@@ -11,13 +11,11 @@
 //! - `extern "C" { ... }` guards and ALL-CAPS export / calling-convention macros
 //!   (`SQLITE_API`, `SQLITE_APICALL`, `ZEXPORT`), which carry no type information.
 //!
-//! Conditional compilation is not evaluated: both arms of `#ifdef` are scanned and later
-//! declarations win, which matches how real headers spell the same API for different
-//! compilers. Anything the scanner cannot classify becomes [`CType::Unknown`], which the HIR
-//! projects to an unchecked type so a partially understood header never produces
-//! false-positive errors.
+//! Conditional compilation is evaluated with target predefined macros. An indeterminate
+//! condition is accepted only when every candidate branch has the same observable scan result.
+//! Anything the declaration projector cannot classify becomes [`CType::Unknown`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -415,6 +413,10 @@ pub struct CHeader {
     /// functions, so `check` diagnoses these instead of reporting them undefined.
     #[serde(default)]
     pub cpp_functions: BTreeMap<String, String>,
+    /// Preprocessor error from the infallible in-memory parse helpers; file loading returns it
+    /// as `io::Error` instead. An errored projection contains no declarations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_error: Option<String>,
     /// Data model the layouts and `long` widths were computed for.
     #[serde(default)]
     pub target: CTarget,
@@ -583,45 +585,926 @@ pub fn parse_c_header(src: &str) -> CHeader {
 
 /// Scans C header source text, computing `long` widths and struct layouts for `target`.
 pub fn parse_c_header_for(src: &str, target: CTarget) -> CHeader {
-    let (cleaned, defines) =
-        scan_source(src, |_, _, _| Ok::<(), std::convert::Infallible>(())).unwrap();
-    project_header(&cleaned, &defines, target)
+    parse_c_header_with_state(src, target, &mut ScanState::for_triple(None))
+}
+
+/// Scans source text with predefined macros for an explicit target triple.
+pub fn parse_c_header_for_triple(src: &str, triple: &str) -> CHeader {
+    parse_c_header_with_state(
+        src,
+        CTarget::from_triple(triple),
+        &mut ScanState::for_triple(Some(triple)),
+    )
+}
+
+fn parse_c_header_with_state(src: &str, target: CTarget, state: &mut ScanState) -> CHeader {
+    match scan_source(src, state, |arg, state, _, _| {
+        unresolved_include(arg, state);
+        Ok(())
+    }) {
+        Ok((cleaned, defines)) => project_header(&cleaned, &defines, target),
+        Err(error) => CHeader {
+            target,
+            scan_error: Some(error.to_string()),
+            ..CHeader::default()
+        },
+    }
 }
 
 /// Projects a header file and its resolvable quoted and angle-bracket includes.
 /// The scan visits each canonical file once and follows at most 32 nesting levels.
 pub fn load_c_header(path: &Path, include_dirs: &[PathBuf]) -> io::Result<CHeader> {
-    let mut visited = BTreeSet::new();
-    let (cleaned, defines) = scan_file(path, include_dirs, &mut visited, 0)?;
-    Ok(project_header(&cleaned, &defines, CTarget::host()))
+    load_c_header_for(path, include_dirs, None)
+}
+
+/// Projects a header using the target triple for both C data layout and predefined macros.
+/// `None` selects the compiler host, as in [`load_c_header`].
+pub fn load_c_header_for(
+    path: &Path,
+    include_dirs: &[PathBuf],
+    triple: Option<&str>,
+) -> io::Result<CHeader> {
+    let mut state = ScanState::for_triple(triple);
+    state.include_dirs = include_dirs.to_vec();
+    let (cleaned, defines) = scan_file(path, include_dirs, &mut state, 0)?;
+    let target = triple.map_or_else(CTarget::host, CTarget::from_triple);
+    Ok(project_header(&cleaned, &defines, target))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MacroDef {
+    Object(String),
+    Unknown,
+    MinVersion(i64),
+    Function {
+        params: Vec<String>,
+        body: Vec<PpTok>,
+    },
+    FunctionUnknown,
+    BuiltinOp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PpTok {
+    Ident(String),
+    Number(String),
+    Op(&'static str),
+    Char(char),
+    Str(String),
+    Ellipsis,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScanState {
+    macros: BTreeMap<String, MacroDef>,
+    defines: Vec<String>,
+    pragma_once: BTreeSet<PathBuf>,
+    current_path: Option<PathBuf>,
+    include_dirs: Vec<PathBuf>,
+    active_files: BTreeSet<PathBuf>,
+    include_visits: BTreeSet<PathBuf>,
+    include_attempts: BTreeSet<String>,
+    /// Headers that were not found, in order. They may define any ordinary macro.
+    missing_includes: Vec<String>,
+    explicitly_undefined: BTreeSet<String>,
+    uncertain_definitions: BTreeSet<String>,
+    /// Clang replaces trigraphs in C17 mode except for MSVC targets.
+    trigraphs: bool,
+    char_unsigned: bool,
+    wchar_unsigned: bool,
+}
+
+impl ScanState {
+    fn add_missing_include(&mut self, directive: &str) {
+        let name = directive.trim().to_string();
+        if !self.missing_includes.contains(&name) {
+            self.missing_includes.push(name);
+        }
+    }
+
+    fn missing_includes_note(&self) -> String {
+        if self.missing_includes.is_empty() {
+            return String::new();
+        }
+        format!("; headers not found: {}", self.missing_includes.join(", "))
+    }
+
+    fn for_triple(triple: Option<&str>) -> Self {
+        let mut macros: BTreeMap<String, MacroDef> = BTreeMap::new();
+        let insert_obj = |map: &mut BTreeMap<String, MacroDef>, name: &str, value: &str| {
+            map.insert(name.into(), MacroDef::Object(value.into()));
+        };
+        let triple = triple.map(str::to_ascii_lowercase);
+        let windows = triple
+            .as_deref()
+            .map_or(cfg!(windows), |t| t.contains("windows"));
+        let apple = triple
+            .as_deref()
+            .map_or(cfg!(target_vendor = "apple"), |t| {
+                t.contains("apple") || t.contains("darwin")
+            });
+        let linux = triple
+            .as_deref()
+            .map_or(cfg!(target_os = "linux"), |t| t.contains("linux"));
+        let arch = triple
+            .as_deref()
+            .and_then(|t| t.split('-').next())
+            .unwrap_or(if cfg!(target_arch = "x86_64") {
+                "x86_64"
+            } else if cfg!(target_arch = "x86") {
+                "i686"
+            } else if cfg!(target_arch = "aarch64") {
+                "aarch64"
+            } else if cfg!(target_arch = "arm") {
+                "arm"
+            } else if cfg!(target_arch = "wasm32") {
+                "wasm32"
+            } else {
+                ""
+            });
+        let model = triple
+            .as_deref()
+            .map_or_else(CTarget::host, CTarget::from_triple);
+        insert_obj(&mut macros, "__STDC__", "1");
+        insert_obj(&mut macros, "__STDC_VERSION__", "201710L");
+        insert_obj(&mut macros, "__STDC_HOSTED__", "1");
+        for (name, value) in [
+            ("__clang__", "1"),
+            ("__ORDER_LITTLE_ENDIAN__", "1234"),
+            ("__ORDER_BIG_ENDIAN__", "4321"),
+            ("__ORDER_PDP_ENDIAN__", "3412"),
+            ("__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__"),
+            ("__SIZEOF_SHORT__", "2"),
+            ("__SIZEOF_FLOAT__", "4"),
+            ("__SIZEOF_DOUBLE__", "8"),
+            ("__INT_MAX__", "2147483647"),
+            ("__SHRT_MAX__", "32767"),
+            ("__SCHAR_MAX__", "127"),
+            ("__LONG_LONG_MAX__", "9223372036854775807LL"),
+            ("__SIG_ATOMIC_MAX__", "2147483647"),
+            ("__SIG_ATOMIC_MIN__", "(-__SIG_ATOMIC_MAX__-1)"),
+            ("__SIG_ATOMIC_WIDTH__", "32"),
+        ] {
+            insert_obj(&mut macros, name, value);
+        }
+        macros.insert("__clang_major__".into(), MacroDef::MinVersion(17));
+        macros.insert("__clang_minor__".into(), MacroDef::MinVersion(0));
+        macros.insert("__clang_patchlevel__".into(), MacroDef::MinVersion(0));
+        macros.insert("__clang_version__".into(), MacroDef::Unknown);
+        macros.insert("__VERSION__".into(), MacroDef::Unknown);
+        let msvc = windows && triple.as_deref().is_none_or(|t| t.contains("msvc"));
+        if msvc {
+            macros.remove("__STDC__");
+            insert_obj(&mut macros, "_MSC_EXTENSIONS", "1");
+            macros.insert("_MSC_VER".into(), MacroDef::MinVersion(1900));
+            macros.insert("_MSC_FULL_VER".into(), MacroDef::MinVersion(0));
+            macros.insert("_MSC_BUILD".into(), MacroDef::MinVersion(0));
+        } else {
+            for (name, value) in [
+                ("__GNUC__", "4"),
+                ("__GNUC_MINOR__", "2"),
+                ("__GNUC_PATCHLEVEL__", "1"),
+            ] {
+                insert_obj(&mut macros, name, value);
+            }
+        }
+        if windows {
+            insert_obj(&mut macros, "_WIN32", "1");
+            if model.pointer_bits == 64 {
+                insert_obj(&mut macros, "_WIN64", "1");
+            }
+        }
+        if apple {
+            insert_obj(&mut macros, "__APPLE__", "1");
+            insert_obj(&mut macros, "__MACH__", "1");
+            insert_obj(&mut macros, "__STDC_NO_THREADS__", "1");
+        }
+        if linux {
+            insert_obj(&mut macros, "__linux__", "1");
+            insert_obj(&mut macros, "__linux", "1");
+            insert_obj(&mut macros, "__gnu_linux__", "1");
+        }
+        if !windows && !apple && !arch.starts_with("wasm") {
+            insert_obj(&mut macros, "__unix__", "1");
+            insert_obj(&mut macros, "__unix", "1");
+        }
+        if triple.as_deref().is_some_and(|t| t.contains("freebsd")) {
+            insert_obj(&mut macros, "__FreeBSD__", "1");
+        }
+        if triple.as_deref().is_some_and(|t| t.contains("netbsd")) {
+            insert_obj(&mut macros, "__NetBSD__", "1");
+        }
+        if triple.as_deref().is_some_and(|t| t.contains("openbsd")) {
+            insert_obj(&mut macros, "__OpenBSD__", "1");
+        }
+        if arch.starts_with("wasm") {
+            insert_obj(&mut macros, "__wasm__", "1");
+        }
+        if triple.as_deref().is_some_and(|t| t.contains("wasi")) {
+            insert_obj(&mut macros, "__wasi__", "1");
+        }
+        match arch {
+            "x86_64" | "amd64" => {
+                insert_obj(&mut macros, "__x86_64__", "1");
+                for name in ["__x86_64", "__amd64", "__amd64__"] {
+                    insert_obj(&mut macros, name, "1");
+                }
+                for name in [
+                    "__MMX__",
+                    "__SSE__",
+                    "__SSE2__",
+                    "__SSE_MATH__",
+                    "__SSE2_MATH__",
+                ] {
+                    insert_obj(&mut macros, name, "1");
+                }
+                if msvc {
+                    for name in ["_M_X64", "_M_AMD64"] {
+                        insert_obj(&mut macros, name, "100");
+                    }
+                    for name in ["_M_FP_CONTRACT", "_M_FP_PRECISE"] {
+                        insert_obj(&mut macros, name, "1");
+                    }
+                }
+            }
+            "i386" | "i586" | "i686" | "x86" => {
+                insert_obj(&mut macros, "__i386__", "1");
+                if msvc {
+                    insert_obj(&mut macros, "_M_IX86", "600");
+                }
+            }
+            "aarch64" | "arm64" => {
+                insert_obj(&mut macros, "__aarch64__", "1");
+                for name in [
+                    "__AARCH64EL__",
+                    "__AARCH64_CMODEL_SMALL__",
+                    "__ARM_64BIT_STATE",
+                    "__ARM_ARCH_ISA_A64",
+                    "__ARM_FEATURE_CLZ",
+                    "__ARM_FEATURE_DIRECTED_ROUNDING",
+                    "__ARM_FEATURE_DIV",
+                    "__ARM_FEATURE_FMA",
+                    "__ARM_FEATURE_IDIV",
+                    "__ARM_FEATURE_NUMERIC_MAXMIN",
+                    "__ARM_FEATURE_UNALIGNED",
+                    "__ARM_FP16_ARGS",
+                    "__ARM_FP16_FORMAT_IEEE",
+                    "__ARM_NEON",
+                    "__ARM_PCS_AAPCS64",
+                    "__ARM_PREFETCH_RANGE",
+                ] {
+                    insert_obj(&mut macros, name, "1");
+                }
+                insert_obj(&mut macros, "__ARM_ARCH", "8");
+                insert_obj(&mut macros, "__ARM_ARCH_PROFILE", "'A'");
+                insert_obj(&mut macros, "__ARM_ALIGN_MAX_STACK_PWR", "4");
+                insert_obj(&mut macros, "__ARM_FEATURE_LDREX", "0xF");
+                insert_obj(&mut macros, "__ARM_FP", "0xE");
+                insert_obj(&mut macros, "__ARM_NEON_FP", "0xE");
+                insert_obj(&mut macros, "__ARM_SIZEOF_MINIMAL_ENUM", "4");
+                insert_obj(&mut macros, "__ARM_SIZEOF_WCHAR_T", "4");
+                if msvc {
+                    insert_obj(&mut macros, "_M_ARM64", "1");
+                }
+                if apple {
+                    insert_obj(&mut macros, "__APPLE_CC__", "6000");
+                    insert_obj(&mut macros, "__ARM64_ARCH_8__", "1");
+                    insert_obj(&mut macros, "__AARCH64_SIMD__", "1");
+                    insert_obj(&mut macros, "__ARM_NEON__", "1");
+                    for name in ["__arm64", "__arm64__"] {
+                        insert_obj(&mut macros, name, "1");
+                    }
+                }
+            }
+            "arm" | "armv7" | "armv7a" => {
+                insert_obj(&mut macros, "__arm__", "1");
+            }
+            "wasm32" => {
+                insert_obj(&mut macros, "__wasm32__", "1");
+            }
+            "riscv64gc" | "riscv64" => {
+                insert_obj(&mut macros, "__riscv", "1");
+                insert_obj(&mut macros, "__riscv_xlen", "64");
+            }
+            _ => {}
+        }
+        macros.insert(
+            "__SIZEOF_POINTER__".into(),
+            MacroDef::Object((model.pointer_bits / 8).to_string()),
+        );
+        macros.insert(
+            "__SIZEOF_LONG__".into(),
+            MacroDef::Object((model.long_bits / 8).to_string()),
+        );
+        insert_obj(&mut macros, "__SIZEOF_INT__", "4");
+        insert_obj(&mut macros, "__SIZEOF_LONG_LONG__", "8");
+        insert_obj(&mut macros, "__CHAR_BIT__", "8");
+        for name in ["__SIZEOF_SIZE_T__", "__SIZEOF_PTRDIFF_T__"] {
+            macros.insert(
+                name.into(),
+                MacroDef::Object((model.pointer_bits / 8).to_string()),
+            );
+        }
+        insert_obj(
+            &mut macros,
+            "__SIZEOF_WCHAR_T__",
+            if windows { "2" } else { "4" },
+        );
+        insert_obj(
+            &mut macros,
+            "__SIZEOF_LONG_DOUBLE__",
+            if windows || (apple && matches!(arch, "aarch64" | "arm64")) {
+                "8"
+            } else {
+                "16"
+            },
+        );
+        if model.pointer_bits == 64 {
+            insert_obj(&mut macros, "__SIZEOF_INT128__", "16");
+        }
+        if !windows && !apple && matches!(arch, "x86_64" | "amd64") {
+            insert_obj(&mut macros, "__SIZEOF_FLOAT128__", "16");
+        }
+        let unsigned_char = !windows
+            && !apple
+            && (arch.starts_with("aarch64")
+                || arch.starts_with("arm")
+                || arch.starts_with("riscv"));
+        if unsigned_char {
+            insert_obj(&mut macros, "__CHAR_UNSIGNED__", "1");
+        }
+        let unsigned_wchar = windows || (!apple && arch.starts_with("aarch64"));
+        if unsigned_wchar {
+            insert_obj(&mut macros, "__WCHAR_UNSIGNED__", "1");
+        }
+        insert_obj(
+            &mut macros,
+            "__WCHAR_MAX__",
+            if windows {
+                "65535"
+            } else if unsigned_wchar {
+                "4294967295U"
+            } else {
+                "2147483647"
+            },
+        );
+        insert_obj(
+            &mut macros,
+            "__LONG_MAX__",
+            if model.long_bits == 64 {
+                "9223372036854775807L"
+            } else {
+                "2147483647L"
+            },
+        );
+        let signed64 = if model.long_bits == 64 {
+            "9223372036854775807L"
+        } else {
+            "9223372036854775807LL"
+        };
+        let unsigned64 = if model.long_bits == 64 {
+            "18446744073709551615UL"
+        } else {
+            "18446744073709551615ULL"
+        };
+        for (bits, signed, unsigned) in [
+            (8, "127", "255"),
+            (16, "32767", "65535"),
+            (32, "2147483647", "4294967295U"),
+            (64, signed64, unsigned64),
+        ] {
+            for prefix in ["", "_FAST", "_LEAST"] {
+                macros.insert(
+                    format!("__INT{prefix}{bits}_MAX__"),
+                    MacroDef::Object(signed.into()),
+                );
+                macros.insert(
+                    format!("__UINT{prefix}{bits}_MAX__"),
+                    MacroDef::Object(unsigned.into()),
+                );
+                if !prefix.is_empty() {
+                    macros.insert(
+                        format!("__INT{prefix}{bits}_WIDTH__"),
+                        MacroDef::Object(bits.to_string()),
+                    );
+                }
+            }
+        }
+        for (name, value) in [
+            ("__INTMAX_MAX__", signed64),
+            ("__UINTMAX_MAX__", unsigned64),
+            (
+                "__INTPTR_MAX__",
+                if model.pointer_bits == 64 {
+                    signed64
+                } else {
+                    "2147483647"
+                },
+            ),
+            (
+                "__PTRDIFF_MAX__",
+                if model.pointer_bits == 64 {
+                    signed64
+                } else {
+                    "2147483647"
+                },
+            ),
+            (
+                "__UINTPTR_MAX__",
+                if model.pointer_bits == 64 {
+                    unsigned64
+                } else {
+                    "4294967295U"
+                },
+            ),
+            (
+                "__SIZE_MAX__",
+                if model.pointer_bits == 64 {
+                    unsigned64
+                } else {
+                    "4294967295U"
+                },
+            ),
+            (
+                "__WINT_MAX__",
+                if windows {
+                    "65535"
+                } else if apple {
+                    "2147483647"
+                } else {
+                    "4294967295U"
+                },
+            ),
+            (
+                "__WINT_MIN__",
+                if windows {
+                    "0"
+                } else if apple {
+                    "(-__WINT_MAX__-1)"
+                } else {
+                    "0U"
+                },
+            ),
+            (
+                "__WCHAR_MIN__",
+                if unsigned_wchar {
+                    "0"
+                } else {
+                    "(-__WCHAR_MAX__-1)"
+                },
+            ),
+        ] {
+            insert_obj(&mut macros, name, value);
+        }
+        for (name, value) in [
+            ("__INT_WIDTH__", 32),
+            ("__SHRT_WIDTH__", 16),
+            ("__LLONG_WIDTH__", 64),
+            ("__INTMAX_WIDTH__", 64),
+            ("__UINTMAX_WIDTH__", 64),
+            ("__BOOL_WIDTH__", 1),
+            ("__LONG_WIDTH__", model.long_bits),
+            ("__POINTER_WIDTH__", model.pointer_bits),
+            ("__SIZE_WIDTH__", model.pointer_bits),
+            ("__PTRDIFF_WIDTH__", model.pointer_bits),
+            ("__INTPTR_WIDTH__", model.pointer_bits),
+            ("__UINTPTR_WIDTH__", model.pointer_bits),
+            ("__WCHAR_WIDTH__", if windows { 16 } else { 32 }),
+            ("__WINT_WIDTH__", if windows { 16 } else { 32 }),
+            ("__SIZEOF_WINT_T__", if windows { 2 } else { 4 }),
+        ] {
+            macros.insert(name.into(), MacroDef::Object(value.to_string()));
+        }
+        if model.pointer_bits == 64 && !windows {
+            insert_obj(&mut macros, "__LP64__", "1");
+            insert_obj(&mut macros, "_LP64", "1");
+        }
+        if model.pointer_bits == 32 {
+            insert_obj(&mut macros, "__ILP32__", "1");
+        }
+        let table_target = match (arch, windows, linux, apple) {
+            ("x86_64" | "amd64", true, _, _) => Some("x86_64-pc-windows-msvc"),
+            ("x86_64" | "amd64", _, true, _) => Some("x86_64-unknown-linux-gnu"),
+            ("aarch64" | "arm64", _, true, _) => Some("aarch64-unknown-linux-gnu"),
+            ("aarch64" | "arm64", _, _, true) => Some("aarch64-apple-darwin"),
+            ("riscv64" | "riscv64gc", _, true, _) => Some("riscv64gc-unknown-linux-gnu"),
+            _ => None,
+        };
+        let mut uncertain_definitions = BTreeSet::new();
+        if let Some(target) = table_target {
+            let entries: Vec<_> = include_str!("clang_predefined.txt")
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.splitn(4, '\t');
+                    (fields.next()? == target).then(|| {
+                        (
+                            fields.next().unwrap_or(""),
+                            fields.next().unwrap_or(""),
+                            fields.next().unwrap_or(""),
+                        )
+                    })
+                })
+                .collect();
+            let names: BTreeSet<_> = entries.iter().map(|(name, _, _)| *name).collect();
+            let version_values: BTreeMap<_, _> = macros
+                .iter()
+                .filter(|(name, _)| {
+                    matches!(
+                        name.as_str(),
+                        "__clang_major__"
+                            | "__clang_minor__"
+                            | "__clang_patchlevel__"
+                            | "__clang_version__"
+                            | "__VERSION__"
+                            | "_MSC_VER"
+                            | "_MSC_FULL_VER"
+                            | "_MSC_BUILD"
+                    )
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            macros.clear();
+            for (name, stability, value) in entries {
+                if stability == "P" {
+                    uncertain_definitions.insert(name.to_string());
+                    continue;
+                }
+                let def = if stability == "V" {
+                    MacroDef::Unknown
+                } else if value == "__avocet_function_macro__" {
+                    MacroDef::FunctionUnknown
+                } else if value.is_empty() {
+                    MacroDef::Object(String::new())
+                } else {
+                    let integer = tokenize(value).iter().all(|t| match t {
+                        Tok::Number(n) => parse_c_int_literal(n).is_some(),
+                        Tok::Ident(n) => names.contains(n.as_str()),
+                        Tok::Punct(c) => "()+-*/%<>=!~&|^?:".contains(*c),
+                        _ => false,
+                    });
+                    if integer {
+                        MacroDef::Object(value.into())
+                    } else {
+                        MacroDef::Unknown
+                    }
+                };
+                macros.insert(name.into(), def);
+            }
+            macros.extend(version_values);
+        }
+        // Dynamic built-in macros not listed in `clang -dM`: defined with unknown values.
+        for name in [
+            "__DATE__",
+            "__TIME__",
+            "__FILE__",
+            "__LINE__",
+            "__TIMESTAMP__",
+            "__COUNTER__",
+            "__INCLUDE_LEVEL__",
+            "__BASE_FILE__",
+            "__FILE_NAME__",
+            "__FLT_EVAL_METHOD__",
+        ] {
+            macros.insert(name.into(), MacroDef::Unknown);
+        }
+        for name in [
+            "__has_include",
+            "__has_include_next",
+            "__has_attribute",
+            "__has_builtin",
+            "__has_feature",
+            "__has_extension",
+            "__has_declspec_attribute",
+            "__has_warning",
+            "__is_identifier",
+            "__building_module",
+            "__is_target_arch",
+            "__is_target_vendor",
+            "__is_target_os",
+            "__is_target_environment",
+            "__is_target_variant_os",
+            "__is_target_variant_environment",
+            "_Pragma",
+        ] {
+            macros.insert(name.into(), MacroDef::BuiltinOp);
+        }
+        if msvc {
+            for name in ["__pragma", "__identifier"] {
+                macros.insert(name.into(), MacroDef::BuiltinOp);
+            }
+        }
+        // Absent from some supported clang releases or language modes.
+        for name in [
+            "__has_c_attribute",
+            "__has_embed",
+            "__has_constexpr_builtin",
+        ] {
+            uncertain_definitions.insert(name.into());
+        }
+        Self {
+            macros,
+            defines: Vec::new(),
+            pragma_once: BTreeSet::new(),
+            current_path: None,
+            include_dirs: Vec::new(),
+            active_files: BTreeSet::new(),
+            include_visits: BTreeSet::new(),
+            include_attempts: BTreeSet::new(),
+            missing_includes: Vec::new(),
+            explicitly_undefined: BTreeSet::new(),
+            uncertain_definitions,
+            trigraphs: !msvc,
+            char_unsigned: unsigned_char,
+            wchar_unsigned: unsigned_wchar,
+        }
+    }
 }
 
 fn scan_file(
     path: &Path,
     include_dirs: &[PathBuf],
-    visited: &mut BTreeSet<PathBuf>,
+    state: &mut ScanState,
     depth: usize,
 ) -> io::Result<(String, Vec<String>)> {
     const MAX_INCLUDE_DEPTH: usize = 32;
-    if depth > MAX_INCLUDE_DEPTH || !visited.insert(path.canonicalize()?) {
+    if depth > MAX_INCLUDE_DEPTH {
+        return Err(io::Error::other(format!(
+            "C header include depth exceeds {MAX_INCLUDE_DEPTH}: {}",
+            path.display()
+        )));
+    }
+    let canonical = path.canonicalize()?;
+    if state.pragma_once.contains(&canonical) || state.active_files.contains(&canonical) {
         return Ok((String::new(), Vec::new()));
     }
-    scan_source(&fs::read_to_string(path)?, |directive, out, defines| {
+    state.include_visits.insert(canonical.clone());
+    state.active_files.insert(canonical.clone());
+    let saved_defines = state.defines.len();
+    let text = fs::read_to_string(path)?;
+    let previous_path = state.current_path.replace(canonical.clone());
+    let (out, _) = scan_source(&text, state, |directive, state, out, depth| {
         let (name, closing, from_dir) = match directive.as_bytes().first() {
             Some(b'"') => (&directive[1..], '"', path.parent()),
             Some(b'<') => (&directive[1..], '>', None),
-            _ => return Ok(()),
+            _ => {
+                state.add_missing_include(directive);
+                return Ok(());
+            }
         };
-        if let Some((name, _)) = name.split_once(closing)
-            && let Some(include) = resolve_header(name, from_dir, include_dirs)
-        {
-            let (text, nested_defines) = scan_file(&include, include_dirs, visited, depth + 1)?;
-            out.push_str(&text);
-            out.push('\n');
-            defines.extend(nested_defines);
+        if let Some((name, _)) = name.split_once(closing) {
+            if let Some(include) = resolve_header(name, from_dir, include_dirs) {
+                let (text, _) = scan_file(&include, include_dirs, state, depth + 1)?;
+                out.push_str(&text);
+                out.push('\n');
+            } else {
+                unresolved_include(directive, state);
+            }
+        } else {
+            state.add_missing_include(directive);
         }
         Ok(())
     })
+    .map_err(|error: io::Error| io::Error::other(format!("{}: {error}", path.display())))?;
+    state.current_path = previous_path;
+    state.active_files.remove(&canonical);
+    Ok((
+        out,
+        state
+            .defines
+            .get(saved_defines..)
+            .unwrap_or_default()
+            .to_vec(),
+    ))
+}
+
+fn standard_c_header(name: &str) -> bool {
+    matches!(
+        name,
+        "assert.h"
+            | "complex.h"
+            | "ctype.h"
+            | "errno.h"
+            | "fenv.h"
+            | "float.h"
+            | "inttypes.h"
+            | "iso646.h"
+            | "limits.h"
+            | "locale.h"
+            | "math.h"
+            | "setjmp.h"
+            | "signal.h"
+            | "stdalign.h"
+            | "stdarg.h"
+            | "stdatomic.h"
+            | "stdbool.h"
+            | "stddef.h"
+            | "stdint.h"
+            | "stdio.h"
+            | "stdlib.h"
+            | "stdnoreturn.h"
+            | "string.h"
+            | "tgmath.h"
+            | "threads.h"
+            | "time.h"
+            | "uchar.h"
+            | "wchar.h"
+            | "wctype.h"
+    )
+}
+
+fn unresolved_include(arg: &str, state: &mut ScanState) {
+    let name = arg
+        .trim()
+        .trim_start_matches(['<', '"'])
+        .split(['>', '"'])
+        .next()
+        .unwrap_or("");
+    if name == "stdarg.h" {
+        for key in ["va_start", "va_arg", "va_end", "va_copy"] {
+            state.macros.insert(key.into(), MacroDef::FunctionUnknown);
+        }
+        return;
+    }
+    if name == "stddef.h" {
+        state.macros.insert("NULL".into(), MacroDef::Unknown);
+        state
+            .macros
+            .insert("offsetof".into(), MacroDef::FunctionUnknown);
+        return;
+    }
+    if !matches!(name, "stdint.h" | "limits.h" | "stddef.h") {
+        state.add_missing_include(arg);
+        return;
+    }
+    let long64 = matches!(
+        state.macros.get("__SIZEOF_LONG__"),
+        Some(MacroDef::Object(v)) if v == "8"
+    );
+    let ptr64 = matches!(
+        state.macros.get("__SIZEOF_POINTER__"),
+        Some(MacroDef::Object(v)) if v == "8"
+    );
+    let wchar = match state.macros.get("__WCHAR_MAX__") {
+        Some(MacroDef::Object(v)) => v.clone(),
+        _ => "2147483647".into(),
+    };
+    let char_min = if state.macros.contains_key("__CHAR_UNSIGNED__") {
+        "0"
+    } else {
+        "(-127-1)"
+    };
+    let values = [
+        ("CHAR_BIT", "8"),
+        ("SCHAR_MAX", "127"),
+        ("SCHAR_MIN", "(-127-1)"),
+        ("UCHAR_MAX", "255"),
+        ("CHAR_MIN", char_min),
+        ("CHAR_MAX", if char_min == "0" { "255" } else { "127" }),
+        ("MB_LEN_MAX", "__avocet_unknown"),
+        ("SHRT_MAX", "32767"),
+        ("SHRT_MIN", "(-32767-1)"),
+        ("USHRT_MAX", "65535"),
+        ("INT_MAX", "2147483647"),
+        ("INT_MIN", "(-2147483647-1)"),
+        ("UINT_MAX", "4294967295U"),
+        (
+            "LONG_MAX",
+            if long64 {
+                "9223372036854775807L"
+            } else {
+                "2147483647L"
+            },
+        ),
+        ("LONG_MIN", "(-LONG_MAX-1)"),
+        (
+            "ULONG_MAX",
+            if long64 {
+                "18446744073709551615UL"
+            } else {
+                "4294967295UL"
+            },
+        ),
+        ("LLONG_MAX", "9223372036854775807LL"),
+        ("LLONG_MIN", "(-LLONG_MAX-1)"),
+        ("ULLONG_MAX", "18446744073709551615ULL"),
+        ("INT8_MAX", "127"),
+        ("UINT8_MAX", "255"),
+        ("INT16_MAX", "32767"),
+        ("UINT16_MAX", "65535"),
+        ("INT32_MAX", "2147483647"),
+        ("UINT32_MAX", "4294967295U"),
+        ("INT64_MAX", "9223372036854775807LL"),
+        ("UINT64_MAX", "18446744073709551615ULL"),
+        ("INT8_MIN", "(-INT8_MAX-1)"),
+        ("INT16_MIN", "(-INT16_MAX-1)"),
+        ("INT32_MIN", "(-INT32_MAX-1)"),
+        ("INT64_MIN", "(-INT64_MAX-1)"),
+        ("INTMAX_MAX", "9223372036854775807LL"),
+        ("INTMAX_MIN", "(-INTMAX_MAX-1)"),
+        ("UINTMAX_MAX", "18446744073709551615ULL"),
+        (
+            "INTPTR_MAX",
+            if ptr64 {
+                "9223372036854775807LL"
+            } else {
+                "2147483647"
+            },
+        ),
+        ("INTPTR_MIN", "(-INTPTR_MAX-1)"),
+        (
+            "UINTPTR_MAX",
+            if ptr64 {
+                "18446744073709551615ULL"
+            } else {
+                "4294967295U"
+            },
+        ),
+        (
+            "PTRDIFF_MAX",
+            if ptr64 {
+                "9223372036854775807LL"
+            } else {
+                "2147483647"
+            },
+        ),
+        ("PTRDIFF_MIN", "(-PTRDIFF_MAX-1)"),
+        (
+            "SIZE_MAX",
+            if ptr64 {
+                "18446744073709551615ULL"
+            } else {
+                "4294967295U"
+            },
+        ),
+        ("WCHAR_MAX", &wchar),
+        (
+            "WCHAR_MIN",
+            if state.macros.contains_key("__WCHAR_UNSIGNED__") {
+                "0"
+            } else {
+                "(-WCHAR_MAX-1)"
+            },
+        ),
+        ("WINT_MAX", "__WINT_MAX__"),
+        ("WINT_MIN", "__WINT_MIN__"),
+        ("SIG_ATOMIC_MAX", "__SIG_ATOMIC_MAX__"),
+        ("SIG_ATOMIC_MIN", "__SIG_ATOMIC_MIN__"),
+    ];
+    for (key, value) in values {
+        let limits = matches!(
+            key,
+            "CHAR_BIT"
+                | "SCHAR_MAX"
+                | "SCHAR_MIN"
+                | "UCHAR_MAX"
+                | "CHAR_MIN"
+                | "CHAR_MAX"
+                | "MB_LEN_MAX"
+                | "SHRT_MAX"
+                | "SHRT_MIN"
+                | "USHRT_MAX"
+                | "INT_MAX"
+                | "INT_MIN"
+                | "UINT_MAX"
+                | "LONG_MAX"
+                | "LONG_MIN"
+                | "ULONG_MAX"
+                | "LLONG_MAX"
+                | "LLONG_MIN"
+                | "ULLONG_MAX"
+        );
+        if (name == "limits.h" && limits) || (name == "stdint.h" && !limits) {
+            let def = if value == "__avocet_unknown" {
+                MacroDef::Unknown
+            } else {
+                MacroDef::Object(value.into())
+            };
+            state.macros.insert(key.into(), def);
+        }
+    }
+    if name == "stdint.h" {
+        for bits in [8, 16, 32, 64] {
+            for family in ["LEAST", "FAST"] {
+                for suffix in ["MAX", "MIN"] {
+                    let key = format!("INT_{family}{bits}_{suffix}");
+                    let def = if family == "LEAST" {
+                        MacroDef::Object(format!("INT{bits}_{suffix}"))
+                    } else {
+                        MacroDef::Unknown
+                    };
+                    state.macros.insert(key, def);
+                }
+                state.macros.insert(
+                    format!("UINT_{family}{bits}_MAX"),
+                    if family == "LEAST" {
+                        MacroDef::Object(format!("UINT{bits}_MAX"))
+                    } else {
+                        MacroDef::Unknown
+                    },
+                );
+            }
+        }
+    }
 }
 
 fn project_header(cleaned: &str, defines: &[String], target: CTarget) -> CHeader {
@@ -760,90 +1643,1010 @@ enum Tok {
 }
 
 /// Removes comments, collects defines and resolves includes at their source positions.
-fn scan_source<E>(
+fn scan_source(
     src: &str,
-    mut include: impl FnMut(&str, &mut String, &mut Vec<String>) -> Result<(), E>,
-) -> Result<(String, Vec<String>), E> {
+    state: &mut ScanState,
+    mut include: impl FnMut(&str, &mut ScanState, &mut String, usize) -> io::Result<()>,
+) -> io::Result<(String, Vec<String>)> {
+    let lines = logical_lines(src, state.trigraphs);
     let mut out = String::with_capacity(src.len());
-    let mut defines = Vec::new();
-    let bytes: Vec<char> = src.chars().collect();
+    scan_range(&lines, 0, lines.len(), state, &mut out, &mut include, 0)?;
+    Ok((out, state.defines.clone()))
+}
+
+#[derive(Clone)]
+struct ScanLine {
+    line: usize,
+    text: String,
+    directive: Option<String>,
+}
+
+fn replace_trigraphs(src: &str) -> Vec<char> {
+    let raw: Vec<char> = src.chars().collect();
+    let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;
-    let mut at_line_start = true;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == '/' && bytes.get(i + 1) == Some(&'*') {
-            i += 2;
-            while i < bytes.len() && !(bytes[i] == '*' && bytes.get(i + 1) == Some(&'/')) {
-                i += 1;
-            }
-            i += 2;
-            out.push(' ');
-            continue;
-        }
-        if c == '/' && bytes.get(i + 1) == Some(&'/') {
-            while i < bytes.len() && bytes[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if at_line_start && c == '#' {
-            // Preprocessor directive, honoring `\` line continuations and stripping comments.
-            let mut directive = String::new();
+    while i < raw.len() {
+        let trigraph = match raw.get(i..i + 3) {
+            Some(['?', '?', '=']) => Some('#'),
+            Some(['?', '?', '(']) => Some('['),
+            Some(['?', '?', '/']) => Some('\\'),
+            Some(['?', '?', ')']) => Some(']'),
+            Some(['?', '?', '\'']) => Some('^'),
+            Some(['?', '?', '<']) => Some('{'),
+            Some(['?', '?', '!']) => Some('|'),
+            Some(['?', '?', '>']) => Some('}'),
+            Some(['?', '?', '-']) => Some('~'),
+            _ => None,
+        };
+        if let Some(ch) = trigraph {
+            out.push(ch);
+            i += 3;
+        } else {
+            out.push(raw[i]);
             i += 1;
-            while i < bytes.len() {
-                if bytes[i] == '\\' && matches!(bytes.get(i + 1), Some('\n') | Some('\r')) {
-                    i += 1;
-                    while i < bytes.len() && matches!(bytes[i], '\r' | '\n') {
-                        i += 1;
-                        if bytes.get(i - 1) == Some(&'\n') {
-                            break;
-                        }
-                    }
-                    directive.push(' ');
-                    continue;
-                }
-                if bytes[i] == '/' && bytes.get(i + 1) == Some(&'*') {
-                    i += 2;
-                    while i < bytes.len() && !(bytes[i] == '*' && bytes.get(i + 1) == Some(&'/')) {
-                        i += 1;
-                    }
-                    i += 2;
-                    directive.push(' ');
-                    continue;
-                }
-                if bytes[i] == '/' && bytes.get(i + 1) == Some(&'/') {
-                    while i < bytes.len() && bytes[i] != '\n' {
-                        i += 1;
-                    }
-                    break;
-                }
-                if bytes[i] == '\n' {
-                    break;
-                }
-                directive.push(bytes[i]);
+        }
+    }
+    out
+}
+
+fn logical_lines(src: &str, trigraphs: bool) -> Vec<ScanLine> {
+    let input = if trigraphs {
+        replace_trigraphs(src)
+    } else {
+        src.chars().collect()
+    };
+    let mut spliced = Vec::new();
+    let mut line = 1;
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == '\\' && input.get(i + 1) == Some(&'\n') {
+            line += 1;
+            i += 2;
+            continue;
+        }
+        if input[i] == '\\' && input.get(i + 1) == Some(&'\r') && input.get(i + 2) == Some(&'\n') {
+            line += 1;
+            i += 3;
+            continue;
+        }
+        spliced.push((input[i], line));
+        if input[i] == '\n' {
+            line += 1;
+        }
+        i += 1;
+    }
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut start = 1;
+    let mut quote = None;
+    let mut i = 0;
+    while i < spliced.len() {
+        let (c, physical_line) = spliced[i];
+        if quote.is_none() && c == '/' && spliced.get(i + 1).is_some_and(|p| p.0 == '*') {
+            text.push(' ');
+            i += 2;
+            while i + 1 < spliced.len() && !(spliced[i].0 == '*' && spliced[i + 1].0 == '/') {
                 i += 1;
             }
-            let trimmed = directive.trim_start();
-            if let Some(rest) = trimmed.strip_prefix("define")
-                && rest.starts_with(char::is_whitespace)
-            {
-                defines.push(rest.trim().to_string());
-            } else if let Some(rest) = trimmed.strip_prefix("include")
-                && (rest.starts_with(char::is_whitespace) || rest.starts_with(['"', '<']))
-            {
-                include(rest.trim_start(), &mut out, &mut defines)?;
+            i = (i + 2).min(spliced.len());
+            continue;
+        }
+        if quote.is_none() && c == '/' && spliced.get(i + 1).is_some_and(|p| p.0 == '/') {
+            text.push(' ');
+            i += 2;
+            while i < spliced.len() && spliced[i].0 != '\n' {
+                i += 1;
             }
             continue;
         }
         if c == '\n' {
-            at_line_start = true;
-        } else if !c.is_whitespace() {
-            at_line_start = false;
+            let trimmed = text.trim_start();
+            let directive = trimmed
+                .strip_prefix('#')
+                .or_else(|| trimmed.strip_prefix("%:"))
+                .map(|s| s.trim().to_string());
+            out.push(ScanLine {
+                line: start,
+                text: std::mem::take(&mut text),
+                directive,
+            });
+            start = physical_line + 1;
+            quote = None;
+            i += 1;
+            continue;
         }
-        out.push(c);
+        text.push(c);
+        if quote.is_some() && c == '\\' {
+            if let Some((next, _)) = spliced.get(i + 1) {
+                text.push(*next);
+                i += 1;
+            }
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && (c == '"' || c == '\'') {
+            quote = Some(c);
+        }
         i += 1;
     }
-    Ok((out, defines))
+    if !text.is_empty() {
+        let trimmed = text.trim_start();
+        let directive = trimmed
+            .strip_prefix('#')
+            .or_else(|| trimmed.strip_prefix("%:"))
+            .map(|s| s.trim().to_string());
+        out.push(ScanLine {
+            line: start,
+            text,
+            directive,
+        });
+    }
+    out
+}
+
+fn directive_parts(d: &str) -> (&str, &str) {
+    let end = d
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(d.len());
+    (&d[..end], d[end..].trim())
+}
+
+fn scan_range(
+    lines: &[ScanLine],
+    start: usize,
+    end: usize,
+    state: &mut ScanState,
+    out: &mut String,
+    include: &mut impl FnMut(&str, &mut ScanState, &mut String, usize) -> io::Result<()>,
+    depth: usize,
+) -> io::Result<()> {
+    let mut i = start;
+    while i < end {
+        let Some(d) = &lines[i].directive else {
+            out.push_str(&lines[i].text);
+            out.push('\n');
+            i += 1;
+            continue;
+        };
+        let (kind, arg) = directive_parts(d);
+        if matches!(kind, "if" | "ifdef" | "ifndef") {
+            let group = i;
+            let mut branches: Vec<(Option<String>, usize, usize)> = Vec::new();
+            let mut cond = Some(format!("{kind} {arg}"));
+            let mut begin = i + 1;
+            let mut nesting = 0usize;
+            i += 1;
+            while i < end {
+                if let Some(d) = &lines[i].directive {
+                    let (k, a) = directive_parts(d);
+                    if matches!(k, "if" | "ifdef" | "ifndef") {
+                        nesting += 1;
+                    } else if k == "endif" {
+                        if nesting == 0 {
+                            branches.push((cond, begin, i));
+                            break;
+                        }
+                        nesting -= 1;
+                    } else if nesting == 0 && matches!(k, "elif" | "elifdef" | "elifndef" | "else")
+                    {
+                        branches.push((cond, begin, i));
+                        cond = if k == "else" {
+                            None
+                        } else {
+                            Some(format!(
+                                "{} {a}",
+                                match k {
+                                    "elifdef" => "ifdef",
+                                    "elifndef" => "ifndef",
+                                    _ => "if",
+                                }
+                            ))
+                        };
+                        begin = i + 1;
+                    }
+                }
+                i += 1;
+            }
+            if i == end {
+                return Err(io::Error::other(format!(
+                    "{}: unterminated C conditional at line {}",
+                    state
+                        .current_path
+                        .as_deref()
+                        .unwrap_or(Path::new("<header>"))
+                        .display(),
+                    lines[group].line
+                )));
+            }
+            let close = i;
+            let initial = state.clone();
+            let mut can = true;
+            let mut unknown = false;
+            let mut unknown_condition = None;
+            let mut has_else = false;
+            let mut candidates = Vec::new();
+            for (n, (c, _, _)) in branches.iter().enumerate() {
+                let Some(c) = c else {
+                    has_else = true;
+                    if can {
+                        candidates.push(n);
+                    }
+                    can = false;
+                    break;
+                };
+                match eval_pp_condition(c, &initial) {
+                    Some(true) if can => {
+                        candidates.push(n);
+                        can = false;
+                        break;
+                    }
+                    Some(false) => {}
+                    None if can => {
+                        candidates.push(n);
+                        unknown = true;
+                        unknown_condition.get_or_insert_with(|| c.clone());
+                    }
+                    _ => {}
+                }
+            }
+            if can && !has_else {
+                candidates.push(branches.len());
+            }
+            if unknown {
+                let mut results = Vec::new();
+                for n in candidates {
+                    let mut s = initial.clone();
+                    let mut text = String::new();
+                    if n < branches.len() {
+                        scan_range(
+                            lines,
+                            branches[n].1,
+                            branches[n].2,
+                            &mut s,
+                            &mut text,
+                            include,
+                            depth,
+                        )?;
+                    }
+                    results.push((s, text));
+                }
+                if let Some((chosen, text)) = results.first() {
+                    let tokens = tokenize(text);
+                    if results
+                        .iter()
+                        .skip(1)
+                        .any(|(s, t)| s != chosen || tokenize(t) != tokens)
+                    {
+                        let condition = unknown_condition.as_deref().unwrap_or("#else");
+                        return Err(io::Error::other(format!(
+                            "indeterminate C conditional at line {} ({condition}) has different branch results{}",
+                            lines[group].line,
+                            initial.missing_includes_note()
+                        )));
+                    }
+                    *state = chosen.clone();
+                    out.push_str(text);
+                }
+            } else if let Some(n) = candidates.first().copied()
+                && n < branches.len()
+            {
+                scan_range(
+                    lines,
+                    branches[n].1,
+                    branches[n].2,
+                    state,
+                    out,
+                    include,
+                    depth,
+                )?;
+            }
+            i = close + 1;
+            continue;
+        }
+        if matches!(kind, "elif" | "elifdef" | "elifndef" | "else" | "endif") {
+            return Err(io::Error::other(format!(
+                "{}: unmatched #{kind} at line {}",
+                state
+                    .current_path
+                    .as_deref()
+                    .unwrap_or(Path::new("<header>"))
+                    .display(),
+                lines[i].line
+            )));
+        }
+        match kind {
+            "define" => {
+                if let Some((name, value, function)) = parse_macro_definition(arg) {
+                    let has_value = !value.is_empty();
+                    let def = if function {
+                        parse_function_macro_def(value, state.char_unsigned, state.wchar_unsigned)
+                    } else {
+                        MacroDef::Object(value.to_string())
+                    };
+                    state.macros.insert(name.into(), def);
+                    state.explicitly_undefined.remove(name);
+                    state.uncertain_definitions.remove(name);
+                    state
+                        .defines
+                        .retain(|d| d.split_whitespace().next() != Some(name));
+                    if !function && has_value {
+                        state.defines.push(format!("{name} {value}"));
+                    }
+                }
+            }
+            "undef" => {
+                let name = arg.split_whitespace().next().unwrap_or("");
+                state.macros.remove(name);
+                state.explicitly_undefined.insert(name.into());
+                state.uncertain_definitions.remove(name);
+                state
+                    .defines
+                    .retain(|d| d.split_whitespace().next() != Some(name));
+            }
+            "include" => {
+                state.include_attempts.insert(arg.to_string());
+                include(arg, state, out, depth)?;
+            }
+            "pragma" if arg == "once" => {
+                if let Some(path) = &state.current_path {
+                    state.pragma_once.insert(path.clone());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn is_c_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn parse_macro_definition(arg: &str) -> Option<(&str, &str, bool)> {
+    let end = arg
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(arg.len());
+    let name = &arg[..end];
+    let function = arg.as_bytes().get(end) == Some(&b'(');
+    let value = arg[end..].trim();
+    is_c_ident(name).then_some((name, value, function))
+}
+
+fn parse_function_macro_def(tail: &str, char_unsigned: bool, wchar_unsigned: bool) -> MacroDef {
+    let Some(rest) = tail.strip_prefix('(') else {
+        return MacroDef::FunctionUnknown;
+    };
+    let Some(close) = rest.find(')') else {
+        return MacroDef::FunctionUnknown;
+    };
+    let params_str = rest[..close].trim();
+    let body_str = rest[close + 1..].trim();
+    let mut params = Vec::new();
+    if !params_str.is_empty() {
+        let mut seen = BTreeSet::new();
+        for part in params_str.split(',') {
+            let p = part.trim();
+            if !is_c_ident(p) || p == "__VA_ARGS__" || !seen.insert(p) {
+                return MacroDef::FunctionUnknown;
+            }
+            params.push(p.to_string());
+        }
+    }
+    let body = pp_tokenize(body_str, char_unsigned, wchar_unsigned);
+    let unsupported = body.iter().any(|tok| match tok {
+        PpTok::Op("#" | "##") | PpTok::Ellipsis => true,
+        PpTok::Ident(s) => matches!(s.as_str(), "defined" | "__VA_ARGS__" | "__VA_OPT__"),
+        _ => false,
+    });
+    if unsupported {
+        MacroDef::FunctionUnknown
+    } else {
+        MacroDef::Function { params, body }
+    }
+}
+
+fn uncertain_predefined(name: &str, state: &ScanState) -> bool {
+    !state.explicitly_undefined.contains(name) && state.uncertain_definitions.contains(name)
+}
+
+fn may_be_defined(name: &str, state: &ScanState) -> bool {
+    // C17 6.10.8.3: a C compiler does not define `__cplusplus` and no header may define it.
+    name != "__cplusplus"
+        && !state.explicitly_undefined.contains(name)
+        && (!state.missing_includes.is_empty() || uncertain_predefined(name, state))
+}
+
+fn eval_pp_condition(expr: &str, state: &ScanState) -> Option<bool> {
+    let text = expr.trim();
+    if let Some(rest) = text.strip_prefix("ifdef")
+        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    {
+        let name = rest.trim();
+        if !is_c_ident(name) {
+            return None;
+        }
+        return if state.macros.contains_key(name) {
+            Some(true)
+        } else if may_be_defined(name, state) {
+            None
+        } else {
+            Some(false)
+        };
+    }
+    if let Some(rest) = text.strip_prefix("ifndef")
+        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    {
+        let name = rest.trim();
+        if !is_c_ident(name) {
+            return None;
+        }
+        return if state.macros.contains_key(name) {
+            Some(false)
+        } else if uncertain_predefined(name, state) {
+            None
+        } else {
+            Some(true)
+        };
+    }
+    let body = if let Some(rest) = text.strip_prefix("if")
+        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    {
+        rest
+    } else {
+        text
+    };
+    let initial_toks = pp_tokenize(body, state.char_unsigned, state.wchar_unsigned);
+    let queue: VecDeque<PpItem> = initial_toks
+        .into_iter()
+        .map(|t| (t, HideSet::new()))
+        .collect();
+    let mut steps = 0usize;
+    let expanded = expand_pp_stream(queue, state, &mut steps)?;
+    let final_toks: Vec<PpTok> = expanded
+        .into_iter()
+        .map(|(tok, _)| match tok {
+            PpTok::Ident(name) if name.starts_with("__avocet_") => PpTok::Ident(name),
+            PpTok::Ident(name) => {
+                if state.macros.contains_key(&name) || !may_be_defined(&name, state) {
+                    PpTok::Number("0".into())
+                } else {
+                    PpTok::Ident("__avocet_unknown".into())
+                }
+            }
+            other => other,
+        })
+        .collect();
+    let long_bits = match state.macros.get("__SIZEOF_LONG__") {
+        Some(MacroDef::Object(s)) => s.parse::<u8>().unwrap_or(8) * 8,
+        _ => 64,
+    };
+    eval_uncertain_condition(&final_toks, long_bits)
+}
+
+type HideSet = BTreeSet<String>;
+type PpItem = (PpTok, HideSet);
+
+fn pop_balanced_parens(queue: &mut VecDeque<PpItem>) -> Option<(Vec<Vec<PpItem>>, HideSet)> {
+    if !matches!(queue.front(), Some((PpTok::Op("("), _))) {
+        return None;
+    }
+    queue.pop_front();
+    let mut args: Vec<Vec<PpItem>> = vec![Vec::new()];
+    let mut depth = 0usize;
+    loop {
+        let (tok, hs) = queue.pop_front()?;
+        match tok {
+            PpTok::Op("(") => {
+                depth += 1;
+                args.last_mut().expect("non-empty").push((tok, hs));
+            }
+            PpTok::Op(")") => {
+                if depth == 0 {
+                    return Some((args, hs));
+                }
+                depth -= 1;
+                args.last_mut().expect("non-empty").push((tok, hs));
+            }
+            PpTok::Op(",") if depth == 0 => {
+                args.push(Vec::new());
+            }
+            _ => {
+                args.last_mut().expect("non-empty").push((tok, hs));
+            }
+        }
+    }
+}
+
+fn extract_angle_header_name(tokens: &[PpTok]) -> Option<String> {
+    if tokens.len() < 3
+        || tokens.first() != Some(&PpTok::Op("<"))
+        || tokens.last() != Some(&PpTok::Op(">"))
+    {
+        return None;
+    }
+    let mut name = String::new();
+    for tok in &tokens[1..tokens.len() - 1] {
+        match tok {
+            PpTok::Ident(s) | PpTok::Number(s) => name.push_str(s),
+            PpTok::Op(op @ ("/" | "-" | "+")) => name.push_str(op),
+            PpTok::Char(c @ ('.' | '\\')) => name.push(*c),
+            _ => return None,
+        }
+    }
+    (!name.is_empty()).then_some(name)
+}
+
+fn eval_has_include_arg(
+    raw_items: Vec<PpItem>,
+    state: &ScanState,
+    steps: &mut usize,
+) -> Option<PpTok> {
+    let eval_tokens = |toks: &[PpTok]| -> Option<PpTok> {
+        let (name, quoted) = match toks {
+            [PpTok::Str(s)] => (s.clone(), true),
+            _ => (extract_angle_header_name(toks)?, false),
+        };
+        let from = if quoted {
+            state.current_path.as_deref().and_then(Path::parent)
+        } else {
+            None
+        };
+        Some(
+            if standard_c_header(&name)
+                || resolve_header(&name, from, &state.include_dirs).is_some()
+            {
+                PpTok::Number("1".into())
+            } else {
+                PpTok::Ident("__avocet_unknown".into())
+            },
+        )
+    };
+    let raw_toks: Vec<PpTok> = raw_items.iter().map(|(t, _)| t.clone()).collect();
+    if let Some(res) = eval_tokens(&raw_toks) {
+        return Some(res);
+    }
+    let expanded = expand_pp_stream(raw_items.into(), state, steps)?;
+    let exp_toks: Vec<PpTok> = expanded.into_iter().map(|(t, _)| t).collect();
+    Some(eval_tokens(&exp_toks).unwrap_or_else(|| PpTok::Ident("__avocet_unknown".into())))
+}
+
+fn expand_pp_stream(
+    mut queue: VecDeque<PpItem>,
+    state: &ScanState,
+    steps: &mut usize,
+) -> Option<Vec<PpItem>> {
+    const MAX_STEPS: usize = 8192;
+    const MAX_TOKENS: usize = 4096;
+    let mut out: Vec<PpItem> = Vec::new();
+    while let Some((tok, call_hs)) = queue.pop_front() {
+        *steps += 1;
+        if *steps > MAX_STEPS || out.len() > MAX_TOKENS {
+            return None;
+        }
+        let name = match tok {
+            PpTok::Ident(name) => name,
+            other => {
+                out.push((other, call_hs));
+                continue;
+            }
+        };
+        if name == "defined" {
+            let (target, defined_hs) = match queue.pop_front()? {
+                (PpTok::Op("("), _) => {
+                    let (PpTok::Ident(n), _) = queue.pop_front()? else {
+                        return None;
+                    };
+                    let (PpTok::Op(")"), close_hs) = queue.pop_front()? else {
+                        return None;
+                    };
+                    (n, close_hs)
+                }
+                (PpTok::Ident(n), id_hs) => (n, id_hs),
+                _ => return None,
+            };
+            let result = if state.macros.contains_key(&target) {
+                PpTok::Number("1".into())
+            } else if may_be_defined(&target, state) {
+                PpTok::Ident("__avocet_unknown".into())
+            } else {
+                PpTok::Number("0".into())
+            };
+            out.push((result, defined_hs));
+            continue;
+        }
+        if name.starts_with("__avocet_") || call_hs.contains(&name) {
+            out.push((PpTok::Ident(name), call_hs));
+            continue;
+        }
+        let Some(def) = state.macros.get(&name) else {
+            out.push((PpTok::Ident(name), call_hs));
+            continue;
+        };
+        match def {
+            MacroDef::Unknown => {
+                out.push((PpTok::Ident("__avocet_unknown".into()), call_hs));
+            }
+            MacroDef::MinVersion(min) => {
+                out.push((PpTok::Ident(format!("__avocet_min_{min}")), call_hs));
+            }
+            MacroDef::Object(body_str) => {
+                let body_toks = pp_tokenize(body_str, state.char_unsigned, state.wchar_unsigned);
+                if queue.len() + body_toks.len() > MAX_TOKENS {
+                    return None;
+                }
+                let mut next_hs = call_hs;
+                next_hs.insert(name);
+                for btok in body_toks.into_iter().rev() {
+                    queue.push_front((btok, next_hs.clone()));
+                }
+            }
+            MacroDef::BuiltinOp => {
+                let (mut args, close_hs) = pop_balanced_parens(&mut queue)?;
+                let res = if name == "__has_include" {
+                    if args.len() != 1 {
+                        return None;
+                    }
+                    eval_has_include_arg(args.pop().unwrap(), state, steps)?
+                } else if name == "__has_attribute" {
+                    if args.len() != 1 {
+                        return None;
+                    }
+                    let expanded = expand_pp_stream(args.pop().unwrap().into(), state, steps)?;
+                    const ATTRS: &[&str] = &[
+                        "aligned",
+                        "always_inline",
+                        "cold",
+                        "deprecated",
+                        "hot",
+                        "malloc",
+                        "noinline",
+                        "packed",
+                        "pure",
+                        "visibility",
+                        "warn_unused_result",
+                    ];
+                    match expanded.as_slice() {
+                        [(PpTok::Ident(attr), _)] if ATTRS.contains(&attr.as_str()) => {
+                            PpTok::Number("1".into())
+                        }
+                        _ => PpTok::Ident("__avocet_unknown".into()),
+                    }
+                } else {
+                    PpTok::Ident("__avocet_unknown".into())
+                };
+                out.push((res, close_hs));
+            }
+            MacroDef::FunctionUnknown => {
+                if matches!(queue.front(), Some((PpTok::Op("("), _))) {
+                    let (_, close_hs) = pop_balanced_parens(&mut queue)?;
+                    out.push((PpTok::Ident("__avocet_unknown".into()), close_hs));
+                } else {
+                    out.push((PpTok::Ident(name), call_hs));
+                }
+            }
+            MacroDef::Function { params, body } => {
+                if !matches!(queue.front(), Some((PpTok::Op("("), _))) {
+                    out.push((PpTok::Ident(name), call_hs));
+                    continue;
+                }
+                let (mut args, close_hs) = pop_balanced_parens(&mut queue)?;
+                if params.is_empty() {
+                    if args.len() == 1 && args[0].is_empty() {
+                        args.clear();
+                    } else {
+                        return None;
+                    }
+                } else if args.len() != params.len() {
+                    return None;
+                }
+                let mut expanded_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    expanded_args.push(expand_pp_stream(arg.into(), state, steps)?);
+                }
+                let mut base_hs: HideSet = call_hs.intersection(&close_hs).cloned().collect();
+                base_hs.insert(name);
+                let mut replacement: Vec<PpItem> = Vec::with_capacity(body.len());
+                for btok in body {
+                    if let PpTok::Ident(id) = btok
+                        && let Some(param_idx) = params.iter().position(|p| p == id)
+                    {
+                        for (atok, ahs) in &expanded_args[param_idx] {
+                            let mut hs = ahs.clone();
+                            hs.extend(base_hs.iter().cloned());
+                            replacement.push((atok.clone(), hs));
+                        }
+                    } else {
+                        replacement.push((btok.clone(), base_hs.clone()));
+                    }
+                    if replacement.len() > MAX_TOKENS {
+                        return None;
+                    }
+                }
+                if queue.len() + replacement.len() > MAX_TOKENS {
+                    return None;
+                }
+                for item in replacement.into_iter().rev() {
+                    queue.push_front(item);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn pp_tokenize(src: &str, char_unsigned: bool, wchar_unsigned: bool) -> Vec<PpTok> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            i += 1;
+            let start = i;
+            while i < chars.len() && chars[i] != '"' {
+                if chars[i] == '\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            out.push(PpTok::Str(
+                chars[start..i.min(chars.len())].iter().collect(),
+            ));
+            i = (i + 1).min(chars.len());
+            continue;
+        }
+        let char_prefix = if c == '\'' {
+            Some(0usize)
+        } else if matches!(c, 'L' | 'u' | 'U') && chars.get(i + 1) == Some(&'\'') {
+            Some(1)
+        } else if c == 'u' && chars.get(i + 1) == Some(&'8') && chars.get(i + 2) == Some(&'\'') {
+            Some(2)
+        } else {
+            None
+        };
+        if let Some(prefix) = char_prefix {
+            let kind = if prefix == 0 { '\0' } else { c };
+            i += prefix + 1;
+            push_pp_char_literal(
+                &chars,
+                &mut i,
+                prefix,
+                kind,
+                char_unsigned,
+                wchar_unsigned,
+                &mut out,
+            );
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.push(PpTok::Ident(chars[start..i].iter().collect()));
+            continue;
+        }
+        if c.is_ascii_digit() || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
+            let start = i;
+            i += 1;
+            while i < chars.len() {
+                let ch = chars[i];
+                if matches!(ch, 'e' | 'E' | 'p' | 'P')
+                    && matches!(chars.get(i + 1), Some('+' | '-'))
+                {
+                    i += 2;
+                } else if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push(PpTok::Number(chars[start..i].iter().collect()));
+            continue;
+        }
+        if chars.get(i..i + 4) == Some(&['%', ':', '%', ':']) {
+            out.push(PpTok::Op("##"));
+            i += 4;
+            continue;
+        }
+        if chars.get(i..i + 3) == Some(&['.', '.', '.']) {
+            out.push(PpTok::Ellipsis);
+            i += 3;
+            continue;
+        }
+        if let Some(op) = match chars.get(i..i + 2) {
+            Some(['|', '|']) => Some("||"),
+            Some(['&', '&']) => Some("&&"),
+            Some(['=', '=']) => Some("=="),
+            Some(['!', '=']) => Some("!="),
+            Some(['<', '=']) => Some("<="),
+            Some(['>', '=']) => Some(">="),
+            Some(['<', '<']) => Some("<<"),
+            Some(['>', '>']) => Some(">>"),
+            Some(['#', '#']) => Some("##"),
+            Some(['%', ':']) => Some("#"),
+            Some(['+', '+']) => Some("++"),
+            Some(['-', '-']) => Some("--"),
+            _ => None,
+        } {
+            out.push(PpTok::Op(op));
+            i += 2;
+            continue;
+        }
+        if let Some(op) = match c {
+            '(' => Some("("),
+            ')' => Some(")"),
+            ',' => Some(","),
+            '?' => Some("?"),
+            ':' => Some(":"),
+            '|' => Some("|"),
+            '^' => Some("^"),
+            '&' => Some("&"),
+            '<' => Some("<"),
+            '>' => Some(">"),
+            '+' => Some("+"),
+            '-' => Some("-"),
+            '*' => Some("*"),
+            '/' => Some("/"),
+            '%' => Some("%"),
+            '!' => Some("!"),
+            '~' => Some("~"),
+            '=' => Some("="),
+            '#' => Some("#"),
+            _ => None,
+        } {
+            out.push(PpTok::Op(op));
+        } else {
+            out.push(PpTok::Char(c));
+        }
+        i += 1;
+    }
+    out
+}
+
+fn push_pp_char_literal(
+    c: &[char],
+    i: &mut usize,
+    prefix: usize,
+    kind: char,
+    char_unsigned: bool,
+    wchar_unsigned: bool,
+    out: &mut Vec<PpTok>,
+) {
+    let mut values = Vec::new();
+    let mut valid = true;
+    while *i < c.len() && c[*i] != '\'' {
+        let value = if c[*i] != '\\' {
+            let v = c[*i] as u32;
+            *i += 1;
+            if v > 127 {
+                valid = false;
+            }
+            v
+        } else {
+            *i += 1;
+            if *i >= c.len() {
+                valid = false;
+                break;
+            }
+            let esc = c[*i];
+            *i += 1;
+            match esc {
+                '\'' => 39,
+                '"' => 34,
+                '?' => 63,
+                '\\' => 92,
+                'a' => 7,
+                'b' => 8,
+                'f' => 12,
+                'n' => 10,
+                'r' => 13,
+                't' => 9,
+                'v' => 11,
+                '0'..='7' => {
+                    let mut v = esc.to_digit(8).unwrap();
+                    let mut count = 1;
+                    while count < 3 && *i < c.len() {
+                        if let Some(d) = c[*i].to_digit(8) {
+                            v = v * 8 + d;
+                            *i += 1;
+                            count += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    v
+                }
+                'x' => {
+                    let mut v = 0u32;
+                    let mut count = 0;
+                    while *i < c.len() {
+                        if let Some(d) = c[*i].to_digit(16) {
+                            v = v.wrapping_mul(16).wrapping_add(d);
+                            *i += 1;
+                            count += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if count == 0 || count > 8 {
+                        valid = false;
+                    }
+                    v
+                }
+                _ => {
+                    valid = false;
+                    0
+                }
+            }
+        };
+        values.push(value);
+    }
+    if *i == c.len() {
+        valid = false;
+    } else {
+        *i += 1;
+    }
+    if values.is_empty() || values.len() > 4 || (prefix > 0 && values.len() != 1) {
+        valid = false;
+    }
+    if !valid {
+        out.push(PpTok::Ident("__avocet_unknown".into()));
+        return;
+    }
+    let value = if prefix > 0 {
+        let v = values[0];
+        if (kind == 'L' && v > 127)
+            || (kind == 'U' && v > i32::MAX as u32)
+            || prefix == 2
+            || (kind == 'u' && prefix == 1 && v > 65535)
+        {
+            out.push(PpTok::Ident("__avocet_unknown".into()));
+            return;
+        }
+        i64::from(v)
+    } else if values.len() == 1 {
+        let byte = (values[0] & 255) as u8;
+        if char_unsigned {
+            i64::from(byte)
+        } else {
+            i64::from(byte as i8)
+        }
+    } else {
+        let mut v = 0u32;
+        for byte in values {
+            v = (v << 8) | (byte & 255);
+        }
+        if char_unsigned {
+            i64::from(v)
+        } else {
+            i64::from(v as i32)
+        }
+    };
+    let unsigned = (prefix == 0 && char_unsigned)
+        || (prefix > 0 && (kind == 'u' || kind == 'U' || (kind == 'L' && wchar_unsigned)));
+    if value < 0 {
+        out.push(PpTok::Op("-"));
+        out.push(PpTok::Number(format!(
+            "{}{}",
+            value.unsigned_abs(),
+            if unsigned { "U" } else { "" }
+        )));
+    } else {
+        out.push(PpTok::Number(format!(
+            "{value}{}",
+            if unsigned { "U" } else { "" }
+        )));
+    }
 }
 
 fn tokenize(src: &str) -> Vec<Tok> {
@@ -997,7 +2800,7 @@ fn strip_attribute_groups(decl: &[Tok]) -> Vec<Tok> {
         if let Tok::Ident(s) = &decl[i]
             && matches!(
                 s.as_str(),
-                "__declspec" | "__attribute__" | "__asm__" | "__asm"
+                "__declspec" | "__attribute__" | "__asm__" | "__asm" | "__pragma"
             )
             && decl.get(i + 1) == Some(&Tok::Punct('('))
             && let Some(close) = matching_paren(decl, i + 1)
@@ -1381,7 +3184,9 @@ fn process_define(line: &str, header: &mut CHeader) {
     if after_name.starts_with('(') || toks.len() < 2 {
         return;
     }
-    if let Some(v) = eval_const_tokens(&toks[1..], &header.constants) {
+    if let Some(v) =
+        eval_const_tokens_with_long(&toks[1..], &header.constants, header.target.long_bits)
+    {
         header.constants.insert(name.clone(), v);
     }
 }
@@ -1389,19 +3194,629 @@ fn process_define(line: &str, header: &mut CHeader) {
 /// Evaluates a C integer constant expression (`|`, `^`, `&`, `<<`, `>>`, `+`, `-`, `*`, `/`,
 /// `%`, unary `-` / `~` / `!`, parentheses, casts to integer types, known constants).
 fn eval_const_tokens(toks: &[Tok], consts: &BTreeMap<String, i64>) -> Option<i64> {
+    eval_const_tokens_with_long(toks, consts, 64)
+}
+
+fn eval_const_tokens_with_long(
+    toks: &[Tok],
+    consts: &BTreeMap<String, i64>,
+    long_bits: u8,
+) -> Option<i64> {
+    eval_const_tokens_inner(toks, consts, long_bits, false)
+}
+
+fn eval_pp_const_value(toks: &[PpTok], long_bits: u8) -> Option<PpValue> {
+    let mut parser = PpParser {
+        toks,
+        pos: 0,
+        long_bits,
+    };
+    let value = parser.expr(1, true)?;
+    (parser.pos == toks.len()).then_some(value)
+}
+
+#[derive(Clone, Copy)]
+struct PpValue {
+    bits: u64,
+    unsigned: bool,
+}
+
+struct PpParser<'a> {
+    toks: &'a [PpTok],
+    pos: usize,
+    long_bits: u8,
+}
+
+impl PpParser<'_> {
+    fn eat_op(&mut self, op: &str) -> bool {
+        if matches!(self.toks.get(self.pos), Some(PpTok::Op(cur)) if *cur == op) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn unary(&mut self, active: bool) -> Option<PpValue> {
+        if let Some(PpTok::Op(op @ ("+" | "-" | "!" | "~"))) = self.toks.get(self.pos) {
+            let op = *op;
+            self.pos += 1;
+            let v = self.unary(active)?;
+            let bits = if !active {
+                0
+            } else {
+                match op {
+                    "+" => v.bits,
+                    "-" if v.unsigned => v.bits.wrapping_neg(),
+                    "-" => (v.bits as i64).checked_neg()? as u64,
+                    "!" => u64::from(v.bits == 0),
+                    "~" => !v.bits,
+                    _ => return None,
+                }
+            };
+            return Some(PpValue {
+                bits,
+                unsigned: op != "!" && v.unsigned,
+            });
+        }
+        if self.eat_op("(") {
+            let value = self.expr(1, active)?;
+            return self.eat_op(")").then_some(value);
+        }
+        let PpTok::Number(number) = self.toks.get(self.pos)? else {
+            return None;
+        };
+        self.pos += 1;
+        Some(PpValue {
+            bits: parse_c_int_literal(number)? as u64,
+            unsigned: pp_literal_is_unsigned(number, self.long_bits),
+        })
+    }
+
+    fn operator(&self) -> Option<(&'static str, u8)> {
+        let PpTok::Op(op) = self.toks.get(self.pos)? else {
+            return None;
+        };
+        Some(match *op {
+            "||" => ("||", 2),
+            "&&" => ("&&", 3),
+            "|" => ("|", 4),
+            "^" => ("^", 5),
+            "&" => ("&", 6),
+            "==" => ("==", 7),
+            "!=" => ("!=", 7),
+            "<=" => ("<=", 8),
+            ">=" => (">=", 8),
+            "<" => ("<", 8),
+            ">" => (">", 8),
+            "<<" => ("<<", 9),
+            ">>" => (">>", 9),
+            "+" => ("+", 10),
+            "-" => ("-", 10),
+            "*" => ("*", 11),
+            "/" => ("/", 11),
+            "%" => ("%", 11),
+            _ => return None,
+        })
+    }
+
+    fn expr(&mut self, min: u8, active: bool) -> Option<PpValue> {
+        let mut lhs = self.unary(active)?;
+        loop {
+            if min <= 1 && self.eat_op("?") {
+                let yes = self.expr(1, active && lhs.bits != 0)?;
+                if !self.eat_op(":") {
+                    return None;
+                }
+                let no = self.expr(1, active && lhs.bits == 0)?;
+                lhs = PpValue {
+                    bits: if lhs.bits != 0 { yes.bits } else { no.bits },
+                    unsigned: yes.unsigned || no.unsigned,
+                };
+                continue;
+            }
+            let Some((op, precedence)) = self.operator() else {
+                break;
+            };
+            if precedence < min {
+                break;
+            }
+            self.pos += 1;
+            let rhs_active =
+                active && !((op == "&&" && lhs.bits == 0) || (op == "||" && lhs.bits != 0));
+            let rhs = self.expr(precedence + 1, rhs_active)?;
+            let unsigned = lhs.unsigned || rhs.unsigned;
+            let (a, b) = (lhs.bits, rhs.bits);
+            let bits = if !active {
+                0
+            } else {
+                match op {
+                    "||" => u64::from(a != 0 || b != 0),
+                    "&&" => u64::from(a != 0 && b != 0),
+                    "|" => a | b,
+                    "^" => a ^ b,
+                    "&" => a & b,
+                    "==" => u64::from(a == b),
+                    "!=" => u64::from(a != b),
+                    "<" => u64::from(if unsigned {
+                        a < b
+                    } else {
+                        (a as i64) < (b as i64)
+                    }),
+                    "<=" => u64::from(if unsigned {
+                        a <= b
+                    } else {
+                        (a as i64) <= (b as i64)
+                    }),
+                    ">" => u64::from(if unsigned {
+                        a > b
+                    } else {
+                        (a as i64) > (b as i64)
+                    }),
+                    ">=" => u64::from(if unsigned {
+                        a >= b
+                    } else {
+                        (a as i64) >= (b as i64)
+                    }),
+                    "<<" => {
+                        let n = u32::try_from(b).ok().filter(|n| *n < 64)?;
+                        if lhs.unsigned {
+                            a.wrapping_shl(n)
+                        } else if (a as i64) < 0 {
+                            return None;
+                        } else {
+                            (a as i64).checked_shl(n)? as u64
+                        }
+                    }
+                    ">>" => {
+                        let n = u32::try_from(b).ok().filter(|n| *n < 64)?;
+                        if lhs.unsigned {
+                            a >> n
+                        } else {
+                            ((a as i64) >> n) as u64
+                        }
+                    }
+                    "+" => {
+                        if unsigned {
+                            a.wrapping_add(b)
+                        } else {
+                            (a as i64).checked_add(b as i64)? as u64
+                        }
+                    }
+                    "-" => {
+                        if unsigned {
+                            a.wrapping_sub(b)
+                        } else {
+                            (a as i64).checked_sub(b as i64)? as u64
+                        }
+                    }
+                    "*" => {
+                        if unsigned {
+                            a.wrapping_mul(b)
+                        } else {
+                            (a as i64).checked_mul(b as i64)? as u64
+                        }
+                    }
+                    "/" => {
+                        if unsigned {
+                            a.checked_div(b)?
+                        } else {
+                            (a as i64).checked_div(b as i64)? as u64
+                        }
+                    }
+                    "%" => {
+                        if unsigned {
+                            a.checked_rem(b)?
+                        } else {
+                            (a as i64).checked_rem(b as i64)? as u64
+                        }
+                    }
+                    _ => return None,
+                }
+            };
+            let result_unsigned = match op {
+                "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" => false,
+                "<<" | ">>" => lhs.unsigned,
+                _ => unsigned,
+            };
+            lhs = PpValue {
+                bits,
+                unsigned: result_unsigned,
+            };
+        }
+        Some(lhs)
+    }
+}
+
+fn matching_pp_paren(toks: &[PpTok], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, t) in toks.iter().enumerate().skip(open) {
+        match t {
+            PpTok::Op("(") => depth += 1,
+            PpTok::Op(")") => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn pp_tok_has_ternary(toks: &[PpTok]) -> bool {
+    let mut depth = 0usize;
+    for tok in toks {
+        match tok {
+            PpTok::Op("(") => depth += 1,
+            PpTok::Op(")") => depth = depth.saturating_sub(1),
+            PpTok::Op("?" | ":") if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn split_pp_tok_operator<'a>(toks: &'a [PpTok], op: &str) -> Option<Vec<&'a [PpTok]>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    for (i, tok) in toks.iter().enumerate() {
+        match tok {
+            PpTok::Op("(") => depth += 1,
+            PpTok::Op(")") => depth = depth.saturating_sub(1),
+            PpTok::Op(cur) if depth == 0 && *cur == op => {
+                parts.push(&toks[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        parts.push(&toks[start..]);
+        Some(parts)
+    }
+}
+
+fn pp_parens_valid(toks: &[PpTok]) -> bool {
+    if toks.is_empty() {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (i, tok) in toks.iter().enumerate() {
+        match tok {
+            PpTok::Op("(") => {
+                if toks.get(i + 1) == Some(&PpTok::Op(")")) {
+                    return false;
+                }
+                depth += 1;
+            }
+            PpTok::Op(")") => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// Evaluate boolean conditions over unknown values without assuming a compiler version.
+fn eval_uncertain_condition(mut toks: &[PpTok], long_bits: u8) -> Option<bool> {
+    while toks.first() == Some(&PpTok::Op("("))
+        && matching_pp_paren(toks, 0) == Some(toks.len() - 1)
+    {
+        toks = &toks[1..toks.len() - 1];
+    }
+    if toks.is_empty() {
+        return None;
+    }
+    if !toks
+        .iter()
+        .any(|t| matches!(t, PpTok::Ident(n) if n.starts_with("__avocet_")))
+    {
+        return eval_pp_const_value(toks, long_bits).map(|v| v.bits != 0);
+    }
+    if pp_tok_has_ternary(toks) {
+        return None;
+    }
+    if let Some(parts) = split_pp_tok_operator(toks, "||") {
+        if !parts.iter().copied().all(pp_parens_valid) {
+            return None;
+        }
+        let mut unknown = false;
+        for part in parts {
+            match eval_uncertain_condition(part, long_bits) {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => unknown = true,
+            }
+        }
+        return if unknown { None } else { Some(false) };
+    }
+    if let Some(parts) = split_pp_tok_operator(toks, "&&") {
+        if !parts.iter().copied().all(pp_parens_valid) {
+            return None;
+        }
+        let mut unknown = false;
+        for part in parts {
+            match eval_uncertain_condition(part, long_bits) {
+                Some(false) => return Some(false),
+                Some(true) => {}
+                None => unknown = true,
+            }
+        }
+        return if unknown { None } else { Some(true) };
+    }
+    if toks.first() == Some(&PpTok::Op("!"))
+        && (toks.len() == 2
+            || (toks.get(1) == Some(&PpTok::Op("("))
+                && matching_pp_paren(toks, 1) == Some(toks.len() - 1)))
+    {
+        return eval_uncertain_condition(&toks[1..], long_bits).map(|v| !v);
+    }
+    let mut depth = 0usize;
+    let mut cmp_pos = None;
+    for (i, tok) in toks.iter().enumerate() {
+        match tok {
+            PpTok::Op("(") => depth += 1,
+            PpTok::Op(")") => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            PpTok::Op("|" | "^" | "&") if depth == 0 => return None,
+            PpTok::Op("<" | "<=" | ">" | ">=" | "==" | "!=") if depth == 0 => {
+                if cmp_pos.is_some() {
+                    return None;
+                }
+                cmp_pos = Some(i);
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if let Some(i) = cmp_pos {
+        let PpTok::Op(raw_op) = &toks[i] else {
+            return None;
+        };
+        let raw_op = *raw_op;
+        let (left, right) = (&toks[..i], &toks[i + 1..]);
+        let bound = |mut part: &[PpTok]| {
+            while part.first() == Some(&PpTok::Op("("))
+                && matching_pp_paren(part, 0) == Some(part.len() - 1)
+            {
+                part = &part[1..part.len() - 1];
+            }
+            match part {
+                [PpTok::Ident(n)] => n
+                    .strip_prefix("__avocet_min_")
+                    .and_then(|s| s.parse::<i64>().ok()),
+                _ => None,
+            }
+        };
+        let (min, rhs_val, reverse) = if let Some(min) = bound(left) {
+            (min, eval_pp_const_value(right, long_bits)?, false)
+        } else {
+            (bound(right)?, eval_pp_const_value(left, long_bits)?, true)
+        };
+        if rhs_val.unsigned && rhs_val.bits > i64::MAX as u64 {
+            return None;
+        }
+        let value = rhs_val.bits as i64;
+        let op = match (raw_op, reverse) {
+            ("<", false) | (">", true) => "<",
+            ("<=", false) | (">=", true) => "<=",
+            (">", false) | ("<", true) => ">",
+            (">=", false) | ("<=", true) => ">=",
+            ("==", _) => "==",
+            ("!=", _) => "!=",
+            _ => return None,
+        };
+        return match op {
+            "<" if value <= min => Some(false),
+            "<=" if value < min => Some(false),
+            ">" if value < min => Some(true),
+            ">=" if value <= min => Some(true),
+            "==" if value < min => Some(false),
+            "!=" if value < min => Some(true),
+            _ => None,
+        };
+    }
+    match toks {
+        [PpTok::Ident(n)]
+            if n.strip_prefix("__avocet_min_")
+                .and_then(|s| s.parse::<i64>().ok())
+                .is_some_and(|v| v > 0) =>
+        {
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+fn eval_const_tokens_inner(
+    toks: &[Tok],
+    consts: &BTreeMap<String, i64>,
+    long_bits: u8,
+    preprocessor: bool,
+) -> Option<i64> {
+    if let Some((question, colon)) = pp_ternary_bounds(toks) {
+        let condition =
+            eval_const_tokens_inner(&toks[..question], consts, long_bits, preprocessor)?;
+        return eval_const_tokens_inner(
+            if condition != 0 {
+                &toks[question + 1..colon]
+            } else {
+                &toks[colon + 1..]
+            },
+            consts,
+            long_bits,
+            preprocessor,
+        );
+    }
+    if let Some(parts) = split_pp_operator(toks, '|', '|') {
+        for part in parts {
+            if eval_const_tokens_inner(part, consts, long_bits, preprocessor)? != 0 {
+                return Some(1);
+            }
+        }
+        return Some(0);
+    }
+    if let Some(parts) = split_pp_operator(toks, '&', '&') {
+        for part in parts {
+            if eval_const_tokens_inner(part, consts, long_bits, preprocessor)? == 0 {
+                return Some(0);
+            }
+        }
+        return Some(1);
+    }
     let mut p = ConstParser {
         toks,
         pos: 0,
         consts,
+        unsigned_bits: if preprocessor
+            && toks
+                .iter()
+                .any(|t| matches!(t, Tok::Number(n) if pp_literal_is_unsigned(n, long_bits)))
+        {
+            Some(64)
+        } else {
+            unsigned_literal_width(toks, long_bits)
+        },
+        long_bits,
+        preprocessor,
     };
     let v = p.bit_or()?;
     (p.pos == toks.len()).then_some(v)
+}
+
+fn pp_ternary_bounds(toks: &[Tok]) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut question = None;
+    let mut nested = 0usize;
+    for (i, tok) in toks.iter().enumerate() {
+        match tok {
+            Tok::Punct('(') => depth += 1,
+            Tok::Punct(')') => depth = depth.saturating_sub(1),
+            Tok::Punct('?') if depth == 0 => {
+                if question.is_none() {
+                    question = Some(i);
+                } else {
+                    nested += 1;
+                }
+            }
+            Tok::Punct(':') if depth == 0 => {
+                if nested == 0 {
+                    return question.map(|q| (q, i));
+                } else {
+                    nested -= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_pp_operator(toks: &[Tok], op: char, repeated: char) -> Option<Vec<&[Tok]>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut depth = 0;
+    let mut i = 0;
+    while i + 1 < toks.len() {
+        match toks[i] {
+            Tok::Punct('(') => depth += 1,
+            Tok::Punct(')') => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && toks[i] == Tok::Punct(op) && toks[i + 1] == Tok::Punct(repeated) {
+            parts.push(&toks[start..i]);
+            start = i + 2;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        parts.push(&toks[start..]);
+        Some(parts)
+    }
+}
+
+fn pp_mask(bits: u8) -> u64 {
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    }
+}
+
+fn pp_literal_is_unsigned(text: &str, _long_bits: u8) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains('u') {
+        return true;
+    }
+    let digits = lower.trim_end_matches(['l', 'u']);
+    let is_non_decimal = digits.starts_with("0x")
+        || digits.starts_with("0b")
+        || (digits.starts_with('0') && digits.len() > 1);
+    if !is_non_decimal {
+        return false;
+    }
+    let value = parse_c_int_literal(text).unwrap_or(0) as u64;
+    value > i64::MAX as u64
+}
+
+fn unsigned_literal_width(toks: &[Tok], long_bits: u8) -> Option<u8> {
+    toks.iter()
+        .filter_map(|t| match t {
+            Tok::Number(n) if n.contains(['u', 'U']) => {
+                let lower = n.to_ascii_lowercase();
+                if lower.contains("ll") {
+                    Some(64)
+                } else if lower.contains('l') {
+                    Some(long_bits)
+                } else {
+                    let value = parse_c_int_literal(n)? as u64;
+                    Some(if value <= u32::MAX as u64 { 32 } else { 64 })
+                }
+            }
+            _ => None,
+        })
+        .max()
 }
 
 struct ConstParser<'a> {
     toks: &'a [Tok],
     pos: usize,
     consts: &'a BTreeMap<String, i64>,
+    unsigned_bits: Option<u8>,
+    long_bits: u8,
+    preprocessor: bool,
+}
+
+impl ConstParser<'_> {
+    fn unsigned(&self) -> bool {
+        self.unsigned_bits.is_some()
+    }
+    fn wrap_unsigned(&self, value: i64) -> i64 {
+        match self.unsigned_bits {
+            Some(32) => (value as u32) as i64,
+            Some(_) => value,
+            None => value,
+        }
+    }
 }
 
 impl ConstParser<'_> {
@@ -1450,12 +3865,12 @@ impl ConstParser<'_> {
     }
 
     fn bit_and(&mut self) -> Option<i64> {
-        let mut v = self.shift()?;
+        let mut v = self.equality()?;
         while self.peek() == Some(&Tok::Punct('&'))
             && self.toks.get(self.pos + 1) != Some(&Tok::Punct('&'))
         {
             self.pos += 1;
-            v &= self.shift()?;
+            v &= self.equality()?;
         }
         Some(v)
     }
@@ -1464,12 +3879,93 @@ impl ConstParser<'_> {
         let mut v = self.add()?;
         loop {
             if self.eat2('<') {
-                v = v.checked_shl(u32::try_from(self.add()?).ok()?)?;
+                let rhs = u32::try_from(self.add()?).ok()?;
+                v = if self.unsigned() {
+                    self.wrap_unsigned((v as u64).wrapping_shl(rhs) as i64)
+                } else {
+                    v.checked_shl(rhs)?
+                };
             } else if self.eat2('>') {
-                v = v.checked_shr(u32::try_from(self.add()?).ok()?)?;
+                let rhs = u32::try_from(self.add()?).ok()?;
+                v = if self.unsigned() {
+                    self.wrap_unsigned(((v as u64) >> rhs) as i64)
+                } else {
+                    v.checked_shr(rhs)?
+                };
             } else {
                 return Some(v);
             }
+        }
+    }
+
+    fn relational(&mut self) -> Option<i64> {
+        let mut v = self.shift()?;
+        loop {
+            let op = if self.peek() == Some(&Tok::Punct('<'))
+                && self.toks.get(self.pos + 1) == Some(&Tok::Punct('='))
+            {
+                self.pos += 2;
+                Some("<=")
+            } else if self.peek() == Some(&Tok::Punct('>'))
+                && self.toks.get(self.pos + 1) == Some(&Tok::Punct('='))
+            {
+                self.pos += 2;
+                Some(">=")
+            } else if self.eat('<') {
+                Some("<")
+            } else if self.eat('>') {
+                Some(">")
+            } else {
+                None
+            };
+            let Some(op) = op else {
+                return Some(v);
+            };
+            let rhs = self.shift()?;
+            let (a, b) = if let Some(bits) = self.unsigned_bits {
+                ((v as u64) & pp_mask(bits), (rhs as u64) & pp_mask(bits))
+            } else {
+                (v as u64, rhs as u64)
+            };
+            let result = if self.unsigned() {
+                match op {
+                    "<" => a < b,
+                    "<=" => a <= b,
+                    ">" => a > b,
+                    _ => a >= b,
+                }
+            } else {
+                let (a, b) = (a as i64, b as i64);
+                match op {
+                    "<" => a < b,
+                    "<=" => a <= b,
+                    ">" => a > b,
+                    _ => a >= b,
+                }
+            };
+            v = i64::from(result);
+        }
+    }
+
+    fn equality(&mut self) -> Option<i64> {
+        let mut v = self.relational()?;
+        loop {
+            let not_eq = self.peek() == Some(&Tok::Punct('!'))
+                && self.toks.get(self.pos + 1) == Some(&Tok::Punct('='));
+            let eq = !not_eq
+                && self.peek() == Some(&Tok::Punct('='))
+                && self.toks.get(self.pos + 1) == Some(&Tok::Punct('='));
+            if !not_eq && !eq {
+                return Some(v);
+            }
+            self.pos += 2;
+            let rhs = self.relational()?;
+            let equal = if let Some(bits) = self.unsigned_bits {
+                ((v as u64) & pp_mask(bits)) == ((rhs as u64) & pp_mask(bits))
+            } else {
+                v == rhs
+            };
+            v = i64::from(equal != not_eq);
         }
     }
 
@@ -1477,9 +3973,19 @@ impl ConstParser<'_> {
         let mut v = self.mul()?;
         loop {
             if self.eat('+') {
-                v = v.checked_add(self.mul()?)?;
+                let rhs = self.mul()?;
+                v = if self.unsigned() {
+                    self.wrap_unsigned(v.wrapping_add(rhs))
+                } else {
+                    v.checked_add(rhs)?
+                };
             } else if self.eat('-') {
-                v = v.checked_sub(self.mul()?)?;
+                let rhs = self.mul()?;
+                v = if self.unsigned() {
+                    self.wrap_unsigned(v.wrapping_sub(rhs))
+                } else {
+                    v.checked_sub(rhs)?
+                };
             } else {
                 return Some(v);
             }
@@ -1490,11 +3996,32 @@ impl ConstParser<'_> {
         let mut v = self.unary()?;
         loop {
             if self.eat('*') {
-                v = v.checked_mul(self.unary()?)?;
+                let rhs = self.unary()?;
+                v = if self.unsigned() {
+                    self.wrap_unsigned(v.wrapping_mul(rhs))
+                } else {
+                    v.checked_mul(rhs)?
+                };
             } else if self.eat('/') {
-                v = v.checked_div(self.unary()?)?;
+                let rhs = self.unary()?;
+                if rhs == 0 {
+                    return None;
+                }
+                v = if self.unsigned() {
+                    self.wrap_unsigned(((v as u64) / (rhs as u64)) as i64)
+                } else {
+                    v.checked_div(rhs)?
+                };
             } else if self.eat('%') {
-                v = v.checked_rem(self.unary()?)?;
+                let rhs = self.unary()?;
+                if rhs == 0 {
+                    return None;
+                }
+                v = if self.unsigned() {
+                    self.wrap_unsigned(((v as u64) % (rhs as u64)) as i64)
+                } else {
+                    v.checked_rem(rhs)?
+                };
             } else {
                 return Some(v);
             }
@@ -1503,13 +4030,23 @@ impl ConstParser<'_> {
 
     fn unary(&mut self) -> Option<i64> {
         if self.eat('-') {
-            return self.unary()?.checked_neg();
+            let v = self.unary()?;
+            return Some(if self.unsigned() {
+                self.wrap_unsigned(v.wrapping_neg())
+            } else {
+                v.checked_neg()?
+            });
         }
         if self.eat('+') {
             return self.unary();
         }
         if self.eat('~') {
-            return Some(!self.unary()?);
+            let value = !self.unary()?;
+            return Some(if self.unsigned() {
+                self.wrap_unsigned(value)
+            } else {
+                value
+            });
         }
         if self.eat('!') {
             return Some(i64::from(self.unary()? == 0));
@@ -1521,7 +4058,11 @@ impl ConstParser<'_> {
         match self.peek()?.clone() {
             Tok::Number(text) => {
                 self.pos += 1;
-                parse_c_int_literal(&text)
+                let value = parse_c_int_literal(&text)?;
+                Some(
+                    self.unsigned_bits
+                        .map_or(value, |_| self.wrap_unsigned(value)),
+                )
             }
             Tok::Ident(name) => {
                 self.pos += 1;
@@ -1545,7 +4086,14 @@ impl ConstParser<'_> {
                     return self.unary();
                 }
                 self.pos = save;
-                let v = self.bit_or()?;
+                let close = matching_paren(self.toks, save - 1)?;
+                let v = eval_const_tokens_inner(
+                    &self.toks[save..close],
+                    self.consts,
+                    self.long_bits,
+                    self.preprocessor,
+                )?;
+                self.pos = close;
                 self.eat(')').then_some(v)
             }
             _ => None,
@@ -1554,17 +4102,63 @@ impl ConstParser<'_> {
 }
 
 fn parse_c_int_literal(text: &str) -> Option<i64> {
-    let digits = text.trim_end_matches(['u', 'U', 'l', 'L']);
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let digits_end = text
+        .rfind(|c: char| !matches!(c, 'u' | 'U' | 'l' | 'L'))
+        .map_or(0, |idx| idx + 1);
+    let (digits, suffix) = text.split_at(digits_end);
+    if digits.is_empty()
+        || !matches!(
+            suffix,
+            "" | "u"
+                | "U"
+                | "l"
+                | "L"
+                | "ll"
+                | "LL"
+                | "ul"
+                | "uL"
+                | "Ul"
+                | "UL"
+                | "lu"
+                | "lU"
+                | "Lu"
+                | "LU"
+                | "ull"
+                | "uLL"
+                | "Ull"
+                | "ULL"
+                | "llu"
+                | "llU"
+                | "LLu"
+                | "LLU"
+        )
+    {
+        return None;
+    }
+    let is_unsigned = suffix.contains(['u', 'U']);
     if let Some(hex) = digits
         .strip_prefix("0x")
         .or_else(|| digits.strip_prefix("0X"))
     {
         return u64::from_str_radix(hex, 16).ok().map(|v| v as i64);
     }
-    if digits.len() > 1 && digits.starts_with('0') && digits.chars().all(|c| c.is_ascii_digit()) {
-        return i64::from_str_radix(&digits[1..], 8).ok();
+    if let Some(binary) = digits
+        .strip_prefix("0b")
+        .or_else(|| digits.strip_prefix("0B"))
+    {
+        return u64::from_str_radix(binary, 2).ok().map(|v| v as i64);
     }
-    digits.parse::<i64>().ok()
+    if digits.len() > 1 && digits.starts_with('0') && digits.chars().all(|c| c.is_ascii_digit()) {
+        return u64::from_str_radix(&digits[1..], 8).ok().map(|v| v as i64);
+    }
+    digits.parse::<i64>().ok().or_else(|| {
+        is_unsigned
+            .then(|| digits.parse::<u64>().ok().map(|v| v as i64))
+            .flatten()
+    })
 }
 
 fn matching_paren(toks: &[Tok], open: usize) -> Option<usize> {
@@ -1836,6 +4430,148 @@ fn typedef_scalar(name: &str, target: CTarget) -> Option<CType> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn predefined_integer_macros_match_clang_dump() {
+        use std::process::{Command, Stdio};
+        let mut candidates = Vec::new();
+        if let Ok(path) = std::env::var("AVOCET_LLVM_CLANG") {
+            candidates.push(path);
+        }
+        candidates.push("clang".into());
+        if cfg!(windows) {
+            candidates.push("C:/Program Files/LLVM/bin/clang.exe".into());
+        }
+        let Some(clang) = candidates.into_iter().find(|path| {
+            Command::new(path)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }) else {
+            assert!(
+                std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+                "clang is required"
+            );
+            return;
+        };
+        let mut differences = Vec::new();
+        for triple in [
+            "x86_64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            "riscv64gc-unknown-linux-gnu",
+        ] {
+            let output = Command::new(&clang)
+                .args([
+                    "-target",
+                    &triple.replace("riscv64gc", "riscv64"),
+                    "-std=c17",
+                    "-dM",
+                    "-E",
+                    "-x",
+                    "c",
+                    "-",
+                ])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut clang_state = ScanState::for_triple(Some(triple));
+            clang_state.macros.clear();
+            for line in String::from_utf8(output.stdout).unwrap().lines() {
+                if let Some(rest) = line.strip_prefix("#define ") {
+                    let (head, value) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let name = head.split('(').next().unwrap();
+                    let def = if head.contains('(') {
+                        MacroDef::FunctionUnknown
+                    } else {
+                        MacroDef::Object(value.into())
+                    };
+                    clang_state.macros.insert(name.into(), def);
+                }
+            }
+            let ours = ScanState::for_triple(Some(triple));
+            for line in include_str!("clang_predefined.txt").lines() {
+                let mut fields = line.splitn(4, '\t');
+                if fields.next() != Some(triple) {
+                    continue;
+                }
+                let name = fields.next().unwrap();
+                let kind = fields.next().unwrap();
+                if kind == "P" {
+                    assert!(
+                        ours.uncertain_definitions.contains(name),
+                        "{triple}: {name}"
+                    );
+                } else {
+                    assert!(ours.macros.contains_key(name), "{triple}: missing {name}");
+                    assert_eq!(
+                        eval_pp_condition(&format!("ifdef {name}"), &ours),
+                        Some(true),
+                        "{triple}: {name}"
+                    );
+                }
+            }
+            for name in clang_state.macros.keys() {
+                let integer_family = [
+                    "__INT",
+                    "__UINT",
+                    "__SIG_ATOMIC",
+                    "__WCHAR",
+                    "__WINT",
+                    "__PTRDIFF",
+                    "__SIZE",
+                    "__SHRT",
+                    "__SCHAR",
+                    "__LONG",
+                    "__LLONG",
+                    "__POINTER",
+                    "__BOOL",
+                ]
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+                let relevant = (integer_family
+                    && (name.ends_with("_MAX__")
+                        || name.ends_with("_MIN__")
+                        || name.ends_with("_WIDTH__")))
+                    || name.starts_with("__SIZEOF_");
+                if relevant && !ours.macros.contains_key(name) {
+                    differences.push(format!(
+                        "{triple}: missing {name}={:?}",
+                        clang_state.macros[name]
+                    ));
+                }
+            }
+            for (name, def) in &ours.macros {
+                let MacroDef::Object(value) = def else {
+                    continue;
+                };
+                if !clang_state.macros.contains_key(name) {
+                    differences.push(format!("{triple}: {name} absent from clang"));
+                } else if value.is_empty() {
+                    if clang_state.macros.get(name) != Some(&MacroDef::Object(String::new())) {
+                        differences.push(format!(
+                            "{triple}: {name} is empty but clang has {:?}",
+                            clang_state.macros[name]
+                        ));
+                    }
+                } else if eval_pp_condition(&format!("if ({name}) == ({value})"), &clang_state)
+                    != Some(true)
+                {
+                    differences.push(format!(
+                        "{triple}: {name}={value} differs from clang {:?}",
+                        clang_state.macros[name]
+                    ));
+                }
+            }
+        }
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+    }
+
     const SQLITE_STUB: &str = r#"
 /* Minimal sqlite3.h API surface */
 #ifndef SQLITE3_H
@@ -2069,6 +4805,167 @@ int after(int x);"#,
     }
 
     #[test]
+    fn conditionals_choose_target_constants_layout_and_declarations() {
+        let constants = parse_c_header_for_triple(
+            "#ifdef _WIN32\n#define PLATFORM 1\n#else\n#define PLATFORM 2\n#endif\n#if 0\n#define HIDDEN 9\n#endif\n",
+            "x86_64-pc-windows-msvc",
+        );
+        assert_eq!(constants.constant("PLATFORM"), Some(1));
+        assert_eq!(constants.constant("HIDDEN"), None);
+        let linux = parse_c_header_for_triple(
+            "#ifdef _WIN32\ntypedef struct { int32_t a; int32_t b; } S;\n#else\ntypedef struct { int64_t pad; int32_t a; int32_t b; } S;\n#endif\n",
+            "x86_64-unknown-linux-gnu",
+        );
+        assert_eq!(linux.struct_layout("S").unwrap().fields[1].offset, 8);
+        let windows = parse_c_header_for_triple(
+            "#ifdef _WIN32\ntypedef struct { int32_t a; int32_t b; } S;\n#else\ntypedef struct { int64_t pad; int32_t a; int32_t b; } S;\n#endif\n",
+            "x86_64-pc-windows-msvc",
+        );
+        assert_eq!(windows.struct_layout("S").unwrap().fields[0].offset, 0);
+        let declarations = parse_c_header_for_triple(
+            "#ifdef __cplusplus\ntypedef enum : int32_t {\n#else\ntypedef enum {\n#endif\n K_CPU = 1 } Kind;\ntypedef struct { int32_t ndim; } T;\nint32_t rank(const T *t);\n",
+            "x86_64-unknown-linux-gnu",
+        );
+        assert!(declarations.types.contains("Kind"));
+        assert!(declarations.function("rank").is_some());
+    }
+
+    #[test]
+    fn c_integer_conditions_short_circuit_and_convert_unsigned_operands() {
+        let h = parse_c_header_for_triple(
+            "#if 1 || (1 / 0)\n#define SHORT_OR 1\n#endif\n#if 0 && (1 / 0)\n#define SHORT_AND 1\n#endif\n#if -1 < 1U\n#define SIGNED_COMPARE 1\n#else\n#define UNSIGNED_COMPARE 1\n#endif\n#if NOT_DEFINED == 0\n#define UNDEFINED_IS_ZERO 1\n#endif\n#if (0xffffffffU + 1U) > 0\n#define UINTMAX_PROMOTION 1\n#endif\n#if 0\n#define ELIF_WRONG 1\n#elif 2 + 3 * 4 == 14\n#define ELIF_SELECTED 1\n#else\n#define ELIF_OTHER 1\n#endif\n",
+            "x86_64-unknown-linux-gnu",
+        );
+        assert_eq!(h.constant("SHORT_OR"), Some(1));
+        assert_eq!(h.constant("SHORT_AND"), None);
+        assert_eq!(h.constant("SIGNED_COMPARE"), None);
+        assert_eq!(h.constant("UNSIGNED_COMPARE"), Some(1));
+        assert_eq!(h.constant("UNDEFINED_IS_ZERO"), Some(1));
+        assert_eq!(h.constant("UINTMAX_PROMOTION"), Some(1));
+        assert_eq!(h.constant("ELIF_SELECTED"), Some(1));
+        assert_eq!(h.constant("ELIF_WRONG"), None);
+    }
+
+    #[test]
+    fn equal_unknown_conditional_candidates_are_merged() {
+        let h = parse_c_header_for_triple(
+            "#if 1 / 0\n#define SAME 7\n#else\n#define SAME 7\n#endif\nint32_t after(void);\n",
+            "x86_64-unknown-linux-gnu",
+        );
+        assert_eq!(h.constant("SAME"), Some(7));
+        assert!(h.function("after").is_some());
+    }
+
+    #[test]
+    fn unequal_unknown_candidates_report_file_line_and_condition() {
+        let dir = std::env::temp_dir().join(format!("avocet_ffi_unknown_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let header = dir.join("unknown.h");
+        std::fs::write(
+            &header,
+            "#if 1 / 0\nint32_t left(void);\n#else\nint32_t right(void);\n#endif\n",
+        )
+        .unwrap();
+        let error = load_c_header_for(&header, &[], Some("x86_64-unknown-linux-gnu"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unknown.h") && error.contains("line 1") && error.contains("1 / 0"),
+            "{error}"
+        );
+        let parsed = parse_c_header_for_triple(
+            "#if 1 / 0\nint a(void);\n#else\nint b(void);\n#endif\n",
+            "x86_64-unknown-linux-gnu",
+        );
+        assert!(
+            parsed
+                .scan_error
+                .as_deref()
+                .is_some_and(|e| e.contains("different branch results"))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unknown_conditions_compare_macro_and_include_visit_state() {
+        let dir =
+            std::env::temp_dir().join(format!("avocet_ffi_unknown_state_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.join("root.h");
+        std::fs::write(
+            &root,
+            "#if 1 / 0\n#define PICK 1\n#else\n#define PICK 2\n#endif\n",
+        )
+        .unwrap();
+        assert!(load_c_header_for(&root, &[], None).is_err());
+        std::fs::write(
+            dir.join("a.h"),
+            "#pragma once\ntypedef struct { int32_t x; } Shared;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b.h"),
+            "#pragma once\ntypedef struct { int32_t x; } Shared;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &root,
+            "#if 1 / 0\n#include \"a.h\"\n#else\n#include \"b.h\"\n#endif\n",
+        )
+        .unwrap();
+        let error = load_c_header_for(&root, &[], None).unwrap_err().to_string();
+        assert!(error.contains("different branch results"), "{error}");
+        std::fs::write(&root, "#if 1 / 0\n#define ONLY_ACTIVE 1\n#endif\n").unwrap();
+        assert!(load_c_header_for(&root, &[], None).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn includes_share_macro_undef_guard_and_pragma_once_state() {
+        let dir =
+            std::env::temp_dir().join(format!("avocet_ffi_scan_state_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.join("root.h");
+        std::fs::write(&root, "#include \"guard.h\"\n#include \"guard.h\"\n#include \"once.h\"\n#include \"once.h\"\n#if MODE == 2\nint32_t after(void);\n#endif\n").unwrap();
+        std::fs::write(dir.join("guard.h"), "#ifndef GUARD_H\n#define GUARD_H\n#define MODE 1\n#undef MODE\n#define MODE 2\ntypedef struct { int32_t field; } Guarded;\n#endif\n").unwrap();
+        std::fs::write(
+            dir.join("once.h"),
+            "#pragma once\ntypedef struct { int32_t field; } Onced;\n",
+        )
+        .unwrap();
+        let header = load_c_header_for(&root, &[], Some("x86_64-unknown-linux-gnu")).unwrap();
+        assert!(header.types.contains("Guarded") && header.types.contains("Onced"));
+        assert!(header.function("after").is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn has_include_and_has_attribute_are_condition_operators() {
+        let dir = std::env::temp_dir().join(format!("avocet_ffi_has_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.join("root.h");
+        std::fs::write(dir.join("present.h"), "#define PRESENT 1\n").unwrap();
+        std::fs::write(&root, "#if __has_include(\"present.h\") && __has_attribute(packed)\n#define FOUND 1\n#else\n#define FOUND 2\n#endif\n").unwrap();
+        let header = load_c_header_for(&root, &[], Some("x86_64-unknown-linux-gnu")).unwrap();
+        assert_eq!(header.constant("FOUND"), Some(1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn projects_real_dlpack_header_and_following_declaration() {
+        let source = include_str!("../tests/fixtures/dlpack.h");
+        let mut state = ScanState::for_triple(Some("x86_64-unknown-linux-gnu"));
+        let (cleaned, defines) = scan_source(source, &mut state, |_, _, _, _| Ok(())).unwrap();
+        let mut h = project_header(&cleaned, &defines, CTarget::LP64);
+        process_decl(&tokenize("int32_t avocet_after_dlpack(void)"), &mut h);
+        assert!(h.types.contains("DLTensor"));
+        assert!(h.function("avocet_after_dlpack").is_some());
+        let tensor = h.struct_layout("DLTensor").expect("DLTensor layout");
+        assert!(tensor.size >= 32);
+        assert_eq!(h.constant("DLPACK_MAJOR_VERSION"), Some(1));
+    }
+
+    #[test]
     fn scans_libc_variadic_void_ptr_and_arrays() {
         let h = parse_c_header(SQLITE_STUB);
         assert!(h.function("printf").unwrap().variadic);
@@ -2236,8 +5133,17 @@ color_t paint(record_t *r, enum color c);
         let Some(path) = windows_sdk_sqlite_header() else {
             return;
         };
-        let text = std::fs::read_to_string(&path).unwrap();
-        let h = parse_c_header(&text);
+        let version = path
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .unwrap();
+        let include_dirs = [
+            version.join("shared"),
+            version.join("um"),
+            version.join("ucrt"),
+        ];
+        let h = load_c_header_for(&path, &include_dirs, Some("x86_64-pc-windows-msvc")).unwrap();
         for f in [
             "sqlite3_libversion",
             "sqlite3_open",

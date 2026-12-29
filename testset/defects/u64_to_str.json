@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "u64_to_str.avo",
+      "name": "the largest u64 converts to text",
+      "status": "success"
+    }
+  ]
+}

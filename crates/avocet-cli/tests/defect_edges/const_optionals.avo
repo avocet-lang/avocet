@@ -1,0 +1,42 @@
+const NOTHING: i64? = none
+const NAME: str? = "a"
+const WRITTEN: u8? = Some(7)
+const COPY: str? = NAME
+const DEEP: (i64?)? = NOTHING
+const LIMIT: i64 = NOTHING ?? 9
+const SIZE: u8 = WRITTEN ?? 1
+
+struct Config {
+    name: str? = NAME
+    limit: i64?
+}
+
+fn show(value: str?) -> str { return value ?? "-" }
+
+test "values" {
+    assert NOTHING == none
+    assert NAME == Some("a")
+    assert WRITTEN == Some(7)
+    assert COPY == NAME
+    assert DEEP == Some(none)
+    assert LIMIT == 9
+    assert SIZE == 7
+}
+
+test "uses" {
+    let config = Config { limit: NOTHING }
+    assert config.name == Some("a")
+    assert config.limit == none
+    assert show(NAME) == "a"
+    let state = match NOTHING {
+        Some(n) => n
+        none => -1
+    }
+    assert state == -1
+    const LOCAL: i64? = 3
+    assert (LOCAL ?? 0) == 3
+}
+
+test "a fallback of a bare none" {
+    assert (none ?? 3) == 3
+}

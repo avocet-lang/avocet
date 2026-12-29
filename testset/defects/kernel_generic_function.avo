@@ -1,0 +1,11 @@
+fn pick<T>(first: T, second: T, use_first: bool) -> T {
+    return if use_first { first } else { second }
+}
+
+fn cap(values: [i64], limit: i64) -> [i64] {
+    return std.par.map(values, |x| pick(x, limit, x < limit))
+}
+
+test "a kernel calls a generic function with scalars" {
+    assert cap([1, 5, 9], 5) == [1, 5, 5]
+}

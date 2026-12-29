@@ -1,0 +1,24 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "duration_unit_overflow.avo",
+      "name": "seconds past the nanosecond range trap",
+      "status": "failure",
+      "error_code": "E3021"
+    },
+    {
+      "file": "duration_unit_overflow.avo",
+      "name": "milliseconds past the nanosecond range trap",
+      "status": "failure",
+      "error_code": "E3021"
+    },
+    {
+      "file": "duration_unit_overflow.avo",
+      "name": "the largest whole second count is accepted",
+      "status": "success"
+    }
+  ]
+}

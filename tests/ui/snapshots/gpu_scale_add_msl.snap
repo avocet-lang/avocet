@@ -23,10 +23,10 @@ kernel void scale_add_kernel_0(
     if (gid >= params.n) {
         return;
     }
-    const float v_x_4 = in0[gid];
-    const float v_y_5 = in1[gid];
+    const float v_x_2 = in0[gid];
+    const float v_y_3 = in1[gid];
     const float v_cap0 = params.cap0;
-    const float v_6 = v_cap0 * v_x_4;
-    const float v_7 = v_6 + v_y_5;
-    out[gid] = v_7;
+    const float v_4 = v_cap0 * v_x_2;
+    const float v_5 = v_4 + v_y_3;
+    out[gid] = v_5;
 }

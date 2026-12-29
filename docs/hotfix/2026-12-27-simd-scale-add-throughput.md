@@ -60,7 +60,7 @@ python tools/run-local-tests.py --speed
 
 - 명세: 변경 없음
 - 설계 또는 ADR: [LLVM 백엔드](../design/codegen/llvm.md), [성능 목표](../quality/performance-targets.md)의 측정 규칙
-- 기존 회귀 테스트·사례: `benchmark_simd_e2e`의 체크섬 검사, [LLVM `std.par` 하강](2026-12-26-llvm-std-par.md)의 이전 측정
+- 기존 회귀 테스트·사례: `benchmark_simd_e2e`의 체크섬 검사, [LLVM `std.par` 하강](completed/2026-12-26-llvm-std-par.md)의 이전 측정
 
 ## 수정 계획
 

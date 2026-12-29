@@ -1,0 +1,17 @@
+pub struct Counter {
+    pub total: i64
+    pub names: [str]
+}
+
+pub fn double(x: mut i64) { x *= 2 }
+
+pub fn rename(c: mut Counter, name: str) -> i64 {
+    c.names.push(name)
+    c.total += 1
+    return c.names.len()
+}
+
+pub fn twice<T>(value: mut T, step: fn(mut T)) {
+    step(value)
+    step(value)
+}

@@ -41,7 +41,7 @@ error: AOT build failed: failed to compile native CFG function 'main': Compilati
 ## 영향과 원인
 
 - 영향받는 사용자·기능·타깃: 핸들을 풀에 저장하는 네이티브 프로그램. 잘못된 실행 파일이 만들어지지는 않는다.
-- 원인 판단: 풀 런타임의 삽입·조회 ABI는 원소를 한 워드(`i64`)로 전달하지만 `Id<T>`와 niche `Id<T>?`는 두 워드(`i128`) 값이다. [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)의 `pool_layouts`에는 두 워드 원소 배치가 없고, 마지막 분기가 이를 한 워드 스칼라와 같은 `(0, 0, None)`으로 분류한다. `jit_ownership::cfg_body_supported`의 `storable` 지원 판정도 두 타입을 허용해 최초 진단 없이 잘못된 ABI 호출을 생성했다.
+- 원인 판단: 풀 런타임의 삽입·조회 ABI는 원소를 한 워드(`i64`)로 전달하지만 `Id<T>`와 niche `Id<T>?`는 두 워드(`i128`) 값이다. [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/cfg/calls.rs)의 `pool_layouts`에는 두 워드 원소 배치가 없고, 마지막 분기가 이를 한 워드 스칼라와 같은 `(0, 0, None)`으로 분류한다. `jit_ownership::cfg_body_supported`의 `storable` 지원 판정도 두 타입을 허용해 최초 진단 없이 잘못된 ABI 호출을 생성했다.
 - 근거: 검증 오류가 `i128` 인자와 `i64` 매개변수의 불일치를 보고한다.
 - 명세상 제한인지 구현 결함인지: 지원하지 않는 것은 현재 구현의 한계이고, `check`가 받아들이는 것은 결함이다.
 
@@ -74,7 +74,7 @@ error: AOT build failed: failed to compile native CFG function 'main': Compilati
 | --- | --- | --- | --- |
 | 재현 사례 | `cargo test -p avocet-cli --test pool_id_layout_e2e` | `Id<T>`·`Id<T>?`의 지역·필드·매개변수·반환에서 check/JIT/Debug/Release 요청이 같은 E4017을 보고 | 통과 |
 | 기존 Pool/Id | `cargo test -p avocet-cli --test std_core_arena_e2e --test week97_llvm_pools_maps_e2e` | 기존 한 워드·문자열·레코드·enum Pool 및 LLVM Id/Map 테스트 유지 | 통과 (36 tests) |
-| 포맷 | `rustfmt --edition 2024 --check crates/avocet-codegen-cranelift/src/jit_ownership.rs crates/avocet-cli/tests/pool_id_layout_e2e.rs` | Rust 포맷 검사 통과 | 통과 |
+| 포맷 | `rustfmt --edition 2024 --check crates/avocet-codegen-cranelift/src/support/ownership.rs crates/avocet-cli/tests/pool_id_layout_e2e.rs` | Rust 포맷 검사 통과 | 통과 |
 | 문서·diff 검사 | `.venv/bin/python3 tools/check-docs.py`; `git diff --check` | 문서 링크·인덱스와 diff 검사 통과 | 통과 |
 
 ## 위험과 복구

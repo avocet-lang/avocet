@@ -92,7 +92,7 @@ fn defining_module_exports_a_function_per_public_default() {
     ] {
         let (is_pub, sig) = &export.functions[name];
         assert!(
-            !is_pub && sig.is_default_thunk() && sig.params.is_empty(),
+            !is_pub && sig.is_synthesized() && sig.params.is_empty(),
             "{name}"
         );
     }

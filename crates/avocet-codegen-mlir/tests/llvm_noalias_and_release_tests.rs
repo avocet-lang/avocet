@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use avocet_codegen_mlir::{
     LlvmToolStatus, MlirLowerOptions, ReleasePipelineReport, compile_llvm_ir_to_object,
-    emit_llvm_release, verify_llvm_ir,
+    emit_llvm_release, native_release_ir, prepare_native_release, verify_llvm_ir,
 };
 use avocet_diag::SourceFile;
 
@@ -101,10 +101,10 @@ pub fn dot_product(a: [f64], b: [f64]) -> f64
         "node in increment_head must be owned noalias"
     );
     assert_eq!(
-        na.borrowed_readonly_noalias_params, 2,
-        "a and b in dot_product must be borrowed readonly noalias"
+        na.borrowed_readonly_noalias_params, 4,
+        "a and b in dot_product and its contract function must be borrowed readonly noalias"
     );
-    assert_eq!(na.total_noalias_params, 5);
+    assert_eq!(na.total_noalias_params, 7);
 
     // Verify MLIR `llvm` dialect attributes
     let mlir_llvm = &report.llvm.llvm_dialect_mlir;
@@ -346,4 +346,171 @@ fn inline_attribute_emits_llvm_inlinehint() {
     assert!(!plain.contains("inline"), "{plain}");
     assert!(hinted.contains(" inlinehint"), "{hinted}");
     assert!(!hinted.contains("alwaysinline"), "{hinted}");
+}
+
+#[test]
+fn recursive_enums_lower_to_llvm_with_deferred_scanners_and_zero_fallback() {
+    let code = r#"
+pub enum DirectOp {
+    Leaf
+    Neg(DirectOp)
+}
+
+pub struct ViaNode {
+    pub op: ViaOp
+    pub id: i64
+}
+
+pub enum ViaOp {
+    Leaf
+    Neg(ViaNode)
+}
+
+pub struct ListNode {
+    pub op: ListOp
+    pub id: i64
+}
+
+pub enum ListOp {
+    Leaf
+    Add([ListNode])
+}
+
+pub enum Expr {
+    Lit(i64)
+    Neg(Term)
+}
+
+pub enum Term {
+    One
+    Wrap(Expr)
+}
+
+pub enum UiNode<M> {
+    Empty
+    Leaf(M)
+    Column([UiNode<M>])
+}
+
+pub enum OptRec {
+    Leaf
+    Next(OptRec?)
+}
+
+pub enum TupRec {
+    Leaf
+    Pair((TupRec, i64))
+}
+
+pub enum MapRec {
+    Leaf(i64)
+    Branch({str: MapRec})
+}
+
+pub fn build_all() -> i64 {
+    let a = DirectOp.Neg(DirectOp.Leaf)
+    let b = ViaOp.Neg(ViaNode { op: ViaOp.Leaf, id: 1 })
+    let c = ListOp.Add([ListNode { op: ListOp.Leaf, id: 2 }])
+    let d = Expr.Neg(Term.Wrap(Expr.Lit(3)))
+    let e_empty: UiNode<i64> = UiNode.Empty
+    let e: UiNode<i64> = UiNode.Column([UiNode.Leaf(4), e_empty])
+    let f = OptRec.Next(Some(OptRec.Leaf))
+    let g = TupRec.Pair((TupRec.Leaf, 5))
+    let m: {str: MapRec} = {"k": MapRec.Leaf(6)}
+    let h = MapRec.Branch(m)
+    let x = match a {
+        DirectOp.Leaf => 0
+        DirectOp.Neg(_) => 1
+    }
+    let y = match b {
+        ViaOp.Leaf => 0
+        ViaOp.Neg(n) => n.id
+    }
+    let z = match c {
+        ListOp.Leaf => 0
+        ListOp.Add(xs) => xs.len()
+    }
+    let w = match d {
+        Expr.Lit(v) => v
+        Expr.Neg(t) => match t {
+            Term.One => 0
+            Term.Wrap(_) => 3
+        }
+    }
+    let u = match e {
+        UiNode.Empty => 0
+        UiNode.Leaf(v) => v
+        UiNode.Column(xs) => xs.len()
+    }
+    let o = match f {
+        OptRec.Leaf => 0
+        OptRec.Next(inner) => match inner {
+            Some(_) => 1
+            none => 0
+        }
+    }
+    let p = match g {
+        TupRec.Leaf => 0
+        TupRec.Pair(pair) => pair.1
+    }
+    let q = match h {
+        MapRec.Leaf(n) => n
+        MapRec.Branch(mp) => mp.len
+    }
+    return x + y + z + w + u + o + p + q
+}
+"#;
+    let src = SourceFile::new("recursive_enums_ir.avo", code);
+    let parsed = avocet_parser::parse(&src);
+    assert!(parsed.diagnostics.is_empty(), "{:#?}", parsed.diagnostics);
+    let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:#?}", hir.diagnostics);
+    let mir = avocet_mir::lower_and_check(&src, &hir.program);
+    assert!(!mir.has_errors(), "{:#?}", mir.diagnostics);
+
+    let opts = MlirLowerOptions {
+        module_name: "recursive_enums_ir".into(),
+        include_tests: false,
+    };
+    let release = prepare_native_release(&mir.program, &opts)
+        .unwrap_or_else(|e| panic!("prepare_native_release failed: {e}"));
+    assert!(
+        release.cranelift_fns.is_empty(),
+        "unexpected Cranelift fallback: {:?}",
+        release.cranelift_fns
+    );
+    let ir =
+        native_release_ir(&release).unwrap_or_else(|e| panic!("native_release_ir failed: {e}"));
+    verify_llvm_ir(&ir).unwrap_or_else(|e| panic!("LLVM IR verify failed: {e}\n{ir}"));
+
+    assert!(ir.contains("call i1 @avocet_drop_deferred("), "{ir}");
+    assert!(
+        ir.contains("call void @avocet_enqueue_deferred_child("),
+        "{ir}"
+    );
+    assert!(ir.contains("call i1 @avocet_list_drop_boxed("), "{ir}");
+    assert!(ir.contains("call void @avocet_list_drop_sized("), "{ir}");
+    assert!(ir.contains("call void @avocet_map_drop_v1("), "{ir}");
+    assert!(ir.contains("define internal void @avocet.scan."), "{ir}");
+    assert!(ir.contains("define internal i64 @avocet.sizer."), "{ir}");
+
+    // Every scanner must enqueue children onto the deferred worklist rather than calling any
+    // scanner directly (O(1) stack reclamation).
+    let mut in_scanner = false;
+    for line in ir.lines() {
+        if line.starts_with("define internal void @avocet.scan.") {
+            in_scanner = true;
+            continue;
+        }
+        if in_scanner && line == "}" {
+            in_scanner = false;
+            continue;
+        }
+        if in_scanner {
+            assert!(
+                !line.contains("call void @avocet.scan."),
+                "scanner must not recurse directly:\n{line}\n{ir}"
+            );
+        }
+    }
 }

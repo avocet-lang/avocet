@@ -194,6 +194,7 @@ dependencies = [
 name = "avocet-codegen-mlir"
 version = "0.1.7"
 dependencies = [
+ "avocet-codegen-cranelift",
  "avocet-diag",
  "avocet-ffi",
  "avocet-hal",
@@ -206,6 +207,7 @@ dependencies = [
  "naga",
  "serde",
  "serde_json",
+ "sha2",
  "wasi-preview1-component-adapter-provider",
  "wasm-compose",
  "wasmparser 0.227.1",

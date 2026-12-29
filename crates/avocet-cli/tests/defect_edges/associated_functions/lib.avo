@@ -1,0 +1,56 @@
+pub struct Counter {
+    count: i64
+}
+
+pub enum Level {
+    Low
+    High(i64)
+}
+
+pub struct Pair<A, B> {
+    pub first: A
+    pub second: B
+}
+
+pub trait Zero {
+    fn zero() -> Self
+    fn is_zero(self) -> bool
+}
+
+impl Counter {
+    pub fn new(start: i64 = 7) -> Counter
+        requires start >= 0
+    {
+        return Counter { count: start }
+    }
+
+    pub fn value(self) -> i64 { return self.count }
+
+    pub async fn load(start: i64) -> Counter { return Counter { count: start } }
+
+    fn hidden() -> i64 { return 1 }
+
+    pub fn shown() -> i64 { return Counter.hidden() + 1 }
+}
+
+impl Level {
+    pub fn of(n: i64) -> Level {
+        if n > 10 { return Level.High(n) }
+        return Level.Low
+    }
+}
+
+impl<A, B> Pair<A, B> {
+    pub fn of(first: A, second: B) -> Pair<A, B> {
+        return Pair { first: first, second: second }
+    }
+
+    pub fn tagged<T>(first: A, second: B, tag: T) -> (Pair<A, B>, T) {
+        return (Pair { first: first, second: second }, tag)
+    }
+}
+
+impl Zero for Counter {
+    fn zero() -> Counter { return Counter { count: 0 } }
+    fn is_zero(self) -> bool { return self.count == 0 }
+}

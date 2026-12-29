@@ -126,3 +126,54 @@ fn compile_time_blocks_orphan_task_escapes_with_e2044() {
         report.to_json_pretty().unwrap()
     );
 }
+
+/// Hotfix 13q: a function spawns in the scope it receives, and no task leaves that scope.
+#[test]
+fn a_scope_parameter_spawns_but_its_tasks_do_not_escape() {
+    let codes = |body: &str| {
+        let text = format!("async fn double(n: i64) -> i64 {{ return n * 2 }}\n{body}\n");
+        let source = SourceFile::new("scope.avo", text);
+        let hir = avocet_hir::lower_and_check(&source, &avocet_parser::parse(&source).program);
+        assert!(hir.diagnostics.is_empty(), "{body}: {:?}", hir.diagnostics);
+        let mir = avocet_mir::lower_and_check(&source, &hir.program);
+        let found = mir.diagnostics.iter();
+        found
+            .map(|d| format!("{}: {}", d.code, d.message))
+            .collect::<Vec<_>>()
+    };
+    for body in [
+        "fn f(s: TaskScope) { s.spawn(|| double(1)) }",
+        "async fn f(s: TaskScope) -> i64 {\n    let h = s.spawn(|| double(1))\n    return await h\n}",
+        "async fn f() -> i64 {\n    return await task.scope(|s| async {\n        await task.scope(|t| async {\n            let h = s.spawn(|| double(1))\n            await h\n        })\n    })\n}",
+    ] {
+        assert_eq!(codes(body), Vec::<String>::new(), "{body}");
+    }
+    for (body, text) in [
+        (
+            "fn f(s: TaskScope, out: mut TaskHandle<i64>) { out = s.spawn(|| double(1)) }",
+            "Cannot assign 'TaskHandle' to 'mut' parameter 'out'",
+        ),
+        (
+            "fn f(s: TaskScope, out: mut TaskScope) { out = s }",
+            "Cannot assign 'TaskScope' to 'mut' parameter 'out'",
+        ),
+        (
+            "fn f() {\n    let g = |t: TaskScope, out: mut TaskHandle<i64>| { out = t.spawn(|| double(1)) }\n}",
+            "Cannot assign 'TaskHandle' to 'mut' parameter 'out'",
+        ),
+        (
+            "fn f() {\n    let g = |t: TaskScope| t.spawn(|| double(1))\n}",
+            "Closure cannot return 'TaskHandle'",
+        ),
+        (
+            "fn f(s: TaskScope) -> TaskHandle<i64> { return s.spawn(|| double(1)) }",
+            "Function 'f' cannot return 'TaskHandle'",
+        ),
+    ] {
+        let found = codes(body);
+        assert!(
+            found.len() == 1 && found[0].starts_with("E2044") && found[0].contains(text),
+            "{body}: {found:?}"
+        );
+    }
+}

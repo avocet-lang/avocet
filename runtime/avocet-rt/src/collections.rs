@@ -1142,6 +1142,10 @@ unsafe fn drop_list_elems(list: *mut u8, elems: ListElems) -> bool {
 /// `list` must be a live, unowned, unpinned list whose elements `elems` can release.
 #[inline]
 pub(crate) unsafe fn release_list(list: *mut u8, elems: ListElems) {
+    if let ListElems::DropAt(drop_at) = elems {
+        unsafe { crate::deferred::release_dead_drop_at_list(list, drop_at) };
+        return;
+    }
     let l = unsafe { &*(list as *const AvocetList) };
     match elems {
         ListElems::Boxed { size, scan } => {
@@ -1166,18 +1170,31 @@ pub(crate) unsafe fn release_list(list: *mut u8, elems: ListElems) {
                 }
             }
         }
-        ListElems::DropAt(drop_at) => {
-            let base = l.data.cast::<u8>();
-            for i in 0..l.len {
-                unsafe { drop_at(base.add(i * l.stride)) };
-            }
-        }
+        ListElems::DropAt(_) => unreachable!(),
     }
     unsafe {
         drop_list_buffer(list);
         crate::alloc::avocet_free(list, size_of::<AvocetList>(), align_of::<AvocetList>());
     }
     crate::deferred::avocet_drain_deferred(usize::MAX);
+}
+
+/// Drops every slot of a `DropAt` list and frees its backing buffer and header without draining
+/// the deferred free-list (the deferred runner drains around it).
+///
+/// # Safety
+/// `list` must be a live, unowned, unpinned `AvocetList` whose `0..len` slots can each be
+/// released once by `drop_at`.
+pub(crate) unsafe fn reclaim_drop_at_list(list: *mut u8, drop_at: ElemDropAtFn) {
+    let l = unsafe { &*(list as *const AvocetList) };
+    let base = l.data.cast::<u8>();
+    for i in 0..l.len {
+        unsafe { drop_at(base.add(i * l.stride)) };
+    }
+    unsafe {
+        drop_list_buffer(list);
+        crate::alloc::avocet_free(list, size_of::<AvocetList>(), align_of::<AvocetList>());
+    }
 }
 
 /// Drops a Perceus heap list whose elements are heap boxes of `elem_size` bytes (tuples,
@@ -1273,8 +1290,9 @@ unsafe extern "C" fn drop_closure_list_buffer(payload: *mut u8) {
     unsafe { drop_list_buffer(payload) };
 }
 
-/// Drops a Perceus heap list of function values: when the last owner drops, every closure
-/// loses the list's reference before the backing buffer is freed.
+/// Drops a Perceus heap list of function values through the common deferred free-list: when
+/// the last owner drops, every closure loses the list's reference before the backing buffer is
+/// freed, keeping mixed list/closure chains in O(1) stack depth.
 ///
 /// # Safety
 /// `list` must be null or a valid pointer returned by [`avocet_list_new`] whose elements are
@@ -1282,7 +1300,7 @@ unsafe extern "C" fn drop_closure_list_buffer(payload: *mut u8) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_drop_closures(list: *mut u8) {
     unsafe {
-        avocet_drop_with_dtor(
+        crate::deferred::drop_deferred_inline(
             list,
             size_of::<AvocetList>(),
             align_of::<AvocetList>(),

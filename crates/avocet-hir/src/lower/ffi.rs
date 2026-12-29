@@ -168,6 +168,10 @@ impl Lowerer<'_> {
         self.c_include_dirs = dirs;
     }
 
+    pub(crate) fn set_c_target(&mut self, target: Option<String>) {
+        self.c_target = target;
+    }
+
     /// Registers a `use c "header.h"` / `use py "module"` import: binds the alias to the
     /// foreign module path and, for C, scans the header next to the importing file (or on
     /// `AVOCET_C_INCLUDE_PATH`) so calls can be type-checked against real prototypes.
@@ -198,11 +202,24 @@ impl Lowerer<'_> {
             let from_dir = Path::new(self.source.name()).parent();
             if let Some(path) =
                 avocet_ffi::resolve_header(&foreign.source, from_dir, &self.c_include_dirs)
-                && let Ok(header) = avocet_ffi::load_c_header(&path, &self.c_include_dirs)
             {
-                projected_fns = header.functions.len();
                 resolved_path = Some(path.to_string_lossy().replace('\\', "/"));
-                self.foreign_headers.insert(module.clone(), header);
+                match avocet_ffi::load_c_header_for(
+                    &path,
+                    &self.c_include_dirs,
+                    self.c_target.as_deref(),
+                ) {
+                    Ok(header) => {
+                        projected_fns = header.functions.len();
+                        self.foreign_headers.insert(module.clone(), header);
+                    }
+                    Err(error) => self.emit_error(
+                        avocet_diag::ErrorCode::E4002,
+                        format!("Could not scan C header '{}': {error}", path.display()),
+                        u.span,
+                        "make the header's conditional declarations determinate for this target",
+                    ),
+                }
             }
         } else {
             let mut dirs: Vec<std::path::PathBuf> = Path::new(self.source.name())
@@ -589,6 +606,18 @@ impl BodyChecker<'_, '_> {
         let user_data = self.callback_user_data_arg(rest);
         let func = self.check_expr(f, None);
         let ret = match &func.ty {
+            Ty::Fn { params, .. } if params.iter().any(|p| matches!(p, Ty::Mut(_))) => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!(
+                        "'ffi.callback' cannot take '{}': C passes values, not Avocet variables.",
+                        func.ty
+                    ),
+                    func.span,
+                    "remove 'mut' from the parameters",
+                );
+                Ty::Error
+            }
             Ty::Fn { .. } => ffi_ty(FFI_CALLBACK, vec![func.ty.clone()]),
             Ty::Error => Ty::Error,
             other => {
@@ -1133,6 +1162,7 @@ impl BodyChecker<'_, '_> {
                 callee: HirCallee::Method {
                     receiver: Box::new(receiver),
                     method: method.name.clone(),
+                    trait_name: None,
                     is_mut_self,
                     param_muts: vec![false; lowered.len()],
                 },

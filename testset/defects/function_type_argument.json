@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "function_type_argument.avo",
+      "name": "a function type is an explicit type argument",
+      "status": "success"
+    }
+  ]
+}

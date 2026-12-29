@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "u64_literal_conversion.avo",
+      "name": "a u64 literal converts to f64",
+      "status": "success"
+    },
+    {
+      "file": "u64_literal_conversion.avo",
+      "name": "a u64 literal converts to u64",
+      "status": "success"
+    }
+  ]
+}

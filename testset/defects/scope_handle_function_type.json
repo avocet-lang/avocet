@@ -1,0 +1,8 @@
+{
+  "compile": {
+    "status": "failure",
+    "file": "scope_handle_function_type.avo",
+    "error_code": "E2044"
+  },
+  "tests": []
+}

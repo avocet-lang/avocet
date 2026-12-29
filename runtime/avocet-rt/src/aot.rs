@@ -28,10 +28,6 @@ use crate::deferred::{
 use crate::pin::{
     avocet_pin_enter, avocet_pin_exit, avocet_pin_guard_acquire, avocet_pin_guard_release,
 };
-use crate::promote::{
-    avocet_promote_enqueue_child, avocet_promote_list, avocet_promote_list_shallow,
-    avocet_promote_str, avocet_promote_tagged, avocet_promote_tree,
-};
 use crate::python::{
     avocet_py_arg, avocet_py_as_buffer, avocet_py_as_writable_buffer, avocet_py_available,
     avocet_py_call, avocet_py_convert, avocet_py_dlpack_to_list, avocet_py_err_message,
@@ -459,7 +455,7 @@ pub fn force_link() {
         avocet_drop_deferred as *const u8,
         avocet_enqueue_deferred_child as *const u8,
     ];
-    let aot_syms: [*const u8; 21] = [
+    let aot_syms: [*const u8; 15] = [
         avocet_aot_set_call_site as *const u8,
         avocet_aot_trap as *const u8,
         avocet_record_pool_exhaustion_context as *const u8,
@@ -475,12 +471,6 @@ pub fn force_link() {
         avocet_task_is_cancelled as *const u8,
         avocet_task_sleep_ms as *const u8,
         avocet_task_scope_exit as *const u8,
-        avocet_promote_enqueue_child as *const u8,
-        avocet_promote_tree as *const u8,
-        avocet_promote_str as *const u8,
-        avocet_promote_list_shallow as *const u8,
-        avocet_promote_list as *const u8,
-        avocet_promote_tagged as *const u8,
     ];
     let simd_syms: [*const u8; 10] = [
         avocet_par_alloc_list as *const u8,

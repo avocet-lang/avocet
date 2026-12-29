@@ -1,0 +1,17 @@
+use c "ffi_data.h" as c
+
+fn describe() -> str {
+    let p = ffi { c.fd_greeting() } ?? return "null"
+    let view = ffi.c_str_view(p)
+    let len = view.len()
+    let text = view.to_owned()
+    return "{len}:{text}"
+}
+
+fn main() {
+    println(describe())
+}
+
+test "C string view len and owned copy" {
+    assert describe() == "5:hello"
+}

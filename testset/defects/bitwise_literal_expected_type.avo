@@ -1,0 +1,11 @@
+const LOW_BITS: u8 = 7 & 3
+
+test "bitwise literals take the declared width" {
+    let flag: u8 = 1 << 3
+    let inverted: u8 = ~5
+    let merged: u8 = 6 | 1
+    assert LOW_BITS == 3
+    assert flag == 8
+    assert inverted == 250
+    assert merged == 7
+}

@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "variant_constructor_adapter.avo",
+      "name": "map accepts a variant constructor",
+      "status": "success"
+    },
+    {
+      "file": "variant_constructor_adapter.avo",
+      "name": "map accepts a closure held by a variable",
+      "status": "success"
+    }
+  ]
+}

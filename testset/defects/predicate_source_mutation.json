@@ -1,0 +1,22 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "predicate_source_mutation.avo",
+      "name": "any visits the list it was called on",
+      "status": "success"
+    },
+    {
+      "file": "predicate_source_mutation.avo",
+      "name": "all visits the list it was called on",
+      "status": "success"
+    },
+    {
+      "file": "predicate_source_mutation.avo",
+      "name": "find visits the list it was called on",
+      "status": "success"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "optional_slot_expected_type.avo",
+      "name": "a narrow literal fills an optional slot",
+      "status": "success"
+    },
+    {
+      "file": "optional_slot_expected_type.avo",
+      "name": "a result fills an optional slot",
+      "status": "success"
+    },
+    {
+      "file": "optional_slot_expected_type.avo",
+      "name": "a lambda fills an optional slot",
+      "status": "success"
+    }
+  ]
+}

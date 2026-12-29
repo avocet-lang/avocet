@@ -1,0 +1,11 @@
+struct Holder<A> {
+    value: A
+}
+
+fn read(holder: Holder<i64, str>) -> i64 {
+    return holder.value
+}
+
+test "a type takes as many arguments as it declares" {
+    assert true
+}

@@ -14,6 +14,8 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.8-hotfix-regression.md](release-validation/0.1.8-hotfix-regression.md) | 회귀 대기 hotfix 17건의 범위별 회귀, 할당 감사, 원격 CI 결과 |
+| [0.1.8-hotfix-regression-2.md](release-validation/0.1.8-hotfix-regression-2.md) | 17건 이후 끝난 hotfix의 범위별 회귀와 할당 감사 결과, 간헐 실패의 수정 전후 비교 |
 | [0.1.7-w6-structural-equality-windows.md](release-validation/0.1.7-w6-structural-equality-windows.md) | 0.1.7 LANG-6 구조적 동등 비교의 전체 회귀, `0.1.6` 대비 24개 동등 비교·18개 언어 기능 성능과 최대 메모리 (Windows) |
 | [0.1.7-w6-structural-equality.md](release-validation/0.1.7-w6-structural-equality.md) | 0.1.7 LANG-6 구조적 동등 비교(RFC-0019) 전체 백엔드(JIT·Debug·LLVM Release·WASM) 통합·진단·워크스페이스 일치, 소유권 계측·Nightly ASAN·LSan(34 LLVM·37 Cranelift), `0.1.6` 대비 24개 동등 비교·18개 언어 기능 성능과 최대 메모리 기준선 (Linux) |
 | [v0.1.7-release-gate.md](release-validation/v0.1.7-release-gate.md) | 0.1.7 로컬 통합 검증: ASAN·LSan, ARM64·RISC-V 실행, `v0.1.6` 대비 성능, 배포 아카이브. 원격 CI와 macOS는 미확인 |
@@ -50,6 +52,9 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [analysis-sharing-windows.md](benchmarks/analysis-sharing-windows.md) | 패스별 분석의 계산 횟수와 비용, 이름 색인·공통 생존 분석 도입 전후의 시간과 결과물 비교 (Windows) |
+| [large-function-policy-windows.md](benchmarks/large-function-policy-windows.md) | Cranelift 변수 축소 전후의 Debug 시간·메모리와 큰 함수 경고(`W7001`)의 기준 측정 (Windows) |
+| [compile-time-long-functions-windows.md](benchmarks/compile-time-long-functions-windows.md) | 긴 함수의 컴파일 시간이 제곱으로 늘던 원인과 수정 전후 시간·메모리·결과물 비교 (Windows) |
 | [0.1.7-w11-wasm-memory-and-map.md](benchmarks/0.1.7-w11-wasm-memory-and-map.md) | WASM 할당·해제와 Map의 실행 시간, 메모리 재사용, 코드 크기 (Linux, Wasmtime) |
 | [0.1.6-hotfix-value-storage-linux.md](benchmarks/0.1.6-hotfix-value-storage-linux.md) | 0.1.6 풀·`[str]` 성능 회귀 hotfix 뒤 `0.1.5` 대비 15회 교대 비교, 커밋별 원인 실험과 Cranelift 배치 민감도 (Linux) |
 | [0.1.6-w7-value-storage-linux.md](benchmarks/0.1.6-w7-value-storage-linux.md) | `0.1.5` 대비 풀·리스트·클로저·`RFC-0023` 재사용 워크로드 15회 교대 비교와 커밋별 회귀 분해 (Linux) |

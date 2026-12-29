@@ -26,7 +26,7 @@ use crate::cfg::{
 };
 use crate::mir::MirProgram;
 use crate::perceus::CallOwnership;
-use crate::uniqueness::{StructFields, struct_fields};
+use crate::uniqueness::{StructFields, place_ty, struct_fields};
 
 pub(crate) fn run_string_append_pass(program: &mut MirProgram) {
     let functions = program.functions.iter_mut().map(|f| &mut f.cfg);
@@ -92,17 +92,17 @@ pub(crate) fn run_fbip_with_imports(
     structs.extend(struct_fields(&program.imported_structs));
 
     for f in &mut program.functions {
-        run_fbip_on_body(&mut f.cfg);
+        run_fbip_on_body(&mut f.cfg, &structs);
         run_rc_elision_on_body(&mut f.cfg, &callee_ownership, &structs);
     }
     for imp in &mut program.impls {
         for m in &mut imp.methods {
-            run_fbip_on_body(&mut m.cfg);
+            run_fbip_on_body(&mut m.cfg, &structs);
             run_rc_elision_on_body(&mut m.cfg, &callee_ownership, &structs);
         }
     }
     for t in &mut program.tests {
-        run_fbip_on_body(&mut t.cfg);
+        run_fbip_on_body(&mut t.cfg, &structs);
         run_rc_elision_on_body(&mut t.cfg, &callee_ownership, &structs);
     }
 }
@@ -118,7 +118,7 @@ struct ReuseCandidate {
     preserved_fields: Vec<String>,
 }
 
-fn run_fbip_on_body(body: &mut MirCfgBody) {
+fn run_fbip_on_body(body: &mut MirCfgBody, structs: &StructFields<'_>) {
     let borrowed: HashSet<_> = body
         .locals
         .iter()
@@ -141,10 +141,10 @@ fn run_fbip_on_body(body: &mut MirCfgBody) {
     }
     // Iterate until no more unmatched (StructInit, Drop) reuse pairs exist in any block.
     loop {
-        let found =
-            body.blocks.iter().enumerate().find_map(|(bb_idx, bb)| {
-                find_reuse_candidate(bb, &aliases).map(|cand| (bb_idx, cand))
-            });
+        let found = body.blocks.iter().enumerate().find_map(|(bb_idx, bb)| {
+            find_reuse_candidate(bb, &aliases, &|place| place_ty(body, structs, place))
+                .map(|cand| (bb_idx, cand))
+        });
         let Some((bb_idx, cand)) = found else {
             break;
         };
@@ -155,6 +155,7 @@ fn run_fbip_on_body(body: &mut MirCfgBody) {
 fn find_reuse_candidate(
     bb: &BasicBlock,
     aliases: &[(MirPlace, MirPlace)],
+    ty_of: &dyn Fn(&MirPlace) -> Option<Ty>,
 ) -> Option<ReuseCandidate> {
     let insts = &bb.insts;
     for (s_idx, inst) in insts.iter().enumerate() {
@@ -168,14 +169,21 @@ fn find_reuse_candidate(
         else {
             continue;
         };
+        // `Box<i64>` and `Box<bool>` have one name and two layouts.
+        let same_layout = |old: &Ty| match old {
+            Ty::Named { name, args } => {
+                name == type_name && (args.is_empty() || ty_of(dst_place).as_ref() == Some(old))
+            }
+            _ => false,
+        };
 
         // Case 1 (Post-init drop): `dst = StructInit(T { ... })` followed by `drop(old)` of type `T`.
         for (d_idx, after) in insts.iter().enumerate().skip(s_idx + 1) {
             if let MirInst::Drop {
                 place: old_place,
-                ty: Ty::Named { name: drop_ty, .. },
+                ty: old_ty,
             } = after
-                && drop_ty == type_name
+                && same_layout(old_ty)
                 && old_place != dst_place
                 && !place_written_or_dropped_between(insts, s_idx + 1, d_idx, old_place)
                 && !place_read_between(insts, s_idx + 1, d_idx, old_place)
@@ -199,9 +207,9 @@ fn find_reuse_candidate(
         for d_idx in (0..s_idx).rev() {
             if let MirInst::Drop {
                 place: old_place,
-                ty: Ty::Named { name: drop_ty, .. },
+                ty: old_ty,
             } = &insts[d_idx]
-                && drop_ty == type_name
+                && same_layout(old_ty)
                 && old_place != dst_place
                 && !place_written_or_dropped_between(insts, d_idx + 1, s_idx, old_place)
                 && !place_read_between(insts, d_idx + 1, s_idx, old_place)
@@ -695,7 +703,6 @@ fn rvalue_is_safe_for_rc_elision(
         | MirRvalue::FloatMinMax { .. }
         | MirRvalue::Shift { .. }
         | MirRvalue::StringInterp { .. }
-        | MirRvalue::OldSnapshot(_)
         | MirRvalue::Lambda { .. }
         | MirRvalue::AsyncSpawn(_)
         | MirRvalue::IterNext(_)
@@ -836,7 +843,7 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
         | MirRvalue::TupleInit(ops)
         | MirRvalue::StringInterp { parts: ops, .. } => ops.iter().any(op_reads),
         MirRvalue::MapInit(entries) => entries.iter().any(|(k, v)| op_reads(k) || op_reads(v)),
-        MirRvalue::Lambda { .. } | MirRvalue::OldSnapshot(_) | MirRvalue::AsyncSpawn(_) => false,
+        MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) => false,
     };
 
     match inst {
@@ -849,6 +856,10 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
             places_overlap(place, target) || index_reads_place(place, target) || op_reads(operand)
         }
         MirInst::Dup { place, .. } => places_overlap(place, target),
+        MirInst::ContractCheck {
+            operand: Some(operand),
+            ..
+        } => op_reads(operand),
         _ => false,
     }
 }

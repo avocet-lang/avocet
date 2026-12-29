@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use avocet_diag::{AiJsonReport, ReportStatus, SourceFile, TextEdit, validate_v1_schema};
-use avocet_mir::{MirInst, MirResult};
+use avocet_mir::{MirInst, MirOperand, MirPlace, MirResult, MirRvalue};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -254,5 +254,258 @@ fn w6030_missing_defer_patches_insert_releases() {
     for diag in &after.diagnostics {
         assert_eq!(diag.code, "W6030");
         assert!(diag.patches.iter().all(|p| !p.safe_auto_apply));
+    }
+}
+
+fn check_with_ffi_data(rel: &str, content: &str) -> MirResult {
+    let source = SourceFile::new(rel, content);
+    let parsed = avocet_parser::parse(&source);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse failed for {rel}: {:?}",
+        parsed.diagnostics
+    );
+    let includes = vec![workspace_root().join("tests").join("ffi_data")];
+    let hir = avocet_hir::lower_and_check_with_c_includes(&source, &parsed.program, &includes);
+    assert!(
+        hir.diagnostics.is_empty(),
+        "unexpected HIR diagnostics in {rel}: {:?}",
+        hir.diagnostics
+    );
+    avocet_mir::lower_and_check(&source, &hir.program)
+}
+
+#[test]
+fn aliased_c_list_args_snapshot_pin_make_unique_and_drop_after_unpin() {
+    let src = r#"use c "ffi_data.h" as fd
+
+fn read_first() -> i64 {
+    let mut b: [i32] = [1, 2]
+    return ffi { fd.fd_raw_i32(b, b, u64(b.len)) }
+}
+
+fn mut_first() -> i64 {
+    let mut b: [i32] = [1, 2]
+    return ffi { fd.fd_raw_mut_first_i32(b, b, u64(b.len)) }
+}
+
+fn two_reads() -> i64 {
+    let mut b: [i32] = [1, 2]
+    return ffi { fd.fd_raw_two_reads_i32(b, b, b, u64(b.len)) }
+}
+
+fn with_cstr(tag: str) -> i64 {
+    let mut b: [i32] = [1, 2]
+    return ffi { fd.fd_raw_with_cstr(tag.as_c_str(), b, b, u64(b.len)) }
+}
+"#;
+    let mir = check_with_ffi_data("aliased_c_lists_mir.avo", src);
+    assert!(
+        mir.diagnostics.is_empty(),
+        "unexpected diagnostics:\n{}",
+        mir.to_ai_json_report().to_json_pretty().unwrap()
+    );
+    assert_eq!(mir.program.verify_cfgs(), Ok(()));
+
+    let dump = mir.program.dump_cfg();
+    let cases: &[(&str, &[usize], usize, usize)] = &[
+        ("read_first", &[0], 1, 1),
+        ("mut_first", &[1], 0, 1),
+        ("two_reads", &[0, 1], 2, 2),
+        ("with_cstr", &[0, 1], 2, 1),
+    ];
+
+    for &(fn_name, read_arg_indices, mut_arg_index, min_mut_dups) in cases {
+        let func = mir
+            .program
+            .functions
+            .iter()
+            .find(|f| f.sig.name == fn_name)
+            .unwrap_or_else(|| panic!("missing function {fn_name}:\n{dump}"));
+        let insts = &func.cfg.blocks[0].insts;
+        let (call_idx, args) = insts
+            .iter()
+            .enumerate()
+            .find_map(|(idx, inst)| match inst {
+                MirInst::Assign {
+                    rvalue: MirRvalue::Call { callee, args },
+                    ..
+                } if callee.starts_with("c:ffi_data.h.") => Some((idx, args)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing C call in {fn_name}:\n{dump}"));
+
+        assert!(
+            args[mut_arg_index].pass_by_mut,
+            "arg {mut_arg_index} of {fn_name} should be pass_by_mut:\n{dump}"
+        );
+        let MirOperand::Place(mut_place) = &args[mut_arg_index].operand else {
+            panic!("mut argument of {fn_name} is not a place:\n{dump}");
+        };
+        assert!(
+            matches!(mut_place, MirPlace::Local { .. }),
+            "mut argument of {fn_name} should stay a local:\n{dump}"
+        );
+
+        let mut_dups = insts[..call_idx]
+            .iter()
+            .filter(|inst| matches!(inst, MirInst::Dup { place, .. } if place == mut_place))
+            .count();
+        assert!(
+            mut_dups >= min_mut_dups,
+            "expected at least {min_mut_dups} dup(s) of {mut_place:?} in {fn_name}, got {mut_dups}:\n{dump}"
+        );
+        assert!(
+            insts[..call_idx].iter().any(
+                |inst| matches!(inst, MirInst::MakeUnique { place, .. } if place == mut_place)
+            ),
+            "expected make_unique({mut_place:?}) before C call in {fn_name}:\n{dump}"
+        );
+        assert!(
+            insts[..call_idx]
+                .iter()
+                .any(|inst| matches!(inst, MirInst::FfiPin { place, .. } if place == mut_place)),
+            "expected ffi_pin({mut_place:?}) before C call in {fn_name}:\n{dump}"
+        );
+        assert!(
+            insts[call_idx + 1..]
+                .iter()
+                .any(|inst| matches!(inst, MirInst::FfiUnpin { place, .. } if place == mut_place)),
+            "expected ffi_unpin({mut_place:?}) after C call in {fn_name}:\n{dump}"
+        );
+
+        let mut seen_temps: Vec<&MirPlace> = Vec::new();
+        for &arg_idx in read_arg_indices {
+            assert!(
+                !args[arg_idx].pass_by_mut,
+                "read arg {arg_idx} of {fn_name} should not be pass_by_mut:\n{dump}"
+            );
+            let MirOperand::Place(read_place) = &args[arg_idx].operand else {
+                panic!("read arg {arg_idx} of {fn_name} is not a place:\n{dump}");
+            };
+            assert!(
+                matches!(read_place, MirPlace::Temp(_)),
+                "read arg {arg_idx} of {fn_name} should be snapshotted into a temp, got {read_place:?}:\n{dump}"
+            );
+            assert!(
+                !seen_temps.contains(&read_place),
+                "read arg {arg_idx} of {fn_name} reused another temp {read_place:?}:\n{dump}"
+            );
+            seen_temps.push(read_place);
+
+            assert!(
+                insts[..call_idx].iter().any(
+                    |inst| matches!(inst, MirInst::FfiPin { place, .. } if place == read_place)
+                ),
+                "expected ffi_pin({read_place:?}) before C call in {fn_name}:\n{dump}"
+            );
+            let unpin_idx = insts[call_idx + 1..]
+                .iter()
+                .position(
+                    |inst| matches!(inst, MirInst::FfiUnpin { place, .. } if place == read_place),
+                )
+                .map(|off| call_idx + 1 + off)
+                .unwrap_or_else(|| {
+                    panic!("expected ffi_unpin({read_place:?}) after C call in {fn_name}:\n{dump}")
+                });
+            let early_drops = insts[..unpin_idx]
+                .iter()
+                .filter(|inst| matches!(inst, MirInst::Drop { place, .. } if place == read_place))
+                .count();
+            assert_eq!(
+                early_drops, 0,
+                "{read_place:?} dropped before ffi_unpin in {fn_name}:\n{dump}"
+            );
+            let post_drops = insts[unpin_idx + 1..]
+                .iter()
+                .filter(|inst| matches!(inst, MirInst::Drop { place, .. } if place == read_place))
+                .count();
+            assert_eq!(
+                post_drops, 1,
+                "expected exactly one drop of {read_place:?} after ffi_unpin in {fn_name}, got {post_drops}:\n{dump}"
+            );
+        }
+    }
+}
+
+#[test]
+fn non_overlapping_c_list_calls_emit_no_snapshot_dup() {
+    let src = r#"use c "ffi_data.h" as fd
+
+fn mut_only() -> i64 {
+    let mut b: [i32] = [1, 2]
+    return ffi { fd.fd_buf_addr_mut_i32(b, u64(b.len)) }
+}
+
+fn disjoint() -> i64 {
+    let mut b: [i32] = [1, 2]
+    let a: [i32] = [3, 4]
+    return ffi { fd.fd_buf_addr_disjoint_i32(a, b, u64(b.len)) }
+}
+
+fn two_reads_no_mut() -> i64 {
+    let mut b: [i32] = [1, 2]
+    return ffi { fd.fd_buf_same_const_addr(b, b) }
+}
+
+fn read_with_len() -> i64 {
+    let mut b: [i32] = [1, 2]
+    return ffi { fd.fd_sum_i32(b, u64(b.len)) }
+}
+"#;
+    let mir = check_with_ffi_data("non_overlapping_c_lists_mir.avo", src);
+    assert!(
+        mir.diagnostics.is_empty(),
+        "unexpected diagnostics:\n{}",
+        mir.to_ai_json_report().to_json_pretty().unwrap()
+    );
+    assert_eq!(mir.program.verify_cfgs(), Ok(()));
+
+    let dump = mir.program.dump_cfg();
+    let cases: &[(&str, &[usize])] = &[
+        ("mut_only", &[0]),
+        ("disjoint", &[0, 1]),
+        ("two_reads_no_mut", &[0, 1]),
+        ("read_with_len", &[0]),
+    ];
+
+    for &(fn_name, list_arg_indices) in cases {
+        let func = mir
+            .program
+            .functions
+            .iter()
+            .find(|f| f.sig.name == fn_name)
+            .unwrap_or_else(|| panic!("missing function {fn_name}:\n{dump}"));
+        let has_dup = func.cfg.blocks.iter().any(|bb| {
+            bb.insts
+                .iter()
+                .any(|inst| matches!(inst, MirInst::Dup { .. }))
+        });
+        assert!(
+            !has_dup,
+            "non-overlapping C call in {fn_name} should not emit dup:\n{dump}"
+        );
+        let args = func
+            .cfg
+            .blocks
+            .iter()
+            .flat_map(|bb| &bb.insts)
+            .find_map(|inst| match inst {
+                MirInst::Assign {
+                    rvalue: MirRvalue::Call { callee, args },
+                    ..
+                } if callee.starts_with("c:ffi_data.h.") => Some(args),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing C call in {fn_name}:\n{dump}"));
+        for &arg_idx in list_arg_indices {
+            assert!(
+                matches!(
+                    &args[arg_idx].operand,
+                    MirOperand::Place(MirPlace::Local { .. })
+                ),
+                "non-overlapping list arg {arg_idx} in {fn_name} should stay a local:\n{dump}"
+            );
+        }
     }
 }

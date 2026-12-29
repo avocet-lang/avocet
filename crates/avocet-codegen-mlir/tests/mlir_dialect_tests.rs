@@ -119,12 +119,13 @@ pub fn withdraw(balance: mut i64, amount: i64) -> i64
 
     // `balance: mut i64` carries `avocet.noalias = true` (preparing for Week 29 LLVM `noalias`)
     assert!(generic.contains("avocet.ownership = \"mut\", avocet.noalias = true"));
-    // Simple `requires` contracts lower to concrete `arith.cmpi` feeding `avocet.assume`!
+    // Each clause is a function whose result the check or the assumption reads.
+    assert!(generic.contains("func.call @\"$requires$withdraw$0\"("));
     assert!(generic.contains("arith.cmpi sgt,"));
     assert!(generic.contains("arith.cmpi sge,"));
     assert!(generic.contains("\"avocet.assume\"("));
     assert!(generic.contains("\"avocet.assert\"("));
-    assert!(generic.contains("\"avocet.old\"("));
+    assert!(generic.contains("func.call @\"$read$withdraw$2\"("));
 
     assert!(pretty.contains("avocet.assume "));
     assert!(pretty.contains("avocet.assert "));
@@ -165,6 +166,92 @@ pub async fn parallel_work(cfg: Config, bonus: i64) -> (i64, i64) {
     assert!(generic.contains("func.func private @__avocet_promote_Config("));
     assert!(generic.contains("\"avocet.header_promote_00_to_01\"("));
     assert!(pretty.contains("avocet.promote_atomic "));
+}
+
+#[test]
+fn emits_verified_avocet_mlir_for_optional_payload_atomic_promotion() {
+    let code = r#"
+pub struct Item {
+    pub label: str
+}
+
+pub struct Envelope {
+    pub maybe_item: Item?
+}
+
+pub async fn inspect_envelope(env: Envelope) -> i64 {
+    return await task.scope(|s| async {
+        let t = s.spawn(|| match env.maybe_item {
+            Some(it) => it.label.len
+            None => 0
+        })
+        return await t
+    })
+}
+"#;
+
+    let (_, generic, _) = compile_to_mlir("task_scope_promote_opt.avo", code);
+    assert!(
+        generic.contains("\"avocet.promote_optional_payload\"("),
+        "expected avocet.promote_optional_payload in:\n{generic}"
+    );
+}
+
+#[test]
+fn emits_verified_avocet_mlir_for_string_for_literal_iter_next_and_codegen_rejects_e4017() {
+    let code = r#"
+pub fn count_a() -> i64 {
+    let mut n = 0
+    for "a" in "abc" {
+        n += 1
+    }
+    return n
+}
+"#;
+
+    let src = SourceFile::new("string_for_literal.avo", code);
+    let parsed = avocet_parser::parse(&src);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse errors: {:#?}",
+        parsed.diagnostics
+    );
+    let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+    assert!(
+        hir.diagnostics.is_empty(),
+        "HIR errors: {:#?}",
+        hir.diagnostics
+    );
+
+    let check_mir = avocet_mir::lower_and_check(&src, &hir.program);
+    assert!(
+        !check_mir.has_errors(),
+        "check MIR errors: {:#?}",
+        check_mir.diagnostics
+    );
+    let (module, generic) = emit_avocet_mlir(
+        &check_mir.program,
+        &MlirLowerOptions::default(),
+        MlirPrintMode::Generic,
+    )
+    .expect("string for-literal lowering should verify");
+    assert!(
+        generic.contains("\"avocet.iter_next\"("),
+        "expected avocet.iter_next in:\n{generic}"
+    );
+    assert!(!module.functions.is_empty());
+
+    let codegen_mir = avocet_mir::lower_and_check_for_codegen(&src, &hir.program);
+    let mut all_diags = codegen_mir.diagnostics.clone();
+    all_diags.extend(avocet_codegen_cranelift::native_codegen_diagnostics(&[(
+        "string_for_literal",
+        &src,
+        &codegen_mir.program,
+    )]));
+    assert!(
+        all_diags.iter().any(|d| d.code == "E4017"),
+        "expected E4017 in codegen diagnostics, got: {all_diags:#?}"
+    );
 }
 
 #[test]

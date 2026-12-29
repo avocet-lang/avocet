@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "result_optional_payload.avo",
+      "name": "a plain value becomes an optional ok payload",
+      "status": "success"
+    }
+  ]
+}

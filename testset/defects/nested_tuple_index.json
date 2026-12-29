@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "nested_tuple_index.avo",
+      "name": "nested tuple elements are read with chained indexes",
+      "status": "success"
+    },
+    {
+      "file": "nested_tuple_index.avo",
+      "name": "nested tuple elements are assigned with chained indexes",
+      "status": "success"
+    }
+  ]
+}

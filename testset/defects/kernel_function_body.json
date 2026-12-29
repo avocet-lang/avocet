@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "kernel_function_body.avo",
+      "name": "a kernel calls a function with a loop",
+      "status": "success"
+    }
+  ]
+}

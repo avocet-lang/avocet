@@ -1,0 +1,11 @@
+struct Item {
+    name: str
+    rank: i64
+}
+
+test "sort_by calls a function value" {
+    let sign = -1
+    let before = |a: Item, b: Item| a.rank * sign < b.rank * sign
+    let items = [Item { name: "a", rank: 1 }, Item { name: "b", rank: 3 }, Item { name: "c", rank: 1 }]
+    assert items.sort_by(before).map(|i| i.name) == ["b", "a", "c"]
+}

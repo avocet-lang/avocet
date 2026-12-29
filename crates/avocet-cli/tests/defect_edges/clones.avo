@@ -1,0 +1,50 @@
+enum Mark {
+    Off
+    On(str)
+}
+
+struct Doc {
+    title: str
+    lines: [str]
+}
+
+struct Token {
+    id: i64
+}
+
+impl Token {
+    fn clone(self) -> i64 { return self.id + 100 }
+}
+
+fn copy_of<T>(value: T) -> T { return value.clone() }
+
+test "every kind of value" {
+    let count = 3
+    let text = "abc"
+    let ratio = 1.5
+    assert count.clone() == 3
+    assert text.clone() == "abc"
+    assert ratio.clone() == 1.5
+    assert (1, "a").clone() == (1, "a")
+    assert Some(4).clone() == Some(4)
+    assert Mark.On("x").clone() == Mark.On("x")
+}
+
+test "a change leaves the other copy alone" {
+    let mut doc = Doc { title: "t", lines: ["a"] }
+    let before = doc.clone()
+    doc.lines.push("b")
+    doc.title = "u"
+    assert before == Doc { title: "t", lines: ["a"] }
+    let mut table = {"a": 1}
+    let copy = table.clone()
+    table["a"] = 2
+    assert copy["a"] == 1
+}
+
+test "generic values and own methods" {
+    assert copy_of([1, 2]) == [1, 2]
+    assert copy_of("s") == "s"
+    let token = Token { id: 1 }
+    assert token.clone() == 101
+}

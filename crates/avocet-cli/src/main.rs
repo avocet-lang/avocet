@@ -84,6 +84,9 @@ static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// `build`/`run --verbose`: list every function a Release build leaves to Cranelift and print
 /// the time of each build stage.
 static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `build --verbose` with human output: the only output that has the `MLIR->LLVM` summary line,
+/// and so the only one that needs the MLIR analysis behind it.
+static ANALYSIS_SUMMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// `build`/`run --allow-cranelift-fallback`: permit a host Release executable build to fall back
 /// to Cranelift (partially or wholly) with a warning instead of failing closed (ADR-0026).
 static ALLOW_CRANELIFT_FALLBACK: std::sync::atomic::AtomicBool =
@@ -114,9 +117,21 @@ fn ffi_include_dirs() -> Vec<PathBuf> {
     merge_with_cli(manifest, &ffi_config().include_dirs)
 }
 
-/// HIR lowering with the `-I` C include directories applied.
+/// HIR lowering of a program in one file, with the `-I` C include directories applied.
 fn lower_hir(source: &SourceFile, program: &avocet_parser::Program) -> avocet_hir::HirResult {
-    avocet_hir::lower_and_check_with_c_includes(source, program, &ffi_include_dirs())
+    let mut hir = avocet_hir::lower_and_check_with_c_target(
+        source,
+        program,
+        &ffi_include_dirs(),
+        BUILD_TARGET.get().map(String::as_str),
+    );
+    let entry = avocet_hir::entry_point_diagnostic(source, &hir.program);
+    hir.diagnostics.extend(entry);
+    hir
+}
+
+pub(crate) fn c_target_triple() -> Option<String> {
+    BUILD_TARGET.get().cloned()
 }
 
 /// The link settings: the manifests' `[native]` tables followed by `-l` and `-L`.
@@ -431,7 +446,7 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
         /// List every function a Release build leaves to Cranelift, with its reason, and print
-        /// the time of each build stage.
+        /// the MLIR analysis counts and the time of each build stage.
         #[arg(long)]
         verbose: bool,
     },
@@ -566,6 +581,10 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
+    avocet_diag::stack::with_compiler_stack(run_command)
+}
+
+fn run_command() -> ExitCode {
     let cli = Cli::parse();
     let locked = cli.locked || cli.frozen;
     let offline = cli.offline || cli.frozen;
@@ -624,6 +643,14 @@ fn main() -> ExitCode {
         &cli.command
     {
         VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if let Commands::Build {
+        verbose: true,
+        error_format: ErrorFormat::Human,
+        ..
+    } = &cli.command
+    {
+        ANALYSIS_SUMMARY.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if let Commands::Build {
         allow_cranelift_fallback: true,
@@ -1486,45 +1513,9 @@ fn compile_workspace_to_mir_stages(
     });
     let hir_diagnostics = diagnostics;
 
-    // A module that calls another module's generic function requests a concrete instance of it,
-    // which the defining module (lowered earlier) exports. Lower again until no module requests
-    // an instance it was not lowered with. Instances can request further instances, so the
-    // round count is bounded to stop runaway polymorphic recursion.
-    const MAX_GENERIC_ROUNDS: usize = 16;
-    let mut instances: Vec<avocet_mir::GenericInstance> = Vec::new();
-    let mut lowered: Vec<Option<LoweredModule>> = inputs.iter().map(|_| None).collect();
-    let mut round = 0;
-    let (mut diagnostics, mut mir_programs) = loop {
-        round += 1;
-        let (diagnostics, requests) = profile::stage("MIR", || {
-            lower_workspace_mir(&inputs, &hirs, &exports, &instances, &mut lowered)
-        });
-        let fresh: Vec<_> = requests
-            .into_iter()
-            .filter(|r| !instances.contains(r))
-            .collect();
-        if fresh.is_empty() {
-            let mut all = hir_diagnostics;
-            all.extend(diagnostics);
-            let programs: Vec<_> = lowered
-                .into_iter()
-                .map(|module| module.expect("every module lowered").program)
-                .collect();
-            break (all, programs);
-        }
-        if round == MAX_GENERIC_ROUNDS {
-            eprintln!(
-                "error: generic functions instantiate each other across modules more than {MAX_GENERIC_ROUNDS} levels deep; last request: {}.{}",
-                fresh[0].module, fresh[0].template
-            );
-            return Err(CompileFailure::Exit(ExitCode::from(2)));
-        }
-        for r in fresh {
-            if !instances.contains(&r) {
-                instances.push(r);
-            }
-        }
-    };
+    let (mir_diagnostics, mut mir_programs) = lower_workspace_rounds(&inputs, &hirs, &exports)?;
+    let mut diagnostics = hir_diagnostics;
+    diagnostics.extend(mir_diagnostics);
 
     // `avocet test`: errors inside test blocks fail those tests alone.
     let mut isolated = None;
@@ -1533,11 +1524,11 @@ fn compile_workspace_to_mir_stages(
     {
         let mut candidates: Vec<test_isolation::TestModule<'_>> = inputs
             .iter()
-            .zip(mir_programs.iter_mut())
+            .zip(hirs.iter_mut())
             .filter(|(input, _)| selection.runs(input.package))
-            .map(|(input, mir)| test_isolation::TestModule {
+            .map(|(input, hir)| test_isolation::TestModule {
                 source: &input.source,
-                mir,
+                tests: &mut hir.tests,
                 prefix: format!("{}::", input.module.name),
             })
             .collect();
@@ -1546,6 +1537,11 @@ fn compile_workspace_to_mir_stages(
             &mut candidates,
             selection.filter,
         );
+        if isolated.is_some() {
+            let (again, programs) = lower_workspace_rounds(&inputs, &hirs, &exports)?;
+            diagnostics.extend(again.into_iter().filter(is_error));
+            mir_programs = programs;
+        }
     }
 
     // Warnings do not stop the workspace build or test run; the command reports them.
@@ -1583,6 +1579,52 @@ fn compile_workspace_to_mir_stages(
     })
 }
 
+/// Lowers every module of a workspace to MIR, with the instances of its generic functions that
+/// the other modules use. Returns the diagnostics and the programs.
+fn lower_workspace_rounds(
+    inputs: &[workspace_modules::WorkspaceModule<'_>],
+    hirs: &[avocet_hir::HirProgram],
+    exports: &std::collections::HashMap<String, avocet_hir::ModuleExport>,
+) -> Result<(Vec<avocet_diag::Diagnostic>, Vec<avocet_mir::MirProgram>), ExitCode> {
+    // A module that calls another module's generic function requests a concrete instance of it,
+    // which the defining module (lowered earlier) exports. Lower again until no module requests
+    // an instance it was not lowered with. Instances can request further instances: `E4031` stops
+    // those whose types grow without end, and the round count bounds everything else.
+    const MAX_GENERIC_ROUNDS: usize = 256;
+    let mut instances: Vec<avocet_mir::GenericInstance> = Vec::new();
+    let mut lowered: Vec<Option<LoweredModule>> = inputs.iter().map(|_| None).collect();
+    let mut round = 0;
+    loop {
+        round += 1;
+        let (diagnostics, requests) = profile::stage("MIR", || {
+            lower_workspace_mir(inputs, hirs, exports, &instances, &mut lowered)
+        });
+        let fresh: Vec<_> = requests
+            .into_iter()
+            .filter(|r| !instances.contains(r))
+            .collect();
+        if fresh.is_empty() {
+            let programs = lowered
+                .into_iter()
+                .map(|module| module.expect("every module lowered").program)
+                .collect();
+            return Ok((diagnostics, programs));
+        }
+        if round == MAX_GENERIC_ROUNDS {
+            eprintln!(
+                "error: generic functions instantiate each other across modules more than {MAX_GENERIC_ROUNDS} levels deep; last request: {}.{}",
+                fresh[0].module, fresh[0].template
+            );
+            return Err(ExitCode::from(2));
+        }
+        for r in fresh {
+            if !instances.contains(&r) {
+                instances.push(r);
+            }
+        }
+    }
+}
+
 /// Lowers every module of a workspace to MIR in dependency order, exporting the requested
 /// generic `instances` from their defining modules. Returns the diagnostics, the programs and
 /// the instances the modules' calls need.
@@ -1591,6 +1633,7 @@ fn compile_workspace_to_mir_stages(
 struct LoweredModule {
     instances: Vec<avocet_mir::GenericInstance>,
     called_modes: Vec<(String, Option<Vec<avocet_mir::ParamOwnership>>)>,
+    exported_kernels: avocet_mir::ImportedKernelFns,
     diagnostics: Vec<avocet_diag::Diagnostic>,
     requests: Vec<avocet_mir::GenericInstance>,
     program: avocet_mir::MirProgram,
@@ -1647,6 +1690,7 @@ fn lower_workspace_mir(
     let mut diagnostics = Vec::new();
     let mut requests = Vec::new();
     let mut imported_modes = ImportedModes::new();
+    let mut imported_kernels = avocet_mir::ImportedKernelFns::new();
     for ((input, hir), slot) in inputs.iter().zip(hirs).zip(lowered.iter_mut()) {
         let src = &input.source;
         let module_name = &input.module.name;
@@ -1671,17 +1715,31 @@ fn lower_workspace_mir(
                 .collect();
         } else {
             let generics = avocet_mir::CrossModuleGenerics::new(module_name, exports, own.clone());
-            let (mir_res, needed) =
-                avocet_mir::lower_module_with_generics(src, hir, &imported_modes, &generics);
+            let (mir_res, needed) = avocet_mir::lower_module_with_generics_and_kernels(
+                src,
+                hir,
+                &imported_modes,
+                &generics,
+                &imported_kernels,
+            );
+            let exported_kernels =
+                avocet_mir::export_kernel_fns(module_name, &mir_res.program, &imported_kernels);
             *slot = Some(LoweredModule {
                 instances: own,
                 called_modes: called_modes(&mir_res.program, &imported_modes),
+                exported_kernels,
                 diagnostics: mir_res.diagnostics,
                 requests: needed,
                 program: mir_res.program,
             });
         }
         let module = slot.as_ref().expect("lowered above");
+        imported_kernels.extend(
+            module
+                .exported_kernels
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
         requests.extend(module.requests.iter().cloned());
         let mir_res = module;
         for f in &mir_res.program.functions {
@@ -2074,9 +2132,9 @@ impl BuildCache {
     }
 }
 
-/// The checksum of a package's contents. Offline resolution leaves `checksum` empty, so it is
-/// computed here from the files on disk. `None` when they cannot be hashed, which turns the
-/// build cache off.
+/// The verified checksum of a package's contents. Offline resolution leaves `checksum` empty
+/// (keeping any carried-over lockfile checksum separate in `locked_checksum`), so it is computed
+/// here from the files on disk. `None` when they cannot be hashed, which turns the build cache off.
 fn package_content_checksum(package: &pkg::ResolvedPackage) -> Option<String> {
     if !package.checksum.is_empty() {
         return Some(package.checksum.clone());
@@ -2927,16 +2985,15 @@ fn emit_report(report: &AiJsonReport, error_format: ErrorFormat) -> ExitCode {
 
 #[cfg(feature = "mlir")]
 /// Locates the source span of a function or method named in a WASM lowering error line
-/// (`"... (in 'foo') ..."` or `"foo: ..."`), falling back to the start of the file for
-/// module-level errors such as WIT verification.
-fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> avocet_diag::ByteSpan {
+/// (`"... (in 'foo') ..."` or `"foo: ..."`).
+fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> Option<avocet_diag::ByteSpan> {
     if let Some(name) = wasm_error_function(line) {
         if let Some(f) = mir
             .functions
             .iter()
             .find(|f| f.sig.name == name || f.cfg.name == name)
         {
-            return f.sig.span;
+            return Some(f.sig.span);
         }
         for imp in &mir.impls {
             if let Some(m) = imp.methods.iter().find(|m| {
@@ -2944,17 +3001,18 @@ fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> avocet_diag::Byt
                     || m.cfg.name == name
                     || format!("{}.{}", imp.target_type, m.sig.name) == name
             }) {
-                return m.sig.span;
+                return Some(m.sig.span);
             }
         }
     }
-    avocet_diag::ByteSpan::new(0, 0)
+    None
 }
 
 /// The function or method a WASM lowering error line names.
 #[cfg(feature = "mlir")]
 fn wasm_error_function(line: &str) -> Option<&str> {
     line.split_once("(in '")
+        .or_else(|| line.split_once("in '@"))
         .and_then(|(_, rest)| rest.split_once('\''))
         .map(|(name, _)| name)
         .or_else(|| {
@@ -2973,6 +3031,19 @@ fn wit_export_diagnostics(
     avocet_codegen_mlir::wit::wit_export_errors(mir)
         .into_iter()
         .map(|err| {
+            let (label, title, hint) = if err.private_field {
+                (
+                    "exposes a private field to the host",
+                    "Mark every field 'pub' or keep the struct out of the WIT interface",
+                    "The host can read and set every field of a WIT record. To pass a value that keeps its private fields, convert it to a struct whose fields are all public.",
+                )
+            } else {
+                (
+                    "not supported by target 'wasm32-wasip2'",
+                    "Use a native target or supported WASM constructs",
+                    "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
+                )
+            };
             Diagnostic::builder(
                 avocet_diag::ErrorCode::E4017,
                 format!(
@@ -2983,13 +3054,10 @@ fn wit_export_diagnostics(
             .with_span(source.diagnostic_span(
                 err.span,
                 SpanRole::Primary,
-                Some("not supported by target 'wasm32-wasip2'".to_string()),
+                Some(label.to_string()),
                 true,
             ))
-            .with_patch(Patch::review_unsupported_operation(
-                "Use a native target or supported WASM constructs",
-                "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
-            ))
+            .with_patch(Patch::review_unsupported_operation(title, hint))
             .build()
         })
         .collect()
@@ -3129,12 +3197,18 @@ fn wasm_lowering_diagnostics(
                 ),
                 None => (source, mir, line.to_string()),
             };
+            let shown = match wasm_error_function(&line) {
+                Some(name) => {
+                    line.replacen(name, &avocet_mir::contracts::source_function(name), 1)
+                }
+                None => line.clone(),
+            };
             avocet_diag::Diagnostic::builder(
                 avocet_diag::ErrorCode::E4017,
-                format!("Target 'wasm32-wasip2' cannot lower this module: {line}"),
+                format!("Target 'wasm32-wasip2' cannot lower this module: {shown}"),
             )
             .with_span(source.diagnostic_span(
-                wasm_error_span(mir, &line),
+                wasm_error_span(mir, &line).unwrap_or(avocet_diag::ByteSpan::new(0, 0)),
                 avocet_diag::SpanRole::Primary,
                 Some("not supported by target 'wasm32-wasip2'".to_string()),
                 true,
@@ -3146,6 +3220,32 @@ fn wasm_lowering_diagnostics(
             .build()
         })
         .collect()
+}
+
+#[cfg(feature = "mlir")]
+fn wasm_lowering_has_locations(
+    err: &str,
+    mir: &avocet_mir::MirProgram,
+    imported: &[LinkedBody<'_>],
+) -> bool {
+    err.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .all(|line| {
+            if let Some(body) = imported
+                .iter()
+                .find(|f| Some(f.name.as_str()) == wasm_error_function(line))
+            {
+                wasm_error_span(
+                    &body.module.mir,
+                    &line.replacen(&body.name, &body.original, 1),
+                )
+                .is_some()
+            } else {
+                wasm_error_span(mir, line).is_some()
+            }
+        })
+        && !err.trim().is_empty()
 }
 
 /// Validates a lowered MIR module against the `wasm32-wasip2` target, combining span-level
@@ -3268,7 +3368,7 @@ fn run_test(path: &Path, filter: Option<&str>, error_format: ErrorFormat) -> Exi
         return emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format);
     }
 
-    let hir = lower_hir(&source, &parsed.program);
+    let mut hir = lower_hir(&source, &parsed.program);
     diagnostics.extend(hir.diagnostics);
     let mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
     diagnostics.extend(mir.diagnostics);
@@ -3282,12 +3382,17 @@ fn run_test(path: &Path, filter: Option<&str>, error_format: ErrorFormat) -> Exi
             &mut diagnostics,
             &mut [test_isolation::TestModule {
                 source: &source,
-                mir: &mut program,
+                tests: &mut hir.program.tests,
                 prefix: String::new(),
             }],
             filter,
         );
-        if isolated.is_none() {
+        if isolated.is_some() {
+            let again = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
+            diagnostics.extend(again.diagnostics.into_iter().filter(is_error));
+            program = again.program;
+        }
+        if has_errors(&diagnostics) {
             return emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format);
         }
     }
@@ -3373,9 +3478,11 @@ fn compile_to_mir_or_emit(
 }
 
 fn has_errors(diagnostics: &[avocet_diag::Diagnostic]) -> bool {
-    diagnostics
-        .iter()
-        .any(|d| d.severity == avocet_diag::Severity::Error)
+    diagnostics.iter().any(is_error)
+}
+
+fn is_error(diagnostic: &avocet_diag::Diagnostic) -> bool {
+    diagnostic.severity == avocet_diag::Severity::Error
 }
 
 fn is_wasm_target(target: Option<&str>) -> bool {
@@ -3460,45 +3567,22 @@ fn emit_wasm_artifacts(
         module_name: mod_name,
         include_tests: false,
     };
-    let report = match avocet_codegen_mlir::emit_wasm_component(mir, &opts) {
+    let report = match avocet_codegen_mlir::emit_wasm_component_typed(mir, &opts) {
         Ok(r) => r,
-        Err(err)
-            if [
-                "avocet.unsupported_invariant",
-                "avocet.closure_new",
-                "value.__closure$",
-                "value.__invoke",
-                "$closure$",
-            ]
-            .iter()
-            .any(|op| err.contains(op)) =>
+        Err(avocet_codegen_mlir::WasmError::Lowering(err))
+            if wasm_lowering_has_locations(&err, mir, imported) =>
         {
             let source = match load_source(path) {
                 Ok(source) => source,
                 Err(code) => return code,
             };
-            match wasm_check_diagnostics(
-                &source,
-                &HashMap::new(),
-                mir,
-                imported,
-                &opts.module_name,
-                true,
-            ) {
-                Ok(diagnostics) if !diagnostics.is_empty() => {
-                    let warnings = if matches!(error_format, ErrorFormat::Human) {
-                        Vec::new() // Already printed by the build caller.
-                    } else {
-                        warnings
-                    };
-                    return report_failure(warnings, diagnostics, error_format);
-                }
-                Err(code) => return code,
-                _ => {
-                    eprintln!("error: WebAssembly (wasm32-wasip2) lowering failed: {err}");
-                    return ExitCode::from(2);
-                }
-            }
+            let diagnostics = wasm_lowering_diagnostics(&err, &source, mir, imported);
+            let warnings = if matches!(error_format, ErrorFormat::Human) {
+                Vec::new() // Already printed by the build caller.
+            } else {
+                warnings
+            };
+            return report_failure(warnings, diagnostics, error_format);
         }
         Err(err) => {
             eprintln!("error: WebAssembly (wasm32-wasip2) lowering failed: {err}");
@@ -4096,38 +4180,28 @@ fn build_with_profile(
         });
     let strict_release = release && !allow_fallback && exempt_reason.is_none();
 
-    let analysis = profile::stage("MLIR analysis", || match build.target_triple.as_deref() {
-        Some(spec) => {
-            let ct = avocet_codegen_mlir::CompileTarget::parse(spec)?;
-            avocet_codegen_mlir::emit_llvm_for_target(mir, &opts, ct)
-        }
-        None => avocet_codegen_mlir::emit_llvm_release(mir, &opts),
-    });
-    // Host Release compiles a separate, ownership-aware module. The optional inspection
-    // pipeline cannot decide whether that module has executable lowering.
-    if (!release || exempt_reason.is_some())
-        && let Err(err) = &analysis
-    {
-        if emit_llvm_ir.is_none() {
-            eprintln!("warning: LLVM Release unavailable: {err}; falling back to Cranelift");
-            return Ok((cranelift_stage(fallback)?, vec![cranelift_fallback()]));
-        }
+    // Host Release compiles a separate, ownership-aware module, so this inspection pipeline
+    // decides neither the backend nor the outcome of a build. It runs only for the summary line
+    // of `build --verbose` and for the analysis IR of a build that Cranelift compiles.
+    let analyze = || {
+        profile::stage("MLIR analysis", || match build.target_triple.as_deref() {
+            Some(spec) => {
+                let ct = avocet_codegen_mlir::CompileTarget::parse(spec)?;
+                avocet_codegen_mlir::emit_llvm_for_target(mir, &opts, ct)
+            }
+            None => avocet_codegen_mlir::emit_llvm_release(mir, &opts),
+        })
+    };
+    let writes_analysis_ir = emit_llvm_ir.is_some() && (!release || exempt_reason.is_some());
+    let show_summary = ANALYSIS_SUMMARY.load(Ordering::Relaxed);
+    let analysis = (show_summary || writes_analysis_ir).then(analyze);
+    if writes_analysis_ir && let Some(Err(err)) = &analysis {
         return Err(err.clone());
     }
-    let summary = analysis.as_ref().ok().map(|rel| {
-        (
-            "MLIR->LLVM",
-            format!(
-                "noalias={}, bce={}/{}, assumes={}, inline={}, folded={}",
-                rel.llvm.noalias_stats.total_noalias_params,
-                rel.contract_opt.eliminated_bounds_checks,
-                rel.contract_opt.total_bounds_checks,
-                rel.llvm.assume_intrinsics,
-                rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
-                rel.hot_opt.folded_arith_ops,
-            ),
-        )
-    });
+    let summary = analysis
+        .as_ref()
+        .filter(|_| show_summary)
+        .map(|result| ("MLIR->LLVM", describe_analysis(result)));
     let write_ir = |ir: &str| -> Result<(), String> {
         if let Some(path) = emit_llvm_ir {
             if let Some(parent) = path.parent()
@@ -4179,9 +4253,10 @@ fn build_with_profile(
                     .iter()
                     .flat_map(|(module, release)| {
                         release.cranelift_fns.iter().map(move |(name, reason)| {
+                            let name = avocet_mir::contracts::source_function(name);
                             let name = match module {
                                 Some(module) => format!("{module}.{name}"),
-                                None => name.clone(),
+                                None => name,
                             };
                             (name, reason.clone())
                         })
@@ -4233,7 +4308,7 @@ fn build_with_profile(
         });
         match selection {
             Ok((releases, tool)) => {
-                let llvm_fns: usize = releases.iter().map(|(_, r)| r.llvm_symbols.len()).sum();
+                let llvm_fns: usize = releases.iter().map(|(_, r)| r.llvm_fns()).sum();
                 let total: usize = releases.iter().map(|(_, r)| r.total_fns()).sum();
                 // LLVM-4 (Week 95): a module is an LLVM module when LLVM compiles all of it.
                 let llvm_mods = releases
@@ -4341,13 +4416,32 @@ fn build_with_profile(
         }
     }
     if emit_llvm_ir.is_some() {
-        write_ir(&analysis?.llvm.llvm_ir)?;
+        write_ir(&analysis.unwrap_or_else(analyze)?.llvm.llvm_ir)?;
     }
     let mut lines: Vec<_> = summary.into_iter().collect();
     if release {
         lines.push(cranelift_fallback());
     }
     Ok((cranelift_stage(fallback)?, lines))
+}
+
+/// The `MLIR->LLVM` summary value: what the analysis counted, or why it has no result.
+#[cfg(feature = "mlir")]
+fn describe_analysis(
+    result: &Result<avocet_codegen_mlir::ReleasePipelineReport, String>,
+) -> String {
+    match result {
+        Ok(rel) => format!(
+            "noalias={}, bce={}/{}, assumes={}, inline={}, folded={}",
+            rel.llvm.noalias_stats.total_noalias_params,
+            rel.contract_opt.eliminated_bounds_checks,
+            rel.contract_opt.total_bounds_checks,
+            rel.llvm.assume_intrinsics,
+            rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
+            rel.hot_opt.folded_arith_ops,
+        ),
+        Err(err) => format!("unavailable: {err}"),
+    }
 }
 
 /// The summary line of a Release build that Cranelift compiled entirely.
@@ -4421,6 +4515,7 @@ fn fallback_cause(reason: &str) -> String {
             .iter()
             .any(|p| op.starts_with(p))
             && let Some((_, method)) = op.rsplit_once('.')
+            && let method = avocet_mir::source_method_name(method)
             && method.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
         {
             return format!("method '.{method}'");
@@ -4587,15 +4682,17 @@ fn run_fmt(paths: &[PathBuf], check: bool, stdout: bool, error_format: ErrorForm
         };
         match avocet_parser::format_source(&source) {
             Ok(formatted) => {
-                let original_normalized = source.content().replace("\r\n", "\n");
+                // Line endings alone do not make a file unformatted.
+                let changed =
+                    source.content().replace("\r\n", "\n") != formatted.replace("\r\n", "\n");
                 if stdout {
                     print!("{formatted}");
                 } else if check {
-                    if original_normalized != formatted {
+                    if changed {
                         println!("would reformat {}", path.display());
                         needs_formatting = true;
                     }
-                } else if original_normalized != formatted {
+                } else if changed {
                     if let Err(err) = fs::write(path, formatted) {
                         eprintln!("error: failed to write '{}': {err}", path.display());
                         return ExitCode::from(2);

@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "std_function_value.avo",
+      "name": "a standard library function is a value",
+      "status": "success"
+    }
+  ]
+}

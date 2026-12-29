@@ -3,55 +3,21 @@
 //! Each function, method, and inline `test` is lowered into a deterministic CFG of
 //! basic blocks (`bb0`, `bb1`, ...) with explicit:
 //! - `requires` precondition checks and `old(...)` snapshots at entry
-//! - `struct invariant` checks at construction, field mutation, and method/function exit
+//! - `struct invariant` checks at construction and after a change of a field
 //! - Scoped `defer` LIFO cleanup blocks along every exit path (normal return, block exit,
 //!   `if`/`match` branches, loop exits, and `?` early-return propagation)
 //! - `ensures` postcondition checks immediately before returning
 
 use std::fmt::{self, Write};
+use std::sync::Arc;
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{EnumId, FloatUnaryOp, FnId, HirExpr, HirExprKind, LocalId, StructId, Ty};
+use avocet_hir::{EnumId, FloatUnaryOp, FnId, LocalId, StructId, Ty};
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 
-/// Visits entry snapshots in contract evaluation order. An `old` expression is one
-/// snapshot, so its operand is evaluated by the contract emitter at entry.
-pub fn visit_old_snapshots<'a>(expr: &'a HirExpr, visit: &mut impl FnMut(&'a HirExpr)) {
-    match &expr.kind {
-        HirExprKind::Old { .. } => visit(expr),
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::Try(operand)
-        | HirExprKind::Field { base: operand, .. } => visit_old_snapshots(operand, visit),
-        HirExprKind::Binary { left, right, .. }
-        | HirExprKind::Index {
-            base: left,
-            index: right,
-        } => {
-            visit_old_snapshots(left, visit);
-            visit_old_snapshots(right, visit);
-        }
-        HirExprKind::Call { args, .. } => {
-            for arg in args {
-                visit_old_snapshots(arg, visit);
-            }
-        }
-        HirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            visit_old_snapshots(condition, visit);
-            if let Some(tail) = &then_branch.tail_expr {
-                visit_old_snapshots(tail, visit);
-            }
-            if let Some(other) = else_branch {
-                visit_old_snapshots(other, visit);
-            }
-        }
-        _ => {}
-    }
-}
+pub use crate::cfg_locals::MirCfgLocals;
+use crate::control_flow::{ControlFlow, ControlFlowCache};
 
 /// Identifier of a basic block within a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -274,7 +240,6 @@ pub enum MirRvalue {
     Lambda {
         params: Vec<String>,
     },
-    OldSnapshot(String),
     UnwrapTry(MirOperand),
     PropagateTry(MirOperand),
     /// Discriminant of a non-null tagged box (`Result`: `Ok` 0 / `Err` 1; enum: variant index).
@@ -425,13 +390,6 @@ impl fmt::Display for MirRvalue {
                 write!(f, ")")
             }
             MirRvalue::Lambda { params } => write!(f, "lambda(|{}| ...)", params.join(", ")),
-            MirRvalue::OldSnapshot(expr) => {
-                if expr.starts_with("old(") && expr.ends_with(')') {
-                    write!(f, "{expr}")
-                } else {
-                    write!(f, "old({expr})")
-                }
-            }
             MirRvalue::UnwrapTry(op) => write!(f, "unwrap_try({op})"),
             MirRvalue::VariantTag(op) => write!(f, "variant_tag({op})"),
             MirRvalue::VariantField {
@@ -489,10 +447,12 @@ pub enum ContractCheckKind {
 /// Program point where a struct `invariant` is verified.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InvariantPhase {
+    /// After a record is built.
     Construct,
+    /// At the start of a function that the host of a WASM component calls.
     Entry,
+    /// After an assignment, a `mut` argument or a mutating method changed a part of a record.
     FieldAssign,
-    Exit,
 }
 
 impl fmt::Display for InvariantPhase {
@@ -501,7 +461,6 @@ impl fmt::Display for InvariantPhase {
             InvariantPhase::Construct => write!(f, "construct"),
             InvariantPhase::Entry => write!(f, "entry"),
             InvariantPhase::FieldAssign => write!(f, "field_assign"),
-            InvariantPhase::Exit => write!(f, "exit"),
         }
     }
 }
@@ -546,16 +505,13 @@ pub enum MirInst {
         kind: ContractCheckKind,
         condition: String,
         target: Option<String>,
-        /// For `assert`: the lowered condition and the literal message, if any. A `requires`
-        /// of a built-in function is checked at the call: it has a lowered condition, and
-        /// `target` names the function. Other contract kinds keep only the source text in
-        /// `condition`.
+        /// The lowered condition, and the literal message of an `assert`, if any. A `requires`
+        /// of a built-in function is checked at the call, and `target` names the function.
         #[serde(default)]
         operand: Option<MirOperand>,
         #[serde(default)]
         message: Option<String>,
-        /// For a `field_assign` invariant: the assignment target, whose span names the trap
-        /// site. `operand` then holds the record whose field changed.
+        /// For an `invariant`, the expression that builds the record or names the changed part.
         #[serde(default)]
         site: Option<ByteSpan>,
         span: ByteSpan,
@@ -653,14 +609,7 @@ impl fmt::Display for MirInst {
                 },
                 ContractCheckKind::Ensures => write!(f, "check_ensures({condition})"),
                 ContractCheckKind::Invariant { struct_name, phase } => {
-                    if let Some(t) = target {
-                        write!(
-                            f,
-                            "check_invariant[{struct_name}@{phase}]({t}: {condition})"
-                        )
-                    } else {
-                        write!(f, "check_invariant[{struct_name}@{phase}]({condition})")
-                    }
+                    write!(f, "check_invariant[{struct_name}@{phase}]({condition})")
                 }
                 ContractCheckKind::Assert => write!(f, "assert({condition})"),
             },
@@ -724,27 +673,30 @@ pub enum MirTerminator {
 
 impl MirTerminator {
     /// Returns all outgoing successor [`BlockId`]s referenced by this terminator.
-    pub fn successors(&self) -> Vec<BlockId> {
-        match self {
-            MirTerminator::Goto { target } => vec![*target],
+    pub fn successors(&self) -> impl Iterator<Item = BlockId> + '_ {
+        let (fixed, arms, otherwise) = match self {
+            MirTerminator::Goto { target } => ([Some(*target), None], &[][..], None),
             MirTerminator::SwitchBool {
                 then_bb, else_bb, ..
-            } => vec![*then_bb, *else_bb],
-            MirTerminator::SwitchTry { ok_bb, err_bb, .. } => vec![*ok_bb, *err_bb],
+            } => ([Some(*then_bb), Some(*else_bb)], &[][..], None),
+            MirTerminator::SwitchTry { ok_bb, err_bb, .. } => {
+                ([Some(*ok_bb), Some(*err_bb)], &[][..], None)
+            }
             MirTerminator::SwitchReuse {
                 reuse_bb, cow_bb, ..
-            } => vec![*reuse_bb, *cow_bb],
+            } => ([Some(*reuse_bb), Some(*cow_bb)], &[][..], None),
             MirTerminator::SwitchMatch {
                 arms, otherwise, ..
-            } => {
-                let mut succs: Vec<BlockId> = arms.iter().map(|(_, bb)| *bb).collect();
-                if let Some(bb) = otherwise {
-                    succs.push(*bb);
-                }
-                succs
+            } => ([None, None], &arms[..], *otherwise),
+            MirTerminator::Return { .. } | MirTerminator::Unreachable => {
+                ([None, None], &[][..], None)
             }
-            MirTerminator::Return { .. } | MirTerminator::Unreachable => Vec::new(),
-        }
+        };
+        fixed
+            .into_iter()
+            .flatten()
+            .chain(arms.iter().map(|(_, target)| *target))
+            .chain(otherwise)
     }
 }
 
@@ -843,8 +795,12 @@ impl RcStats {
     }
 }
 
-/// A callee as the source spells it, for messages: `b#2.items.push` is `b.items.push`.
+/// A callee as the source spells it, for messages: `b#2.items.push` is `b.items.push`, and the
+/// trait method `.lib--Named-label` is `.label`.
 pub fn source_callee(callee: &str) -> String {
+    if let Some(method) = callee.strip_prefix('.') {
+        return format!(".{}", crate::source_method_name(method));
+    }
     let mut parts = callee.split('#');
     let mut out = parts.next().unwrap_or_default().to_string();
     for part in parts {
@@ -891,15 +847,45 @@ pub struct MirCfgBody {
     pub name: String,
     pub params: Vec<MirCfgParam>,
     #[serde(default)]
-    pub locals: Vec<MirCfgLocal>,
+    pub locals: MirCfgLocals,
     pub return_type: Ty,
     pub temps: Vec<MirTempInfo>,
     pub blocks: Vec<BasicBlock>,
     #[serde(default)]
     pub elided_rc_pairs: usize,
+    /// Read through [`MirCfgBody::control_flow`].
+    #[serde(skip)]
+    pub control_flow: ControlFlowCache,
 }
 
 impl MirCfgBody {
+    /// The binding or temporary that a callee spells as `name`: a local by its CFG name, or a
+    /// temporary as `_tN`.
+    pub fn named_place(&self, name: &str) -> Option<MirPlace> {
+        if let Some(local) = self.locals.by_name(name) {
+            return Some(MirPlace::Local {
+                id: local.id,
+                name: local.name.clone(),
+            });
+        }
+        let id: usize = name.strip_prefix("_t")?.parse().ok()?;
+        self.temps.get(id)?;
+        let place = MirPlace::Temp(TempId(id));
+        // Rejects other spellings of the number, such as `_t01`.
+        (place.to_string() == name).then_some(place)
+    }
+
+    /// The edges between the blocks and the analyses that depend on them alone. Computed again
+    /// only when the edges changed since the last request.
+    pub fn control_flow(&self) -> Arc<ControlFlow> {
+        self.control_flow.get(self.blocks.len(), || {
+            self.blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(block, bb)| bb.terminator.successors().map(move |succ| (block, succ.0)))
+        })
+    }
+
     /// Verifies structural CFG well-formedness (valid entry block and successor IDs).
     pub fn verify(&self) -> Result<(), String> {
         if self.blocks.is_empty() {
@@ -931,33 +917,25 @@ impl MirCfgBody {
                 } = inst
                 {
                     let place_ty = |place: &MirPlace| match place {
-                        MirPlace::Local { id, .. } => self
-                            .locals
-                            .iter()
-                            .find(|local| local.id == *id)
-                            .map(|local| &local.ty)
-                            .or_else(|| {
+                        MirPlace::Local { id, .. } => {
+                            self.locals.by_id(*id).map(|local| &local.ty).or_else(|| {
                                 self.params
                                     .iter()
                                     .find(|param| param.local == *id)
                                     .map(|param| &param.ty)
-                            }),
+                            })
+                        }
                         MirPlace::Temp(id) => self.temps.get(id.0).map(|temp| &temp.ty),
                         _ => None,
                     };
                     let index_is_i64 = |op: &MirOperand| match op {
                         MirOperand::Place(MirPlace::Local { id, .. }) => {
-                            self.locals
-                                .iter()
-                                .find(|local| local.id == *id)
-                                .map(|local| &local.ty)
-                                .or_else(|| {
-                                    self.params
-                                        .iter()
-                                        .find(|param| param.local == *id)
-                                        .map(|param| &param.ty)
-                                })
-                                == Some(&Ty::I64)
+                            self.locals.by_id(*id).map(|local| &local.ty).or_else(|| {
+                                self.params
+                                    .iter()
+                                    .find(|param| param.local == *id)
+                                    .map(|param| &param.ty)
+                            }) == Some(&Ty::I64)
                         }
                         MirOperand::Place(MirPlace::Temp(id)) => {
                             self.temps.get(id.0).is_some_and(|temp| temp.ty == Ty::I64)
@@ -1092,6 +1070,138 @@ fn fmt_assignop(op: AssignOp) -> &'static str {
     }
 }
 
+impl MirPlace {
+    /// Calls `f` on this place and on every place inside it: its bases and its indices.
+    pub fn for_each_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        f(self);
+        match self {
+            MirPlace::Field { base, .. } => base.for_each_place(f),
+            MirPlace::Index { base, index, .. } => {
+                base.for_each_place(f);
+                index.for_each_place(f);
+            }
+            MirPlace::Local { .. } | MirPlace::Temp(_) | MirPlace::ReturnSlot => {}
+        }
+    }
+}
+
+impl MirOperand {
+    /// Calls `f` on every place this operand reads.
+    pub fn for_each_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        if let MirOperand::Place(place) = self {
+            place.for_each_place(f);
+        }
+    }
+}
+
+impl MirRvalue {
+    /// Calls `f` on every place an operand of this rvalue reads. A callee can also spell a
+    /// place in its name (`xs[_t0].len`), which [`MirCfgBody::named_place`] resolves.
+    pub fn for_each_read_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        match self {
+            MirRvalue::Use(op)
+            | MirRvalue::Unary { operand: op, .. }
+            | MirRvalue::NumericConvert { operand: op, .. }
+            | MirRvalue::FloatUnary { operand: op, .. }
+            | MirRvalue::UnwrapTry(op)
+            | MirRvalue::PropagateTry(op)
+            | MirRvalue::VariantTag(op)
+            | MirRvalue::VariantField { operand: op, .. }
+            | MirRvalue::IterNext(op) => op.for_each_place(f),
+            MirRvalue::Binary { left, right, .. }
+            | MirRvalue::FloatMinMax { left, right, .. }
+            | MirRvalue::Shift { left, right, .. }
+            | MirRvalue::StrAppendOwned { left, right } => {
+                left.for_each_place(f);
+                right.for_each_place(f);
+            }
+            MirRvalue::Call { args, .. } => {
+                args.iter().for_each(|arg| arg.operand.for_each_place(f));
+            }
+            MirRvalue::StructInit { fields, .. } | MirRvalue::StackStructInit { fields, .. } => {
+                fields.iter().for_each(|(_, op)| op.for_each_place(f));
+            }
+            MirRvalue::AllocAt { token, fields, .. } => {
+                token.iter().for_each(|op| op.for_each_place(f));
+                fields.iter().for_each(|(_, op)| op.for_each_place(f));
+            }
+            MirRvalue::ListInit(ops)
+            | MirRvalue::StackListInit(ops)
+            | MirRvalue::TupleInit(ops)
+            | MirRvalue::StringInterp { parts: ops, .. } => {
+                ops.iter().for_each(|op| op.for_each_place(f));
+            }
+            MirRvalue::MapInit(entries) => entries.iter().for_each(|(key, value)| {
+                key.for_each_place(f);
+                value.for_each_place(f);
+            }),
+            MirRvalue::DropReuse { place, .. } => place.for_each_place(f),
+            MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) => {}
+        }
+    }
+}
+
+impl MirInst {
+    /// Calls `f` on every place this instruction reads. The binding or temporary that an
+    /// `Assign` replaces as a whole is not read; the base of an assigned field or element is.
+    /// See [`MirRvalue::for_each_read_place`] for the places a callee spells.
+    pub fn for_each_read_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        match self {
+            MirInst::Assign { place, rvalue, .. } => {
+                if matches!(place, MirPlace::Field { .. } | MirPlace::Index { .. }) {
+                    place.for_each_place(f);
+                }
+                rvalue.for_each_read_place(f);
+            }
+            MirInst::CompoundAssign { place, operand, .. } => {
+                place.for_each_place(f);
+                operand.for_each_place(f);
+            }
+            MirInst::ListMove {
+                dst,
+                dst_index,
+                src,
+                src_index,
+                ..
+            } => {
+                dst.for_each_place(f);
+                dst_index.for_each_place(f);
+                src.for_each_place(f);
+                src_index.for_each_place(f);
+            }
+            MirInst::ContractCheck { operand, .. } => {
+                operand.iter().for_each(|op| op.for_each_place(f));
+            }
+            MirInst::Eval { rvalue, .. } => rvalue.for_each_read_place(f),
+            MirInst::Dup { place, .. }
+            | MirInst::Drop { place, .. }
+            | MirInst::MakeUnique { place, .. }
+            | MirInst::PromoteAtomic { place, .. }
+            | MirInst::FfiPin { place, .. }
+            | MirInst::FfiUnpin { place, .. } => place.for_each_place(f),
+            MirInst::StorageLive { .. }
+            | MirInst::StorageDead { .. }
+            | MirInst::DeferCleanup { .. } => {}
+        }
+    }
+}
+
+impl MirTerminator {
+    /// Calls `f` on every place this terminator reads.
+    pub fn for_each_read_place(&self, f: &mut dyn FnMut(&MirPlace)) {
+        match self {
+            MirTerminator::SwitchBool { cond: op, .. }
+            | MirTerminator::SwitchTry { scrutinee: op, .. }
+            | MirTerminator::SwitchReuse { token: op, .. }
+            | MirTerminator::SwitchMatch { scrutinee: op, .. }
+            | MirTerminator::Return { value: Some(op) } => op.for_each_place(f),
+            MirTerminator::Goto { .. }
+            | MirTerminator::Return { value: None }
+            | MirTerminator::Unreachable => {}
+        }
+    }
+}
+
 /// Calls `f` on every operand of an instruction or terminator of `cfg`, and on the index
 /// operands inside its places.
 pub fn for_each_operand_mut(cfg: &mut MirCfgBody, f: &mut dyn FnMut(&mut MirOperand)) {
@@ -1145,10 +1255,7 @@ pub fn for_each_operand_mut(cfg: &mut MirCfgBody, f: &mut dyn FnMut(&mut MirOper
                 f(k);
                 f(v);
             }),
-            MirRvalue::Lambda { .. }
-            | MirRvalue::OldSnapshot(_)
-            | MirRvalue::AsyncSpawn(_)
-            | MirRvalue::DropReuse { .. } => {}
+            MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) | MirRvalue::DropReuse { .. } => {}
         }
     }
     let f: &mut dyn FnMut(&mut MirOperand) = &mut |op| operand(op, f);

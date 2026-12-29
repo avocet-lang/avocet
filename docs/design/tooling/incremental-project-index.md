@@ -4,7 +4,7 @@ id: DESIGN-TOOL-004
 type: design
 status: active
 implementation: complete
-since: pending
+since: v0.1.3
 last-reviewed: 2026-12-20
 related: [RFC-0016, ADR-0016, DESIGN-TOOL-003, DESIGN-TOOL-001]
 ---

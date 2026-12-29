@@ -1,0 +1,6 @@
+use std.io
+
+test "std.io writes standard output" {
+    io.print("a")
+    std.io.println(1)
+}

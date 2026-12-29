@@ -40,8 +40,8 @@ HIR (avocet-hir)
 | --- | --- | --- |
 | `ValueEqPlan` · `ValueEqRequirement` | 비교 가능성 판정(`ScalarEq`, `IdentityEq`, `RecordEq`, `TupleEq`, `VariantEq`, `SequenceEq`, `MapEq`), 재귀 순환 닫기, 비교 불가 구성 요소 경로 `E4001` 생성 | [`value_eq.rs`](../../crates/avocet-hir/src/value_eq.rs), [`lower.rs`](../../crates/avocet-hir/src/lower.rs) |
 | MIR 비교 함수 생성기 (`value_eq_glue`) | 단형화 이후 본문·계약식의 concrete `ValueEqPlan`을 수집해 구체 타입당 1개의 borrowed MIR 비교 함수 생성(직접 재귀 Record는 반복문/work stack으로 하강) | [`value_eq_glue.rs`](../../crates/avocet-mir/src/value_eq_glue.rs), [`lib.rs`](../../crates/avocet-mir/src/lib.rs) |
-| CFG·계약 비교 호출 | `has_primitive_equality`가 아닌 비교를 `__eq$...` 호출로 치환, `x == none`/`none == x`는 태그만 읽는 경로로 유지 | [`cfg_builder.rs`](../../crates/avocet-mir/src/cfg_builder.rs), [`jit_contracts.rs`](../../crates/avocet-codegen-cranelift/src/jit_contracts.rs) |
-| 백엔드 최소 primitive | scalar IEEE 비교, `avocet_str_eq`, 2-word `Id<T>` 비교, `avocet.none_eq`, Map 빌린 순회/조회(`avocet.map_eq`)만 타깃별 방출 | [`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs), [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`wasm_emit.rs`](../../crates/avocet-codegen-mlir/src/wasm_emit.rs) |
+| CFG·계약 비교 호출 | `has_primitive_equality`가 아닌 비교를 `__eq$...` 호출로 치환, `x == none`/`none == x`는 태그만 읽는 경로로 유지 | [`cfg_builder.rs`](../../crates/avocet-mir/src/cfg_builder.rs), [`contracts.rs`](../../crates/avocet-mir/src/contracts.rs) |
+| 백엔드 최소 primitive | scalar IEEE 비교, `avocet_str_eq`, 2-word `Id<T>` 비교, `avocet.none_eq`, Map 빌린 순회/조회(`avocet.map_eq`)만 타깃별 방출 | [`value_ops.rs`](../../crates/avocet-codegen-cranelift/src/value_ops.rs), [`lower/rvalues.rs`](../../crates/avocet-codegen-mlir/src/lower/rvalues.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`wasm_emit.rs`](../../crates/avocet-codegen-mlir/src/wasm_emit.rs) |
 
 ## Dependencies
 

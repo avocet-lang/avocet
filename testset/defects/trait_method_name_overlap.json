@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "trait_method_name_overlap.avo",
+      "name": "a bound selects the method of its trait",
+      "status": "success"
+    }
+  ]
+}

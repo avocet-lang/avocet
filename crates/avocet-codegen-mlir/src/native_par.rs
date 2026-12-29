@@ -4,10 +4,12 @@
 use avocet_hir::LocalId;
 use avocet_mir::MirCfgArg;
 use avocet_mir::par_kernel::{
-    captured_locals, float_kernel_without_traps, match_map_affine_expr, match_reduce_add_expr,
-    match_scale_add_expr, match_zip_binop_expr,
+    captured_locals, clamp_expr_bounds_proven_valid, float_kernel_without_traps, is_kernel_scalar,
+    match_map_affine_expr, match_reduce_add_expr, match_scale_add_expr, match_zip_binop_expr,
 };
+use avocet_parser::{BinaryOp, UnaryOp};
 
+use super::par_kernel::kernel_expr_kind;
 use super::*;
 
 type Value = (MlirValue, MlirType);
@@ -632,9 +634,19 @@ impl FnLowerer<'_> {
                             ops,
                         )
                     }
-                    UnaryOp::Not => (self.contract_not(&value.0, ops), MlirType::I1),
+                    UnaryOp::Not => (self.not_i1(&value.0, ops), MlirType::I1),
                     UnaryOp::BitNot => {
-                        let mask = self.par_integer(-1, value.1.clone(), ops);
+                        let value = (
+                            self.coerce_int(
+                                value.0,
+                                &value.1,
+                                &target,
+                                int_signed(&operand.ty),
+                                ops,
+                            ),
+                            target.clone(),
+                        );
+                        let mask = self.par_integer(-1, target, ops);
                         self.lower_binop(
                             BinaryOp::BitXor,
                             value,
@@ -695,6 +707,71 @@ impl FnLowerer<'_> {
                     ops,
                 )
             }
+            MirExprKind::Call {
+                callee: MirCallee::BuiltinFloatMinMax { receiver, is_max },
+                args,
+            } if args.len() == 1 => {
+                let lhs = self.lower_native_kernel(receiver, locals, ops)?;
+                let rhs = self.lower_native_kernel(&args[0].expr, locals, ops)?;
+                self.par_op(
+                    "avocet.float_minmax",
+                    vec![lhs, rhs],
+                    target,
+                    vec![("is_max".into(), MlirAttr::Bool(*is_max))],
+                    ops,
+                )
+            }
+            MirExprKind::Call {
+                callee:
+                    MirCallee::Method {
+                        receiver, method, ..
+                    },
+                args,
+            } if method == "$numeric_clamp" && args.len() == 2 => {
+                let value = self.lower_native_kernel(receiver, locals, ops)?;
+                let lo = self.lower_native_kernel(&args[0].expr, locals, ops)?;
+                let hi = self.lower_native_kernel(&args[1].expr, locals, ops)?;
+                let (operands, clamp_ty) = if expr.ty.is_float() {
+                    (vec![value, lo, hi], target.clone())
+                } else {
+                    let signed = int_signed(&expr.ty);
+                    let value = (
+                        self.coerce_int(value.0, &value.1, &MlirType::I64, signed, ops),
+                        MlirType::I64,
+                    );
+                    let lo = (
+                        self.coerce_int(lo.0, &lo.1, &MlirType::I64, signed, ops),
+                        MlirType::I64,
+                    );
+                    let hi = (
+                        self.coerce_int(hi.0, &hi.1, &MlirType::I64, signed, ops),
+                        MlirType::I64,
+                    );
+                    (vec![value, lo, hi], MlirType::I64)
+                };
+                let clamped = self.par_op(
+                    "avocet.checked_clamp",
+                    operands,
+                    clamp_ty.clone(),
+                    vec![
+                        ("value_type".into(), MlirAttr::Str(expr.ty.to_string())),
+                        (
+                            "bounds_proven_valid".into(),
+                            MlirAttr::Bool(clamp_expr_bounds_proven_valid(
+                                &expr.ty,
+                                &args[0].expr,
+                                &args[1].expr,
+                            )),
+                        ),
+                    ],
+                    ops,
+                );
+                if clamp_ty != target {
+                    (self.coerce_type(clamped.0, &clamp_ty, &target, ops), target)
+                } else {
+                    clamped
+                }
+            }
             MirExprKind::If {
                 condition,
                 then_branch,
@@ -705,7 +782,31 @@ impl FnLowerer<'_> {
                 let yes = self.lower_native_kernel_block(then_branch, locals, &mut yes_ops)?;
                 let mut no_ops = Vec::new();
                 let no = self.lower_native_kernel(other, locals, &mut no_ops)?;
-                self.emit_kernel_if(cond, (yes_ops, yes), (no_ops, no), &expr.ty, ops)
+                if expr.ty == Ty::Unit {
+                    ops.push(MlirOp::ScfIf {
+                        cond,
+                        then_ops: yes_ops,
+                        else_ops: no_ops,
+                    });
+                    self.par_integer(0, MlirType::I64, ops)
+                } else {
+                    self.emit_kernel_if(cond, (yes_ops, yes), (no_ops, no), &expr.ty, ops)
+                }
+            }
+            MirExprKind::If {
+                condition,
+                then_branch,
+                else_branch: None,
+            } if expr.ty == Ty::Unit => {
+                let (cond, _) = self.lower_native_kernel(condition, locals, ops)?;
+                let mut yes_ops = Vec::new();
+                self.lower_native_kernel_block(then_branch, locals, &mut yes_ops)?;
+                ops.push(MlirOp::ScfIf {
+                    cond,
+                    then_ops: yes_ops,
+                    else_ops: Vec::new(),
+                });
+                self.par_integer(0, MlirType::I64, ops)
             }
             MirExprKind::Block(block) => self.lower_native_kernel_block(block, locals, ops)?,
             _ => return Err(kernel_expr_kind(&expr.kind)),
@@ -727,17 +828,18 @@ impl FnLowerer<'_> {
                     let value = self.lower_native_kernel(value, &locals, ops)?;
                     locals.insert(*local_id, value);
                 }
+                MirStmt::Const(_) => {}
                 MirStmt::Expr(expr) => {
                     self.lower_native_kernel(expr, &locals, ops)?;
                 }
                 _ => return Err("statement in a scalar kernel block"),
             }
         }
-        let tail = block
-            .tail_expr
-            .as_deref()
-            .ok_or("kernel block without a value")?;
-        self.lower_native_kernel(tail, &locals, ops)
+        match block.tail_expr.as_deref() {
+            Some(tail) => self.lower_native_kernel(tail, &locals, ops),
+            None if block.ty == Ty::Unit => Ok(self.par_integer(0, MlirType::I64, ops)),
+            None => Err("kernel block without a value"),
+        }
     }
 
     fn lower_kernel_binop(
@@ -755,6 +857,42 @@ impl FnLowerer<'_> {
         ) && result.narrow_int_range().is_some()
         {
             return self.lower_wasm_narrow_binop(op, lhs, rhs, result, ops);
+        }
+        if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+            let lhs = (
+                self.coerce_int(lhs.0, &lhs.1, &MlirType::I64, int_signed(operands[0]), ops),
+                MlirType::I64,
+            );
+            let rhs = (
+                self.coerce_int(rhs.0, &rhs.1, &MlirType::I64, int_signed(operands[1]), ops),
+                MlirType::I64,
+            );
+            let shifted = self.par_op(
+                "avocet.checked_shift",
+                vec![lhs, rhs],
+                MlirType::I64,
+                vec![
+                    (
+                        "operation".into(),
+                        MlirAttr::Str(if op == BinaryOp::Shl { "shl" } else { "shr" }.into()),
+                    ),
+                    ("value_type".into(), MlirAttr::Str(operands[0].to_string())),
+                    ("count_type".into(), MlirAttr::Str(operands[1].to_string())),
+                    (
+                        "width".into(),
+                        MlirAttr::Int(i64::from(int_width(operands[0]))),
+                    ),
+                ],
+                ops,
+            );
+            let out_ty = ty_to_mlir(result);
+            if out_ty != MlirType::I64 {
+                return (
+                    self.coerce_type(shifted.0, &MlirType::I64, &out_ty, ops),
+                    out_ty,
+                );
+            }
+            return shifted;
         }
         let normalize =
             |this: &mut Self, (value, ty): Value, operand: &Ty, ops: &mut Vec<MlirOp>| {
@@ -843,5 +981,5 @@ impl FnLowerer<'_> {
 }
 
 fn is_scalar(ty: &Ty) -> bool {
-    ty.is_int() || ty.is_float() || *ty == Ty::Bool
+    is_kernel_scalar(ty)
 }

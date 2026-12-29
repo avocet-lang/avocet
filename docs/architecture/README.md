@@ -5,6 +5,7 @@ Avocet을 이루는 구성 요소의 책임과 관계를 설명한다. 알고리
 | 문서 | 내용 |
 | --- | --- |
 | [system-overview.md](system-overview.md) | 소스에서 실행까지의 흐름, 크레이트 책임과 의존 방향 |
+| [module-diagram.md](module-diagram.md) | 패키지와 모듈의 의존 관계 다이어그램 |
 | [compiler.md](compiler.md) | 프런트엔드, MIR, 백엔드 선택, 증분 컴파일 |
 | [concrete-type.md](concrete-type.md) | 제네릭 단형화와 공통 계획 계층의 입력이 되는 구체 타입(`Ty`) 아키텍처 |
 | [value-layouts.md](value-layouts.md) | 구체 타입의 메모리 크기·정렬·오프셋·표현을 정하는 `ValueLayouts` 아키텍처 |

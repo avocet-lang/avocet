@@ -1,0 +1,13 @@
+struct Box<T> {
+    value: T
+}
+
+fn number(box: Box<i64>) -> i64 { return box.value }
+
+fn negated(box: Box<bool>) -> bool { return not box.value }
+
+test "records with different type arguments do not share memory" {
+    assert number(Box { value: 1 }) == 1
+    assert not negated(Box { value: true })
+    assert number(Box { value: 2 }) == 2
+}

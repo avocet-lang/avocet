@@ -1,0 +1,11 @@
+fn classify(status: u8) -> str {
+    return match status {
+        200 => "ok"
+        300 => "redirect"
+        _ => "other"
+    }
+}
+
+test "an unreachable literal is rejected" {
+    assert classify(200) == "ok"
+}

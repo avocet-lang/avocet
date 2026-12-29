@@ -25,13 +25,13 @@ entry:
 
 body:
   %p.in0 = getelementptr inbounds float, ptr addrspace(1) %in0, i64 %gid
-  %v.x_4 = load float, ptr addrspace(1) %p.in0, align 4
+  %v.x_2 = load float, ptr addrspace(1) %p.in0, align 4
   %p.in1 = getelementptr inbounds float, ptr addrspace(1) %in1, i64 %gid
-  %v.y_5 = load float, ptr addrspace(1) %p.in1, align 4
-  %v.6 = fmul float %v.cap0, %v.x_4
-  %v.7 = fadd float %v.6, %v.y_5
+  %v.y_3 = load float, ptr addrspace(1) %p.in1, align 4
+  %v.4 = fmul float %v.cap0, %v.x_2
+  %v.5 = fadd float %v.4, %v.y_3
   %p.out = getelementptr inbounds float, ptr addrspace(1) %out, i64 %gid
-  store float %v.7, ptr addrspace(1) %p.out, align 4
+  store float %v.5, ptr addrspace(1) %p.out, align 4
   br label %exit
 
 exit:

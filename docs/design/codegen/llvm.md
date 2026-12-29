@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-27
+last-reviewed: 2026-12-30
 related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0012, ADR-0026, RFC-0003, RFC-0012]
 ---
 
@@ -26,15 +26,17 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 ## Algorithms
 
-1. MIR을 `avocet` MLIR 방언으로 바꾸고 최적화한다. MLIR은 Rust 자료 구조이며 내장 검증기가 검사한다.
+1. MIR을 `avocet` MLIR 방언으로 바꾸고 최적화한다. MLIR은 Rust 자료 구조이며 내장 검증기가 검사한다. 검증기와 계약 범위 최적화는 같은 [지배자 트리](../../../crates/avocet-mir/src/dominators.rs) 구현을 쓰지만 [결과는 공유하지 않는다](../mir/analysis-sharing.md#invariants). 검증을 여러 번 하므로, 블록마다 지배자 집합을 만들어 시간과 메모리가 블록 수의 제곱으로 늘지 않게 한다.
 2. 함수마다 타입과 연산을 검사해 LLVM과 Cranelift로 나눈다.
 3. LLVM 함수의 텍스트 IR을 만들고 구조를 검증한다.
 4. `clang -O3` 또는 `llc -O3`로 오브젝트를 만든다.
 5. Cranelift 오브젝트와 링크한다. 프로그램 진입점은 Cranelift 오브젝트에 있다.
 
-작업 공간은 모듈마다 LLVM 오브젝트를 하나씩 만들고, 모듈들의 `clang`을 CPU 수만큼 병렬로 실행한다. 각 오브젝트는 `target/release/llvm-objects`에 키(컴파일러와 버전, `avocet` 실행 파일, LLVM IR 전문)와 함께 한 파일로 저장하고, 키가 같으면 다음 빌드가 재사용한다. 파일은 임시 파일을 이름 바꾸기로 교체하므로 동시에 빌드해도 키와 다른 오브젝트가 짝지어지지 않는다. [LLVM 오브젝트 캐시](../../guides/avocet-build.md#llvm-오브젝트-캐시) 모듈 간 호출에 쓸 수 있는 함수(native exports)는 빌드 전 네이티브 검사([`native_codegen_selection`](../../../crates/avocet-codegen-cranelift/src/jit_project.rs))의 결과를 그대로 쓰며, Cranelift 오브젝트를 미리 만들어 구하지 않는다. 다른 모듈의 함수는 [모듈 ABI](abi-lowering.md#모듈-심볼)로 호출한다. 각 모듈은 직접 가져온 모듈뿐 아니라 작업 공간 모든 모듈의 레코드와 enum을 정규화된 이름으로 본다. Cranelift 작업 공간 빌드와 같은 [`avocet_mir::project_types`](../../../crates/avocet-mir/src/project_types.rs)를 사용하므로, 가져온 레코드 안에 가져오지 않은 모듈의 레코드가 들어 있어도 두 백엔드가 같은 배치로 해제한다. [실행 검증](../../../tests/workspaces/llvm_transitive_records)
+작업 공간은 모듈마다 LLVM 오브젝트를 하나씩 만들고, 모듈들의 `clang`을 CPU 수만큼 병렬로 실행한다. 각 오브젝트는 `target/release/llvm-objects`에 키(컴파일러와 버전, `avocet` 실행 파일, LLVM IR 전문)와 함께 한 파일로 저장하고, 키가 같으면 다음 빌드가 재사용한다. 파일은 임시 파일을 이름 바꾸기로 교체하므로 동시에 빌드해도 키와 다른 오브젝트가 짝지어지지 않는다. [LLVM 오브젝트 캐시](../../guides/avocet-build.md#llvm-오브젝트-캐시) 모듈 간 호출에 쓸 수 있는 함수(native exports)는 빌드 전 네이티브 검사([`native_codegen_selection`](../../../crates/avocet-codegen-cranelift/src/support/project.rs))의 결과를 그대로 쓰며, Cranelift 오브젝트를 미리 만들어 구하지 않는다. 다른 모듈의 함수는 [모듈 ABI](abi-lowering.md#모듈-심볼)로 호출한다. 각 모듈은 직접 가져온 모듈뿐 아니라 작업 공간 모든 모듈의 레코드와 enum을 정규화된 이름으로 본다. Cranelift 작업 공간 빌드와 같은 [`avocet_mir::project_types`](../../../crates/avocet-mir/src/project_types.rs)를 사용하므로, 가져온 레코드 안에 가져오지 않은 모듈의 레코드가 들어 있어도 두 백엔드가 같은 배치로 해제한다. [실행 검증](../../../tests/workspaces/llvm_transitive_records)
 
 ## Interfaces and Contracts
+
+C 구조체 포인터 필드 읽기는 HIR이 대상 데이터 모델에서 계산한 바이트 오프셋을 그대로 사용한다. 필드의 C 저장 폭으로 읽고 좁은 정수는 부호에 따라 확장하며, 포인터의 null은 옵션의 `none`이다. C 메모리는 외부 호출에서 바뀔 수 있으므로 접근에 리스트 TBAA, `noalias`, `invariant.load`를 붙이지 않는다. 정렬을 증명하지 못하므로 보수적으로 1바이트 정렬을 사용한다. [명세](../../spec/avocet-spec.ko.md#71-c-ffi-use-c) · [Cranelift 읽기](../../../crates/avocet-codegen-cranelift/src/support/ffi.rs) · [LLVM 하강](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs) · [실행 및 IR 검증](../../../crates/avocet-cli/tests/ffi_lists_and_structs_e2e.rs)
 
 `f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 단항 MIR로 하강하며 LLVM은 해당 정밀도의 `llvm.sqrt`를 사용한다. Cranelift와 WASM을 포함한 실행 일치는 [`stdlib_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_math_sqrt_e2e.rs)에서 검증한다. `std.par` CPU 커널도 같은 연산을 사용한다. GPU 커널은 아직 이 연산을 `E5010`으로 거부한다.
 
@@ -42,11 +44,12 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 | --- | --- |
 | 빌드 요약 | `llvm-modules=i/m`은 LLVM이 전부 만든 모듈 수, `llvm-fns=k/n`은 LLVM이 만든 함수 수 |
 | 도구 탐색 | `AVOCET_LLVM_CLANG`, `PATH`, Windows 기본 설치 경로 순서 |
-| `--emit-llvm-ir` | LLVM이 컴파일한 IR을 저장한다. 전체가 Cranelift로 빌드되면 분석용 IR을 저장한다. |
+| `MLIR->LLVM` 요약 | 실행 모듈과 별개인 분석 파이프라인의 통계다. `--verbose`일 때만 분석을 실행한다. 백엔드 선택, 지원 여부, 종료 코드에 영향을 주지 않으며, 분석이 실패하면 이유를 요약에 적는다. |
+| `--emit-llvm-ir` | LLVM이 컴파일한 IR을 저장한다. 전체가 Cranelift로 빌드되면 분석을 실행해 분석용 IR을 저장하고, 이때 분석이 실패하면 빌드도 실패한다. |
 
 이름이 같은 `impl` 메서드는 수신 타입으로 한정한 CFG 본문과 각각의 네이티브 심볼로 컴파일한다. 호출이 참조를 빌리는지 넘기는지는 [Perceus](../memory/perceus.md#algorithms)가 해당 메서드의 매개변수 방식으로 정한다. [실행 검증](../../../crates/avocet-cli/tests/memory_impl_method_ownership_e2e.rs)
 
-`mut` 매개변수는 호출자 변수의 주소를 받는다. 호출된 함수가 대입이나 COW로 힙 객체를 교체해도 호출자가 새 객체를 보아야 하기 때문이다. 예외는 [`direct_list_params`](../../../crates/avocet-codegen-mlir/src/lower.rs)가 교체하지 않음을 증명한 `mut [i64]`다. MIR에는 교체할 수 있는 명령(대입, `make_unique`, 내장 변경 메서드, 교체하는 함수로의 `mut` 전달)이 모두 드러나므로, 프로그램 전체에서 이런 명령이 없는 매개변수만 리스트 포인터를 받는다. 원소 쓰기는 호출자가 단독 소유로 만든 리스트에 남는다. 이 예외가 없으면 `sort_bench`가 0.046초에서 0.062초로 느려지고 경계 검사 제거가 4건에서 0건이 된다(Linux x86-64).
+`mut` 매개변수는 호출자 변수의 주소를 받는다. 호출된 함수가 대입이나 COW로 힙 객체를 교체해도 호출자가 새 객체를 보아야 하기 때문이다. 예외는 [`direct_list_params`](../../../crates/avocet-codegen-mlir/src/lower/slots.rs)가 교체하지 않음을 증명한 `mut [i64]`다. MIR에는 교체할 수 있는 명령(대입, `make_unique`, 내장 변경 메서드, 교체하는 함수로의 `mut` 전달)이 모두 드러나므로, 프로그램 전체에서 이런 명령이 없는 매개변수만 리스트 포인터를 받는다. 원소 쓰기는 호출자가 단독 소유로 만든 리스트에 남는다. 이 예외가 없으면 `sort_bench`가 0.046초에서 0.062초로 느려지고 경계 검사 제거가 4건에서 0건이 된다(Linux x86-64).
 
 동기 함수에서 `ffi.addr_of`로 주소를 넘기는 지원된 지역 변수는 진입 블록의 8바이트 정렬 슬롯에 두고, 모든 읽기와 쓰기가 그 슬롯을 통한다. 외부 호출이 슬롯을 바꿀 수 있으므로 주소와 슬롯 접근에 `noalias`, `readonly`, `nocapture`, TBAA 또는 invariant 약속을 붙이지 않는다. 좁은 정수는 Cranelift와 같이 한 워드에 저장하며 읽을 때 선언된 폭으로 잘라 부호 또는 0 확장한다. C가 더 좁은 폭으로 쓰면 나머지 바이트는 유지된다. 문자열 리터럴을 C 문자열로 넘길 때 정적 객체의 고정과 해제는 런타임에서 아무 작업도 하지 않는다. 포인터 출력, 반복·분기, 중복 별칭, `defer`와 방출 IR은 [`ffi_llvm_addr_of_e2e.rs`](../../../crates/avocet-cli/tests/ffi_llvm_addr_of_e2e.rs)가 검사한다. 비동기 함수의 `ffi.addr_of`는 아직 명시적으로 거부한다.
 
@@ -57,6 +60,8 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 [ADR-0012](../../adr/0012-llvm-list-tbaa.md)에 따라 리스트 접근에 TBAA 메타데이터를 붙인다. 모듈은 루트 `avocet tbaa` 아래 `list.header`와 `list.elem` 스칼라 타입과 두 접근 태그를 한 번 내보낸다. 리스트 길이 적재, `push` 빠른 경로의 길이·용량 적재와 길이 저장, 원소 경로의 데이터 포인터 적재는 `list.header`를 받는다. 인라인 원소 읽기, `i64` 원소 쓰기, `push` 빠른 경로의 원소 저장은 `list.elem`을 받는다. 레코드 필드, 스택 슬롯, 스택 리스트 초기화, 참조 카운트 헤더, FFI 고정 경로처럼 그 밖의 접근은 태그 없이 둔다. 원소 쓰기가 헤더를 바꿀 수 없다는 사실로 LLVM은 반복문 안의 헤더 적재를 재사용하고 같은 길이를 쓰는 범위 검사를 정리한다. 런타임 호출은 여전히 메모리를 바꿀 수 있으므로 버퍼를 다시 할당하는 경로 뒤에는 헤더를 다시 읽는다.
 
 네이티브 리스트 읽기는 [공통 값 배치](../memory/value-layout.md)와 런타임의 리스트 헤더 오프셋을 사용한다. 범위 검사가 통과하거나 앞선 패스가 유효한 범위를 증명하면, 원소 버퍼에 `index × stride`를 더해 원소를 해당 타입의 폭과 정렬로 읽는다. 중첩 리스트의 바깥 원소는 행 포인터다. 행을 읽은 뒤 행의 배치를 사용해 안쪽 원소를 읽는다. 읽기는 값을 빌리며, 원소가 읽기 이후에도 살아 있어야 할 때 필요한 참조 카운트 조작은 MIR이 결정한다.
+
+재귀 `enum`을 포함한 모든 구체 `enum` 생성(`avocet.enum_variant`, `avocet.enum_new`)과 `match`(`avocet.variant_tag`, `avocet.variant_field`), 복사·COW·해제는 공통 [`ReleasePlan`](../memory/release-plan.md)과 [`ValueLayouts`](../memory/value-layout.md)를 그대로 따른다. [`lower/layout.rs`](../../../crates/avocet-codegen-mlir/src/lower/layout.rs)의 `native_enum_variant`는 `release_layout`이 유효한 모든 구체 `enum`(직접 재귀, 구조체·구조체 리스트·옵션·튜플·Map을 거친 재귀, 두 `enum`의 상호 재귀, 제네릭 재귀 `enum`)을 허용한다. [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)는 `encode_release_plan`의 역참조(`#n`/`^n`)에서 스캐너 심볼을 본문 방출 전에 등록해 자기 참조·상호 재귀 스캐너를 만들고, 크기가 변하는 `enum`에는 `null`을 안전하게 처리하는 태그별 sizer를 붙인다. 해제는 재귀 호출 대신 기존 [지연 해제](../memory/deferred-drop.md) 경로(`avocet_drop_deferred`, 스캐너 내부 `avocet_enqueue_deferred_child`, 상자 리스트 `avocet_list_drop_boxed`·`avocet_list_drop_sized`, 중첩·범용 리스트 `avocet_list_drop_with_drop_at`, 맵 `avocet_map_drop_v1`)를 사용해 깊은 값에서도 O(1) 호출 스택을 유지하며, 기존 리스트 재귀 `enum`(`Column([Node<M>])`)의 `B(^n)` 해제 경로는 바꾸지 않는다. 다형 재귀(계획 깊이 128·노드 4096 초과), 스코프 한정 타입 저장, 지원하지 않는 Map 키처럼 `ReleasePlan`이 표현할 수 없는 형태는 프런트엔드와 네이티브 검사에서 소스 위치가 있는 진단(`E4017`·`E6010`·`E2044`)으로 거부한다. [실행 검증](../../../crates/avocet-cli/tests/llvm_recursive_enum_e2e.rs) · [픽스처](../../../tests/llvm_values/recursive_enums.avo)
 
 원소 간격과 크기는 MLIR 원소 타입이 아니라 공통 값 배치에서 온다. `list_push`·리스트 초기화 연산은 `elem_size` 속성을 싣고, 인라인 한 워드 경로는 간격과 크기가 모두 8일 때만 쓴다. 배치 크기가 0인 원소(현재 `()`)는 메모리를 읽거나 쓰지 않는다. `push`는 런타임이 길이만 늘리고, 인덱스 읽기는 범위 검사 뒤 상수를 내며, 인덱스 쓰기는 범위 검사와 COW 뒤 아무것도 저장하지 않는다. 스택에 두는 리터럴(`stack_list`)은 헤더와 길이만 쓰며, Release의 함수 선택도 `elem_size`가 0이면 한 워드 간격을 요구하지 않는다. 이 규칙은 `()`만이 아니라 배치 크기가 0인 모든 원소 타입에 적용된다. `[bool]`의 `push`도 1바이트 간격으로 하강한다. [실행 검증](../../../tests/llvm_values/zero_sized_lists.avo), [리터럴 검증](../../../tests/llvm_values/zero_sized_list_literals.avo)
 
@@ -74,21 +79,35 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 비호스트 네이티브 교차 타깃(`--target <비호스트>`) 또는 `--emit-obj`는 기존 Cranelift 경로를 사용한다. 호스트 실행 파일 `--release`에서 LLVM 도구가 없거나 미지원 함수가 있으면 기본값으로 실패(종료 코드 2)하고, `--allow-cranelift-fallback`을 지정할 때만 Cranelift 전환을 허용한다.
 
+### 매우 큰 함수
+
+`clang -O3`의 시간은 함수 길이보다 빠르게 는다. MIR 명령이 10,000개에서 20,000개로 늘면 2.3~4.6배가 된다. 정책은 다음과 같다.
+
+- **경고한다.** MIR 명령과 종결자가 10,000개를 넘는 함수는 `W7001`로 보고한다. [`large_functions.rs`](../../../crates/avocet-mir/src/large_functions.rs)가 공통 MIR에서 검사하므로 [ADR-0022](../../adr/0022-build-and-run-diagnostic-reports.md)에 따라 `check`, `build`, `run`, `test`와 언어 서버가 같은 경고를 낸다.
+- **기준은 MIR 명령 수다.** 이 크기에서 `clang`이 0.4~1.7초 걸린다. 분기가 없는 본문은 아무리 길어도 블록이 하나이므로 블록과 간선 수는 기준이 될 수 없고, LLVM IR 명령 수는 Release에서만 알 수 있으며, 줄 수는 한 줄의 양에 좌우된다([측정](../../reports/benchmarks/large-function-policy-windows.md)).
+- **최적화 수준을 낮추지 않는다.** `-O1`은 시간을 약 20%만 줄이고 `-O0`은 실행 성능을 잃는다. 크기에 따라 같은 코드의 성능이 조용히 달라지지 않게 하고, 함수를 나눌지는 사용자가 정한다.
+
+제네릭 함수의 인스턴스는 선언 하나에 경고 하나로 합친다. 인라인 `test`는 LLVM이 컴파일하지 않으므로 세지 않는다.
+
 ### 계약의 진입 스냅샷
 
-[`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)는 `requires` 검사 뒤에 `old(expr)`의 타입이 있는 피연산자를 평가하고, 각 발생 위치에 대응하는 임시 값에 보관한다. 비동기 함수는 이 값을 poll 프레임에 보관한다. `ensures`는 정상 반환과 `?` 전파에서 진입 스냅샷을 읽는다. 참조 카운트 값은 스냅샷에 참조 하나를 더 두고 반환 또는 취소 경로에서 공통 해제를 사용한다. [MIR의 유일성 분석](../../../crates/avocet-mir/src/uniqueness.rs)은 관리형 스냅샷이 값을 공유할 수 있음을 반영해 뒤따르는 리스트 쓰기에 필요한 COW 검사를 유지한다.
+`requires` 검사 뒤에 [`old(expr)`의 함수](../mir/contract-clauses.md)를 호출하고, 각 발생 위치에 대응하는 임시 값에 보관한다. 비동기 함수는 이 값을 poll 프레임에 보관한다. `ensures`는 정상 반환과 `?` 전파에서 진입 스냅샷을 읽는다. 참조 카운트 값의 해제와 뒤따르는 쓰기의 COW 검사는 다른 소유 임시 값과 같다.
 
-스냅샷의 정수 연산과 변환은 계약식의 단축 평가와 부호성을 따른다. 네이티브 사후 조건 위반은 `E3013`으로 종료한다. 계약식 범위와 WASM 제한은 [hotfix 기록](../../hotfix/2026-12-26-llvm-old-contracts.md)에 있다. [계약 명세](../../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트) · [백엔드 회귀](../../../crates/avocet-cli/tests/language_contract_old_values_e2e.rs)
+사후 조건 위반은 `E3013`으로 종료한다. [계약 명세](../../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트) · [백엔드 회귀](../../../crates/avocet-cli/tests/language_contract_old_values_e2e.rs)
 
 ### `std.par` CPU 커널
 
-[`native_par.rs`](../../../crates/avocet-codegen-mlir/src/native_par.rs)는 `map`, `zip_map`, `reduce`의 인라인 스칼라 람다를 실행용 MLIR로 하강한다. 지역 값은 호출 시 읽고 람다 객체를 할당하지 않는다. 반복 범위는 첫 리스트의 길이로 한정한다. `zip_map`의 공통 MIR 길이 검사 또는 길이 증명이 두 번째 입력의 경계를 보장한다. 결과 리스트는 원소의 저장 폭으로 한 번 할당하며, 입력과 결과의 수명은 공통 MIR 해제를 따른다. 산술, 변환, 분기는 네이티브 검사와 단축 평가를 사용한다.
+공통 MIR([`par_kernel.rs`](../../../crates/avocet-mir/src/par_kernel.rs))은 `map`, `zip_map`, `reduce` 커널 내부의 비재귀 순수 스칼라 사용자 함수 호출(같은 모듈과 다른 모듈, 연쇄 호출, 지역·모듈 상수 접기, 이른 `return`의 분기식 정규화 포함)을 인라인 스칼라 커널 본문으로 전개한다. 인자는 호출 위치에서 왼쪽부터 한 번씩 새 지역 변수에 묶어 단일 평가와 이름 충돌 방지를 보장한다. 제네릭 함수는 호출의 타입 인자로 검사하고 펼친다. 다른 모듈의 제네릭 함수는 타입 매개변수를 남긴 본문을 받아 호출하는 쪽에서 타입을 채운다. 재귀 호출, 커널 안전 규칙(`E5010`) 위반, 호스트 표준 라이브러리 호출, 커널 하강이 지원하지 않는 호출(`E4017`)은 `check`에서 위치와 함께 거부한다.
 
-양쪽 네이티브 백엔드는 공통 패턴 검사로 affine map, scale-add, 부동소수점 합과 `f64` 내적의 SIMD 런타임을 선택한다. LLVM은 추가로 인접한 map 계열 호출과 `map` 또는 `reduce`가 트랩 없는 부동소수점 커널이고 중간 리스트를 한 번만 쓸 때 융합한다. 제자리에서 계산 순서를 바꿔도 되는 경우에만 중간 리스트를 생략한다. 실행용 모듈의 지원 검사 결과가 호스트 Release 빌드 여부를 결정한다. [언어 명세](../../spec/avocet-spec.ko.md#62-mlir-데이터-병렬화-stdpar--cpu-simd--gpu-오프로드) · [백엔드 회귀](../../../crates/avocet-cli/tests/compute_llvm_std_par_e2e.rs) · [검증 기록](../../hotfix/2026-12-26-llvm-std-par.md)
+커널 안전 규칙은 지키지만 인라인 커널로 나타낼 수 없는 커널이 있다. 본문이나 부르는 함수에 반복문, 가변 지역 대입, `match`, 계약, `mut` 매개변수가 있거나 펼친 크기가 한도를 넘는 경우다. `par_kernel.rs`의 `run_as_loop`가 이런 호출을 MIR에서 일반 반복문으로 바꾼다. 커널은 반복문 안의 일반 코드가 되므로 모든 백엔드가 소유권, 트랩, 계약을 다른 코드와 똑같이 처리한다. `zip_map`의 길이 검사와 인자의 평가 순서는 그대로다. 이 커널에는 SIMD와 GPU 오프로드를 적용하지 않는다. 캡처한 변수를 바꾸는 커널과 커널 클로저 안의 `return`은 `E4017`이다.
+
+[`native_par.rs`](../../../crates/avocet-codegen-mlir/src/native_par.rs)는 전개된 인라인 스칼라 람다를 실행용 MLIR로 하강한다. 지역 값은 호출 시 읽고 람다 객체를 할당하지 않는다. 반복 범위는 첫 리스트의 길이로 한정한다. `zip_map`의 공통 MIR 길이 검사 또는 길이 증명이 두 번째 입력의 경계를 보장한다. 결과 리스트는 원소의 저장 폭으로 한 번 할당하며, 입력과 결과의 수명은 공통 MIR 해제를 따른다. 산술, 변환, 분기, 비트 연산, 검사형 시프트(`avocet.checked_shift`, `E3024`), 부동소수점 `min`·`max`(`avocet.float_minmax`), 정수·부동소수점 `clamp`(`avocet.checked_clamp`, `E3025`)는 커널 밖의 일반 코드와 같은 검사, NaN·부호 있는 0 규칙, 단축 평가를 사용한다.
+
+양쪽 네이티브 백엔드는 공통 패턴 검사로 affine map, scale-add, 부동소수점 합과 `f64` 내적의 SIMD 런타임을 선택한다. SIMD 계수 끌어올리기와 LLVM 융합은 트랩 가능성이 없는 부동소수점 커널(증명된 상수 경계의 `clamp`와 부동소수점 `min`·`max` 포함, 동적 `clamp` 경계와 검사형 정수 연산 제외)에만 적용하므로 빈 입력에서의 평가 생략과 트랩 순서를 보존한다. LLVM은 인접한 map 계열 호출과 `map` 또는 `reduce`가 트랩 없는 부동소수점 커널이고 중간 리스트를 한 번만 쓸 때 융합한다. 제자리에서 계산 순서를 바꿔도 되는 경우에만 중간 리스트를 생략한다. 실행용 모듈의 지원 검사 결과가 호스트 Release 빌드 여부를 결정한다. [언어 명세](../../spec/avocet-spec.ko.md#62-mlir-데이터-병렬화-stdpar--cpu-simd--gpu-오프로드) · [백엔드 회귀](../../../crates/avocet-cli/tests/compute_llvm_std_par_e2e.rs) · [검증 기록](../../hotfix/completed/2026-12-26-llvm-std-par.md)
 
 ### Python FFI 동적 브리지
 
-[`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)는 `use py` 모듈 호출·속성 읽기와 `py.eval`을 `avocet.py_call`로, `py.available`·`py.free_threaded`·`py.version`·`py.as_buffer`·`py.as_writable_buffer`·`py.to_dlpack`·`py.from_dlpack`·`py.dlpack_to_list`와 `py.Object`·`PyError` 메서드를 `avocet.py_runtime`으로 하강한다. 지역 변수 `py`가 내장 이름 공간을 가리는 경우는 일반 메서드 호출을 유지한다. [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)는 Cranelift와 같은 `avocet_py_*` 런타임 ABI(`avocet_py_arg`, `avocet_py_call`, `avocet_py_as_buffer`, `avocet_py_as_writable_buffer`, `avocet_py_getattr`, `avocet_py_convert`, `avocet_py_len`, `avocet_py_*dlpack*`, `avocet_py_err_*`)를 직접 호출하며, `py.Object`와 `PyError`는 공통 `ReleasePlan`의 `avocet_py_object_drop`·`avocet_py_error_drop`으로 해제한다. 좁은 정수와 `u64` 인자·반환은 두 네이티브 백엔드가 같은 `PY_KIND_*` 규칙을 따르며 범위 초과는 `OverflowError`로 전달한다. [FFI 설계](../runtime/ffi.md#python) · [백엔드 회귀](../../../crates/avocet-cli/tests/ffi_llvm_python_e2e.rs) · [검증 기록](../../hotfix/2026-12-26-llvm-python-ffi-bridge.md)
+[`lower/py.rs`](../../../crates/avocet-codegen-mlir/src/lower/py.rs)는 `use py` 모듈 호출·속성 읽기와 `py.eval`을 `avocet.py_call`로, `py.available`·`py.free_threaded`·`py.version`·`py.as_buffer`·`py.as_writable_buffer`·`py.to_dlpack`·`py.from_dlpack`·`py.dlpack_to_list`와 `py.Object`·`PyError` 메서드를 `avocet.py_runtime`으로 하강한다. 지역 변수 `py`가 내장 이름 공간을 가리는 경우는 일반 메서드 호출을 유지한다. [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)는 Cranelift와 같은 `avocet_py_*` 런타임 ABI(`avocet_py_arg`, `avocet_py_call`, `avocet_py_as_buffer`, `avocet_py_as_writable_buffer`, `avocet_py_getattr`, `avocet_py_convert`, `avocet_py_len`, `avocet_py_*dlpack*`, `avocet_py_err_*`)를 직접 호출하며, `py.Object`와 `PyError`는 공통 `ReleasePlan`의 `avocet_py_object_drop`·`avocet_py_error_drop`으로 해제한다. 좁은 정수와 `u64` 인자·반환은 두 네이티브 백엔드가 같은 `PY_KIND_*` 규칙을 따르며 범위 초과는 `OverflowError`로 전달한다. [FFI 설계](../runtime/ffi.md#python) · [백엔드 회귀](../../../crates/avocet-cli/tests/ffi_llvm_python_e2e.rs) · [검증 기록](../../hotfix/completed/2026-12-26-llvm-python-ffi-bridge.md)
 
 ## Testing and Verification
 
@@ -104,7 +123,7 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 
 - 비동기 함수의 `ffi.addr_of`
 
-`std.par` 인라인 커널에서 일반 사용자 함수 호출은 네이티브 CPU 하강에서 여전히 제한된다. WASM은 `std.par` 커널과 Python FFI 사용을 `E4017`로 진단한다.
+`std.par` 커널에서 재귀 함수와 힙 할당은 `E5010`, 캡처한 변수의 변경과 클로저의 `return`은 `E4017`로 `check`에서 진단한다. 새로 지원한 부동소수점 `min`·`max`, `clamp`, 전개된 사용자 함수 커널의 GPU 오프로드는 아직 지원하지 않으며 CPU에서 실행한다. WASM은 인라인 `std.par` 커널과 Python FFI 사용을 `E4017`로 진단한다. 일반 반복문으로 바뀐 커널은 WASM에서도 컴파일된다.
 
 ## Related Documents
 

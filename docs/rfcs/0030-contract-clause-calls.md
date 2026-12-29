@@ -1,9 +1,9 @@
 # RFC-0030: 계약식에서 허용할 호출
 
-- **상태:** Draft
+- **상태:** Accepted (2026-12-28)
 - **작성일:** 2026-12-27
 - **관련 구성 요소:** 언어 명세, HIR 타입 검사, 모듈 export, 진단, MIR, 모든 백엔드, LSP, MCP
-- **관련 문서:** [계약](../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트), [계약식 호출 hotfix](../hotfix/2026-12-26-contract-clause-calls.md), [LLVM `old` hotfix](../hotfix/2026-12-26-llvm-old-contracts.md), [RFC-0028](0028-struct-field-visibility.md)
+- **관련 문서:** [계약](../spec/avocet-spec.ko.md#5-계약contract-및-인라인-테스트), [계약식 호출 hotfix](../hotfix/completed/2026-12-26-contract-clause-calls.md), [LLVM `old` hotfix](../hotfix/completed/2026-12-26-llvm-old-contracts.md), [RFC-0028](0028-struct-field-visibility.md)
 
 ## Summary
 
@@ -135,9 +135,9 @@ error[E4030]: Function 'noisy' cannot be called in a contract clause.
 
 ### 구현 방향
 
-계약식마다 별도의 하강을 두지 않고 함수 본문과 같은 MIR로 하강한다. `assert`가 이미 조건을 이렇게 하강해 결과를 `ContractCheck`에 넘긴다. 지금은 Cranelift의 [`jit_contracts.rs`](../../crates/avocet-codegen-cranelift/src/jit_contracts.rs)와 MLIR의 [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)가 계약식을 각자 해석하므로 지원 범위와 결과가 서로 다르다.
+계약식마다 별도의 하강을 두지 않고 함수 본문과 같은 MIR로 하강한다. `assert`가 이미 조건을 이렇게 하강해 결과를 `ContractCheck`에 넘긴다. 제안 당시에는 Cranelift의 [`jit_contracts.rs`](../../crates/avocet-codegen-cranelift/src/support/contracts.rs)와 MLIR의 [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)가 계약식을 각자 해석해 지원 범위와 결과가 서로 달랐다.
 
-`old(...)` 스냅샷, `ensures`가 읽는 인자의 소유권, `requires`를 이용한 경계 검사 제거와 제자리 갱신의 유지 방법은 승인 후 설계 문서에 정한다.
+`old(...)` 스냅샷, `ensures`가 읽는 인자의 소유권, `requires`를 이용한 경계 검사 제거와 제자리 갱신의 유지 방법은 [계약식 하강 설계](../design/mir/contract-clauses.md)에 있다.
 
 ## Compatibility
 
@@ -154,10 +154,12 @@ error[E4030]: Function 'noisy' cannot be called in a contract clause.
 - **내장 연산만 허용한다.** 사용자 정의 함수를 판정할 필요가 없다. 그러나 여러 함수에서 쓰는 조건을 계약마다 반복해야 한다.
 - **모든 호출을 거부한다.** 가장 쉽게 구현할 수 있다. 그러나 `s.starts_with("a")` 같은 기본 조건도 쓸 수 없다.
 
-## Unresolved Questions
+## Resolved Questions
 
 - **판정을 선언에 드러낼 것인가?** 이 제안은 본문에서 자동으로 판정하므로 작성자가 모르는 사이에 의존 패키지를 깨뜨릴 수 있다. `@pure` 같은 Attribute를 요구하면 의도가 드러나고 오류를 정의 쪽에서 보고할 수 있지만, 문법이 늘고 표시하지 않은 함수는 쓸 수 없다. 자동 판정으로 두고 `avocet doc`과 MCP에 결과를 표시하는 방법도 있다.
 - **순서가 정해지지 않은 값을 허용할 것인가?** `m.keys()`의 순서는 보장되지 않아 `m.keys()[0] == "a"`의 결과도 정해지지 않는다. 이 제안은 외부 상태를 읽지 않으므로 허용한다.
+
+2026-12-28에 위 제안대로 결정했다. 판정은 본문에서 자동으로 하며 새 Attribute를 만들지 않는다. `avocet doc`이나 MCP에 판정 결과를 표시하는 기능은 이번 구현 범위가 아니다. 순서가 정해지지 않은 값은 허용한다.
 
 ## 관련된 별도 문제
 

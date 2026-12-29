@@ -1,0 +1,18 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "contract_list_index.avo",
+      "name": "a precondition can read a list element",
+      "status": "success"
+    },
+    {
+      "file": "contract_list_index.avo",
+      "name": "a failed element precondition traps",
+      "status": "failure",
+      "error_code": "E3012"
+    }
+  ]
+}

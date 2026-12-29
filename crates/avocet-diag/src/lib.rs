@@ -6,6 +6,7 @@ pub mod ffi_patches;
 pub mod kernel_patches;
 pub mod patches;
 pub mod span;
+pub mod stack;
 
 pub use ai_json::{
     AI_JSON_SCHEMA_VERSION, AiJsonReport, ContextSymbol, Diagnostic, DiagnosticBuilder,

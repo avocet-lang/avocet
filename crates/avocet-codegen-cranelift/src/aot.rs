@@ -13,28 +13,31 @@ use avocet_mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirInst, MirOperand, MirProgram, MirRvalue,
     MirStmt, MirStringPart, MirTerminator,
 };
-use avocet_parser::ContractKind;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, types};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::jit::{
-    ConstVal, MapDescriptorCache, NativeExport, ProgramMeta, StringSource, clif_val_ty,
-    compile_fbip_unique_leaf_fn, compile_native_cfg_fn, compile_user_fn, declare_runtime_funcs,
-    eval_consts, is_leaf_fbip_candidate, jit_contracts, static_string_data, target_type_name,
+use crate::cfg::{
+    compile_fbip_unique_leaf_fn, compile_native_cfg_fn, compile_user_fn, is_leaf_fbip_candidate,
     use_fbip_cfg_path,
 };
+use crate::meta::{NativeExport, ProgramMeta, index_by_name, target_type_name};
+use crate::prepare::{eval_consts, is_native_builtin_import, prepare_program};
 use crate::runtime::TrapTable;
+use crate::runtime_abi::declare_runtime_funcs;
+use crate::strings::{StringSource, static_string_data};
+use crate::support::ffi::declare_foreign_fns;
+use crate::support::ownership::{MapDescriptorCache, cfg_place_ty_with};
+use crate::support::{contracts as jit_contracts, json as jit_json, project as jit_project};
+use crate::value_ops::clif_val_ty;
+use avocet_hir::const_eval::ConstVal;
 
 /// Separates entry checks from a unique-owner FBIP leaf. The wrapper checks the original
 /// preconditions before the leaf can overwrite the first argument.
 fn contracted_fbip_body(f: &MirFn, mir: &MirProgram) -> Option<MirFn> {
-    if f.contracts.is_empty()
-        || f.contracts.iter().any(|c| c.kind != ContractKind::Requires)
-        || f.cfg.rc_stats().reuse_sites != 1
-    {
+    if f.contracts.is_empty() || f.cfg.rc_stats().reuse_sites != 1 {
         return None;
     }
     let name = target_type_name(&f.sig.params.first()?.ty);
@@ -42,21 +45,8 @@ fn contracted_fbip_body(f: &MirFn, mir: &MirProgram) -> Option<MirFn> {
     if def.fields.iter().any(|f| avocet_mir::needs_rc(&f.ty)) {
         return None;
     }
-    let mut body = f.clone();
-    body.contracts.clear();
-    for block in &mut body.cfg.blocks {
-        block.insts.retain(|inst| {
-            !matches!(
-                inst,
-                MirInst::ContractCheck {
-                    kind: avocet_mir::cfg::ContractCheckKind::Requires,
-                    target: None,
-                    ..
-                }
-            )
-        });
-    }
-    (use_fbip_cfg_path(&body) && is_leaf_fbip_candidate(&body)).then_some(body)
+    jit_contracts::without_requires(f)
+        .filter(|body| use_fbip_cfg_path(body) && is_leaf_fbip_candidate(body))
 }
 
 /// Options controlling native `.o` / `.obj` emission via `cranelift-object`.
@@ -142,7 +132,7 @@ pub(crate) fn compile_to_object(
     fat: Option<&avocet_hal::FatBinary>,
 ) -> Result<AotObjectArtifact, String> {
     let start = Instant::now();
-    let mir = crate::jit::prepare_program(raw_mir);
+    let mir = prepare_program(raw_mir);
 
     let mut flag_builder = settings::builder();
     flag_builder
@@ -316,7 +306,7 @@ pub(crate) fn compile_to_object(
         methods,
         imported_fns: HashMap::new(),
         fn_ids,
-        foreign_fns: crate::jit::declare_foreign_fns(&mut module, &mir, ptr_ty)?,
+        foreign_fns: declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
@@ -356,7 +346,7 @@ pub(crate) fn compile_to_object(
                 ptr_ty,
             )?;
             if leaf_id != uniq_id {
-                jit_contracts::compile_contract_wrapper(
+                jit_contracts::compile_requires_wrapper(
                     &mut module,
                     &mut ctx,
                     &mut builder_ctx,
@@ -365,10 +355,8 @@ pub(crate) fn compile_to_object(
                     leaf_id,
                     &meta,
                     &rt_funcs,
-                    &const_values,
                     &mut TrapTable::default(),
-                    StringSource::Aot(&string_data_ids),
-                    &mut map_descriptors,
+                    true,
                     ptr_ty,
                 )?;
             }
@@ -396,7 +384,6 @@ pub(crate) fn compile_to_object(
                 f,
                 &meta,
                 &rt_funcs,
-                &const_values,
                 &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
                 &mut map_descriptors,
@@ -415,7 +402,6 @@ pub(crate) fn compile_to_object(
             m,
             &meta,
             &rt_funcs,
-            &const_values,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             &mut map_descriptors,
@@ -489,7 +475,7 @@ pub(crate) fn compile_module_object(
     let start = Instant::now();
     let raw_project: Vec<(&str, &MirProgram)> =
         project.iter().map(|(n, m)| (n.as_str(), *m)).collect();
-    let mir = crate::jit::prepare_program(raw_mir);
+    let mir = prepare_program(raw_mir);
     let own = raw_project
         .iter()
         .position(|(n, _)| *n == module_name)
@@ -500,8 +486,8 @@ pub(crate) fn compile_module_object(
         .enumerate()
         .map(|(i, &(n, m))| (n, if i == own { &mir } else { m }))
         .collect();
-    let (project_structs, project_enums) = crate::jit::jit_project::project_types(own, &view);
-    let foreign = crate::jit::jit_project::foreign_methods(own, &raw_project);
+    let (project_structs, project_enums) = jit_project::project_types(own, &view);
+    let foreign = jit_project::foreign_methods(own, &raw_project);
 
     let mut flag_builder = settings::builder();
     flag_builder
@@ -536,8 +522,8 @@ pub(crate) fn compile_module_object(
     let const_values = eval_consts(&mir)?;
     let string_data_ids = emit_rodata_strings(&mut module, &mir, &project_structs, &const_values)?;
 
-    let struct_by_name = crate::jit::index_by_name(project_structs.iter().map(|s| s.name.as_str()));
-    let enum_by_name = crate::jit::index_by_name(project_enums.iter().map(|e| e.name.as_str()));
+    let struct_by_name = index_by_name(project_structs.iter().map(|s| s.name.as_str()));
+    let enum_by_name = index_by_name(project_enums.iter().map(|e| e.name.as_str()));
 
     // Export all concrete functions so sibling/dependent modules can link against them.
     let mut fn_ids: Vec<Option<FuncId>> = Vec::with_capacity(mir.functions.len());
@@ -648,11 +634,11 @@ pub(crate) fn compile_module_object(
     let mut imported_sigs: ImportedFnSigs = HashMap::new();
     for f in &mir.functions {
         if f.sig.generic_params.is_empty() {
-            collect_imported_calls_in_block(&f.body, &mut imported_sigs);
+            collect_imported_calls(f, &project_structs, &mut imported_sigs);
         }
     }
     for (_, m) in &method_entries {
-        collect_imported_calls_in_block(&m.body, &mut imported_sigs);
+        collect_imported_calls(m, &project_structs, &mut imported_sigs);
     }
 
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
@@ -703,7 +689,7 @@ pub(crate) fn compile_module_object(
             .map_err(|e| format!("failed to import method '{}::{}': {e}", f.key.0, f.key.1))?;
         foreign_ids.insert((f.module, f.imp_idx, f.meth_idx), id);
     }
-    crate::jit::jit_project::add_foreign_methods(
+    jit_project::add_foreign_methods(
         &foreign,
         |f| foreign_ids.get(&(f.module, f.imp_idx, f.meth_idx)).copied(),
         &mut methods,
@@ -719,7 +705,7 @@ pub(crate) fn compile_module_object(
         methods,
         imported_fns,
         fn_ids,
-        foreign_fns: crate::jit::declare_foreign_fns(&mut module, &mir, ptr_ty)?,
+        foreign_fns: declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
@@ -746,7 +732,7 @@ pub(crate) fn compile_module_object(
             continue;
         }
         let mut fn_imports = HashMap::new();
-        collect_imported_calls_in_block(&f.body, &mut fn_imports);
+        collect_imported_calls(f, &project_structs, &mut fn_imports);
         // An FBIP body calls only imports that follow the native calling convention.
         let imports_native = fn_imports
             .keys()
@@ -774,7 +760,6 @@ pub(crate) fn compile_module_object(
                 f,
                 &meta,
                 &rt_funcs,
-                &const_values,
                 &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
                 &mut map_descriptors,
@@ -795,7 +780,6 @@ pub(crate) fn compile_module_object(
             m,
             &meta,
             &rt_funcs,
-            &const_values,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             &mut map_descriptors,
@@ -845,7 +829,7 @@ pub(crate) fn compile_single_unit_object(
     module_name: &str,
     loc: avocet_mir::FnMirLoc,
 ) -> Result<Vec<u8>, String> {
-    let mir = crate::jit::prepare_program(raw_mir);
+    let mir = prepare_program(raw_mir);
 
     let mut flag_builder = settings::builder();
     flag_builder
@@ -1007,7 +991,7 @@ pub(crate) fn compile_single_unit_object(
     })?;
 
     let mut imported_sigs: ImportedFnSigs = HashMap::new();
-    collect_imported_calls_in_block(&target_fn.body, &mut imported_sigs);
+    collect_imported_calls(target_fn, &mir.structs, &mut imported_sigs);
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
     let mut imported_native: HashMap<String, NativeExport> = HashMap::new();
     let mut imported_sigs: Vec<_> = imported_sigs.into_iter().collect();
@@ -1044,7 +1028,7 @@ pub(crate) fn compile_single_unit_object(
         methods,
         imported_fns,
         fn_ids,
-        foreign_fns: crate::jit::declare_foreign_fns(&mut module, &mir, ptr_ty)?,
+        foreign_fns: declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
@@ -1082,7 +1066,6 @@ pub(crate) fn compile_single_unit_object(
             target_fn,
             &meta,
             &rt_funcs,
-            &const_values,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             &mut map_descriptors,
@@ -1301,9 +1284,6 @@ fn emit_rodata_strings(
                 collect_hir_strings(def, &mut all_strings);
             }
         }
-        for inv in &s.invariants {
-            collect_hir_strings(&inv.condition, &mut all_strings);
-        }
     }
     for f in &mir.functions {
         collect_fn_strings(f, &mut all_strings);
@@ -1348,7 +1328,7 @@ fn collect_json_layouts(
                 rvalue: MirRvalue::Call { callee, .. },
                 ..
             } = inst
-                && let Some(schema) = crate::jit::jit_json::descriptor(callee, structs)?
+                && let Some(schema) = jit_json::descriptor(callee, structs)?
             {
                 out.insert(schema);
             }
@@ -1401,18 +1381,12 @@ fn collect_rvalue_strings(rvalue: &MirRvalue, out: &mut BTreeSet<String>) {
                 collect_op_strings(v, out);
             }
         }
-        MirRvalue::Lambda { .. }
-        | MirRvalue::OldSnapshot(_)
-        | MirRvalue::AsyncSpawn(_)
-        | MirRvalue::DropReuse { .. } => {}
+        MirRvalue::Lambda { .. } | MirRvalue::AsyncSpawn(_) | MirRvalue::DropReuse { .. } => {}
     }
 }
 
 fn collect_fn_strings(f: &MirFn, out: &mut BTreeSet<String>) {
     collect_block_strings(&f.body, out);
-    for c in &f.contracts {
-        collect_hir_strings(&c.condition, out);
-    }
     for bb in &f.cfg.blocks {
         for inst in &bb.insts {
             match inst {
@@ -1629,6 +1603,44 @@ fn collect_hir_strings(expr: &HirExpr, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The functions of other modules that `f` calls. The calls that check invariants are only in
+/// its CFG.
+fn collect_imported_calls(f: &MirFn, structs: &[avocet_hir::HirStruct], out: &mut ImportedFnSigs) {
+    collect_imported_calls_in_block(&f.body, out);
+    let field_ty = |name: &str, field: &str| {
+        let def = structs.iter().find(|s| s.name == name)?;
+        def.fields
+            .iter()
+            .find(|f| f.name == field)
+            .map(|f| f.ty.clone())
+    };
+    for inst in f.cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+        let MirInst::Assign {
+            rvalue: MirRvalue::Call { callee, args },
+            ..
+        } = inst
+        else {
+            continue;
+        };
+        if !callee.contains(avocet_hir::INVARIANT_FN) {
+            continue;
+        }
+        let Some((module, name)) = callee.rsplit_once('.') else {
+            continue;
+        };
+        let params = args.iter().map(|arg| match &arg.operand {
+            MirOperand::Place(place) => {
+                cfg_place_ty_with(&f.cfg, place, &field_ty).map(|ty| (ty, false))
+            }
+            _ => None,
+        });
+        if let Some(params) = params.collect::<Option<Vec<_>>>() {
+            out.entry((module.to_string(), name.to_string()))
+                .or_insert((params, Ty::Bool));
+        }
+    }
+}
+
 fn collect_imported_calls_in_block(block: &MirBlock, out: &mut ImportedFnSigs) {
     for stmt in &block.stmts {
         match stmt {
@@ -1668,7 +1680,7 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
         MirExprKind::Call { callee, args } => {
             if let MirCallee::ImportedFunction { module, name } = callee
                 && kernel_arg_index(module, name).is_none()
-                && !crate::jit::is_native_builtin_import(module, name)
+                && !is_native_builtin_import(module, name)
                 && !matches!(
                     module.as_str(),
                     "std.json" | "std.net" | "std.http" | "std.db" | "std.tensor"

@@ -3,16 +3,24 @@
 
 pub mod aliasing;
 pub mod async_lower;
+pub mod capture_table;
 pub mod cfg;
 mod cfg_builder;
+mod cfg_locals;
 pub mod codegen_support;
+pub mod contracts;
+mod control_flow;
 pub mod cross_module;
+mod dominators;
 pub mod escape;
 pub mod fbip;
 pub mod ffi_safety;
 pub mod incremental;
 pub mod inline;
+pub mod invariants;
 pub mod kernel_safety;
+mod large_functions;
+mod liveness;
 pub mod map_value;
 pub mod mir;
 pub mod monomorph;
@@ -35,8 +43,13 @@ pub use async_lower::{
     AsyncFrameField, AsyncState, AsyncStateMachine, SuspendPoint, TaskScopeSite,
     run_async_and_task_scope_pass, ty_contains_task_capability,
 };
+pub use avocet_hir::source_method_name;
+pub use capture_table::capture_table;
 pub use cfg::*;
+pub use contracts::{ClauseFn, MirContract};
+pub use control_flow::{ControlFlow, ControlFlowCache};
 pub use cross_module::{CrossModuleGenerics, GenericInstance};
+pub use dominators::Dominators;
 pub use escape::{
     MAX_STACK_LIST_ELEMS, RELEASE_MAX_STACK_LIST_ELEMS, run_escape_analysis_pass,
     run_escape_analysis_pass_with_limit,
@@ -50,9 +63,13 @@ pub use incremental::{
 };
 pub use inline::{InliningStats, MAX_INLINE_EXPR_NODES, MAX_INLINE_STMTS, run_hot_inlining_pass};
 pub use kernel_safety::{is_device_scalar, run_kernel_safety_pass};
+pub use large_functions::LARGE_FUNCTION_INSTS;
 pub use map_value::{MapValuePlan, MapValuePlanner, UnsupportedMapValue};
 pub use mir::*;
 pub use monomorph::monomorphize_program;
+pub use par_kernel::{
+    ImportedKernelFns, KernelFnRejection, KernelFnTemplate, export_kernel_fns, hir_uses_std_par,
+};
 pub use perceus::{needs_rc, run_perceus_pass};
 pub use promote::{
     PromoteFieldStep, PromoteFnSpec, PromoteTypeKind, PromoteVariantStep, PromotedCapture,
@@ -94,8 +111,16 @@ pub fn lower_and_check(source: &SourceFile, hir: &HirProgram) -> MirResult {
         &std::collections::HashMap::new(),
         false,
         &CrossModuleGenerics::default(),
+        &ImportedKernelFns::new(),
     )
-    .0
+    .result
+}
+
+struct LoweredMir {
+    result: MirResult,
+    requests: Vec<GenericInstance>,
+    e5010_kernels: std::collections::HashSet<avocet_diag::ByteSpan>,
+    kernel_rejections: std::collections::HashMap<avocet_diag::ByteSpan, KernelFnRejection>,
 }
 
 fn lower_with_imports(
@@ -104,7 +129,8 @@ fn lower_with_imports(
     imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
     for_codegen: bool,
     generics: &CrossModuleGenerics,
-) -> (MirResult, Vec<GenericInstance>) {
+    imported_kernels: &ImportedKernelFns,
+) -> LoweredMir {
     // Instances of this module's generics may use other modules' types.
     let with_foreign;
     let hir = if generics.instances.is_empty() {
@@ -115,16 +141,22 @@ fn lower_with_imports(
         with_foreign = extended;
         &with_foreign
     };
-    let mut builder = mvs::MirBuilder::new(source, hir);
+    let mut builder = mvs::MirBuilder::new(source, hir, &generics.module);
     let mut program = builder.lower_and_verify(hir);
+    generics.add_impl_fns(&mut program);
     inline::run_hot_inlining_pass(source, &mut program, true);
     async_lower::run_async_and_task_scope_pass(source, &mut program, &mut builder.diagnostics);
     ffi_safety::run_ffi_safety_pass(source, &program, &mut builder.diagnostics);
     scoped_storage::run_scoped_storage_pass(source, &program, &mut builder.diagnostics);
-    kernel_safety::run_kernel_safety_pass(source, &program, &mut builder.diagnostics);
     let roots = cross_module::instance_roots(&program, generics);
     let generic_fns = scoped_storage::fn_names(&program);
-    monomorphize_with_cfgs(source, &mut program, &roots);
+    let mut endless = monomorphize_with_cfgs(source, &mut program, &roots);
+    let e5010_kernels = kernel_safety::run_kernel_safety_pass_with_imports(
+        source,
+        &program,
+        imported_kernels,
+        &mut builder.diagnostics,
+    );
     // A generic body can store a scope-bound type argument (RFC-0025 §4).
     scoped_storage::check_instances(source, &program, &generic_fns, &mut builder.diagnostics);
     for failure in &program.value_eq_errors {
@@ -150,11 +182,22 @@ fn lower_with_imports(
             .build(),
         );
     }
+    // Expand non-recursive pure scalar user function calls inside `std.par` kernels in common
+    // MIR so both native backends lower the exact same scalar kernel body.
+    let kernel_expansion =
+        par_kernel::expand_par_kernels(&mut program, imported_kernels, &e5010_kernels);
     // Every plan is concrete now: generate the equality function of each compared type before
     // ownership analysis infers their borrowed parameters (DESIGN-FE-003).
     value_eq_glue::run_value_eq_glue_pass(source, &mut program);
-    let requests = cross_module::rewrite_imported_generic_calls(&mut program, generics);
-    if !requests.is_empty() && !for_codegen {
+    let (requests, endless_import) =
+        cross_module::rewrite_imported_generic_calls(&mut program, generics);
+    endless = endless.or(endless_import);
+    if let Some(endless) = &endless {
+        builder
+            .diagnostics
+            .push(endless_instances_diagnostic(source, endless));
+    }
+    if (!requests.is_empty() || kernel_expansion.changed) && !for_codegen {
         rebuild_cfgs(source, &mut program, false);
     }
     if for_codegen {
@@ -172,32 +215,59 @@ fn lower_with_imports(
     escape::run_escape_analysis_pass(&mut program);
     uniqueness::run_make_unique_pass(&mut program);
     fbip::run_string_append_pass(&mut program);
-    (
-        MirResult {
+    LoweredMir {
+        result: MirResult {
             program,
             diagnostics: builder.diagnostics,
         },
         requests,
-    )
+        e5010_kernels,
+        kernel_rejections: kernel_expansion.rejections,
+    }
 }
 
 /// Specializes generic calls, then rebuilds every CFG body from its tree body so callers name
 /// the specializations and each specialization is analysed with its concrete types.
-/// Programs without generic calls are left untouched.
+/// Programs without generic calls are left untouched, and so is one that needs endless instances,
+/// which returns the call that does.
 fn monomorphize_with_cfgs(
     source: &SourceFile,
     program: &mut MirProgram,
     roots: &[cross_module::InstanceRoot],
-) {
+) -> Option<monomorph::EndlessInstances> {
     let count =
         |p: &MirProgram| p.functions.len() + p.impls.iter().map(|i| i.methods.len()).sum::<usize>();
     let before = count(program);
-    let mono = monomorph::monomorphize_with_roots(program, roots);
-    if count(&mono) == before {
-        return;
+    let (mono, endless) = monomorph::monomorphize_with_roots(program, roots);
+    if endless.is_some() || count(&mono) == before {
+        return endless;
     }
     *program = mono;
     rebuild_cfgs(source, program, false);
+    None
+}
+
+/// `E4031`: a generic function reaches itself with an ever larger type.
+fn endless_instances_diagnostic(
+    source: &SourceFile,
+    endless: &monomorph::EndlessInstances,
+) -> Diagnostic {
+    let function = &endless.function;
+    Diagnostic::builder(
+        ErrorCode::E4031,
+        format!(
+            "Generic function '{function}' needs endless instances: its type argument grows with each call."
+        ),
+    )
+    .with_span(source.diagnostic_span(
+        endless.span,
+        SpanRole::Primary,
+        Some(format!(
+            "this call of '{function}' uses a larger type each time the generic function is compiled"
+        )),
+        true,
+    ))
+    .build()
 }
 
 fn rebuild_cfgs(source: &SourceFile, program: &mut MirProgram, native_tasks: bool) {
@@ -208,6 +278,7 @@ fn rebuild_cfgs(source: &SourceFile, program: &mut MirProgram, native_tasks: boo
         &program.structs,
         &program.enums,
         (&program.imported_structs, &program.imported_enums),
+        &program.invariant_fns,
     );
     ctx.native_tasks = native_tasks;
     for f in &mut program.functions {
@@ -244,6 +315,23 @@ pub fn lower_module_for_codegen(
     lower_module_with_generics(source, hir, imported_modes, &CrossModuleGenerics::default()).0
 }
 
+/// [`lower_and_check_for_codegen`] with exported kernel function summaries from dependency
+/// modules (used by MCP/LSP incremental checking).
+pub fn lower_and_check_with_kernels(
+    source: &SourceFile,
+    hir: &HirProgram,
+    imported_kernels: &ImportedKernelFns,
+) -> MirResult {
+    lower_module_with_generics_and_kernels(
+        source,
+        hir,
+        &std::collections::HashMap::new(),
+        &CrossModuleGenerics::default(),
+        imported_kernels,
+    )
+    .0
+}
+
 /// [`lower_module_for_codegen`] for a module of a multi-module program: calls to other modules'
 /// generic functions name concrete instances, returned for the driver to request from their
 /// modules, and `generics.instances` of this module's own generics are exported.
@@ -253,9 +341,45 @@ pub fn lower_module_with_generics(
     imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
     generics: &CrossModuleGenerics,
 ) -> (MirResult, Vec<GenericInstance>) {
-    let (mut result, requests) = lower_with_imports(source, hir, imported_modes, true, generics);
-    codegen_support::run_codegen_support_pass(source, &result.program, &mut result.diagnostics);
-    (result, requests)
+    lower_module_with_generics_and_kernels(
+        source,
+        hir,
+        imported_modes,
+        generics,
+        &ImportedKernelFns::new(),
+    )
+}
+
+/// [`lower_module_with_generics`] with exported kernel function summaries from dependency
+/// modules for `std.par` kernel expansion and validation.
+pub fn lower_module_with_generics_and_kernels(
+    source: &SourceFile,
+    hir: &HirProgram,
+    imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
+    generics: &CrossModuleGenerics,
+    imported_kernels: &ImportedKernelFns,
+) -> (MirResult, Vec<GenericInstance>) {
+    let mut lowered = lower_with_imports(
+        source,
+        hir,
+        imported_modes,
+        true,
+        generics,
+        imported_kernels,
+    );
+    codegen_support::run_codegen_support_pass_with_kernels(
+        source,
+        &lowered.result.program,
+        &lowered.e5010_kernels,
+        &lowered.kernel_rejections,
+        &mut lowered.result.diagnostics,
+    );
+    large_functions::run_large_function_pass(
+        source,
+        &lowered.result.program,
+        &mut lowered.result.diagnostics,
+    );
+    (lowered.result, lowered.requests)
 }
 
 #[cfg(test)]
@@ -335,5 +459,59 @@ test "aliasing" {
             "rows[i].items.push"
         );
         assert_eq!(source_callee("xs.push"), "xs.push");
+        assert_eq!(source_callee(".lib--Named-label"), ".label");
+    }
+
+    #[test]
+    fn expands_user_functions_and_rejects_recursion_in_par_kernels() {
+        let ok_src = SourceFile::new(
+            "par_expand.avo",
+            r#"use std.par
+
+fn piecewise(x: f64) -> f64 {
+    let t = x * 2.0
+    if t < 0.0 {
+        return 0.0
+    }
+    return t.clamp(0.0, 5.0)
+}
+
+pub fn run(xs: [f64]) -> [f64] {
+    let t = 1.0
+    return par.map(xs, |x| piecewise(x) + t)
+}
+"#,
+        );
+        let parsed = avocet_parser::parse(&ok_src);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let hir = avocet_hir::lower_and_check(&ok_src, &parsed.program);
+        assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+        let mir = lower_and_check_for_codegen(&ok_src, &hir.program);
+        assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+
+        let rec_src = SourceFile::new(
+            "par_rec.avo",
+            r#"use std.par
+
+fn fact(n: i64) -> i64 {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+
+pub fn run(xs: [i64]) -> [i64] {
+    return par.map(xs, |x| fact(x))
+}
+"#,
+        );
+        let parsed = avocet_parser::parse(&rec_src);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let hir = avocet_hir::lower_and_check(&rec_src, &parsed.program);
+        assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+        let mir = lower_and_check_for_codegen(&rec_src, &hir.program);
+        assert!(
+            mir.diagnostics.iter().any(|d| d.code == "E5010"),
+            "{:?}",
+            mir.diagnostics
+        );
     }
 }

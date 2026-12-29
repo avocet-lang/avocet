@@ -1,0 +1,6 @@
+test "a closure updates its mut argument" {
+    let increment = |x: mut i64| { x += 1 }
+    let mut n = 1
+    increment(n)
+    assert n == 2
+}

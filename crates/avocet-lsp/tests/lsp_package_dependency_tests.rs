@@ -759,3 +759,86 @@ fn native_include_dirs_resolve_c_headers() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn package_cyclic_imports_report_e4002_and_update_on_edit() {
+    let dir = scratch("pkg_cycles");
+    write(
+        &dir.join("Avocet.toml"),
+        "[package]\nname = \"cyc\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n",
+    );
+    let main = dir.join("src/main.avo");
+    let a = dir.join("src/a.avo");
+    let b = dir.join("src/b.avo");
+    let c = dir.join("src/c.avo");
+
+    let a_two = "use b\npub fn fa(n: i64) -> i64 { return b.fb(n) }\n";
+    let b_two = "use a\npub fn fb(n: i64) -> i64 { return a.fa(n) }\n";
+    let a_clean = "pub fn fa(n: i64) -> i64 { return n + 1 }\n";
+
+    write(&main, "use main\npub fn main() {}\n");
+    write(&a, a_two);
+    write(&b, b_two);
+    write(&c, "use a\npub fn fc(n: i64) -> i64 { return a.fa(n) }\n");
+
+    let change_file = |server: &mut LspServer, path: &Path, text: &str| -> Vec<Value> {
+        let out = server.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": path_to_uri(path), "version": 2 },
+                "contentChanges": [{ "text": text }],
+            }
+        }));
+        out[0]["params"]["diagnostics"].as_array().unwrap().clone()
+    };
+    let assert_e4002 = |diags: &[Value], label: &str| {
+        assert!(
+            diags.iter().all(|d| d["code"] != "E4017"),
+            "{label}: unexpected E4017 in {diags:?}"
+        );
+        assert!(
+            diags.iter().any(|d| d["code"] == "E4002"
+                && d["range"]["start"] == json!({"line": 0, "character": 4})),
+            "{label}: expected E4002 at 0:4 in {diags:?}"
+        );
+    };
+
+    let mut server = LspServer::new();
+    server.load_workspace_dir(&dir).unwrap();
+
+    // 1. Self-import inside a package.
+    assert_e4002(&open(&mut server, &main), "package self-import");
+
+    // 2. Two-file cycle inside a package: both files report E4002 regardless of open order.
+    assert_e4002(&open(&mut server, &a), "package a");
+    assert_e4002(&open(&mut server, &b), "package b");
+
+    // Break the cycle via `didChange` and verify diagnostics clear on both files.
+    assert!(change_file(&mut server, &a, a_clean).is_empty());
+    assert!(change_file(&mut server, &b, b_two).is_empty());
+
+    // 3. Three-file cycle inside a package: a -> b -> c -> a.
+    // While `a` does not import `b`, `b -> c -> a` is acyclic.
+    assert!(
+        change_file(
+            &mut server,
+            &b,
+            "use c\npub fn fb(n: i64) -> i64 { return c.fc(n) }\n",
+        )
+        .is_empty()
+    );
+    // Re-introducing `use b` in `a` completes `a -> b -> c -> a`.
+    assert_e4002(&change_file(&mut server, &a, a_two), "package 3-cycle a");
+    assert_e4002(
+        &change_file(
+            &mut server,
+            &b,
+            "use c\npub fn fb(n: i64) -> i64 { return c.fc(n) }\n",
+        ),
+        "package 3-cycle b",
+    );
+    assert_e4002(&open(&mut server, &c), "package 3-cycle c");
+
+    fs::remove_dir_all(dir).unwrap();
+}

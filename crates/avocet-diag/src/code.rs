@@ -41,6 +41,8 @@ pub enum ErrorCode {
     E1028,
     E1029,
     E1030,
+    /// Code nested deeper than the compiler processes.
+    E1031,
 
     // E2xxx: Memory & Mutability
     E2041,
@@ -105,6 +107,11 @@ pub enum ErrorCode {
     E4028,
     /// An async function called without `await`, or used as a value.
     E4029,
+    /// A call or operation that a contract clause may not contain.
+    E4030,
+    /// A generic function that needs instances for ever larger types.
+    E4031,
+    E4032,
 
     // E5xxx: GPU / Parallel
     E5010,
@@ -115,6 +122,10 @@ pub enum ErrorCode {
     E6010,
     E6022,
     W6030,
+
+    // W7xxx: Compile-time cost
+    /// A function so large that `--release` compiles it slowly.
+    W7001,
 
     // W9xxx: MCP Guardrails
     W9001,
@@ -146,6 +157,7 @@ impl ErrorCode {
             Self::E1028 => "E1028",
             Self::E1029 => "E1029",
             Self::E1030 => "E1030",
+            Self::E1031 => "E1031",
             Self::E2041 => "E2041",
             Self::E2042 => "E2042",
             Self::E2043 => "E2043",
@@ -187,6 +199,9 @@ impl ErrorCode {
             Self::E4027 => "E4027",
             Self::E4028 => "E4028",
             Self::E4029 => "E4029",
+            Self::E4030 => "E4030",
+            Self::E4031 => "E4031",
+            Self::E4032 => "E4032",
             Self::W4025 => "W4025",
             Self::W4026 => "W4026",
             Self::E5010 => "E5010",
@@ -194,15 +209,20 @@ impl ErrorCode {
             Self::E6022 => "E6022",
             Self::W6030 => "W6030",
             Self::W5011 => "W5011",
+            Self::W7001 => "W7001",
             Self::W9001 => "W9001",
         }
     }
 
     pub const fn severity(self) -> Severity {
         match self {
-            Self::W4013 | Self::W4025 | Self::W4026 | Self::W5011 | Self::W6030 | Self::W9001 => {
-                Severity::Warning
-            }
+            Self::W4013
+            | Self::W4025
+            | Self::W4026
+            | Self::W5011
+            | Self::W6030
+            | Self::W7001
+            | Self::W9001 => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -228,6 +248,7 @@ impl ErrorCode {
             | Self::E1028
             | Self::E1029
             | Self::E1030 => "syntax_error",
+            Self::E1031 => "nesting_too_deep",
             Self::E2041 => "aliasing_violation",
             Self::E2042 => "immutability_violation",
             Self::E2043 => "second_class_reference_escape",
@@ -269,6 +290,9 @@ impl ErrorCode {
             Self::E4027 => "wit_name_collision",
             Self::E4028 => "private_type_in_public_signature",
             Self::E4029 => "missing_await",
+            Self::E4030 => "invalid_contract_call",
+            Self::E4031 => "endless_generic_instances",
+            Self::E4032 => "trait_implementation_precondition",
             Self::W4025 => "deprecated_use",
             Self::W4026 => "experimental_use",
             Self::E5010 => "dynamic_rc_in_kernel",
@@ -276,6 +300,7 @@ impl ErrorCode {
             Self::E6022 => "ffi_unchecked_null",
             Self::W6030 => "ffi_missing_defer",
             Self::W5011 => "hal_transfer_ping_pong",
+            Self::W7001 => "large_function",
             Self::W9001 => "contract_weakened",
         }
     }

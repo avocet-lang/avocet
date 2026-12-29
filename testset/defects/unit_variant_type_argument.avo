@@ -1,0 +1,16 @@
+enum Slot<T> {
+    Full(T)
+    Empty
+}
+
+fn is_empty<T>(slot: Slot<T>) -> bool {
+    return match slot {
+        Slot.Full(_) => false
+        Slot.Empty => true
+    }
+}
+
+test "a unit variant accepts explicit type arguments" {
+    let slot = Slot.Empty<i64>
+    assert is_empty(slot)
+}

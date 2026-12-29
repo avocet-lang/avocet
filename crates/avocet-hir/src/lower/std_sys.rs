@@ -267,7 +267,7 @@ fn functions(module: &str) -> &'static [&'static str] {
             "now", "unix_ms", "sleep", "sec", "ms", "us", "ns", "secs_f64",
         ],
         "std.env" => &["args", "var"],
-        "std.io" => &["eprint", "eprintln", "read_line"],
+        "std.io" => &["print", "println", "eprint", "eprintln", "read_line"],
         "std.process" => &["exit", "run"],
         _ => &[],
     }
@@ -426,16 +426,17 @@ fn nearest(name: &str, available: &[&str]) -> Option<String> {
 }
 
 impl BodyChecker<'_, '_> {
+    #[allow(clippy::result_large_err)]
     pub(super) fn check_db_method(
         &mut self,
         recv: HirExpr,
         method: &ast::Ident,
         args: &[ast::Expr],
         span: ByteSpan,
-    ) -> HirExpr {
+    ) -> Result<HirExpr, HirExpr> {
         let receiver = recv.ty.named_type_name().unwrap();
         if receiver == "std.db.Transaction" && method.name == "insert" {
-            return self.check_db_insert(recv, method, args, span);
+            return Ok(self.check_db_insert(recv, method, args, span));
         }
         let handle = |name: &str| Ty::Named {
             name: name.into(),
@@ -457,6 +458,7 @@ impl BodyChecker<'_, '_> {
             }
             ("std.db.Transaction", "commit") => ("commit", vec![], io(Ty::Unit)),
             ("std.db.Transaction", "rollback") => ("rollback", vec![], io(Ty::Unit)),
+            _ if !self.declared_methods(&recv.ty, &method.name).is_empty() => return Err(recv),
             _ => {
                 self.lowerer.emit_error(
                     ErrorCode::E4008,
@@ -467,16 +469,16 @@ impl BodyChecker<'_, '_> {
                 for arg in args {
                     self.check_expr(arg, None);
                 }
-                return HirExpr {
+                return Ok(HirExpr {
                     kind: HirExprKind::Error,
                     ty: Ty::Error,
                     span,
-                };
+                });
             }
         };
         let mut lowered = vec![recv];
         lowered.extend(self.check_args(method, args, &params));
-        self.db_runtime_call(symbol, lowered, ret, span)
+        Ok(self.db_runtime_call(symbol, lowered, ret, span))
     }
 
     fn db_runtime_call(
@@ -602,6 +604,85 @@ impl BodyChecker<'_, '_> {
         MODULES.iter().copied().find(|m| *m == path)
     }
 
+    fn report_unknown_function(&mut self, module: &str, field: &ast::Ident) {
+        let available = functions(module);
+        let hint = match nearest(&field.name, available) {
+            Some(n) => format!("did you mean '{module}.{n}'?"),
+            None => format!("available: {}", available.join(", ")),
+        };
+        self.lowerer.emit_error(
+            ErrorCode::E4002,
+            format!("Unknown function '{}' in module '{module}'.", field.name),
+            field.span,
+            hint,
+        );
+    }
+
+    /// A function of a built-in module that is not called, such as `std.path.normalize`: a
+    /// closure that calls it. `None` when `base` is not one of these modules.
+    pub(super) fn std_function_value(
+        &mut self,
+        base: &ast::Expr,
+        field: &ast::Ident,
+        expect_ty: Option<&Ty>,
+        span: ByteSpan,
+    ) -> Option<HirExpr> {
+        let expected = |index: usize| match expect_ty {
+            Some(Ty::Fn { params, .. }) => params.get(index).filter(|ty| !ty.contains_error()),
+            _ => None,
+        };
+        let error = HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        };
+        let (params, ret) = if self.is_std_math_expr(base) && field.name == "sqrt" {
+            let float = expected(0).filter(|ty| ty.is_float()).unwrap_or(&Ty::F64);
+            (vec![float.clone()], float.clone())
+        } else {
+            let module = self.std_sys_module(base)?;
+            if is_async(module, &field.name) {
+                self.report_async_value(&format!("{module}.{}", field.name), span);
+                return Some(error);
+            }
+            if module == "std.io" && matches!(field.name.as_str(), "print" | "println") {
+                (vec![expected(0).cloned().unwrap_or(Ty::Str)], Ty::Unit)
+            } else if let Some(signature) = signature(module, &field.name) {
+                signature
+            } else {
+                if functions(module).is_empty() || functions(module).contains(&&*field.name) {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!(
+                            "'{module}.{}' has no single type, so it is not a function value.",
+                            field.name
+                        ),
+                        span,
+                        "write a closure that calls it",
+                    );
+                } else {
+                    self.report_unknown_function(module, field);
+                }
+                return Some(error);
+            }
+        };
+        let callee = ast::Expr {
+            kind: ast::ExprKind::Field {
+                base: Box::new(base.clone()),
+                field: field.clone(),
+            },
+            span,
+        };
+        let fn_ty = Ty::Fn {
+            params,
+            ret: Box::new(ret),
+        };
+        let Ty::Fn { params, .. } = &fn_ty else {
+            return Some(error);
+        };
+        Some(self.instantiated_call(&callee, &[], params.len(), &fn_ty, span))
+    }
+
     /// Type-checks `std.fs.f(..)` / `fs.f(..)` (and `std.path`, `std.time`). `None` when `base`
     /// is not one of these modules.
     pub(super) fn try_check_std_sys_call(
@@ -622,18 +703,11 @@ impl BodyChecker<'_, '_> {
         if module == "std.json" || module == "std.http" && field.name == "get_json" {
             return Some(self.check_json_call(module, field, type_args, args, span));
         }
+        if module == "std.io" && matches!(field.name.as_str(), "print" | "println") {
+            return Some(self.check_print_call(&field.name, args, span));
+        }
         let Some((params, ret)) = signature(module, &field.name) else {
-            let available = functions(module);
-            let hint = match nearest(&field.name, available) {
-                Some(n) => format!("did you mean '{module}.{n}'?"),
-                None => format!("available: {}", available.join(", ")),
-            };
-            self.lowerer.emit_error(
-                ErrorCode::E4002,
-                format!("Unknown function '{}' in module '{module}'.", field.name),
-                field.span,
-                hint,
-            );
+            self.report_unknown_function(module, field);
             for a in args {
                 self.check_expr(a, None);
             }
@@ -692,19 +766,23 @@ impl BodyChecker<'_, '_> {
     }
 
     /// `d.as_millis()`, `t.elapsed()`, ... on `Duration` / `Instant` receivers.
+    #[allow(clippy::result_large_err)]
     pub(super) fn check_time_method(
         &mut self,
         recv: HirExpr,
         method: &ast::Ident,
         args: &[ast::Expr],
         span: ByteSpan,
-    ) -> HirExpr {
+    ) -> Result<HirExpr, HirExpr> {
         let recv_name = match &recv.ty {
             Ty::Named { name, .. } if name == DURATION => DURATION,
             _ => INSTANT,
         };
         let b = B { span };
         let Some((params, ret)) = time_method(recv_name, &method.name) else {
+            if !self.declared_methods(&recv.ty, &method.name).is_empty() {
+                return Err(recv);
+            }
             let available = if recv_name == DURATION {
                 DURATION_METHODS
             } else {
@@ -723,10 +801,10 @@ impl BodyChecker<'_, '_> {
             for a in args {
                 self.check_expr(a, None);
             }
-            return b.method(recv, &method.name, Vec::new(), Ty::Error);
+            return Ok(b.method(recv, &method.name, Vec::new(), Ty::Error));
         };
         let lowered = self.check_args(method, args, &params);
-        b.method(recv, &method.name, lowered, ret)
+        Ok(b.method(recv, &method.name, lowered, ret))
     }
 }
 

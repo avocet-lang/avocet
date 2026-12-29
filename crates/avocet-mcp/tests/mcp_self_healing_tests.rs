@@ -664,3 +664,65 @@ fn private_types_in_public_signatures_carry_both_visibility_patches() {
     let report = check("pub struct P { n: i64 }\npub fn get(p: P) -> i64 { return p.n }\n");
     assert_eq!(report["status"], "ok", "{report}");
 }
+
+#[test]
+fn cyclic_import_edit_does_not_recheck_unrelated_module() {
+    let mut server = McpServer::new();
+    let unrelated = "pub fn double(x: i64) -> i64 { return x * 2 }\n";
+    let a_clean = "pub fn fa(n: i64) -> i64 { return n + 1 }\n";
+    let a_cyclic = "use b\npub fn fa(n: i64) -> i64 { return b.fb(n) }\n";
+    let b_src = "use a\npub fn fb(n: i64) -> i64 { return a.fa(n) }\n";
+
+    let initial = server
+        .tool_check(json!({ "files": [
+            { "path": "unrelated.avo", "content": unrelated },
+            { "path": "a.avo", "content": a_clean },
+            { "path": "b.avo", "content": b_src },
+        ], "include_patches": false }))
+        .unwrap();
+    assert_eq!(initial["status"], "ok", "{initial:#}");
+
+    // Introduce a cycle between `a.avo` and `b.avo`, then re-check `unrelated.avo`.
+    let cyclic = server
+        .tool_check(json!({ "files": [
+            { "path": "a.avo", "content": a_cyclic },
+        ], "include_patches": false }))
+        .unwrap();
+    assert_eq!(cyclic["status"], "error", "{cyclic:#}");
+    assert_eq!(cyclic["diagnostics"][0]["code"], "E4002", "{cyclic:#}");
+
+    let (unrelated_after_cycle, queries_after_cycle) = executed_queries(|| {
+        server
+            .tool_check(json!({ "files": [
+                { "path": "unrelated.avo", "content": unrelated },
+            ], "include_patches": false }))
+            .unwrap()
+    });
+    assert_eq!(unrelated_after_cycle["status"], "ok");
+    assert!(
+        queries_after_cycle.is_empty(),
+        "unrelated module must stay cached when another pair forms a cycle: {queries_after_cycle:?}"
+    );
+
+    // Break the cycle and verify `unrelated.avo` still stays cached.
+    let healed = server
+        .tool_check(json!({ "files": [
+            { "path": "a.avo", "content": a_clean },
+            { "path": "b.avo", "content": b_src },
+        ], "include_patches": false }))
+        .unwrap();
+    assert_eq!(healed["status"], "ok", "{healed:#}");
+
+    let (unrelated_after_fix, queries_after_fix) = executed_queries(|| {
+        server
+            .tool_check(json!({ "files": [
+                { "path": "unrelated.avo", "content": unrelated },
+            ], "include_patches": false }))
+            .unwrap()
+    });
+    assert_eq!(unrelated_after_fix["status"], "ok");
+    assert!(
+        queries_after_fix.is_empty(),
+        "unrelated module must stay cached when another pair breaks a cycle: {queries_after_fix:?}"
+    );
+}

@@ -1,0 +1,23 @@
+struct Account {
+    balance: i64
+}
+
+fn transfer(from: mut Account, to: mut Account, amount: i64) {
+    from.balance -= amount
+    to.balance += amount
+}
+
+test "a cloned record is independent" {
+    let mut account = Account { balance: 100 }
+    let mut copy = account.clone()
+    transfer(account, copy, 30)
+    assert account.balance == 70
+    assert copy.balance == 130
+}
+
+test "a cloned list is independent" {
+    let mut items = [1, 2]
+    let copy = items.clone()
+    items[0] = 9
+    assert copy == [1, 2]
+}

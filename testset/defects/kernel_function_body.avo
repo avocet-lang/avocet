@@ -1,0 +1,17 @@
+fn triangle(n: i64) -> i64 {
+    let mut sum = 0
+    let mut left = n
+    while left > 0 {
+        sum += left
+        left -= 1
+    }
+    return sum
+}
+
+fn triangles(values: [i64]) -> [i64] {
+    return std.par.map(values, |x| triangle(x))
+}
+
+test "a kernel calls a function with a loop" {
+    assert triangles([1, 2, 3]) == [1, 3, 6]
+}

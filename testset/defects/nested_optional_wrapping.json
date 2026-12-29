@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "nested_optional_wrapping.avo",
+      "name": "a stored none keeps its depth",
+      "status": "success"
+    },
+    {
+      "file": "nested_optional_wrapping.avo",
+      "name": "a present optional is wrapped once more",
+      "status": "success"
+    }
+  ]
+}

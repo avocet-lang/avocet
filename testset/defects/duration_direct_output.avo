@@ -1,0 +1,7 @@
+use std.time
+
+test "a duration prints like its interpolation" {
+    let elapsed = time.ms(1500)
+    assert "{elapsed}" == "1.5s"
+    println(elapsed)
+}

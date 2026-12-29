@@ -1,0 +1,32 @@
+fn parse(kind: i64) -> Result<i64?, str?> {
+    if kind == 0 { return Ok(none) }
+    if kind == 1 { return Ok(7) }
+    if kind == 2 { return Err("bad") }
+    return Err(none)
+}
+
+fn nested(value: i64) -> Result<i64?, str>? {
+    return Some(Ok(value))
+}
+
+fn relay(kind: i64) -> Result<i64?, str?> {
+    let value = parse(kind)?
+    return Ok(value)
+}
+
+test "both payloads wrap a plain value" {
+    assert parse(0) == Ok(none)
+    assert parse(1) == Ok(Some(7))
+    assert parse(2) == Err(Some("bad"))
+    assert parse(3) == Err(none)
+}
+
+test "a payload that is already optional stays as it is" {
+    assert relay(0) == Ok(none)
+    assert relay(1) == Ok(Some(7))
+    assert relay(2) == Err(Some("bad"))
+}
+
+test "constructors inside an optional" {
+    assert nested(3) == Some(Ok(Some(3)))
+}

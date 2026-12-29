@@ -34,7 +34,12 @@ impl ParseResult {
 pub fn parse(source: &SourceFile) -> ParseResult {
     let lexed = avocet_lexer::lex(source);
     let mut parser = parser::Parser::new(source, lexed.tokens, lexed.diagnostics);
-    let program = parser.parse_program();
+    let mut program = parser.parse_program();
+    if let Some(count) = parser.stopped {
+        // The rest was not read, so neither the tree nor later errors mean anything.
+        parser.diagnostics.truncate(count);
+        program.items.clear();
+    }
     ParseResult {
         program,
         diagnostics: parser.diagnostics,

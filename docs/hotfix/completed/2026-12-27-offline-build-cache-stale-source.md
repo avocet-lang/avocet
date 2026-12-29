@@ -26,4 +26,4 @@ Windows x86-64와 Linux x86-64(WSL)에서 확인했다. Linux에서는 snapshot�
 
 ## 남은 문제
 
-같은 빈 체크섬이 Git 의존성의 lockfile 비교와 기록에도 쓰인다. [오프라인 해석이 Git 의존성의 잠금 체크섬을 지움](../2026-12-27-offline-git-lock-checksum.md)에서 다룬다.
+같은 빈 체크섬이 Git 의존성의 lockfile 비교와 기록에도 쓰인다. [오프라인 해석이 Git 의존성의 잠금 체크섬을 지움](2026-12-27-offline-git-lock-checksum.md)에서 다룬다.

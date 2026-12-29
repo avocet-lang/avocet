@@ -1,0 +1,84 @@
+struct Rec {
+    key: i64
+    names: [str]
+}
+
+fn call(f: fn(i64) -> i64) -> i64 { return f(1) }
+
+fn keep(f: fn([str]) -> i64, xs: [str]) -> i64 { return f(xs) }
+
+test "a closure called with a value owns its copy" {
+    let xs = [3, 1]
+    assert xs.map(|x: mut i64| {
+        x += 1
+        x
+    }) == [4, 2]
+    assert xs.filter(|x: mut i64| {
+        x -= 1
+        x > 0
+    }) == [3]
+    assert xs.fold(1, |a: mut i64, x| {
+        a += x
+        a
+    }) == 5
+    let o: i64? = 3
+    let next = o.map(|x: mut i64| {
+        x += 1
+        x
+    })
+    assert (next ?? 0) == 4 and (o ?? 0) == 3
+    assert xs == [3, 1]
+}
+
+test "function types without mut" {
+    assert call(|x: mut i64| {
+        x += 1
+        x
+    }) == 2
+    let mut n = 5
+    let g: fn(i64) -> i64 = |x: mut i64| {
+        x += 1
+        x
+    }
+    assert g(n) == 6
+    n += 0
+    assert n == 5
+    let names = ["a"]
+    let push = |xs: mut [str]| {
+        xs.push("b")
+        xs.len()
+    }
+    assert keep(|xs: mut [str]| {
+        xs.push("b")
+        xs.len()
+    }, names) == 2
+    assert names == ["a"]
+    let mut own = names
+    assert push(own) == 2
+    assert own == ["a", "b"] and names == ["a"]
+}
+
+test "records" {
+    let rows = [Rec { key: 1, names: ["a"] }, Rec { key: 2, names: [] }]
+    let counts = rows.map(|r: mut Rec| {
+        r.names.push("z")
+        r.key += 1
+        r.names.len() + r.key
+    })
+    assert counts == [4, 4]
+    assert rows[0].names == ["a"] and rows[1].key == 2
+}
+
+test "a stored closure keeps the values of its caller" {
+    let add: fn(Rec, str) -> i64 = |r: mut Rec, more: mut str| {
+        more += "!"
+        r.names.push(more)
+        r.key += r.names.len()
+        r.key
+    }
+    let row = Rec { key: 1, names: ["a"] }
+    let word = "w"
+    assert add(row, word) == 3
+    assert add(row, word) == 3
+    assert row.key == 1 and row.names == ["a"] and word == "w"
+}

@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "associated_function_call.avo",
+      "name": "an associated function builds a value",
+      "status": "success"
+    }
+  ]
+}

@@ -461,3 +461,206 @@ fn main() {}"#,
     assert_eq!(errors[1]["spans"][0]["line"], 9);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn std_par_check_diagnoses_unsupported_kernels_with_locations() {
+    let dir = scratch("par_check_parity");
+    let source = dir.join("main.avo");
+    let cases: &[(&str, &str, &str, usize)] = &[
+        (
+            "direct recursion",
+            "use std.par\nfn fact(n: i64) -> i64 {\n    if n <= 1 { return 1 }\n    return n * fact(n - 1)\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| fact(x))\n    println(ys[0])\n}\n",
+            "E5010",
+            7,
+        ),
+        (
+            "mutual recursion",
+            "use std.par\nfn even_step(n: i64) -> i64 {\n    if n <= 0 { return 1 }\n    return odd_step(n - 1)\n}\nfn odd_step(n: i64) -> i64 {\n    if n <= 0 { return 0 }\n    return even_step(n - 1)\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| even_step(x))\n    println(ys[0])\n}\n",
+            "E5010",
+            11,
+        ),
+        (
+            "host stdlib call",
+            "use std.par\nuse std.time\npub fn main() {\n    let ys = par.map([1, 2], |x| x + time.unix_ms())\n    println(ys[0])\n}\n",
+            "E5010",
+            4,
+        ),
+        (
+            "unit returning kernel",
+            "use std.par\npub fn main() {\n    let ys = par.map([1, 2], |x| ())\n    println(ys.len)\n}\n",
+            "E5010",
+            3,
+        ),
+        // Loops, contracts, `mut` variables and `match` are device-safe: the kernel runs as a loop.
+        (
+            "heap allocation behind a loop",
+            "use std.par\nfn len(n: i64) -> i64 {\n    let xs = [n]\n    return xs.len\n}\nfn count(n: i64) -> i64 {\n    let mut acc = 0\n    for i in 0..n {\n        acc += len(i)\n    }\n    return acc\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| count(x))\n    println(ys[0])\n}\n",
+            "E5010",
+            14,
+        ),
+        (
+            "heap allocation in a contract",
+            "use std.par\nfn pos(x: i64) -> i64\n    requires \"{x}\".len > 0\n{\n    return x + 1\n}\npub fn main() {\n    let ys = par.map([1, 2], |x| pos(x))\n    println(ys[0])\n}\n",
+            "E5010",
+            8,
+        ),
+        (
+            "function without a result as a kernel",
+            "use std.par\nfn nothing(x: i64) {\n}\npub fn main() {\n    let ys = par.map([1, 2], nothing)\n    println(ys.len)\n}\n",
+            "E5010",
+            5,
+        ),
+        (
+            "captured variable changed",
+            "use std.par\npub fn main() {\n    let mut sum = 0\n    let ys = par.map([1, 2], |x| {\n        sum += x\n        x\n    })\n    println(ys[0] + sum)\n}\n",
+            "E4017",
+            5,
+        ),
+        (
+            "captured variable changed by a call",
+            "use std.par\nfn add(total: mut i64, x: i64) {\n    total += x\n}\npub fn main() {\n    let mut sum = 0\n    let ys = par.map([1, 2], |x| {\n        add(sum, x)\n        x\n    })\n    println(ys[0] + sum)\n}\n",
+            "E4017",
+            8,
+        ),
+        (
+            "return in a loop of a kernel",
+            "use std.par\npub fn main() {\n    let ys = par.map([1, 2], |x| {\n        for i in 0..x {\n            return i\n        }\n        x\n    })\n    println(ys[0])\n}\n",
+            "E4017",
+            5,
+        ),
+        (
+            "non-inline kernel variable",
+            "use std.par\npub fn main() {\n    let f = |x: i64| x + 1\n    let ys = par.map([1, 2], f)\n    println(ys[0])\n}\n",
+            "E4017",
+            4,
+        ),
+    ];
+
+    for &(label, code, expected_code, expected_line) in cases {
+        fs::write(&source, code).unwrap();
+        let output = avocet()
+            .args(["check", "--error-format", "ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{label}: {}", text(&output));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let errors = report["diagnostics"].as_array().unwrap();
+        assert!(!errors.is_empty(), "{label}: {report}");
+        assert_eq!(errors[0]["code"], expected_code, "{label}: {report}");
+        assert_eq!(
+            errors[0]["spans"][0]["line"], expected_line,
+            "{label}: {report}"
+        );
+    }
+
+    // Cross-module unsafe callees are diagnosed at the call site too.
+    let helper = dir.join("helper.avo");
+    fs::write(
+        &helper,
+        "pub fn bad(x: f64) -> f64 {\n    let xs = [x]\n    return xs[0]\n}\npub fn guarded(x: i64) -> i64\n    requires \"{x}\".len > 0\n{\n    return x + 1\n}\n",
+    )
+    .unwrap();
+    for (label, call, expected_code) in [
+        ("foreign unsafe", "helper.bad(x)", "E5010"),
+        ("foreign contract", "helper.guarded(x)", "E5010"),
+    ] {
+        let list = if label == "foreign unsafe" {
+            "[1.0, 2.0]"
+        } else {
+            "[1, 2]"
+        };
+        fs::write(
+            &source,
+            format!(
+                "use std.par\nuse helper\npub fn main() {{\n    let ys = par.map({list}, |x| {call})\n    println(ys[0])\n}}\n"
+            ),
+        )
+        .unwrap();
+        let output = avocet()
+            .args(["check", "--error-format", "ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{label}: {}", text(&output));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let errors = report["diagnostics"].as_array().unwrap();
+        assert!(!errors.is_empty(), "{label}: {report}");
+        assert_eq!(errors[0]["code"], expected_code, "{label}: {report}");
+        assert_eq!(errors[0]["spans"][0]["line"], 4, "{label}: {report}");
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Hotfix 11z: deeply nested code compiles in every mode, and the limit is an error with a
+/// location, not a stack overflow.
+#[test]
+fn deeply_nested_code_compiles_or_is_an_error() {
+    const DEPTH: usize = 400;
+    let dir = scratch("deep");
+    let source = dir.join("main.avo");
+    let nest = |before: &str, inner: &str, after: &str, depth: usize| {
+        format!("{}{inner}{}", before.repeat(depth), after.repeat(depth))
+    };
+    let arms: String = (0..DEPTH)
+        .map(|i| format!("if x == {i} {{ return {i} }} else "))
+        .collect();
+    let program = format!(
+        r#"fn same(x: i64) -> i64 {{ return x }}
+fn pick(x: i64) -> i64 {{
+    {arms}{{ return -1 }}
+}}
+fn total() -> i64 {{
+    let mut n = 0
+    {}
+    {}
+    let sum = {}
+    let text = {}
+    return n + sum + {} + text.len() + pick(7)
+}}
+test "deep code" {{
+    assert total() == {}
+}}
+fn main() {{
+    println(total())
+}}
+"#,
+        nest("if true { ", "n += 1", " }", DEPTH),
+        nest("while n < 2 { ", "n += 1", " }", DEPTH),
+        nest("", "1", " + 1", DEPTH),
+        nest("", "\"ab\"", ".trim()", DEPTH),
+        nest("same(", "1", ")", DEPTH),
+        DEPTH + 13,
+    );
+    fs::write(&source, program).unwrap();
+    let test = avocet().arg("test").arg(&source).output().unwrap();
+    assert!(test.status.success(), "{}", text(&test));
+    for (profile, output) in run_native(&[source.as_os_str()], &dir) {
+        assert_eq!(output, format!("{}\n", DEPTH + 13), "{profile}");
+    }
+
+    let deep = nest("if true { ", "f()", " }", 5000);
+    fs::write(
+        &source,
+        format!("fn f() {{}}\nfn main() {{\n    {deep}\n}}\n"),
+    )
+    .unwrap();
+    for command in ["check", "test", "build", "fmt"] {
+        let output = avocet()
+            .arg(command)
+            .arg(&source)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let shown = text(&output);
+        assert_eq!(output.status.code(), Some(1), "{command}: {shown}");
+        assert_eq!(
+            shown.matches("error[E1031]").count(),
+            1,
+            "{command}: {shown}"
+        );
+        assert!(shown.contains("main.avo:3:"), "{command}: {shown}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

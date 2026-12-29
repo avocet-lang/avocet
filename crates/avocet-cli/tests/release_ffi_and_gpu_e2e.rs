@@ -202,6 +202,11 @@ fn system_sqlite() -> Option<(PathBuf, String)> {
     let dir = std::env::temp_dir().join(format!("avocet_beta3_sqlite_{}", std::process::id()));
     fs::create_dir_all(&dir).ok()?;
     fs::copy(&header, dir.join("sqlite3.h")).ok()?;
+    // The Windows header selects its declarations with macros from these SDK headers.
+    let shared = header.ancestors().nth(3)?.join("shared");
+    for name in ["sdkddkver.h", "winapifamily.h", "winpackagefamily.h"] {
+        fs::copy(shared.join(name), dir.join(name)).ok()?;
+    }
     Some((dir, lib.unwrap_or_else(|| "winsqlite3".into())))
 }
 

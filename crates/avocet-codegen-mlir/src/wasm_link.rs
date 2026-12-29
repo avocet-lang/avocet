@@ -8,13 +8,13 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use avocet_hir::const_eval::{ConstVal, inline_consts, inline_invariant_consts};
-use avocet_hir::{HirExpr, HirExprKind, Ty};
+use avocet_hir::Ty;
+use avocet_mir::invariants::check_exported_parameters;
 use avocet_mir::project_types::{foreign_types, local_types, qualify_ty_for_module};
 use avocet_mir::value_eq_glue::eq_function_name;
 use avocet_mir::{
-    ContractCheckKind, MirBlock, MirCfgBody, MirFn, MirImpl, MirInst, MirOperand, MirProgram,
-    MirRvalue, for_each_operand_mut,
+    MirBlock, MirCfgBody, MirFn, MirImpl, MirInst, MirOperand, MirProgram, MirRvalue,
+    for_each_operand_mut,
 };
 
 use crate::dialect::{MlirAttr, MlirFunc, MlirOp};
@@ -44,27 +44,25 @@ pub fn link_wasm_modules(
     modules: &[(&str, &MirProgram)],
 ) -> Result<WasmLinked, String> {
     // Another module's constants become literals: their names mean nothing in the entry module.
-    let prepared: Vec<Option<(MirProgram, HashMap<String, ConstVal>)>> = modules
+    let prepared: Vec<Option<MirProgram>> = modules
         .iter()
         .enumerate()
         .map(|(module, (_, mir))| {
             (module != entry).then(|| {
                 let mut mir = (*mir).clone();
-                let values = lower::inline_program_consts(&mut mir);
-                for def in &mut mir.structs {
-                    inline_invariant_consts(def, &values);
-                }
-                (mir, values)
+                lower::inline_program_consts(&mut mir);
+                mir
             })
         })
         .collect();
     let modules: Vec<(&str, &MirProgram)> = modules
         .iter()
         .zip(&prepared)
-        .map(|((name, mir), prepared)| (*name, prepared.as_ref().map_or(*mir, |(mir, _)| mir)))
+        .map(|((name, mir), prepared)| (*name, prepared.as_ref().unwrap_or(mir)))
         .collect();
     let modules = modules.as_slice();
     let mut program = modules[entry].1.clone();
+    check_exported_parameters(&mut program);
     let (structs, enums) = foreign_types(entry, modules);
     for s in structs {
         if !program.imported_structs.iter().any(|d| d.name == s.name) {
@@ -115,7 +113,7 @@ pub fn link_wasm_modules(
     let mut names = own.clone();
     let mut imported = Vec::new();
     for (module, prepared) in prepared.iter().enumerate() {
-        let Some((mir, const_values)) = prepared else {
+        let Some(mir) = prepared else {
             continue;
         };
         let scope = &scopes[module];
@@ -140,10 +138,6 @@ pub fn link_wasm_modules(
                 param.ty = scope.ty(&param.ty);
             }
             f.sig.return_type = scope.ty(&f.sig.return_type);
-            for contract in &mut f.contracts {
-                inline_consts(&mut contract.condition, const_values);
-                scope.rename_condition(&mut contract.condition);
-            }
             // The CFG is what WASM lowers.
             f.body = MirBlock {
                 stmts: Vec::new(),
@@ -306,10 +300,10 @@ impl<'a> Scope<'a> {
                 .iter()
                 .filter(|m| m.sig.generic_params.is_empty())
             {
-                let linked = match &imp.trait_name {
-                    _ if scope.is_entry => m.cfg.name.clone(),
-                    Some(tr) => format!("<{target} as {tr}>.{}", m.sig.name),
-                    None => format!("{target}.{}", m.sig.name),
+                let linked = if scope.is_entry {
+                    m.cfg.name.clone()
+                } else {
+                    format!("{target}.{}", m.sig.name)
                 };
                 if let Some(ty) = target.named_type_name() {
                     scope
@@ -342,28 +336,6 @@ impl<'a> Scope<'a> {
         }
     }
 
-    fn rename_condition(&self, expr: &mut HirExpr) {
-        expr.ty = self.ty(&expr.ty);
-        match &mut expr.kind {
-            HirExprKind::Unary { operand, .. }
-            | HirExprKind::Try(operand)
-            | HirExprKind::Old { inner: operand, .. } => self.rename_condition(operand),
-            HirExprKind::Binary { left, right, .. } => {
-                self.rename_condition(left);
-                self.rename_condition(right);
-            }
-            HirExprKind::Call { args, .. } => {
-                args.iter_mut().for_each(|arg| self.rename_condition(arg));
-            }
-            HirExprKind::Field { base, .. } => self.rename_condition(base),
-            HirExprKind::Index { base, index } => {
-                self.rename_condition(base);
-                self.rename_condition(index);
-            }
-            _ => {}
-        }
-    }
-
     /// Spells every type of `cfg` as the entry module does.
     fn rename_types(&self, cfg: &mut MirCfgBody) {
         cfg.return_type = self.ty(&cfg.return_type);
@@ -386,10 +358,6 @@ impl<'a> Scope<'a> {
                     *place_ty = self.ty(place_ty);
                     *operand_ty = self.ty(operand_ty);
                 }
-                MirInst::ContractCheck {
-                    kind: ContractCheckKind::Invariant { struct_name, .. },
-                    ..
-                } => *struct_name = self.path(struct_name),
                 MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => match rvalue {
                     MirRvalue::StructInit { type_name, .. }
                     | MirRvalue::StackStructInit { type_name, .. }

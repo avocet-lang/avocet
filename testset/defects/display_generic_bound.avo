@@ -1,0 +1,21 @@
+trait Display {
+    fn show(self) -> str
+}
+
+struct Tag {
+    name: str
+}
+
+impl Display for Tag {
+    fn show(self) -> str {
+        return "#{self.name}"
+    }
+}
+
+fn describe<T: Display>(value: T) -> str {
+    return "[{value}]"
+}
+
+test "a Display bound allows interpolation" {
+    assert describe(Tag { name: "new" }) == "[#new]"
+}

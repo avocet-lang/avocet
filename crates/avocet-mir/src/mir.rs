@@ -2,12 +2,14 @@ use std::collections::BTreeSet;
 
 use crate::async_lower::AsyncStateMachine;
 use crate::cfg::MirCfgBody;
+use crate::contracts::MirContract;
 use crate::inline::InliningStats;
+use crate::invariants::InvariantFns;
 use crate::promote::{PromoteFnSpec, SpawnBoundaryPromotion};
 use avocet_diag::ByteSpan;
 use avocet_hir::{
-    EnumId, FloatUnaryOp, FnId, FnSig, HirConst, HirContract, HirEnum, HirLambdaParam, HirPattern,
-    HirStruct, HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
+    EnumId, FloatUnaryOp, FnId, FnSig, HirConst, HirEnum, HirLambdaParam, HirPattern, HirStruct,
+    HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
     IterationEffectSummary, IterationOrder, LocalId, LocalInfo, StructId, TraitId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
@@ -46,9 +48,28 @@ pub struct MirProgram {
     /// Imported calls whose owned parameters have been accounted for by Perceus.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub owned_imports: BTreeSet<String>,
+    /// The trait methods that functions implement, for calls whose receiver type
+    /// monomorphization decides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impl_fns: Vec<MirImplFn>,
     /// Concrete generic equality requirements rejected during monomorphization.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_eq_errors: Vec<avocet_hir::ValueEqInstantiationError>,
+    /// The instances of invariant functions for generic records.
+    #[serde(default, skip_serializing_if = "InvariantFns::is_empty")]
+    pub invariant_fns: InvariantFns,
+}
+
+/// A trait method that a function implements (see [`avocet_hir::ImplFn`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirImplFn {
+    /// The method's name in MIR calls.
+    pub method: String,
+    pub generic_params: Vec<String>,
+    pub target_type: Ty,
+    /// The module that defines `function`; `None` for this one.
+    pub module: Option<String>,
+    pub function: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +86,7 @@ pub struct MirImpl {
 pub struct MirFn {
     pub sig: FnSig,
     pub locals: Vec<LocalInfo>,
-    pub contracts: Vec<HirContract>,
+    pub contracts: Vec<MirContract>,
     pub body: MirBlock,
     pub cfg: MirCfgBody,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,6 +230,30 @@ pub enum MirIterationSource {
 }
 
 impl MirIterationPlan {
+    /// The plan of `for item in list`.
+    pub(crate) fn over_list(list: MirExpr, item_type: Ty) -> Self {
+        Self {
+            source: MirIterationSource::Expression(list),
+            item_type,
+            order: IterationOrder::SourceDefined,
+            access: IterationAccess::ReadOnlyBorrow,
+            effects: IterationEffectSummary::for_expression_source(),
+            adapters: None,
+        }
+    }
+
+    /// The plan of `for i in range`.
+    pub(crate) fn over_range(range: MirRange) -> Self {
+        Self {
+            item_type: range.ty.clone(),
+            source: MirIterationSource::Range(range),
+            order: IterationOrder::SourceDefined,
+            access: IterationAccess::ReadOnlyBorrow,
+            effects: IterationEffectSummary::for_range_source(),
+            adapters: None,
+        }
+    }
+
     /// Applies conservative adapter rewrites before CFG ownership analysis consumes the plan.
     pub fn apply_adapter_optimizations(&mut self) {
         let MirIterationSource::Expression(expr) = &mut self.source else {

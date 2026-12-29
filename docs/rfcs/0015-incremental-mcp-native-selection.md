@@ -1,6 +1,6 @@
 # RFC-0015 — 증분 MCP 검사에서 네이티브 선택 분석 재사용
 
-- **상태:** Proposed
+- **상태:** Accepted (2026-12-30) · [ADR-0015](../adr/0015-incremental-mcp-native-selection.md)
 - **작성일:** 2026-12-20
 - **관련 구성 요소:** `avocet-mcp` Salsa 가상 파일 데이터베이스, Cranelift 프로젝트 네이티브 선택, MCP·LSP 검사 경로
 
@@ -18,7 +18,7 @@
 
 작은 단일 파일 self-healing 검사에서 관찰된 27.95ms 초과는 같은 조건에서 반복되지 않았다. WSL 단독 재실행 5회는 모두 10ms 기준을 통과했다. 해당 검사는 별도 저지연 회귀 게이트로 유지하되, 10k 프로젝트 최적화의 재현 근거로 간주하지 않는다.
 
-현재 경로는 [`McpServer::tool_check`](../../crates/avocet-mcp/src/server.rs), [`check_native_modules`](../../crates/avocet-mcp/src/db.rs), [`native_codegen_diagnostics`](../../crates/avocet-codegen-cranelift/src/jit_project.rs)에 있다. MCP와 LSP가 공유 검사기를 사용하므로 중복 서비스별 최적화 대신 공통 모듈 분석을 개선한다([AI 도구 구조](../architecture/ai-native-toolchain.md)).
+현재 경로는 [`McpServer::tool_check`](../../crates/avocet-mcp/src/server.rs), [`check_native_modules`](../../crates/avocet-mcp/src/db.rs), [`native_codegen_diagnostics`](../../crates/avocet-codegen-cranelift/src/support/project.rs)에 있다. MCP와 LSP가 공유 검사기를 사용하므로 중복 서비스별 최적화 대신 공통 모듈 분석을 개선한다([AI 도구 구조](../architecture/ai-native-toolchain.md)).
 
 ## Proposed Design
 

@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "json_tuple_integer_width.avo",
+      "name": "a tuple with a narrow integer encodes its value",
+      "status": "success"
+    },
+    {
+      "file": "json_tuple_integer_width.avo",
+      "name": "a tuple of narrow integers decodes",
+      "status": "success"
+    }
+  ]
+}

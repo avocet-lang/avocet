@@ -1,0 +1,22 @@
+test "every integer width converts to text" {
+    let a: i8 = -128
+    let b: i16 = -32768
+    let c: i32 = -2147483648
+    let d: i64 = -9223372036854775807
+    let e: u8 = 255
+    let f: u16 = 65535
+    let g: u32 = 4294967295
+    let h: u64 = 9223372036854775808
+    let zero: u64 = 0
+    assert a.to_str() == "-128"
+    assert b.to_str() == "-32768"
+    assert c.to_str() == "-2147483648"
+    assert d.to_str() == "-9223372036854775807"
+    assert e.to_str() == "255"
+    assert f.to_str() == "65535"
+    assert g.to_str() == "4294967295"
+    assert h.to_str() == "9223372036854775808"
+    assert zero.to_str() == "0"
+    assert h.to_str() == "{h}"
+    assert [h, zero].map(|n| n.to_str()).join(",") == "9223372036854775808,0"
+}

@@ -1,0 +1,8 @@
+test "a u64 literal converts to f64" {
+    assert f64(18446744073709551615) == 18446744073709551616.0
+}
+
+test "a u64 literal converts to u64" {
+    let max: u64 = 18446744073709551615
+    assert u64(18446744073709551615) == max
+}

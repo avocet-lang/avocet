@@ -51,11 +51,11 @@ pub fn main() {
 
 ## 영향과 원인
 
-- **영향받는 사용자·기능·타깃:** 호스트 네이티브 타깃(Cranelift JIT·Debug AOT, LLVM Release)에서 `u64`를 직접 또는 컨테이너·제네릭 인자 안에 포함한 시그니처(`fn(u64) -> u64`, `fn() -> u64`, `fn([u64]) -> u64?`, `{i64: fn(u64) -> ()}` 등)의 함수 값을 선언·생성·전달·저장·호출할 수 없었다. WASM(`wasm32-wasip2`)은 함수 값 전반을 아직 지원하지 않으며 [WASM 함수 값](../2026-12-26-wasm-function-values.md)에서 별도로 다룬다.
+- **영향받는 사용자·기능·타깃:** 호스트 네이티브 타깃(Cranelift JIT·Debug AOT, LLVM Release)에서 `u64`를 직접 또는 컨테이너·제네릭 인자 안에 포함한 시그니처(`fn(u64) -> u64`, `fn() -> u64`, `fn([u64]) -> u64?`, `{i64: fn(u64) -> ()}` 등)의 함수 값을 선언·생성·전달·저장·호출할 수 없었다. WASM(`wasm32-wasip2`)은 함수 값 전반을 아직 지원하지 않으며 [WASM 함수 값](2026-12-26-wasm-function-values.md)에서 별도로 다룬다.
 - **원인 판단 (확인됨):**
   - [함수 값과 클로저](../../design/codegen/function-values.md#known-limitations)에 적혀 있던 원래 제한 사유("`u64` 바인딩이 네이티브 소유권 경로 밖에 있기 때문")는 커밋 `8b70683`에서 `u64`가 소유권 CFG 경로로 편입되면서 이미 해소되었다([Cranelift 백엔드](../../design/codegen/cranelift.md#invariants), [명세 6절](../../spec/avocet-spec.ko.md#현재-백엔드-제한-사항)).
   - 그럼에도 두 곳의 잔여 차단 가드가 `u64` 함수 값을 막고 있었다:
-    1. [`crates/avocet-mir/src/release_plan.rs`](../../../crates/avocet-mir/src/release_plan.rs): `ReleasePlanner::classify`가 `Ty::Fn`에 대해 호출하는 `native_callable_value`가 `Ty::U64 | Ty::Error => false`를 반환했다. Cranelift 소유권 선택([`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs))과 LLVM Release 선택([`native_release.rs`](../../../crates/avocet-codegen-mlir/src/native_release.rs))이 모두 `ReleasePlanner`를 공유하므로 네이티브 전체에서 `E4017`이 발생했다. 또한 `native_callable_value`는 `Ty::Map`의 키 지원 여부(`is_supported_map_key`)를 확인하지 않았고 `Ty::Named { args, .. }`의 필드도 순회하지 않아 비대칭이 있었다.
+    1. [`crates/avocet-mir/src/release_plan.rs`](../../../crates/avocet-mir/src/release_plan.rs): `ReleasePlanner::classify`가 `Ty::Fn`에 대해 호출하는 `native_callable_value`가 `Ty::U64 | Ty::Error => false`를 반환했다. Cranelift 소유권 선택([`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs))과 LLVM Release 선택([`native_release.rs`](../../../crates/avocet-codegen-mlir/src/native_release.rs))이 모두 `ReleasePlanner`를 공유하므로 네이티브 전체에서 `E4017`이 발생했다. 또한 `native_callable_value`는 `Ty::Map`의 키 지원 여부(`is_supported_map_key`)를 확인하지 않았고 `Ty::Named { args, .. }`의 필드도 순회하지 않아 비대칭이 있었다.
     2. [`crates/avocet-codegen-mlir/src/lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs): `fn_value_words(params, ret)`가 `!matches!(ty, Ty::U64)`로 `u64`를 별도로 제외하고 있었다.
   - **호출 규약·코드 생성 경로:** `u64`는 8바이트 1워드 표현([값 표현](../../design/codegen/value-representation.md), [값 배치](../../design/memory/value-layout.md))이며, Cranelift(`clif_val_ty`/`clif_mem_ty` = `I64`, `widen`에서 `Ty::U64`·`Ty::Fn` 보존, `jit_values::signature`·`compile_adapter`·`value.__invoke`·`ConstU64`)와 MLIR/LLVM(`ty_to_mlir` = `I64`, `clif_ty` = `"i64"`, `emit_to_word`/`emit_from_word`·`word_to_native`/`native_to_word` 항등 변환, `avocet.invoke`의 `exts = "z"`) 모두 64비트 워드 전달을 지원한다.
   - **범위 경계 — C FFI 콜백:** [`crates/avocet-hir/src/lower/ffi.rs`](../../../crates/avocet-hir/src/lower/ffi.rs)의 `callback_fn_ty`가 차단하는 C FFI 콜백의 `uint64_t`·`size_t`는 별도 FFI 계약([명세 7.1절](../../spec/avocet-spec.ko.md#71-c-ffi-use-c), [FFI 설계](../../design/runtime/ffi.md#known-limitations), [`ffi_callbacks_e2e.rs`](../../../crates/avocet-cli/tests/ffi_callbacks_e2e.rs))이므로 이번 hotfix 범위에서 제외하고 유지했다.
@@ -72,7 +72,7 @@ pub fn main() {
 ### 제외
 
 - C FFI 콜백의 `uint64_t`·`size_t` 매개변수·반환 지원([C와 Python FFI](../../design/runtime/ffi.md#known-limitations)).
-- WASM(`wasm32-wasip2`)의 함수 값 지원([WASM 함수 값](../2026-12-26-wasm-function-values.md)).
+- WASM(`wasm32-wasip2`)의 함수 값 지원([WASM 함수 값](2026-12-26-wasm-function-values.md)).
 
 ## 관련 계약과 설계
 
@@ -118,5 +118,5 @@ pub fn main() {
 ### 남은 제한 및 미검증 범위
 
 - C FFI 콜백의 `uint64_t`·`size_t` 매개변수·반환은 이번 hotfix 범위 밖이며 기존 `E4001` 계약을 유지한다([`ffi_callbacks_e2e.rs`](../../../crates/avocet-cli/tests/ffi_callbacks_e2e.rs)).
-- WASM(`wasm32-wasip2`)은 함수 값 전반을 아직 지원하지 않으며 [WASM 함수 값](../2026-12-26-wasm-function-values.md)에서 별도로 다룬다.
+- WASM(`wasm32-wasip2`)은 함수 값 전반을 아직 지원하지 않으며 [WASM 함수 값](2026-12-26-wasm-function-values.md)에서 별도로 다룬다.
 - 이번 검증은 Windows `x86_64-pc-windows-msvc`(Cranelift JIT·Debug AOT, LLVM `-O3` Release)에서 수행했으며 Linux·macOS 장비 실행은 미검증 상태다.

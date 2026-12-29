@@ -36,6 +36,8 @@ test "function values of another module" {
     assert ui.weight(key(ui.Event.Key, "abc")) == 3
     let d = ui.double
     assert d(5) == 10
+    assert [1, 2].map(ui.double) == [2, 4]
+    assert ["a", "bc"].map(ui.Event.Key).map(ui.weight) == [1, 2]
 }
 
 test "generic records and enum lists of another module" {

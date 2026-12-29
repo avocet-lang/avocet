@@ -1,0 +1,29 @@
+struct Range {
+    low: i64
+    high: i64
+}
+
+struct Batch {
+    items: [i64]
+    invariant items.len <= 2
+}
+
+struct Window {
+    range: Range
+    invariant range.low <= range.high
+}
+
+test "an invariant can read a list length" {
+    let batch = Batch { items: [1, 2] }
+    assert batch.items.len == 2
+}
+
+test "an invariant can read a nested field" {
+    let window = Window { range: Range { low: 1, high: 3 } }
+    assert window.range.high == 3
+}
+
+test "a broken list length invariant traps" {
+    let batch = Batch { items: [1, 2, 3] }
+    assert batch.items.len == 3
+}

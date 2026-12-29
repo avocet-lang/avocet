@@ -1,6 +1,6 @@
 //! Evaluation of scalar constant initializers before backend lowering.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use avocet_diag::{
     ByteSpan, Diagnostic, SourceFile, build_division_by_zero, build_integer_overflow,
@@ -9,7 +9,7 @@ use avocet_diag::{
 use avocet_parser::{BinaryOp, UnaryOp};
 
 use crate::hir::FloatUnaryOp;
-use crate::{HirCallee, HirConst, HirExpr, HirExprKind, HirStruct, Ty, int_literal_value};
+use crate::{HirCallee, HirConst, HirExpr, HirExprKind, Ty, int_literal_value};
 
 #[derive(Clone, Debug)]
 pub enum ConstVal {
@@ -17,6 +17,8 @@ pub enum ConstVal {
     F32(f32),
     F64(f64),
     Str(String),
+    /// A value of type `T?`: `none` or `Some(value)`.
+    Optional(Option<Box<ConstVal>>),
 }
 
 fn const_value_text(value: &ConstVal, ty: &Ty) -> String {
@@ -26,6 +28,11 @@ fn const_value_text(value: &ConstVal, ty: &Ty) -> String {
         ConstVal::F32(value) => value.to_string(),
         ConstVal::F64(value) => value.to_string(),
         ConstVal::Str(value) => value.clone(),
+        ConstVal::Optional(None) => "none".into(),
+        ConstVal::Optional(Some(value)) => match ty {
+            Ty::Optional(inner) => const_value_text(value, inner),
+            _ => const_value_text(value, ty),
+        },
     }
 }
 
@@ -217,6 +224,23 @@ pub fn eval_const_expr(
         }
         HirExprKind::BoolLit(b) => Ok(ConstVal::Int(i64::from(*b))),
         HirExprKind::StringLit(s) => Ok(ConstVal::Str(s.clone())),
+        HirExprKind::NoneLit => Ok(ConstVal::Optional(None)),
+        HirExprKind::Call {
+            callee: HirCallee::BuiltinSome,
+            args,
+        } if args.len() == 1 => {
+            let value = eval_const_expr(&args[0], resolve)?;
+            Ok(ConstVal::Optional(Some(Box::new(value))))
+        }
+        HirExprKind::Binary {
+            op: BinaryOp::Coalesce,
+            left,
+            right,
+        } => match eval_const_expr(left, resolve)? {
+            ConstVal::Optional(Some(value)) => Ok(*value),
+            ConstVal::Optional(None) => eval_const_expr(right, resolve),
+            _ => Err("'??' requires an optional constant".to_string().into()),
+        },
         HirExprKind::ConstRef { name, decl_span } => resolve(name, *decl_span)
             .ok_or_else(|| format!("unknown constant '{name}' in const expression").into()),
         HirExprKind::Unary { op, operand } => {
@@ -306,8 +330,9 @@ pub fn eval_const_expr(
                         }
                         BinaryOp::And => i64::from(a != 0 && b != 0),
                         BinaryOp::Or => i64::from(a != 0 || b != 0),
+                        // Evaluated above, before the right operand.
                         BinaryOp::Coalesce => {
-                            return Err("'??' not valid in const".to_string().into());
+                            return Err("'??' requires an optional constant".to_string().into());
                         }
                     }))
                 }
@@ -350,31 +375,19 @@ pub fn eval_const_expr(
                 .first()
                 .ok_or_else(|| "cast in contract requires 1 argument".to_string())?;
             let val = eval_const_expr(arg, resolve)?;
-            if *target_ty == Ty::U64 {
-                let value = match val {
-                    ConstVal::Int(n) => Some(const_integer_value(n, &arg.ty)),
-                    ConstVal::F32(f) if (0.0..18446744073709551616.0_f32).contains(&f) => {
-                        Some(i128::from(f as u64))
-                    }
-                    ConstVal::F64(f) if (0.0..18446744073709551616.0_f64).contains(&f) => {
-                        Some(i128::from(f as u64))
-                    }
-                    ConstVal::F32(_) | ConstVal::F64(_) | ConstVal::Str(_) => None,
+            if target_ty.is_int() {
+                let limits = if *target_ty == Ty::U64 {
+                    0.0..18_446_744_073_709_551_616.0
+                } else {
+                    -9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0
                 };
-                return Ok(ConstVal::Int(checked_const_word(value, expr)?));
-            }
-            if *target_ty == Ty::I64 {
-                if let ConstVal::Int(n) = val {
-                    let value = const_integer_value(n, &arg.ty);
-                    return Ok(ConstVal::Int(checked_const_word(Some(value), expr)?));
-                }
-            }
-            if target_ty.narrow_int_range().is_some() {
+                // NaN is in neither range.
+                let float = |value: f64| limits.contains(&value).then_some(value as i128);
                 let value = match val {
                     ConstVal::Int(n) => Some(const_integer_value(n, &arg.ty)),
-                    ConstVal::F32(f) => Some(i128::from(f as i64)),
-                    ConstVal::F64(f) => Some(i128::from(f as i64)),
-                    ConstVal::Str(_) => None,
+                    ConstVal::F32(f) => float(f64::from(f)),
+                    ConstVal::F64(f) => float(f),
+                    _ => None,
                 };
                 return Ok(ConstVal::Int(checked_const_word(value, expr)?));
             }
@@ -387,8 +400,6 @@ pub fn eval_const_expr(
                 }
                 (ConstVal::Int(n), Ty::F64) => ConstVal::F64(n as f64),
                 (ConstVal::Int(n), Ty::F32) => ConstVal::F32(n as f32),
-                (ConstVal::F64(f), t) if t.is_int() => ConstVal::Int(f as i64),
-                (ConstVal::F32(f), t) if t.is_int() => ConstVal::Int(f as i64),
                 (ConstVal::F32(f), Ty::F64) => ConstVal::F64(f64::from(f)),
                 (ConstVal::F64(f), Ty::F32) => ConstVal::F32(f as f32),
                 (v, _) => v,
@@ -523,8 +534,99 @@ pub fn eval_const_expr(
     }
 }
 
+/// Calls `visit` with the name of each constant that the initializer `expr` reads.
+fn each_const_ref<'a>(expr: &'a HirExpr, visit: &mut impl FnMut(&'a str)) {
+    match &expr.kind {
+        HirExprKind::ConstRef { name, .. } => visit(name),
+        HirExprKind::Unary { operand, .. } => each_const_ref(operand, visit),
+        HirExprKind::Binary { left, right, .. } => {
+            each_const_ref(left, visit);
+            each_const_ref(right, visit);
+        }
+        HirExprKind::Call { callee, args } => {
+            if let HirCallee::BuiltinClamp(receiver)
+            | HirCallee::BuiltinFloatUnary(_, receiver)
+            | HirCallee::BuiltinFloatMinMax { receiver, .. } = callee
+            {
+                each_const_ref(receiver, visit);
+            }
+            args.iter().for_each(|arg| each_const_ref(arg, visit));
+        }
+        _ => {}
+    }
+}
+
+/// The constants of a module in the order in which their values can be computed.
+pub(crate) struct ConstOrder {
+    /// Positions such that every constant follows the ones it reads. Constants without a
+    /// dependency between them keep their source order.
+    pub sorted: Vec<usize>,
+    /// The remaining constants, which are on a cycle or read one that is.
+    pub unresolved: Vec<usize>,
+    /// Each cycle once, from the constant that is declared first.
+    pub cycles: Vec<Vec<usize>>,
+}
+
+pub(crate) fn const_order(consts: &[HirConst]) -> ConstOrder {
+    let index: HashMap<&str, usize> = consts
+        .iter()
+        .enumerate()
+        .map(|(at, c)| (c.name.as_str(), at))
+        .collect();
+    let mut reads = vec![Vec::new(); consts.len()];
+    let mut readers = vec![Vec::new(); consts.len()];
+    for (at, c) in consts.iter().enumerate() {
+        each_const_ref(&c.value, &mut |name| {
+            if let Some(&read) = index.get(name) {
+                reads[at].push(read);
+                readers[read].push(at);
+            }
+        });
+    }
+    let mut waiting: Vec<usize> = reads.iter().map(Vec::len).collect();
+    let mut ready: BTreeSet<usize> = (0..consts.len()).filter(|&at| waiting[at] == 0).collect();
+    let mut sorted = Vec::with_capacity(consts.len());
+    while let Some(at) = ready.pop_first() {
+        sorted.push(at);
+        for &reader in &readers[at] {
+            waiting[reader] -= 1;
+            if waiting[reader] == 0 {
+                ready.insert(reader);
+            }
+        }
+    }
+    // A constant that still waits reads another one that does, so following these reads always
+    // ends in a cycle.
+    let unresolved: Vec<usize> = (0..consts.len()).filter(|&at| waiting[at] > 0).collect();
+    let mut cycles = Vec::new();
+    let mut walk_of = vec![usize::MAX; consts.len()];
+    for &start in &unresolved {
+        let mut path = Vec::new();
+        let mut at = start;
+        while walk_of[at] == usize::MAX {
+            walk_of[at] = start;
+            path.push(at);
+            at = *reads[at]
+                .iter()
+                .find(|&&read| waiting[read] > 0)
+                .expect("a waiting constant reads a waiting constant");
+        }
+        if walk_of[at] == start {
+            let mut cycle = path.split_off(path.iter().position(|&p| p == at).unwrap_or(0));
+            let first = (0..cycle.len()).min_by_key(|&i| cycle[i]).unwrap_or(0);
+            cycle.rotate_left(first);
+            cycles.push(cycle);
+        }
+    }
+    ConstOrder {
+        sorted,
+        unresolved,
+        cycles,
+    }
+}
+
 /// The value of each constant of `consts`, a list in which every constant follows the ones it
-/// uses. A constant with no scalar or `str` value is left out.
+/// uses. A constant without a value is left out.
 pub fn eval_consts<'a>(
     consts: impl IntoIterator<Item = &'a HirConst>,
 ) -> HashMap<String, ConstVal> {
@@ -537,44 +639,6 @@ pub fn eval_consts<'a>(
     values
 }
 
-/// Replaces the constants a struct `invariant` names with their values. Another module checks
-/// the invariant too, where the same name can mean a different constant.
-pub fn inline_invariant_consts(def: &mut HirStruct, values: &HashMap<String, ConstVal>) {
-    for invariant in &mut def.invariants {
-        inline_consts(&mut invariant.condition, values);
-    }
-}
-
-/// Replaces the constants a contract condition names with their literals.
-pub fn inline_consts(expr: &mut HirExpr, values: &HashMap<String, ConstVal>) {
-    match &mut expr.kind {
-        HirExprKind::ConstRef { name, .. } => {
-            if let Some(literal) = values.get(name).and_then(|v| const_literal(v, &expr.ty)) {
-                expr.kind = literal.kind;
-            }
-        }
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::Try(operand)
-        | HirExprKind::Old { inner: operand, .. } => inline_consts(operand, values),
-        HirExprKind::Binary { left, right, .. } => {
-            inline_consts(left, values);
-            inline_consts(right, values);
-        }
-        HirExprKind::Call { callee, args } => {
-            if let HirCallee::Method { receiver, .. } = callee {
-                inline_consts(receiver, values);
-            }
-            args.iter_mut().for_each(|arg| inline_consts(arg, values));
-        }
-        HirExprKind::Field { base, .. } => inline_consts(base, values),
-        HirExprKind::Index { base, index } => {
-            inline_consts(base, values);
-            inline_consts(index, values);
-        }
-        _ => {}
-    }
-}
-
 /// The literal expression of type `ty` that evaluates to `value`; `None` when the two do not
 /// match. It carries no source location, so it can stand for a constant of another module.
 pub(crate) fn const_literal(value: &ConstVal, ty: &Ty) -> Option<HirExpr> {
@@ -584,6 +648,11 @@ pub(crate) fn const_literal(value: &ConstVal, ty: &Ty) -> Option<HirExpr> {
         (ConstVal::F32(n), Ty::F32) => HirExprKind::FloatLit(format!("{n:?}")),
         (ConstVal::F64(n), Ty::F64) => HirExprKind::FloatLit(format!("{n:?}")),
         (ConstVal::Str(s), Ty::Str) => HirExprKind::StringLit(s.clone()),
+        (ConstVal::Optional(None), Ty::Optional(_)) => HirExprKind::NoneLit,
+        (ConstVal::Optional(Some(value)), Ty::Optional(inner)) => HirExprKind::Call {
+            callee: HirCallee::BuiltinSome,
+            args: vec![const_literal(value, inner)?],
+        },
         _ => return None,
     };
     Some(HirExpr {

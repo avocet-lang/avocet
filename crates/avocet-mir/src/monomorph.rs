@@ -11,26 +11,67 @@
 
 use std::collections::HashMap;
 
+use avocet_diag::ByteSpan;
+
+use crate::contracts::MirContract;
 use crate::cross_module::{InstanceRoot, RootTemplate};
+use crate::invariants::{GenericRecords, InvariantFns, type_args};
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
-    MirStringPart,
+    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImplFn, MirIterationSource,
+    MirProgram, MirStmt, MirStringPart,
 };
 use avocet_hir::{
-    FnId, HirContract, HirEnum, HirExpr, HirExprKind, HirPattern, HirPatternKind, HirStruct, Ty,
-    ValueEqInstantiationError, ValueEqPlan,
+    FnId, HirEnum, HirPattern, HirPatternKind, HirStruct, Ty, ValueEqInstantiationError,
+    ValueEqPlan, invariant_fn,
 };
 
 /// Monomorphizes all reachable generic function instantiations in `program`, returning
 /// a self-contained [`MirProgram`] where every concrete call targets a concrete `FnId`.
 /// A program that is already monomorphized comes back unchanged.
 pub fn monomorphize_program(program: &MirProgram) -> MirProgram {
-    monomorphize_with_roots(program, &[])
+    monomorphize_with_roots(program, &[]).0
+}
+
+/// How deep a type argument may be nested, and how many types it may consist of. A program can
+/// only exceed this with a generic function that reaches itself with an ever larger type, such
+/// as `f<[T]>` in `f<T>`, which needs endless instances.
+const MAX_TYPE_ARG_DEPTH: usize = 64;
+const MAX_TYPE_ARG_NODES: usize = 1024;
+
+/// A call whose type arguments exceed the limits (`E4031`).
+#[derive(Clone, Debug)]
+pub(crate) struct EndlessInstances {
+    pub(crate) function: String,
+    pub(crate) span: ByteSpan,
+}
+
+/// Whether one of the type arguments exceeds the limits.
+pub(crate) fn exceeds_limits(type_args: &[Ty]) -> bool {
+    /// Counts the types in `ty`, and stops at the first limit.
+    fn count(ty: &Ty, depth: usize, nodes: &mut usize) -> bool {
+        *nodes += 1;
+        if depth > MAX_TYPE_ARG_DEPTH || *nodes > MAX_TYPE_ARG_NODES {
+            return true;
+        }
+        let mut inner = |ty: &Ty| count(ty, depth + 1, nodes);
+        match ty {
+            Ty::Named { args: tys, .. } | Ty::Tuple(tys) => tys.iter().any(inner),
+            Ty::List(ty) | Ty::Optional(ty) | Ty::Mut(ty) => inner(ty),
+            Ty::Result { ok: a, err: b } | Ty::Map { key: a, value: b } => inner(a) || inner(b),
+            Ty::Fn { params, ret } => params.iter().any(&mut inner) || inner(ret),
+            _ => false,
+        }
+    }
+    type_args.iter().any(|ty| count(ty, 1, &mut 0))
 }
 
 /// [`monomorphize_program`], also instantiating each root as a public function or method under
-/// its name, for other modules to call (Week 85).
-pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoot]) -> MirProgram {
+/// its name, for other modules to call (Week 85). It stops at the first call that needs endless
+/// instances, which it returns; the program is incomplete then.
+pub(crate) fn monomorphize_with_roots(
+    program: &MirProgram,
+    roots: &[InstanceRoot],
+) -> (MirProgram, Option<EndlessInstances>) {
     let mut out = program.clone();
     let mut equality_structs = program.structs.clone();
     equality_structs.extend(program.imported_structs.iter().cloned());
@@ -38,6 +79,7 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
     equality_enums.extend(program.imported_enums.iter().cloned());
     let mut st = Mono {
         templates: &program.functions,
+        impl_fns: &program.impl_fns,
         method_templates: &program.impls,
         equality_structs: &equality_structs,
         equality_enums: &equality_enums,
@@ -48,6 +90,9 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
         concrete_impls: HashMap::new(),
         worklist: Vec::new(),
         value_eq_errors: Vec::new(),
+        endless: None,
+        records: GenericRecords::new(program.imported_structs.iter().chain(&program.structs)),
+        invariant_fns: std::mem::take(&mut out.invariant_fns),
     };
 
     for root in roots {
@@ -75,12 +120,15 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
             .collect();
         let new_id = FnId(st.functions.len());
         let mut spec = instantiate_fn(tmpl, new_id, concrete_args, &subst);
+        let mut contracts = std::mem::take(&mut spec.contracts);
         spec.sig.name = name.clone();
         spec.sig.is_pub = true;
         spec.cfg.name = name.clone();
         st.functions.push(spec);
         st.cache.insert(key, new_id);
         st.worklist.push(Work::Function(new_id.0));
+        st.instantiate_clauses(&mut contracts, concrete_args);
+        st.functions[new_id.0].contracts = contracts;
     }
 
     // Rewrite calls in all non-generic functions, impl methods, and inline tests.
@@ -105,7 +153,9 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
     }
 
     // Drain worklist to monomorphize transitive generic calls inside specialized bodies.
-    while let Some(work) = st.worklist.pop() {
+    while st.endless.is_none()
+        && let Some(work) = st.worklist.pop()
+    {
         match work {
             Work::Function(idx) => st.rewrite_function(idx),
             Work::Method(imp, meth) => st.rewrite_method(imp, meth),
@@ -115,7 +165,8 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
     out.functions = st.functions;
     out.impls = st.impls;
     out.value_eq_errors = st.value_eq_errors;
-    out
+    out.invariant_fns = st.invariant_fns;
+    (out, st.endless)
 }
 
 /// A body that still has generic calls to rewrite.
@@ -128,6 +179,7 @@ enum Work {
 /// the specializations made so far.
 struct Mono<'a> {
     templates: &'a [MirFn],
+    impl_fns: &'a [MirImplFn],
     method_templates: &'a [crate::mir::MirImpl],
     equality_structs: &'a [HirStruct],
     equality_enums: &'a [HirEnum],
@@ -140,9 +192,51 @@ struct Mono<'a> {
     concrete_impls: HashMap<(usize, Vec<Ty>), usize>,
     worklist: Vec<Work>,
     value_eq_errors: Vec<ValueEqInstantiationError>,
+    endless: Option<EndlessInstances>,
+    records: GenericRecords<'a>,
+    invariant_fns: InvariantFns,
 }
 
 impl Mono<'_> {
+    /// Whether a call of `function` with these type arguments gets an instance. No call does
+    /// after the first one that exceeds the limits.
+    fn accepts(&mut self, function: &str, type_args: &[Ty], span: ByteSpan) -> bool {
+        if self.endless.is_none() && exceeds_limits(type_args) {
+            self.endless = Some(EndlessInstances {
+                function: crate::source_method_name(function).to_string(),
+                span,
+            });
+        }
+        self.endless.is_none()
+    }
+
+    /// Specializes the functions of this module's invariants for the generic records in `ty`.
+    fn instantiate_invariants(&mut self, ty: &Ty) {
+        for (record, def) in self.records.find(ty) {
+            let key = record.to_string();
+            // Another module specializes those of its records.
+            if def.name.contains('.') || self.invariant_fns.contains_key(&key) {
+                continue;
+            }
+            let mut names = Vec::with_capacity(def.invariants.len());
+            for index in 0..def.invariants.len() {
+                let name = invariant_fn(&def.name, index);
+                let template = self.templates.iter().find(|f| f.sig.name == name);
+                names.push(match template {
+                    Some(f) if !f.sig.generic_params.is_empty() => {
+                        let params = &f.sig.generic_params;
+                        let args = type_args(def, &record, params);
+                        let subst = params.iter().cloned().zip(args.iter().cloned()).collect();
+                        let id = self.function_instance(f.sig.id, &args, &subst);
+                        self.functions[id.0].sig.name.clone()
+                    }
+                    _ => name,
+                });
+            }
+            self.invariant_fns.insert(key, names);
+        }
+    }
+
     fn rewrite_function(&mut self, idx: usize) {
         let mut body = self.functions[idx].body.clone();
         rewrite_block(&mut body, self);
@@ -153,6 +247,43 @@ impl Mono<'_> {
         let mut body = self.impls[imp].methods[meth].body.clone();
         rewrite_block(&mut body, self);
         self.impls[imp].methods[meth].body = body;
+    }
+
+    /// Specializes function template `fn_id` for `concrete_args`, which `subst` maps its type
+    /// parameters to.
+    fn function_instance(
+        &mut self,
+        fn_id: FnId,
+        concrete_args: &[Ty],
+        subst: &HashMap<String, Ty>,
+    ) -> FnId {
+        let key = (fn_id, concrete_args.to_vec());
+        if let Some(&existing) = self.cache.get(&key) {
+            return existing;
+        }
+        let new_id = FnId(self.functions.len());
+        let mut spec = instantiate_fn(&self.templates[fn_id.0], new_id, concrete_args, subst);
+        let mut contracts = std::mem::take(&mut spec.contracts);
+        self.functions.push(spec);
+        self.cache.insert(key, new_id);
+        self.worklist.push(Work::Function(new_id.0));
+        self.instantiate_clauses(&mut contracts, concrete_args);
+        self.functions[new_id.0].contracts = contracts;
+        new_id
+    }
+
+    /// Points the contracts of a specialization at the clause functions for the same type
+    /// arguments: these have the type parameters of the function that declares the clause.
+    fn instantiate_clauses(&mut self, contracts: &mut [MirContract], concrete_args: &[Ty]) {
+        for part in contracts.iter_mut().flat_map(MirContract::functions_mut) {
+            let generics = &self.templates[part.id.0].sig.generic_params;
+            let subst = generics
+                .iter()
+                .cloned()
+                .zip(concrete_args.iter().cloned())
+                .collect();
+            part.id = self.function_instance(part.id, concrete_args, &subst);
+        }
     }
 
     /// The method template `method` of the impl for `receiver`'s type that needs specializing:
@@ -172,6 +303,22 @@ impl Mono<'_> {
                 })?;
                 Some((i, j))
             })
+    }
+
+    /// The function that implements `method` for `receiver`'s type, if one does.
+    fn impl_fn(&self, receiver: &Ty, method: &str) -> Option<MirCallee> {
+        let f = self.impl_fns.iter().find(|f| {
+            f.method == method
+                && Ty::match_target(&f.target_type, &f.generic_params, receiver).is_some()
+        })?;
+        if let Some(module) = &f.module {
+            return Some(MirCallee::ImportedFunction {
+                module: module.clone(),
+                name: f.function.clone(),
+            });
+        }
+        let function = self.templates.iter().find(|t| t.sig.name == f.function)?;
+        Some(MirCallee::Function(function.sig.id))
     }
 
     /// The type parameters of method template `(imp, meth)`: its impl's, then its own.
@@ -215,6 +362,9 @@ impl Mono<'_> {
         // body lives in a module-wide symbol namespace shared by all implementations.
         spec.cfg.name = format!("{}.{}", subst_ty(&block.target_type, &subst), spec.sig.name);
         let spec_name = spec.sig.name.clone();
+        let mut contracts = std::mem::take(&mut spec.contracts);
+        self.instantiate_clauses(&mut contracts, concrete_args);
+        spec.contracts = contracts;
         let target = if block.generic_params.is_empty() {
             imp
         } else {
@@ -291,16 +441,35 @@ fn rewrite_stmt(stmt: &mut MirStmt, st: &mut Mono<'_>) {
 
 fn rewrite_expr(expr: &mut MirExpr, st: &mut Mono<'_>) {
     let call_ret_ty = expr.ty.clone();
+    st.instantiate_invariants(&call_ret_ty);
     match &mut expr.kind {
         MirExprKind::Call { callee, args } => {
             for a in args.iter_mut() {
                 rewrite_expr(&mut a.expr, st);
             }
+            if let MirCallee::Method {
+                receiver,
+                method,
+                is_mut_self,
+            } = callee
+            {
+                rewrite_expr(receiver, st);
+                if let Some(function) = st.impl_fn(&receiver.ty, method) {
+                    args.insert(
+                        0,
+                        MirCallArg {
+                            span: receiver.span,
+                            pass_by_mut: *is_mut_self,
+                            expr: receiver.as_ref().clone(),
+                        },
+                    );
+                    *callee = function;
+                }
+            }
             match callee {
                 MirCallee::Method {
                     receiver, method, ..
                 } => {
-                    rewrite_expr(receiver, st);
                     if let Some((imp, meth)) = st.method_template(&receiver.ty, method) {
                         let block = &st.method_templates[imp];
                         let mut subst =
@@ -321,7 +490,9 @@ fn rewrite_expr(expr: &mut MirExpr, st: &mut Mono<'_>) {
                                 })
                             })
                             .collect();
-                        *method = st.method_instance(imp, meth, &concrete_args, None);
+                        if st.accepts(method, &concrete_args, expr.span) {
+                            *method = st.method_instance(imp, meth, &concrete_args, None);
+                        }
                     }
                 }
                 MirCallee::Dynamic(inner) => {
@@ -343,18 +514,9 @@ fn rewrite_expr(expr: &mut MirExpr, st: &mut Mono<'_>) {
                                 })
                             })
                             .collect();
-                        let key = (*fn_id, concrete_args.clone());
-                        let spec_id = if let Some(&existing) = st.cache.get(&key) {
-                            existing
-                        } else {
-                            let new_id = FnId(st.functions.len());
-                            let spec_fn = instantiate_fn(tmpl, new_id, &concrete_args, &subst);
-                            st.functions.push(spec_fn);
-                            st.cache.insert(key, new_id);
-                            st.worklist.push(Work::Function(new_id.0));
-                            new_id
-                        };
-                        *fn_id = spec_id;
+                        if st.accepts(&tmpl.sig.name, &concrete_args, expr.span) {
+                            *fn_id = st.function_instance(*fn_id, &concrete_args, &subst);
+                        }
                     }
                 }
                 _ => {}
@@ -494,7 +656,7 @@ fn infer_call_subst(
     subst
 }
 
-fn unify_param_ty(
+pub(crate) fn unify_param_ty(
     pattern: &Ty,
     concrete: &Ty,
     gparams: &[String],
@@ -588,7 +750,11 @@ pub(crate) fn mangle_ty(ty: &Ty) -> String {
             format!("tup_{}", inner.join("_"))
         }
         Ty::Map { key, value } => format!("map_{}_{}", mangle_ty(key), mangle_ty(value)),
-        Ty::Fn { .. } => "fn".to_string(),
+        Ty::Fn { params, ret } => {
+            let inner: Vec<String> = params.iter().map(mangle_ty).collect();
+            format!("fn{}_{}_{}", params.len(), inner.join("_"), mangle_ty(ret))
+        }
+        Ty::Mut(e) => format!("mut_{}", mangle_ty(e)),
         Ty::Error => "err".to_string(),
     }
 }
@@ -614,7 +780,9 @@ fn instantiate_fn(
         l.ty = subst_ty(&l.ty, subst);
     }
     for c in &mut spec.contracts {
-        subst_contract(c, subst);
+        for part in c.functions_mut() {
+            part.ty = subst_ty(&part.ty, subst);
+        }
     }
     subst_block(&mut spec.body, subst);
     spec.cfg.name = spec.sig.name.clone();
@@ -631,7 +799,7 @@ fn instantiate_fn(
     spec
 }
 
-fn subst_ty(ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
+pub(crate) fn subst_ty(ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
     match ty {
         Ty::Named { name, args } => {
             if args.is_empty()
@@ -646,6 +814,7 @@ fn subst_ty(ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
         }
         Ty::List(e) => Ty::List(Box::new(subst_ty(e, subst))),
         Ty::Optional(e) => Ty::Optional(Box::new(subst_ty(e, subst))),
+        Ty::Mut(e) => Ty::Mut(Box::new(subst_ty(e, subst))),
         Ty::Map { key, value } => Ty::Map {
             key: Box::new(subst_ty(key, subst)),
             value: Box::new(subst_ty(value, subst)),
@@ -663,36 +832,7 @@ fn subst_ty(ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
     }
 }
 
-fn subst_contract(c: &mut HirContract, subst: &HashMap<String, Ty>) {
-    subst_hir_expr(&mut c.condition, subst);
-}
-
-/// Substitutes type parameters in contract and invariant expressions.
-pub fn subst_hir_expr(expr: &mut HirExpr, subst: &HashMap<String, Ty>) {
-    expr.ty = subst_ty(&expr.ty, subst);
-    match &mut expr.kind {
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::Try(operand)
-        | HirExprKind::Old { inner: operand, .. } => subst_hir_expr(operand, subst),
-        HirExprKind::Binary { left, right, .. } => {
-            subst_hir_expr(left, subst);
-            subst_hir_expr(right, subst);
-        }
-        HirExprKind::Call { args, .. } => {
-            for a in args {
-                subst_hir_expr(a, subst);
-            }
-        }
-        HirExprKind::Field { base, .. } => subst_hir_expr(base, subst),
-        HirExprKind::Index { base, index } => {
-            subst_hir_expr(base, subst);
-            subst_hir_expr(index, subst);
-        }
-        _ => {}
-    }
-}
-
-fn subst_block(block: &mut MirBlock, subst: &HashMap<String, Ty>) {
+pub(crate) fn subst_block(block: &mut MirBlock, subst: &HashMap<String, Ty>) {
     block.ty = subst_ty(&block.ty, subst);
     for stmt in &mut block.stmts {
         subst_stmt(stmt, subst);
@@ -764,7 +904,7 @@ fn subst_pattern(pat: &mut HirPattern, subst: &HashMap<String, Ty>) {
     }
 }
 
-fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
+pub(crate) fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
     expr.ty = subst_ty(&expr.ty, subst);
     match &mut expr.kind {
         MirExprKind::Call { callee, args } => {
@@ -803,8 +943,13 @@ fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
                 subst_expr(&mut f.value, subst);
             }
         }
-        MirExprKind::Lambda { body, .. }
-        | MirExprKind::Unary { operand: body, .. }
+        MirExprKind::Lambda { params, body } => {
+            for p in params {
+                p.ty = subst_ty(&p.ty, subst);
+            }
+            subst_expr(body, subst);
+        }
+        MirExprKind::Unary { operand: body, .. }
         | MirExprKind::Try(body)
         | MirExprKind::Old { inner: body, .. } => subst_expr(body, subst),
         MirExprKind::Binary {

@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "unit_return_value.avo",
+      "name": "a unit function returns the unit value",
+      "status": "success"
+    }
+  ]
+}

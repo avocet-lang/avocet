@@ -3,29 +3,28 @@
 
 #![allow(unsafe_code)]
 
-use std::mem::{align_of, size_of};
+use std::mem::{align_of, offset_of, size_of};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
 use avocet_rt::{
-    ARENA_OK, ARENA_STALE, HeaderKind, Id, Pool, StaticBox, ValueDescriptorV1, avocet_alloc,
-    avocet_alloc_at, avocet_arena_clear, avocet_arena_contains, avocet_arena_drop,
-    avocet_arena_get_owned_v1, avocet_arena_insert_owned_v1, avocet_arena_len, avocet_arena_new_v1,
+    ARENA_OK, ARENA_STALE, HeaderKind, Id, PROMOTE_FIELDS, PROMOTE_LEAF, PROMOTE_LIST,
+    PROMOTE_VARIANTS, Pool, StaticBox, ValueDescriptorV1, avocet_alloc, avocet_alloc_at,
+    avocet_arena_clear, avocet_arena_contains, avocet_arena_drop, avocet_arena_get_owned_v1,
+    avocet_arena_insert_owned_v1, avocet_arena_len, avocet_arena_new_v1,
     avocet_arena_remove_owned_v1, avocet_arena_replace_owned_v1, avocet_drop, avocet_drop_deferred,
     avocet_drop_reuse, avocet_drop_with_dtor, avocet_dup, avocet_enqueue_deferred_child,
     avocet_header_raw, avocet_list_drop, avocet_list_get, avocet_list_len, avocet_list_new,
-    avocet_list_push, avocet_promote_enqueue_child, avocet_promote_list, avocet_promote_str,
-    avocet_promote_tagged, avocet_promote_tree, avocet_str_bytes, avocet_str_drop, avocet_str_new,
-    avocet_tagged_drop, avocet_tagged_field, avocet_tagged_new1, promote_stats,
-    reset_promote_stats, task_scope,
+    avocet_list_push, avocet_promote_value, avocet_str_bytes, avocet_str_drop, avocet_str_new,
+    avocet_tagged_drop, avocet_tagged_field, avocet_tagged_new1, task_scope,
 };
 
 #[test]
 fn overlapping_pins_preserve_shared_list_pin_depth() {
     const THREADS: usize = 4;
     let list = avocet_list_new(0);
-    unsafe { avocet_rt::avocet_promote_list_shallow(list) };
+    unsafe { avocet_rt::avocet_promote_atomic(list) };
     let address = list as usize;
     let barrier = Barrier::new(THREADS);
     let bad_depths = AtomicUsize::new(0);
@@ -63,22 +62,32 @@ struct TreeNode {
 static LIVE_TREE_NODES: AtomicUsize = AtomicUsize::new(0);
 static LIVE_STRINGS: AtomicUsize = AtomicUsize::new(0);
 
-unsafe extern "C" fn promote_str_scan(_ptr: *mut u8) {}
+/// One object without parts.
+const LEAF: &[i64] = &[PROMOTE_LEAF];
 
-unsafe extern "C" fn promote_tree_node_scan(payload: *mut u8) {
-    let node = unsafe { &*(payload as *const TreeNode) };
-    if !node.label.is_null() {
-        let _ = unsafe { avocet_promote_str(node.label) };
-    }
-    if !node.tags.is_null() {
-        let _ = unsafe { avocet_promote_list(node.tags, Some(promote_str_scan)) };
-    }
-    if !node.left.is_null() {
-        unsafe { avocet_promote_enqueue_child(node.left, Some(promote_tree_node_scan)) };
-    }
-    if !node.right.is_null() {
-        unsafe { avocet_promote_enqueue_child(node.right, Some(promote_tree_node_scan)) };
-    }
+/// The promotion table of [`TreeNode`]: its string, its list of strings and its two subtrees.
+const TREE_NODE: &[i64] = &[
+    PROMOTE_FIELDS,
+    4,
+    offset_of!(TreeNode, label) as i64,
+    10,
+    offset_of!(TreeNode, tags) as i64,
+    11,
+    offset_of!(TreeNode, left) as i64,
+    0,
+    offset_of!(TreeNode, right) as i64,
+    0,
+    PROMOTE_LEAF,
+    PROMOTE_LIST,
+    10,
+];
+
+unsafe fn promote(value: *const u8, table: &[i64]) -> usize {
+    unsafe { avocet_promote_value(value as *mut u8, table.as_ptr()) }
+}
+
+fn kind(value: *const u8) -> HeaderKind {
+    HeaderKind::from_bits(unsafe { avocet_header_raw(value) })
 }
 
 unsafe extern "C" fn drop_tree_node_children(payload: *mut u8) {
@@ -223,7 +232,6 @@ unsafe impl Sync for SharedPtr {}
 fn promote_object_tree_nested_structs_lists_and_strings_then_multithreaded_stress() {
     let base_nodes = LIVE_TREE_NODES.load(Ordering::Relaxed);
     let base_strs = LIVE_STRINGS.load(Ordering::Relaxed);
-    reset_promote_stats();
 
     // Depth 5 binary tree: 2^6 - 1 = 63 TreeNodes, each with 1 label str + 1 list + 2 tag strs = 5 heap objs/node -> 315 heap objs.
     let root = unsafe { build_binary_tree(5, 1) };
@@ -234,7 +242,7 @@ fn promote_object_tree_nested_structs_lists_and_strings_then_multithreaded_stres
     unsafe { assert_tree_kind(root, HeaderKind::ThreadLocal) };
 
     // 2. Promote the entire object tree (`00 -> 01`) at the `s.spawn` boundary.
-    let promoted = unsafe { avocet_promote_tree(root, Some(promote_tree_node_scan)) };
+    let promoted = unsafe { promote(root, TREE_NODE) };
     assert_eq!(
         promoted,
         63 * 5,
@@ -242,20 +250,13 @@ fn promote_object_tree_nested_structs_lists_and_strings_then_multithreaded_stres
     );
     unsafe { assert_tree_kind(root, HeaderKind::SharedAtomic) };
 
-    // 3. Promoting the same tree a second time short-circuits in O(1) with 0 newly promoted nodes!
-    let promoted_again = unsafe { avocet_promote_tree(root, Some(promote_tree_node_scan)) };
+    // 3. Promoting the same tree a second time changes nothing.
+    let promoted_again = unsafe { promote(root, TREE_NODE) };
     assert_eq!(promoted_again, 0);
-    let stats = promote_stats();
-    assert!(stats.already_atomic_skips >= 1);
 
     // 4. StaticConst objects are untouched and short-circuited cleanly.
     static IMMORTAL_NUM: StaticBox<i64> = StaticBox::new(999);
-    let static_promoted = unsafe {
-        avocet_promote_tree(
-            IMMORTAL_NUM.as_payload_ptr() as *mut u8,
-            Some(promote_str_scan),
-        )
-    };
+    let static_promoted = unsafe { promote(IMMORTAL_NUM.as_payload_ptr(), LEAF) };
     assert_eq!(static_promoted, 0);
     assert_eq!(IMMORTAL_NUM.header().kind(), HeaderKind::StaticConst);
 
@@ -266,7 +267,23 @@ fn promote_object_tree_nested_structs_lists_and_strings_then_multithreaded_stres
         HeaderKind::from_bits(unsafe { avocet_header_raw(tagged) }),
         HeaderKind::ThreadLocal
     );
-    let tagged_promoted = unsafe { avocet_promote_tagged(tagged, 1, 0b1, Some(promote_str_scan)) };
+    let tagged_promoted = unsafe {
+        promote(
+            tagged,
+            &[
+                PROMOTE_VARIANTS,
+                2,
+                0,
+                5,
+                0,
+                PROMOTE_FIELDS,
+                1,
+                8,
+                9,
+                PROMOTE_LEAF,
+            ],
+        )
+    };
     assert_eq!(tagged_promoted, 2);
     assert_eq!(
         HeaderKind::from_bits(unsafe { avocet_header_raw(tagged) }),
@@ -360,7 +377,7 @@ fn promote_atomic_fbip_cow_contention_multithreaded_zero_leaks() {
                     gen_tag: 1,
                 },
             );
-            let promoted = avocet_promote_tree(raw, None);
+            let promoted = promote(raw, LEAF);
             assert_eq!(promoted, 1);
         }
 
@@ -426,12 +443,8 @@ struct ChainNode {
     next: *mut u8,
 }
 
-unsafe extern "C" fn promote_chain_scan(payload: *mut u8) {
-    let node = unsafe { &*(payload as *const ChainNode) };
-    if !node.next.is_null() {
-        unsafe { avocet_promote_enqueue_child(node.next, Some(promote_chain_scan)) };
-    }
-}
+/// The chain refers to itself.
+const CHAIN_NODE: &[i64] = &[PROMOTE_FIELDS, 1, offset_of!(ChainNode, next) as i64, 0];
 
 unsafe extern "C" fn drop_chain_scan(payload: *mut u8) {
     let node = unsafe { &*(payload as *const ChainNode) };
@@ -466,7 +479,7 @@ fn promote_deep_200k_linked_chain_iterative_o1_stack_and_deferred_drop() {
         head = node;
     }
 
-    let promoted = unsafe { avocet_promote_tree(head, Some(promote_chain_scan)) };
+    let promoted = unsafe { promote(head, CHAIN_NODE) };
     assert_eq!(promoted, DEPTH);
     assert_eq!(
         HeaderKind::from_bits(unsafe { avocet_header_raw(head) }),
@@ -724,7 +737,7 @@ fn arena_c_abi_perceus_box_and_atomic_promotion() {
     assert_eq!(arena_word(arena, id3), Some(444));
 
     // Promote the Perceus-boxed arena from `00 -> 01` and share read-only across `task_scope`!
-    assert_eq!(unsafe { avocet_promote_tree(arena, None) }, 1);
+    assert_eq!(unsafe { promote(arena, LEAF) }, 1);
     assert_eq!(
         HeaderKind::from_bits(unsafe { avocet_header_raw(arena) }),
         HeaderKind::SharedAtomic
@@ -751,4 +764,74 @@ fn arena_c_abi_perceus_box_and_atomic_promotion() {
     unsafe { avocet_arena_clear(arena) };
     assert_eq!(unsafe { avocet_arena_len(arena) }, 0);
     assert!(unsafe { avocet_arena_drop(arena) });
+}
+
+/// A list stays atomic after its task scope. Elements stored since then are thread-local until
+/// the list crosses the next boundary.
+#[test]
+fn promoting_an_atomic_list_again_reaches_its_new_elements() {
+    let strings = &[PROMOTE_LIST, 2, PROMOTE_LEAF];
+    let list = avocet_list_new(4);
+    unsafe {
+        let first = avocet_str_new(b"first".as_ptr(), 5);
+        avocet_list_push(list, first as i64);
+        assert_eq!(promote(list, strings), 2);
+        let second = avocet_str_new(b"second".as_ptr(), 6);
+        avocet_list_push(list, second as i64);
+        assert_eq!(kind(list), HeaderKind::SharedAtomic);
+        assert_eq!(kind(second), HeaderKind::ThreadLocal);
+        assert_eq!(promote(list, strings), 1);
+        assert_eq!(kind(first), HeaderKind::SharedAtomic);
+        assert_eq!(kind(second), HeaderKind::SharedAtomic);
+        avocet_str_drop(first);
+        avocet_str_drop(second);
+        avocet_list_drop(list);
+    }
+}
+
+/// The value `[x, x]`, nested 60 times, has 2^60 paths to the string but 61 lists.
+#[test]
+fn shared_parts_are_promoted_once() {
+    let nested: &[i64] = &[PROMOTE_LIST, 0];
+    let mut lists = vec![avocet_list_new(0)];
+    for _ in 0..60 {
+        let inner = *lists.last().unwrap();
+        let outer = avocet_list_new(2);
+        unsafe {
+            avocet_dup(inner);
+            avocet_list_push(outer, inner as i64);
+            avocet_list_push(outer, inner as i64);
+        }
+        lists.push(outer);
+    }
+    assert_eq!(unsafe { promote(*lists.last().unwrap(), nested) }, 61);
+    assert_eq!(unsafe { promote(*lists.last().unwrap(), nested) }, 0);
+    assert!(lists.iter().all(|&l| kind(l) == HeaderKind::SharedAtomic));
+    for (level, &list) in lists.iter().rev().enumerate() {
+        if level > 0 {
+            unsafe { avocet_list_drop(list) };
+        }
+        unsafe { avocet_list_drop(list) };
+    }
+}
+
+/// `none` is null, and a variant without pointers has no fields to visit.
+#[test]
+fn null_and_empty_variants_have_nothing_to_promote() {
+    let table: &[i64] = &[
+        PROMOTE_VARIANTS,
+        2,
+        0,
+        5,
+        0,
+        PROMOTE_FIELDS,
+        1,
+        8,
+        9,
+        PROMOTE_LEAF,
+    ];
+    assert_eq!(unsafe { promote(ptr::null(), table) }, 0);
+    let unit = avocet_tagged_new1(0, 3);
+    assert_eq!(unsafe { promote(unit, table) }, 1);
+    assert!(unsafe { avocet_tagged_drop(unit, 1) });
 }

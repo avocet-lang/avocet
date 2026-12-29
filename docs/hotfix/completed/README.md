@@ -4,6 +4,102 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [태스크 스코프를 넘는 옵션 캡처](2026-12-26-task-scope-optional-captures.md) | 컴파일러와 백엔드 | 완료 |
+| [태스크 스코프 사이에 바꾼 리스트를 다시 넘기면 해제된 메모리를 읽음](2026-12-30-list-update-between-scopes.md) | 한 번 승격한 리스트에 넣은 문자열의 참조 카운트가 스레드 사이에서 경합 | 완료 |
+| [네이티브가 여러 종류의 불변식을 거부함](2026-12-28-invariant-conditions.md) | 리스트 길이, 옵션, 중첩 필드 등을 쓰는 불변식이 있으면 구조체를 만들 수 없음 | 완료 |
+| [트레이트 메서드의 계약을 검사하지 않음](2026-12-28-trait-method-contract.md) | 위반을 진단 없이 무시. 구현이 계약을 물려받고, 구현체의 `requires` 추가는 오류(ADR-0030) | 완료 |
+| [깊게 중첩한 블록에서 컴파일러가 비정상 종료함](2026-12-28-deep-block-nesting.md) | 수천 겹의 블록이나 긴 메서드 사슬에서 진단 없이 스택이 넘침 | 완료 |
+| [다형 재귀 함수에서 컴파일이 끝나지 않고 메모리를 소진함](2026-12-28-polymorphic-recursion.md) | `check`와 빌드가 끝나지 않고 초당 600MiB 이상 사용. 한도와 오류 코드 필요 | 완료 |
+| [오류가 있는 테스트 하나 때문에 다른 테스트까지 실행되지 않음](2026-12-28-test-error-isolation.md) | `avocet test`가 위치 없는 내부 오류로 끝나고 정상 테스트도 실행하지 않음 | 완료 |
+| [커널이 호출하는 함수에 반복문과 가변 변수를 쓸 수 없음](2026-12-28-kernel-function-body.md) | 커널이 호출하는 함수의 반복문과 가변 변수를 거부 | 완료 |
+| [`TaskScope`를 받은 함수에서 태스크를 만들 수 없음](2026-12-28-scope-parameter-spawn.md) | `TaskScope` 매개변수의 `spawn`을 `E2044`로 거부 | 완료 |
+| [커널에서 제네릭 함수를 호출하면 힙 타입으로 잘못 판단함](2026-12-28-kernel-generic-function.md) | `i64`로 호출한 제네릭 함수를 힙 타입 `T`로 보고 `E5010`으로 거부 | 완료 |
+| [`mut` 매개변수가 있는 함수를 값으로 쓸 수 없음](2026-12-28-function-value-mut-parameter.md) | `let step = increment`가 `E4017`. 함수 타입에도 `mut`를 적을 수 없음 | 완료 |
+| [클로저의 `mut` 매개변수가 호출한 쪽의 변수를 바꾸지 않음](2026-12-28-closure-mut-parameter.md) | `\|x: mut i64\| { x += 1 }`이 컴파일되지만 호출한 쪽의 값이 그대로임 | 완료 |
+| [Debug 빌드에서 `mut`로 넘긴 `Id<T>`가 잘못된 값이 됨](2026-12-30-mut-handle-argument.md) | 16바이트 핸들을 8바이트 칸에 저장해 옆 값을 덮어씀 | 완료 |
+| [사용자 타입의 연관 함수를 호출할 수 없음](2026-12-28-associated-function-call.md) | 선언은 통과하고 호출은 `E4002`. `Type.name()` 호출을 지원하고, 인스턴스를 통한 호출은 오류(ADR-0029) | 완료 |
+| [내장 타입에 구현한 트레이트의 메서드를 호출할 수 없음](2026-12-28-builtin-type-trait-impl.md) | `impl Doubled for i64`의 선언은 통과하고 호출은 `E4008` | 완료 |
+| [타입 인자가 다른 제네릭 레코드의 메모리를 재사용함](2026-12-30-generic-record-reuse.md) | `Box<i64>`를 해제한 자리에 `Box<bool>`을 만들어 메모리 검사가 실패함 | 완료 |
+| [두 트레이트의 메서드 이름이 같으면 제한을 통한 호출도 컴파일하지 못함](2026-12-28-trait-method-name-overlap.md) | `T: Named`로 한 트레이트만 지정한 호출도 `E4017` | 완료 |
+| [타입 매개변수가 있는 트레이트를 구현할 수 없음](2026-12-28-generic-trait-impl.md) | `impl Convert<str> for Celsius`를 `E4001`로 거부 | 완료 |
+| [표준 라이브러리 함수를 값으로 쓸 수 없음](2026-12-28-std-function-value.md) | `let root = std.math.sqrt`를 `E4002`로 거부 | 완료 |
+| [컬렉션 메서드에 variant 생성자와 클로저 변수를 넘길 수 없음](2026-12-28-variant-constructor-adapter.md) | `[1, 2].map(Command.Set)`을 `E4001`로 거부 | 완료 |
+| [구조체와 enum의 타입 매개변수 제한을 검사하지 않음](2026-12-28-type-parameter-bounds.md) | `struct Ranked<T: Score>`에 `Score`를 구현하지 않은 타입을 받아들임 | 완료 |
+| [`T: Display` 값을 보간하거나 출력할 수 없음](2026-12-28-display-generic-bound.md) | `T: Display`인 값의 `"{value}"`를 `E4001`로 거부 | 완료 |
+| [`impl<T: Trait>`의 제한을 메서드 본문에서 쓸 수 없음](2026-12-28-impl-type-parameter-bound.md) | `impl<T: Score>`의 메서드에서 `self.item.score()`를 `E4008`로 거부 | 완료 |
+| [`time.sec`와 `time.ms`가 큰 값을 잘못된 기간으로 바꿈](2026-12-28-duration-unit-overflow.md) | 긴 제한 시간이 음수가 됨. 11u와 같은 규칙으로 처리 | 완료 |
+| [`Duration`의 덧셈과 뺄셈이 넘치면 부호가 바뀜](2026-12-28-duration-arithmetic-overflow.md) | JIT·Debug는 순환하고 Release의 `+`·`-`는 트랩해 백엔드마다 다름. 명세에 규칙 추가 필요 | 완료 |
+| [실수를 `i64`로 바꿀 때 범위를 검사하지 않음](2026-12-28-float-to-i64-range.md) | 범위 밖의 값과 NaN이 `E3021` 없이 다른 값이 됨 | 완료 |
+| [좁은 정수가 든 튜플의 JSON 변환이 할당 밖의 메모리를 읽음](2026-12-28-json-tuple-integer-width.md) | 8·16·32비트 정수가 든 튜플을 변환하면 할당 밖의 메모리를 읽어 틀린 값을 냄 | 완료 |
+| [`clone()`을 쓸 수 없음](2026-12-28-clone-method.md) | 명세가 안내하는 `clone()`을 `E4008`이나 `E4017`로 거부 | 완료 |
+| [`contains`와 `index_of`가 구조적 동등성을 지원하지 않음](2026-12-28-contains-structural-equality.md) | 원소가 레코드, 튜플, 옵션, 리스트면 `E4014` | 완료 |
+| [`Ok(none) == Ok(none)`을 컴파일하지 못함](2026-12-28-ok-none-equality.md) | `Ok(none) == Ok(none)`과 `Ok([]) == Ok([])`이 `E4017` | 완료 |
+| [`sorted`가 `bool`, 좁은 정수, `f32`를 지원하지 않음](2026-12-28-sorted-element-types.md) | 네이티브에서 `E4017` | 완료 |
+| [네이티브가 `u64.to_str()`을 지원하지 않음](2026-12-28-u64-to-str.md) | `E4017`. 보간은 동작 | 완료 |
+| [옵션 타입 상수를 만들 수 없음](2026-12-28-const-optional.md) | `const LIMIT: i64? = none`이 `E4017` | 완료 |
+| [상수의 순환 참조를 진단하지 않음](2026-12-28-const-cycle.md) | 쓰지 않는 순환 상수가 `check`를 통과한 뒤 빌드에서 실패. 12a와 함께 처리 | 완료 |
+| [뒤에 선언한 상수를 참조하면 빌드가 실패함](2026-12-28-const-forward-reference.md) | 선언 순서에 따라 올바른 프로그램이 `E4017`이나 위치 없는 오류로 실패 | 완료 |
+| [불변 리스트를 변경 메서드로 바꿀 수 있음](2026-12-28-immutable-list-mutation.md) | `let` 변수와 읽기 전용 매개변수의 `push`·`pop` 등이 호출자의 값을 바꾸고, 캡처한 리스트에서는 이중 해제 | 완료 |
+| [`[T?]`와 `Pool<T?>`에 `T` 값을 넣을 수 없음](2026-12-28-optional-element-insertion.md) | `[i64?]`의 `push(3)`이 `E4017`. `push(Some(3))`은 통과 | 완료 |
+| [`T?` 자리의 값에 기대 타입 `T`가 전달되지 않음](2026-12-28-optional-slot-expected-type.md) | `let n: u8? = 5`, `[i64]? = []` 등을 거부하거나 코드 생성에서 실패 | 완료 |
+| [`Result<T?, E>`에 `Ok(value)`를 넣으면 접근 위반이 발생함](2026-12-28-result-optional-payload.md) | `check`를 통과한 `Result<T?, E>` 값을 읽으면 접근 위반 | 완료 |
+| [`T?` 값을 `(T?)?` 자리에 넣으면 감싸지 않음](2026-12-28-nested-optional-wrapping.md) | `check`를 통과한 `(T?)?` 값을 읽으면 접근 위반. `none`은 다른 값이 됨 | 완료 |
+| [`async` 블록의 `return`을 바깥 함수의 타입으로 검사함](2026-12-28-async-block-return-type.md) | 결과 타입이 바깥 함수와 다른 `async` 블록을 `E4001`로 거부 | 완료 |
+| [문자열과 `Duration`에 `+=`를 쓸 수 없음](2026-12-28-string-compound-assignment.md) | `text += "b"`를 `E4001`로 거부 | 완료 |
+| [`std.io.print`와 `std.io.println`이 없음](2026-12-28-std-io-print.md) | `std.io.println("x")`를 `E4002`로 거부 | 완료 |
+| [값이 없는 variant에 타입 인자를 적을 수 없음](2026-12-28-unit-variant-type-argument.md) | `Slot.Empty<i64>`를 `E4001`로 거부 | 완료 |
+| [타입 표기의 타입 인자 개수를 검사하지 않음](2026-12-28-type-argument-count.md) | `Holder<i64, str>`의 오류가 인자 개수 대신 네이티브 미지원으로 나옴 | 완료 |
+| [서로 다른 `impl` 블록의 중복 메서드를 `E4017`로 보고함](2026-12-28-duplicate-impl-method.md) | 오류가 중복을 언급하지 않고 네이티브 미지원으로 나옴 | 완료 |
+| [`main`의 매개변수와 반환 타입을 검사하지 않음](2026-12-28-main-signature.md) | `main() -> str`과 매개변수가 있는 `main`이 `check`를 통과 | 완료 |
+| [`any`·`all`·`find`가 순회 중에 바뀐 원본을 읽음](2026-12-28-predicate-source-mutation.md) | 클로저가 원본을 바꾸면 틀린 답을 내거나 끝나지 않음 | 완료 |
+| [트레이트 구현이 매개변수에 `mut`를 붙여도 통과하고 접근 위반이 발생함](2026-12-28-trait-impl-mut-mismatch.md) | `score(self)`를 `score(mut self)`로 구현해도 `check`를 통과하고, 제네릭 호출에서 접근 위반 | 완료 |
+| [함수 타입 안의 `[TaskHandle<T>]`를 `E4017`로 보고함](2026-12-28-scope-handle-function-type.md) | `E2044` 대신 호출 규약 미지원으로 보고 | 완료 |
+| [`ensures` 밖의 `old(...)`를 받아들여 잘못된 값을 냄](2026-12-28-old-outside-ensures.md) | 본문이나 `requires`의 `old(...)`가 `check`를 통과하고 틀린 값을 냄 | 완료 |
+| [패턴의 정수 리터럴 범위를 검사하지 않음](2026-12-28-pattern-literal-range.md) | `u8`의 `match`에서 `300`이나 `-1`을 받아들임 | 완료 |
+| [`println(duration)`을 거부함](2026-12-28-duration-direct-output.md) | `E4001`. 보간은 동작 | 완료 |
+| [변환 함수에 `i64` 범위를 넘는 리터럴을 쓸 수 없음](2026-12-28-u64-literal-conversion.md) | 명세의 예 `f64(18446744073709551615)`를 `E4001`로 거부 | 완료 |
+| [비트 연산식의 리터럴이 기대 타입을 받지 못함](2026-12-28-bitwise-literal-expected-type.md) | `let mask: u8 = 1 << 3`을 `E4001`로 거부 | 완료 |
+| [`-> ()` 함수에서 `return ()`을 거부함](2026-12-28-unit-return-value.md) | `E4001` | 완료 |
+| [중첩 튜플의 원소를 `t.0.1`로 읽을 수 없음](2026-12-28-nested-tuple-index.md) | `t.0.1`을 `E1021`로 거부 | 완료 |
+| [식 안의 타입 인자에 함수 타입을 쓸 수 없음](2026-12-28-function-type-argument.md) | `Pool.new<fn(i64) -> i64>()`를 `E1023`으로 거부 | 완료 |
+| [타입 자리의 `T??`를 해석하지 못함](2026-12-28-double-optional-type.md) | `i64??`를 `E1020`으로 거부 | 완료 |
+| [맵 리터럴의 첫 키가 식이면 블록으로 읽음](2026-12-28-map-literal-first-key.md) | `{-1: "below"}`를 `E1023`으로 거부 | 완료 |
+| [조건식 안의 호출 인자에 구조체 리터럴을 쓸 수 없음](2026-12-28-struct-literal-in-condition-call.md) | `if fits(Size { w: 1 })`를 `E1025`로 거부 | 완료 |
+| [비교식 두 개를 제네릭 호출로 읽음](2026-12-28-comparison-parsed-as-generic-call.md) | `both(a < b, c > (d))`를 거부 | 완료 |
+| [계약식의 리스트 인덱스가 빌드에서 실패함](2026-12-28-contract-list-index.md) | 11e에서 해결됨 | 완료 |
+| [계약식의 비트 연산과 시프트가 빌드에서 실패함](2026-12-28-contract-bitwise.md) | 11e에서 해결됨 | 완료 |
+| [계약식의 `??`와 값 생성식이 빌드에서 실패함](2026-12-28-contract-coalesce.md) | 값을 담는 enum 생성을 `E4030`으로 잘못 거부. 나머지는 11e에서 해결됨 | 완료 |
+| [긴 클로저 사슬을 해제할 때 스택이 넘침](2026-12-27-closure-chain-release-recursion.md) | 네이티브 런타임의 클로저 해제가 재귀해 올바른 프로그램이 비정상 종료 | 완료 |
+| [시프트가 덧셈보다 늦게 묶임](2026-12-28-shift-precedence.md) | `1 + 2 << 3`은 24로 결정. 압축 명세와 EBNF를 RFC-0022에 맞춤 | 완료 |
+| [계약식의 함수·메서드 호출이 빌드에서 실패함](2026-12-26-contract-clause-calls.md) | `check`를 통과한 `requires`·`ensures`의 빌드 실패 | 완료 |
+| [강제 종료 뒤 남은 저널 준비 폴더가 `pkg add`를 계속 막음](2026-12-28-leftover-journal-staging.md) | 저널 준비 중 중단되면 이후의 `pkg add`·`remove`가 `os error 183`으로 실패 | 완료 |
+| [`use c`가 헤더의 조건부 컴파일을 무시함](2026-12-28-c-header-conditionals.md) | 다른 플랫폼의 구조체 배치로 잘못된 주소를 읽고, `dlpack.h` 뒤의 함수를 찾지 못함. 0.1.9-w1에 배정 | 완료 |
+| [`assert`가 조건으로 읽는 값을 먼저 해제함](2026-12-28-assert-operand-early-drop.md) | `assert v[0].g`가 마지막 사용이면 해제된 메모리를 읽음. 네이티브는 `E3023`으로 실패. 모든 백엔드의 공통 MIR | 완료 |
+| [WASM `build`의 하강 오류에 소스 위치가 없음](2026-12-27-wasm-build-diagnostic-locations.md) | 지원하지 않는 본문에서 `check`와 `build`의 진단·종료 코드가 다름 | 완료 |
+| [LLVM Release가 자신을 담는 enum을 거부함](2026-12-28-llvm-recursive-enum.md) | 직접 또는 구조체를 거쳐 재귀하는 enum의 생성. Debug는 정상. 0.1.9-w4에 배정 | 완료 |
+| [LLVM Release가 C 구조체 포인터의 필드 읽기를 거부함](2026-12-28-llvm-c-struct-field-read.md) | `ffi.read_field`의 LLVM 하강 누락. Debug는 정상. 0.1.9-w4에 배정 | 완료 |
+| [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`가 빌드에서 실패함](2026-12-28-par-kernel-calls.md) | `check`를 통과한 커널의 Debug·Release 빌드 실패. 0.1.9-w5에 배정 | 완료 |
+| [Windows에서 복구 저널 활성화가 간헐적으로 실패함](2026-12-28-windows-journal-rename.md) | 다른 프로세스가 저널 파일을 잠깐 열면 `pkg add`·`remove`가 `os error 5`로 실패. 제한된 재시도로 해결 | 완료 |
+| [서로를 가져오는 파일을 검사하면 MCP 서버가 종료됨](2026-12-27-mcp-cyclic-import-panic.md) | 순환 가져오기에서 MCP는 패닉, LSP는 다른 진단. CLI는 `E4002`로 거부 | 완료 |
+| [오프라인 해석이 Git 의존성의 잠금 체크섬을 지움](2026-12-27-offline-git-lock-checksum.md) | `--frozen`이 유효한 lockfile을 거부하고 `--offline`이 체크섬을 빈 값으로 덮어씀. 0.1.8-w10에 배정 | 완료 |
+| [C 호출의 읽기 인자가 `mut` 인자의 갱신을 봄](2026-12-28-ffi-list-argument-aliasing.md) | 같은 리스트를 입력과 출력으로 넘기면 C가 같은 주소를 두 번 받아 결과가 틀림. 0.1.9-w1에 배정 | 완료 |
+| [계약식의 단축 평가와 부호 없는 비교 오류](2026-12-27-contract-condition-semantics.md) | LLVM Release와 WASM에서 위반을 놓치거나 올바른 계약에서 트랩 | 완료 |
+| [LLVM Release가 고정된 리스트의 버퍼를 덮어씀](2026-12-27-llvm-pinned-list-writes.md) | `ffi.pin` 중에 원소를 바꾸면 C가 보관한 값이 바뀜 | 완료 |
+| [로컬 Git 저장소를 복사하는 동안 파일이 바뀌면 의존성 해석이 실패함](2026-12-27-local-git-copy-race.md) | 커밋 직후 백그라운드 Git이 파일을 지우면 해석이 간헐적으로 실패. macOS CI에서 발생 | 완료 |
+| [`avocet fmt`가 항목의 주석을 괄호 밖으로 옮김](2026-12-28-fmt-item-comments.md) | 필드, 인자, 매개변수, 계약 절의 주석이 설명하는 대상에서 떨어짐 | 완료 |
+| [지원 범위가 넓어진 뒤 낡은 회귀 기대값](2026-12-27-outdated-regression-expectations.md) | 전체 회귀 실패 6건의 테스트 갱신 | 완료 |
+| [테스트가 매니페스트 이름을 소문자로 써서 Linux에서 실패함](2026-12-27-test-manifest-name-case.md) | Linux CI에서 항상 실패하는 테스트 2건의 파일 이름 | 완료 |
+| [LLVM의 동명 impl 메서드](2026-12-26-llvm-impl-method-names.md) | 동명 메서드 호출의 수신 타입별 소유권과 백엔드 일치 | 완료 |
+| [LLVM의 계약 old 하강](2026-12-26-llvm-old-contracts.md) | 진입 스냅샷, 힙 값 소유권과 네이티브 트랩 일치 | 완료 |
+| [LLVM의 std.par 하강](2026-12-26-llvm-std-par.md) | 인라인 CPU 커널, 융합, 트랩과 소유권 일치 | 완료 |
+| [LLVM의 Python FFI 동적 브리지](2026-12-26-llvm-python-ffi-bridge.md) | `use py`·`py.*`·`py.Object`·`PyError` 하강과 소유권·예외·핀 일치 | 완료 |
+| [WASM 공개 함수가 다른 모듈의 타입을 쓰지 못함](2026-12-26-wit-foreign-types.md) | 진입 모듈 공개 시그니처의 다른 모듈 레코드·enum WIT 방출, 충돌·미지원 진단 일치 | 완료 |
+| [WASM 함수 값](2026-12-26-wasm-function-values.md) | 게스트 함수 값·클로저 호출, 소유권, 공개 WIT 진단 | 완료 |
+| [네이티브 맵의 미지원 값](2026-12-26-native-map-unsupported-values.md) | 함수 값의 구체 시그니처 및 WASM 저장 진단 | 완료 |
+| [읽기 전용 인라인 호출의 참조 계수](2026-12-26-inline-borrowed-rc.md) | 컴파일러와 백엔드 | 완료 |
+| [Map COW trivial 값 복제](2026-12-26-map-cow-trivial-clone.md) | 성능 최적화 | 완료 |
+| [LLVM Map 빌린 순회](2026-12-26-llvm-map-borrowed-iteration.md) | 성능 최적화 | 완료 |
+| [편집 뒤 LSP hover가 다섯 배 느려짐](2026-12-27-lsp-hover-latency.md) | LSP의 의존성 입력을 반복해서 무효화함 | 완료 |
 | [변수를 자기 자신에 대입하면 값이 누수됨](2026-12-27-self-assignment-leak.md) | `s = s`와 `xs = xs[0].children`에서 덮어쓴 참조를 모든 백엔드에서 한 번 해제 | 완료 |
 | [오프라인 빌드가 소스를 고친 뒤에도 이전 바이너리를 재사용함](2026-12-27-offline-build-cache-stale-source.md) | `--offline`·`--frozen`의 작업 공간 빌드 캐시 지문에 패키지 소스 내용을 반영 | 완료 |
 | [문자열 키 Map의 삽입이 느려짐](2026-12-27-map-string-key-insert.md) | `v0.1.6` 대비 8~9% 저하를 키 복사 제거, 해시 한 번, 묶음 해제로 해소 | 완료 |

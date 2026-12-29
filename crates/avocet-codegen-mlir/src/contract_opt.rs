@@ -23,6 +23,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::control_flow::{block_positions, control_flow};
 use crate::dialect::{
     ArithIntBinOp, CmpIPred, MlirAttr, MlirFunc, MlirModule, MlirOp, MlirTerminator,
 };
@@ -348,7 +349,9 @@ fn optimize_func_contracts(func: &mut MlirFunc) -> ContractOptStats {
     if func.blocks.is_empty() {
         return stats;
     }
-    let redundant = crate::bounds_flow::redundant_checks(func);
+    let positions = block_positions(&func.blocks);
+    let flow = control_flow(&func.blocks, &positions);
+    let redundant = crate::bounds_flow::redundant_checks(func, &flow);
 
     // 1. Build SSA -> SymTerm provenance map across the function.
     let mut ssa_term: HashMap<String, SymTerm> = HashMap::new();
@@ -374,24 +377,9 @@ fn optimize_func_contracts(func: &mut MlirFunc) -> ContractOptStats {
     //    holds across the entire function!
     let monotonic_lbs = discover_monotonic_induction_vars(func, &ssa_term, &slot_name);
 
-    // 3. Compute CFG predecessors and dominator tree.
+    // 3. The dominator tree of the CFG.
     let n = func.blocks.len();
-    let label_to_idx: HashMap<String, usize> = func
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(i, bb)| (bb.label.clone(), i))
-        .collect();
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (bb_idx, bb) in func.blocks.iter().enumerate() {
-        for t in terminator_targets(&bb.terminator) {
-            if let Some(&t_idx) = label_to_idx.get(t) {
-                preds[t_idx].push(bb_idx);
-            }
-        }
-    }
-
-    let dom = compute_dominators(n, &preds, &func.blocks, &label_to_idx);
+    let dom = flow.dominators();
 
     // 4. Collect per-block facts from `avocet.assume` ops and single-predecessor `cf.cond_br` guards.
     let mut block_local_facts: Vec<Vec<(CmpIPred, SymTerm, SymTerm)>> = vec![Vec::new(); n];
@@ -439,27 +427,52 @@ fn optimize_func_contracts(func: &mut MlirFunc) -> ContractOptStats {
         } = &bb.terminator
             && let Some((pred, l, r)) = cmp_producer.get(&cond.0).cloned()
         {
-            if let Some(&then_idx) = label_to_idx.get(then_target)
-                && preds[then_idx].len() == 1
+            if let Some(&then_idx) = positions.get(then_target.as_str())
+                && flow.predecessors(then_idx).len() == 1
             {
                 block_local_facts[then_idx].push((pred, l.clone(), r.clone()));
             }
-            if let Some(&else_idx) = label_to_idx.get(else_target)
-                && preds[else_idx].len() == 1
+            if let Some(&else_idx) = positions.get(else_target.as_str())
+                && flow.predecessors(else_idx).len() == 1
             {
                 block_local_facts[else_idx].push((negate_cmp_pred(pred), l, r));
             }
         }
     }
 
+    // The closest strict dominator that has facts of its own, so collecting a block's facts
+    // skips the dominators without any.
+    let has_facts = |block: &usize| !block_local_facts[*block].is_empty();
+    let with_facts: Vec<usize> = (0..n).filter(has_facts).collect();
+    let mut closest_facts: Vec<Option<usize>> = vec![None; n];
+    for &block in dom.parents_first() {
+        closest_facts[block] = dom
+            .immediate(block)
+            .and_then(|parent| Some(parent).filter(has_facts).or(closest_facts[parent]));
+    }
+
     // 5. Build each block's effective `RangeEnv` from all dominating blocks and eliminate proven
     //    `AvocetBoundsCheck` operations!
     for (bb_idx, bb) in func.blocks.iter_mut().enumerate() {
+        if !bb
+            .ops
+            .iter()
+            .any(|op| matches!(op, MlirOp::AvocetBoundsCheck { .. }))
+        {
+            continue;
+        }
         let mut env = entry_env.clone();
-        // Apply facts from all dominating blocks `d in dom[bb_idx]`.
-        let mut dom_list: Vec<usize> = dom[bb_idx].iter().copied().collect();
-        dom_list.sort_unstable();
-        for d in dom_list {
+        // Apply facts from all dominating blocks, in block order.
+        let dominating = if dom.is_reachable(bb_idx) {
+            let own = Some(bb_idx).filter(has_facts).or(closest_facts[bb_idx]);
+            let mut blocks: Vec<usize> =
+                std::iter::successors(own, |&block| closest_facts[block]).collect();
+            blocks.sort_unstable();
+            blocks
+        } else {
+            with_facts.clone()
+        };
+        for d in dominating {
             for (pred, l, r) in &block_local_facts[d] {
                 env.add_cmp(*pred, l.clone(), r.clone());
             }
@@ -656,66 +669,6 @@ fn discover_monotonic_induction_vars(
 
     init_lb.retain(|k, _| !disqualified.contains(k));
     init_lb
-}
-
-fn compute_dominators(
-    n: usize,
-    preds: &[Vec<usize>],
-    blocks: &[crate::dialect::MlirBlock],
-    label_to_idx: &HashMap<String, usize>,
-) -> Vec<HashSet<usize>> {
-    let mut reachable = vec![false; n];
-    let mut stack = vec![0usize];
-    reachable[0] = true;
-    while let Some(cur) = stack.pop() {
-        for t in terminator_targets(&blocks[cur].terminator) {
-            if let Some(&t_idx) = label_to_idx.get(t)
-                && !reachable[t_idx]
-            {
-                reachable[t_idx] = true;
-                stack.push(t_idx);
-            }
-        }
-    }
-
-    let all: HashSet<usize> = (0..n).collect();
-    let mut dom: Vec<HashSet<usize>> = vec![all; n];
-    dom[0] = HashSet::from([0usize]);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for b in 1..n {
-            if !reachable[b] {
-                continue;
-            }
-            let r_preds: Vec<usize> = preds[b].iter().copied().filter(|&p| reachable[p]).collect();
-            if r_preds.is_empty() {
-                continue;
-            }
-            let mut new_dom = dom[r_preds[0]].clone();
-            for &p in &r_preds[1..] {
-                new_dom.retain(|x| dom[p].contains(x));
-            }
-            new_dom.insert(b);
-            if new_dom != dom[b] {
-                dom[b] = new_dom;
-                changed = true;
-            }
-        }
-    }
-    dom
-}
-
-fn terminator_targets(term: &MlirTerminator) -> Vec<&str> {
-    match term {
-        MlirTerminator::Br { target } => vec![target.as_str()],
-        MlirTerminator::CondBr {
-            then_target,
-            else_target,
-            ..
-        } => vec![then_target.as_str(), else_target.as_str()],
-        MlirTerminator::Return { .. } => Vec::new(),
-    }
 }
 
 fn negate_cmp_pred(pred: CmpIPred) -> CmpIPred {

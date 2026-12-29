@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "const_forward_reference.avo",
+      "name": "a constant can use a later constant",
+      "status": "success"
+    }
+  ]
+}

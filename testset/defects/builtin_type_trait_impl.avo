@@ -1,0 +1,22 @@
+trait Doubled {
+    fn doubled(self) -> i64
+}
+
+impl Doubled for i64 {
+    fn doubled(self) -> i64 {
+        return self * 2
+    }
+}
+
+fn twice<T: Doubled>(value: T) -> i64 {
+    return value.doubled()
+}
+
+test "a trait method is callable on an integer" {
+    let n = 4
+    assert n.doubled() == 8
+}
+
+test "a built-in type satisfies a trait bound" {
+    assert twice(5) == 10
+}

@@ -38,7 +38,7 @@ pub fn main() {
 ## 영향과 원인
 
 - 영향: Cranelift가 만드는 JIT와 Debug, Cranelift로 대체한 Release. 리스트가 함수의 매개변수이거나 내적 뒤에도 쓰이면 맞는 값이 나온다. `[f32]`와 `x * y + 0.0`처럼 합치지 않는 식도 맞다.
-- 원인: [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)는 `zip_map`에서 두 리스트의 포인터만 저장하고 `reduce` 자리에서 읽었다. `avocet check --dump-mir`로 확인한 MIR은 `zip_map`, `drop(b)`, `reduce` 순서이므로 해제된 리스트를 읽었다. MIR의 해제 위치는 옳다. 합치면서 읽는 시점을 늦춘 코드 생성이 해제를 함께 늦추지 않은 것이 결함이다.
+- 원인: [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/cfg/rvalues.rs)는 `zip_map`에서 두 리스트의 포인터만 저장하고 `reduce` 자리에서 읽었다. `avocet check --dump-mir`로 확인한 MIR은 `zip_map`, `drop(b)`, `reduce` 순서이므로 해제된 리스트를 읽었다. MIR의 해제 위치는 옳다. 합치면서 읽는 시점을 늦춘 코드 생성이 해제를 함께 늦추지 않은 것이 결함이다.
 - 같은 원인으로, 초기값 식이 입력 리스트를 바꾸면 바뀐 리스트를 읽었다. 초기값은 `zip_map` 뒤에 계산하므로 결과에 영향을 주면 안 된다.
 - 이 코드는 `v0.1.2`부터 있다. 예전 버전으로 재현하지는 않았다.
 - 구현 결함이다. 기존 [`benchmark_simd_e2e.rs`](../../../crates/avocet-cli/tests/benchmark_simd_e2e.rs)의 내적 검사는 뒤에서 리스트를 다시 읽어 결함을 피한다.

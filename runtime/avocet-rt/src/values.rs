@@ -9,7 +9,7 @@ use std::ptr::NonNull;
 use hashbrown::{HashMap as SwissMap, hash_map::Iter as HashMapIter, raw::RawTable};
 
 use crate::alloc::{
-    alloc_typed, avocet_alloc, avocet_drop_with_dtor, avocet_dup, drop_typed, try_alloc_typed,
+    alloc_typed, avocet_alloc, avocet_dup, avocet_free, drop_typed, try_alloc_typed,
 };
 use crate::collections::{
     avocet_list_drop, avocet_list_drop_str, avocet_list_new_layout, avocet_list_push_bytes,
@@ -1819,16 +1819,34 @@ pub unsafe extern "C" fn avocet_map_len(map: *const u8) -> i64 {
     unsafe { &*map.cast::<NativeMap>() }.table.len() as i64
 }
 
-/// Releases a map reference using the v1 symbol family.
+unsafe extern "C" fn drop_native_map(payload: *mut u8) {
+    unsafe { std::ptr::drop_in_place(payload.cast::<NativeMap>()) };
+}
+
+/// Releases a map reference using the v1 symbol family. Maps whose values carry a `drop_at`
+/// callback go through the common deferred free-list so chains through maps and closures stay
+/// in O(1) stack depth.
 ///
 /// # Safety
 /// `map` must be null or an owned `NativeMap` pointer created by `avocet_map_new_v1` or
 /// `avocet_map_copy_v1`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_drop_v1(map: *mut u8) {
-    if let Some(map) = NonNull::new(map.cast::<NativeMap>()) {
+    if let Some(native) = NonNull::new(map.cast::<NativeMap>()) {
         map_counters::record(|s| s.map_drop_calls += 1);
-        let freed = unsafe { drop_typed(map) };
+        let has_value_dtor = unsafe { (*native.as_ptr()).value_descriptor.drop_at.is_some() };
+        let freed = if has_value_dtor {
+            unsafe {
+                crate::deferred::drop_deferred_inline(
+                    map,
+                    size_of::<NativeMap>(),
+                    align_of::<NativeMap>(),
+                    Some(drop_native_map),
+                )
+            }
+        } else {
+            unsafe { drop_typed(native) }
+        };
         if freed {
             map_counters::record(|s| s.map_final_drops += 1);
         }
@@ -1942,7 +1960,8 @@ pub struct ClosureCaptureV1 {
 }
 
 /// The capture is a string or a list whose buffer stays pinned while a synchronous C callback
-/// runs the closure (RFC-0004 rule 1).
+/// runs the closure (RFC-0004 rule 1). Such a value owns no closure or other container, so
+/// releasing it cannot recurse.
 pub const CAPTURE_PINNED: usize = 1;
 
 /// The environment of the closures of one function: `count` captures in `size` bytes, aligned
@@ -2048,14 +2067,29 @@ pub unsafe extern "C" fn avocet_closure_drop(closure: *mut u8) {
     if closure.is_null() {
         return;
     }
-    let (size, _) = unsafe { Closure::env(closure) };
+    let hdr = unsafe { &*crate::alloc::header_ptr_const(closure) };
+    if hdr.drop_ref() == crate::header::DropAction::Alive {
+        return;
+    }
+    let (size, captures) = unsafe { Closure::env(closure) };
+    let payload_size = CLOSURE_HEADER + size;
+    let align = align_of::<Closure>();
+    if hdr.is_pinned()
+        && crate::pin::park_with_dtor(closure, payload_size, align, Some(drop_captures))
+    {
+        return;
+    }
+    // Only a capture that may own other objects can make the closure part of a chain.
+    let may_chain = captures.iter().any(|capture| {
+        capture.flags & CAPTURE_PINNED == 0 && unsafe { &*capture.descriptor }.drop_at.is_some()
+    });
     unsafe {
-        avocet_drop_with_dtor(
-            closure,
-            CLOSURE_HEADER + size,
-            align_of::<Closure>(),
-            Some(drop_captures),
-        );
+        if may_chain {
+            crate::deferred::release_dead_object(closure, payload_size, align, Some(drop_captures));
+        } else {
+            drop_captures(closure);
+            avocet_free(closure, payload_size, align);
+        }
     }
 }
 
@@ -2170,6 +2204,640 @@ mod closure_env_tests {
             assert_eq!(pinned(), [false, false]);
             avocet_closure_drop(closure);
         }
+    }
+}
+
+#[cfg(test)]
+mod closure_deferred_drop_tests {
+    use super::*;
+    use crate::alloc::{AuditReport, AuditScope, avocet_dup, avocet_promote_atomic};
+    use crate::arena::{
+        ARENA_OK, avocet_arena_drop, avocet_arena_insert_owned_v1, avocet_arena_new_v1,
+    };
+    use crate::collections::{
+        avocet_list_drop_closures, avocet_list_drop_with_drop_at, avocet_list_new,
+        avocet_list_push, avocet_str_new,
+    };
+    use crate::deferred::{
+        avocet_deferred_pending, avocet_drain_deferred, avocet_drop_deferred, deferred_drop_stats,
+        reset_deferred_drop_stats,
+    };
+    use crate::pin::{avocet_pin_enter, avocet_pin_exit};
+    use std::cell::Cell;
+    use std::ptr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[repr(C)]
+    struct Env<const N: usize> {
+        header: ClosureEnvV1,
+        captures: [ClosureCaptureV1; N],
+    }
+
+    // SAFETY: `Env` holds immutable read-only metadata pointers to static descriptors.
+    unsafe impl<const N: usize> Sync for Env<N> {}
+
+    const fn make_env<const N: usize>(size: usize, captures: [ClosureCaptureV1; N]) -> Env<N> {
+        Env {
+            header: ClosureEnvV1 {
+                abi_version: 1,
+                count: N as u32,
+                size,
+                captures: [],
+            },
+            captures,
+        }
+    }
+
+    fn assert_clean(report: AuditReport) {
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(report.allocs, report.frees, "{report:?}");
+    }
+
+    static CLOSURE_DESC: ValueDescriptorV1 = ValueDescriptorV1 {
+        clone_into: Some(clone_pointer),
+        drop_at: Some(drop_closure),
+        ..ValueDescriptorV1::trivial(8, 8)
+    };
+
+    static CLOSURE_CHAIN_ENV: Env<1> = make_env(
+        8,
+        [ClosureCaptureV1 {
+            descriptor: &CLOSURE_DESC,
+            offset: 0,
+            flags: 0,
+        }],
+    );
+
+    fn make_chain_closure(entry: usize, inner: *mut u8) -> *mut u8 {
+        unsafe {
+            avocet_closure_new_v1(
+                entry,
+                (&raw const CLOSURE_CHAIN_ENV).cast(),
+                (&raw const inner).cast(),
+            )
+        }
+    }
+
+    #[test]
+    fn deep_closure_chain_drops_within_256kib_stack_without_leaks() {
+        const DEPTH: usize = 100_000;
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let audit = AuditScope::enter();
+                let mut cur = unsafe { avocet_closure_new_v1(0, ptr::null(), ptr::null()) };
+                for i in 1..DEPTH {
+                    cur = make_chain_closure(i, cur);
+                }
+                reset_deferred_drop_stats();
+                unsafe { avocet_closure_drop(cur) };
+                let stats = deferred_drop_stats();
+                // The base closure has no captures and is freed directly.
+                assert_eq!(stats.reclaimed_total, (DEPTH - 1) as u64);
+                assert_eq!(stats.max_queue_len, 1);
+                assert_eq!(avocet_deferred_pending(), 0);
+                assert_clean(audit.finish());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    unsafe extern "C" fn drop_closure_list_at(slot: *mut u8) {
+        unsafe { avocet_list_drop_closures(slot.cast::<*mut u8>().read()) };
+    }
+
+    unsafe extern "C" fn drop_nested_closure_list_at(slot: *mut u8) {
+        unsafe {
+            avocet_list_drop_with_drop_at(slot.cast::<*mut u8>().read(), drop_closure_list_at);
+        }
+    }
+
+    unsafe extern "C" fn drop_pool_at(slot: *mut u8) {
+        unsafe { avocet_arena_drop(slot.cast::<*mut u8>().read()) };
+    }
+
+    unsafe extern "C" fn scan_box_closure(payload: *mut u8) {
+        unsafe { avocet_closure_drop(payload.cast::<*mut u8>().read()) };
+    }
+
+    unsafe extern "C" fn drop_box_closure_at(slot: *mut u8) {
+        unsafe {
+            avocet_drop_deferred(slot.cast::<*mut u8>().read(), 8, 8, Some(scan_box_closure));
+        }
+    }
+
+    #[test]
+    fn mixed_closure_list_map_pool_box_chain_drops_within_256kib_stack() {
+        const DEPTH: usize = 100_000;
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let list_desc = ValueDescriptorV1 {
+                    clone_into: Some(clone_pointer),
+                    drop_at: Some(drop_closure_list_at),
+                    ..ValueDescriptorV1::trivial(8, 8)
+                };
+                let nested_list_desc = ValueDescriptorV1 {
+                    clone_into: Some(clone_pointer),
+                    drop_at: Some(drop_nested_closure_list_at),
+                    ..ValueDescriptorV1::trivial(8, 8)
+                };
+                let map_desc = ValueDescriptorV1 {
+                    clone_into: Some(clone_pointer),
+                    drop_at: Some(drop_map),
+                    ..ValueDescriptorV1::trivial(8, 8)
+                };
+                let pool_desc = ValueDescriptorV1 {
+                    clone_into: Some(clone_pointer),
+                    drop_at: Some(drop_pool_at),
+                    ..ValueDescriptorV1::trivial(8, 8)
+                };
+                let box_desc = ValueDescriptorV1 {
+                    clone_into: Some(clone_pointer),
+                    drop_at: Some(drop_box_closure_at),
+                    ..ValueDescriptorV1::trivial(8, 8)
+                };
+                let env_for = |descriptor: &ValueDescriptorV1| {
+                    make_env(
+                        8,
+                        [ClosureCaptureV1 {
+                            descriptor,
+                            offset: 0,
+                            flags: 0,
+                        }],
+                    )
+                };
+                let list_env = env_for(&list_desc);
+                let nested_list_env = env_for(&nested_list_desc);
+                let map_env = env_for(&map_desc);
+                let pool_env = env_for(&pool_desc);
+                let box_env = env_for(&box_desc);
+
+                let audit = AuditScope::enter();
+                let mut cur = unsafe { avocet_closure_new_v1(0, ptr::null(), ptr::null()) };
+                for i in 1..DEPTH {
+                    cur = match i % 6 {
+                        0 => make_chain_closure(i, cur),
+                        1 => unsafe {
+                            let list = avocet_list_new(1);
+                            avocet_list_push(list, cur as i64);
+                            avocet_closure_new_v1(
+                                i,
+                                (&raw const list_env).cast(),
+                                (&raw const list).cast(),
+                            )
+                        },
+                        2 => unsafe {
+                            let inner = avocet_list_new(1);
+                            avocet_list_push(inner, cur as i64);
+                            let outer = avocet_list_new(1);
+                            avocet_list_push(outer, inner as i64);
+                            avocet_closure_new_v1(
+                                i,
+                                (&raw const nested_list_env).cast(),
+                                (&raw const outer).cast(),
+                            )
+                        },
+                        3 => unsafe {
+                            let mut map = ptr::null_mut();
+                            assert_eq!(
+                                avocet_map_new_v1(
+                                    MapKeyKind::String as u32,
+                                    &CLOSURE_DESC,
+                                    &mut map,
+                                ),
+                                MAP_OK
+                            );
+                            let key = avocet_str_new(b"k".as_ptr(), 1);
+                            let mut val = cur;
+                            assert_eq!(
+                                avocet_map_insert_owned_v1(map, key as u64, (&raw mut val).cast(),),
+                                MAP_OK
+                            );
+                            avocet_closure_new_v1(
+                                i,
+                                (&raw const map_env).cast(),
+                                (&raw const map).cast(),
+                            )
+                        },
+                        4 => unsafe {
+                            let mut pool = ptr::null_mut();
+                            assert_eq!(avocet_arena_new_v1(1, &CLOSURE_DESC, &mut pool), ARENA_OK);
+                            let mut val = cur;
+                            let mut id = [0u64; 2];
+                            assert_eq!(
+                                avocet_arena_insert_owned_v1(pool, (&raw mut val).cast(), &mut id),
+                                ARENA_OK
+                            );
+                            avocet_closure_new_v1(
+                                i,
+                                (&raw const pool_env).cast(),
+                                (&raw const pool).cast(),
+                            )
+                        },
+                        _ => unsafe {
+                            let boxed = avocet_alloc(8, 8);
+                            boxed.cast::<*mut u8>().write(cur);
+                            avocet_closure_new_v1(
+                                i,
+                                (&raw const box_env).cast(),
+                                (&raw const boxed).cast(),
+                            )
+                        },
+                    };
+                }
+
+                unsafe { avocet_closure_drop(cur) };
+                assert_eq!(avocet_deferred_pending(), 0);
+                assert_clean(audit.finish());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    unsafe extern "C" fn drop_recursive_list_at(slot: *mut u8) {
+        unsafe {
+            avocet_list_drop_with_drop_at(slot.cast::<*mut u8>().read(), drop_recursive_list_at);
+        }
+    }
+
+    #[test]
+    fn direct_deep_map_and_drop_at_list_chains_drop_within_256kib_stack() {
+        const DEPTH: usize = 100_000;
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let map_desc = ValueDescriptorV1 {
+                    clone_into: Some(clone_pointer),
+                    drop_at: Some(drop_map),
+                    ..ValueDescriptorV1::trivial(8, 8)
+                };
+                let audit = AuditScope::enter();
+                let mut cur_map = ptr::null_mut();
+                assert_eq!(
+                    unsafe {
+                        avocet_map_new_v1(MapKeyKind::Scalar as u32, &map_desc, &mut cur_map)
+                    },
+                    MAP_OK
+                );
+                for i in 1..DEPTH {
+                    let mut outer = ptr::null_mut();
+                    assert_eq!(
+                        unsafe {
+                            avocet_map_new_v1(MapKeyKind::Scalar as u32, &map_desc, &mut outer)
+                        },
+                        MAP_OK
+                    );
+                    let mut val = cur_map;
+                    assert_eq!(
+                        unsafe {
+                            avocet_map_insert_owned_v1(outer, i as u64, (&raw mut val).cast())
+                        },
+                        MAP_OK
+                    );
+                    cur_map = outer;
+                }
+                unsafe { avocet_map_drop_v1(cur_map) };
+                assert_eq!(avocet_deferred_pending(), 0);
+
+                let mut cur_list = avocet_list_new(0);
+                for _ in 1..DEPTH {
+                    let outer = avocet_list_new(1);
+                    unsafe { avocet_list_push(outer, cur_list as i64) };
+                    cur_list = outer;
+                }
+                unsafe { avocet_list_drop_with_drop_at(cur_list, drop_recursive_list_at) };
+                assert_eq!(avocet_deferred_pending(), 0);
+                assert_clean(audit.finish());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn pinned_closure_and_pinned_capture_wait_for_final_unpin() {
+        let audit = AuditScope::enter();
+        unsafe {
+            // 1. Pinned captureless closure (`env == null`).
+            let bare = avocet_closure_new_v1(11, ptr::null(), ptr::null());
+            avocet_pin_enter(bare);
+            avocet_closure_drop(bare);
+            assert_eq!(avocet_closure_entry(bare), 11);
+            assert!(avocet_pin_exit(bare));
+
+            // 2. Nested pins on a closure keep both closure and captures alive until final unpin.
+            let text_desc = value_descriptor_for_kind(ValueKind::String, 8, 8);
+            let text_env = make_env(
+                8,
+                [ClosureCaptureV1 {
+                    descriptor: &text_desc,
+                    offset: 0,
+                    flags: 0,
+                }],
+            );
+            let s = avocet_str_new(b"pinned-capture".as_ptr(), 14);
+            let clos =
+                avocet_closure_new_v1(22, (&raw const text_env).cast(), (&raw const s).cast());
+            avocet_pin_enter(clos);
+            avocet_pin_enter(clos);
+            avocet_closure_drop(clos);
+            assert!(!avocet_pin_exit(clos));
+            assert_eq!(avocet_closure_entry(clos), 22);
+            assert_eq!(avocet_str_bytes(s), b"pinned-capture");
+            assert!(avocet_pin_exit(clos));
+
+            // 3. Unpinned outer closure capturing a pinned inner closure parks only the inner one.
+            let inner = avocet_closure_new_v1(33, ptr::null(), ptr::null());
+            let outer = make_chain_closure(44, inner);
+            avocet_pin_enter(inner);
+            avocet_closure_drop(outer);
+            assert_eq!(avocet_closure_entry(inner), 33);
+            assert!(avocet_pin_exit(inner));
+        }
+        assert_eq!(avocet_deferred_pending(), 0);
+        assert_clean(audit.finish());
+
+        // 4. Pinned middle closure inside a 100,000-step chain releases the rest on unpin within 256 KiB.
+        const DEPTH: usize = 100_000;
+        const MID: usize = 50_000;
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let audit = AuditScope::enter();
+                let mut cur = unsafe { avocet_closure_new_v1(0, ptr::null(), ptr::null()) };
+                let mut mid = ptr::null_mut();
+                for i in 1..DEPTH {
+                    cur = make_chain_closure(i, cur);
+                    if i == MID {
+                        mid = cur;
+                    }
+                }
+                unsafe {
+                    avocet_pin_enter(mid);
+                    avocet_closure_drop(cur);
+                    assert_eq!(avocet_deferred_pending(), 0);
+                    assert_eq!(avocet_closure_entry(mid), MID);
+                    assert!(avocet_pin_exit(mid));
+                }
+                assert_eq!(avocet_deferred_pending(), 0);
+                assert_clean(audit.finish());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    thread_local! {
+        static REENTRANT_PARKED: Cell<*mut u8> = const { Cell::new(ptr::null_mut()) };
+        static REENTRANT_DRAIN_CALLS: Cell<usize> = const { Cell::new(0) };
+        static REENTRANT_HOOK_DROPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    unsafe extern "C" fn reentrant_drop_hook(slot: *mut u8) {
+        let inner = unsafe { slot.cast::<*mut u8>().read() };
+        // Nested drain must immediately return 0 so stack remains O(1).
+        assert_eq!(avocet_drain_deferred(usize::MAX), 0);
+        REENTRANT_DRAIN_CALLS.with(|c| c.set(c.get() + 1));
+
+        // Create and drop a temporary closure mid-drain.
+        let temp_leaf = unsafe { avocet_closure_new_v1(999, ptr::null(), ptr::null()) };
+        let temp = make_chain_closure(1000, temp_leaf);
+        unsafe { avocet_closure_drop(temp) };
+
+        // Unpin a parked closure mid-drain on the first hook invocation.
+        let parked = REENTRANT_PARKED.with(|p| p.replace(ptr::null_mut()));
+        if !parked.is_null() {
+            unsafe { assert!(avocet_pin_exit(parked)) };
+        }
+
+        REENTRANT_HOOK_DROPS.with(|c| c.set(c.get() + 1));
+        unsafe { avocet_closure_drop(inner) };
+    }
+
+    #[test]
+    fn reentrant_drop_during_closure_drain_releases_every_object_once() {
+        let audit = AuditScope::enter();
+        REENTRANT_DRAIN_CALLS.with(|c| c.set(0));
+        REENTRANT_HOOK_DROPS.with(|c| c.set(0));
+        let hook_desc = ValueDescriptorV1 {
+            clone_into: Some(clone_pointer),
+            drop_at: Some(reentrant_drop_hook),
+            ..ValueDescriptorV1::trivial(8, 8)
+        };
+        let hook_env = make_env(
+            8,
+            [ClosureCaptureV1 {
+                descriptor: &hook_desc,
+                offset: 0,
+                flags: 0,
+            }],
+        );
+        unsafe {
+            let parked_child = avocet_closure_new_v1(70, ptr::null(), ptr::null());
+            let parked = make_chain_closure(71, parked_child);
+            avocet_pin_enter(parked);
+            avocet_closure_drop(parked);
+            REENTRANT_PARKED.with(|p| p.set(parked));
+
+            let mut cur = avocet_closure_new_v1(0, ptr::null(), ptr::null());
+            for i in 1..=16usize {
+                cur =
+                    avocet_closure_new_v1(i, (&raw const hook_env).cast(), (&raw const cur).cast());
+            }
+            avocet_closure_drop(cur);
+        }
+        assert_eq!(REENTRANT_DRAIN_CALLS.with(Cell::get), 16);
+        assert_eq!(REENTRANT_HOOK_DROPS.with(Cell::get), 16);
+        assert!(REENTRANT_PARKED.with(Cell::get).is_null());
+        assert_eq!(avocet_deferred_pending(), 0);
+        assert_clean(audit.finish());
+    }
+
+    #[test]
+    fn shared_middle_closure_and_diamond_dag_avoid_double_free_and_leaks() {
+        // 1. Shared middle closure in a 100,000-step chain.
+        const DEPTH: usize = 100_000;
+        const MID: usize = 50_000;
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let audit = AuditScope::enter();
+                let mut cur = unsafe { avocet_closure_new_v1(0, ptr::null(), ptr::null()) };
+                let mut mid = ptr::null_mut();
+                for i in 1..DEPTH {
+                    cur = make_chain_closure(i, cur);
+                    if i == MID {
+                        mid = cur;
+                    }
+                }
+                unsafe {
+                    avocet_dup(mid);
+                    avocet_closure_drop(cur);
+                    assert_eq!(avocet_deferred_pending(), 0);
+                    assert_eq!(avocet_closure_entry(mid), MID);
+                    assert_eq!(
+                        (*crate::alloc::header_ptr_const(mid)).ref_count(),
+                        0,
+                        "mid is now uniquely owned"
+                    );
+                    avocet_closure_drop(mid);
+                }
+                assert_eq!(avocet_deferred_pending(), 0);
+                assert_clean(audit.finish());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+
+        // 2. Diamond DAG where two branches share one closure.
+        static LEAF_DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn count_leaf_drop(_slot: *mut u8) {
+            LEAF_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        LEAF_DROPS.store(0, Ordering::SeqCst);
+        let audit = AuditScope::enter();
+        let leaf_desc = ValueDescriptorV1 {
+            drop_at: Some(count_leaf_drop),
+            ..ValueDescriptorV1::trivial(8, 8)
+        };
+        let leaf_env = make_env(
+            8,
+            [ClosureCaptureV1 {
+                descriptor: &leaf_desc,
+                offset: 0,
+                flags: 0,
+            }],
+        );
+        let pair_env = make_env(
+            16,
+            [
+                ClosureCaptureV1 {
+                    descriptor: &CLOSURE_DESC,
+                    offset: 0,
+                    flags: 0,
+                },
+                ClosureCaptureV1 {
+                    descriptor: &CLOSURE_DESC,
+                    offset: 8,
+                    flags: 0,
+                },
+            ],
+        );
+        unsafe {
+            let tag = 42u64;
+            let shared =
+                avocet_closure_new_v1(1, (&raw const leaf_env).cast(), (&raw const tag).cast());
+            avocet_dup(shared);
+            let left = make_chain_closure(2, shared);
+            let right = make_chain_closure(3, shared);
+            let pair = [left, right];
+            let root = avocet_closure_new_v1(4, (&raw const pair_env).cast(), pair.as_ptr().cast());
+            avocet_closure_drop(root);
+        }
+        assert_eq!(LEAF_DROPS.load(Ordering::SeqCst), 1);
+        assert_eq!(avocet_deferred_pending(), 0);
+        assert_clean(audit.finish());
+    }
+
+    static CROSS_THREAD_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn count_cross_thread_drop(slot: *mut u8) {
+        CROSS_THREAD_DROPS.fetch_add(1, Ordering::SeqCst);
+        unsafe { avocet_closure_drop(slot.cast::<*mut u8>().read()) };
+    }
+
+    static CROSS_THREAD_DESC: ValueDescriptorV1 = ValueDescriptorV1 {
+        clone_into: Some(clone_pointer),
+        drop_at: Some(count_cross_thread_drop),
+        ..ValueDescriptorV1::trivial(8, 8)
+    };
+
+    static CROSS_THREAD_ENV: Env<1> = make_env(
+        8,
+        [ClosureCaptureV1 {
+            descriptor: &CROSS_THREAD_DESC,
+            offset: 0,
+            flags: 0,
+        }],
+    );
+
+    #[test]
+    fn cross_thread_release_of_promoted_and_pinned_closure_chains() {
+        const DEPTH: usize = 50_000;
+        const MID: usize = 25_000;
+
+        // 1. Promoted chain shared at `mid` and dropped concurrently by two worker threads.
+        CROSS_THREAD_DROPS.store(0, Ordering::SeqCst);
+        let mut cur = unsafe { avocet_closure_new_v1(0, ptr::null(), ptr::null()) };
+        unsafe { avocet_promote_atomic(cur) };
+        let mut mid = ptr::null_mut();
+        for i in 1..=DEPTH {
+            cur = unsafe {
+                avocet_closure_new_v1(
+                    i,
+                    (&raw const CROSS_THREAD_ENV).cast(),
+                    (&raw const cur).cast(),
+                )
+            };
+            unsafe { avocet_promote_atomic(cur) };
+            if i == MID {
+                mid = cur;
+            }
+        }
+        unsafe { avocet_dup(mid) };
+        let head_addr = cur as usize;
+        let mid_addr = mid as usize;
+        let t1 = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                unsafe { avocet_closure_drop(head_addr as *mut u8) };
+                assert_eq!(avocet_deferred_pending(), 0);
+            })
+            .unwrap();
+        let t2 = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                unsafe { avocet_closure_drop(mid_addr as *mut u8) };
+                assert_eq!(avocet_deferred_pending(), 0);
+            })
+            .unwrap();
+        t1.join().unwrap();
+        t2.join().unwrap();
+        assert_eq!(CROSS_THREAD_DROPS.load(Ordering::SeqCst), DEPTH);
+
+        // 2. Pinned chain parked on the creating thread and unpinned on another thread (256 KiB).
+        CROSS_THREAD_DROPS.store(0, Ordering::SeqCst);
+        let mut pinned_head = unsafe { avocet_closure_new_v1(0, ptr::null(), ptr::null()) };
+        for i in 1..=DEPTH {
+            pinned_head = unsafe {
+                avocet_closure_new_v1(
+                    i,
+                    (&raw const CROSS_THREAD_ENV).cast(),
+                    (&raw const pinned_head).cast(),
+                )
+            };
+        }
+        unsafe {
+            avocet_pin_enter(pinned_head);
+            avocet_closure_drop(pinned_head);
+        }
+        assert_eq!(CROSS_THREAD_DROPS.load(Ordering::SeqCst), 0);
+        let parked_addr = pinned_head as usize;
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let ptr = parked_addr as *mut u8;
+                assert_eq!(unsafe { avocet_closure_entry(ptr) }, DEPTH);
+                unsafe { assert!(avocet_pin_exit(ptr)) };
+                assert_eq!(avocet_deferred_pending(), 0);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(CROSS_THREAD_DROPS.load(Ordering::SeqCst), DEPTH);
     }
 }
 

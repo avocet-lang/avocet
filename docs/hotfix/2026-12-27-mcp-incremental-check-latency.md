@@ -57,7 +57,7 @@ cargo test --release -p avocet-cli --test release_editor_servers_and_vsix_e2e --
 
 - 간접으로 가져온 타입의 검사 범위 축소
 - 첫 분석 시간(`warm`). 소스가 같은 세 보고서에서도 153~185 ms로 흔들려 저하로 보지 않는다.
-- LSP. [LSP hover 지연](2026-12-27-lsp-hover-latency.md)에서 다뤘고 최근 값은 안정적이다.
+- LSP. [LSP hover 지연](completed/2026-12-27-lsp-hover-latency.md)에서 다뤘고 최근 값은 안정적이다.
 
 ## 관련 계약과 설계
 

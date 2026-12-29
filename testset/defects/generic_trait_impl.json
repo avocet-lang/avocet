@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "generic_trait_impl.avo",
+      "name": "a generic trait is implemented with a type argument",
+      "status": "success"
+    }
+  ]
+}

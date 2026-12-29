@@ -1,0 +1,3 @@
+test "results that hold none are equal" {
+    assert Ok(none) == Ok(none)
+}

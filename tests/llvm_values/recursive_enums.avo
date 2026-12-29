@@ -1,0 +1,309 @@
+// Hotfix 24a: recursive enums across JIT, Debug, and LLVM Release.
+// Covers direct recursion, struct-variant recursion, struct-mediated recursion + COW,
+// struct-list-mediated recursion + COW, mutual recursion between two enums, existing
+// list-recursive `Column([UiNode<M>])`, generic recursive enums, and Option/Tuple/Map
+// mediated recursion.
+
+pub enum Op {
+    Leaf
+    Neg(Op)
+    Add(Op, Op)
+}
+
+pub enum NamedOp {
+    Lit { val: i64 }
+    Neg { inner: NamedOp }
+}
+
+pub struct ViaNode {
+    pub op: ViaOp
+    pub id: i64
+}
+
+pub enum ViaOp {
+    Leaf
+    Neg(ViaNode)
+}
+
+pub struct ListNode {
+    pub op: ListOp
+    pub id: i64
+}
+
+pub enum ListOp {
+    Leaf
+    Add([ListNode])
+}
+
+pub enum Expr {
+    Lit(i64)
+    Neg(Term)
+}
+
+pub enum Term {
+    One
+    Wrap(Expr)
+}
+
+pub enum UiNode<M> {
+    Empty
+    Item(str, M)
+    Column([UiNode<M>])
+}
+
+pub enum Chain<T> {
+    Nil
+    Cons(T, Chain<T>)
+}
+
+pub enum OptRec {
+    Leaf(i64)
+    Next(OptRec?)
+}
+
+pub enum TupRec {
+    Leaf(i64)
+    Pair((TupRec, i64))
+    Both((TupRec, TupRec))
+}
+
+pub enum MapRec {
+    Leaf(i64)
+    Branch({str: MapRec})
+}
+
+fn op_depth(n: Op) -> i64 {
+    return match n {
+        Op.Leaf => 1
+        Op.Neg(m) => 1 + op_depth(m)
+        Op.Add(a, b) => 1 + op_depth(a) + op_depth(b)
+    }
+}
+
+fn op_list_depth(xs: [Op]) -> i64 {
+    let mut total = 0
+    for x in xs {
+        total += op_depth(x)
+    }
+    return total
+}
+
+fn eval_named(n: NamedOp) -> i64 {
+    return match n {
+        NamedOp.Lit { val } => val
+        NamedOp.Neg { inner } => 0 - eval_named(inner)
+    }
+}
+
+fn via_sum(op: ViaOp) -> i64 {
+    return match op {
+        ViaOp.Leaf => 1
+        ViaOp.Neg(node) => node.id + via_sum(node.op)
+    }
+}
+
+fn sum_list_nodes(nodes: [ListNode]) -> i64 {
+    let mut total = 0
+    for node in nodes {
+        total += node.id + list_op_sum(node.op)
+    }
+    return total
+}
+
+fn list_op_sum(op: ListOp) -> i64 {
+    return match op {
+        ListOp.Leaf => 1
+        ListOp.Add(nodes) => sum_list_nodes(nodes)
+    }
+}
+
+fn eval_expr(e: Expr) -> i64 {
+    return match e {
+        Expr.Lit(v) => v
+        Expr.Neg(t) => 0 - eval_term(t)
+    }
+}
+
+fn eval_term(t: Term) -> i64 {
+    return match t {
+        Term.One => 1
+        Term.Wrap(e) => eval_expr(e) + 10
+    }
+}
+
+fn ui_sum_list(xs: [UiNode<i64>]) -> i64 {
+    let mut total = 0
+    for node in xs {
+        total += ui_count(node)
+    }
+    return total
+}
+
+fn ui_count(n: UiNode<i64>) -> i64 {
+    return match n {
+        UiNode.Empty => 1
+        UiNode.Item(s, m) => s.len() + m
+        UiNode.Column(xs) => ui_sum_list(xs)
+    }
+}
+
+fn chain_head<T>(c: Chain<T>, fallback: T) -> T {
+    return match c {
+        Chain.Nil => fallback
+        Chain.Cons(v, _) => v
+    }
+}
+
+fn chain_i64_sum(c: Chain<i64>) -> i64 {
+    return match c {
+        Chain.Nil => 0
+        Chain.Cons(v, rest) => v + chain_i64_sum(rest)
+    }
+}
+
+fn chain_str_len(c: Chain<str>) -> i64 {
+    return match c {
+        Chain.Nil => 0
+        Chain.Cons(s, rest) => s.len() + chain_str_len(rest)
+    }
+}
+
+fn opt_sum(o: OptRec) -> i64 {
+    return match o {
+        OptRec.Leaf(v) => v
+        OptRec.Next(maybe) => match maybe {
+            Some(inner) => 1 + opt_sum(inner)
+            none => 100
+        }
+    }
+}
+
+fn tup_sum(t: TupRec) -> i64 {
+    return match t {
+        TupRec.Leaf(v) => v
+        TupRec.Pair(p) => tup_sum(p.0) + p.1
+        TupRec.Both(p) => tup_sum(p.0) + tup_sum(p.1)
+    }
+}
+
+fn check_direct() -> str {
+    let a = Op.Neg(Op.Leaf)
+    let b = a
+    let c = Op.Add(a, Op.Neg(b))
+    let mut ops: [Op] = [Op.Leaf, Op.Neg(Op.Leaf)]
+    let ops_copy = ops
+    ops[0] = Op.Neg(Op.Neg(Op.Leaf))
+    ops.push(Op.Leaf)
+    return "direct {op_depth(c)} {op_list_depth(ops)} {op_list_depth(ops_copy)}"
+}
+
+fn check_named() -> str {
+    let a = NamedOp.Neg { inner: NamedOp.Lit { val: 7 } }
+    let b = NamedOp.Neg { inner: a }
+    return "named {eval_named(a)} {eval_named(b)}"
+}
+
+fn check_via_struct_cow() -> str {
+    let mut n1 = ViaNode {
+        op: ViaOp.Neg(ViaNode { op: ViaOp.Leaf, id: 10 }),
+        id: 20
+    }
+    let n2 = n1
+    n1.id = 40
+    n1.op = ViaOp.Leaf
+    return "via {via_sum(ViaOp.Neg(n1))} {via_sum(ViaOp.Neg(n2))}"
+}
+
+fn check_list_struct_cow() -> str {
+    let mut xs = [
+        ListNode { op: ListOp.Leaf, id: 2 },
+        ListNode { op: ListOp.Add([ListNode { op: ListOp.Leaf, id: 5 }]), id: 3 }
+    ]
+    let ys = xs
+    xs.push(ListNode { op: ListOp.Leaf, id: 7 })
+    return "list {list_op_sum(ListOp.Add(xs))} {list_op_sum(ListOp.Add(ys))}"
+}
+
+fn check_mutual() -> str {
+    let e1 = Expr.Neg(Term.Wrap(Expr.Neg(Term.One)))
+    let e2 = Expr.Neg(Term.Wrap(Expr.Lit(5)))
+    return "mutual {eval_expr(e1)} {eval_expr(e2)}"
+}
+
+fn check_ui_column() -> str {
+    let empty: UiNode<i64> = UiNode.Empty
+    let inner: UiNode<i64> = UiNode.Column([UiNode.Item("ab", 10), empty])
+    let root: UiNode<i64> = UiNode.Column([inner, UiNode.Item("cde", 20)])
+    return "ui {ui_count(root)}"
+}
+
+fn check_generic() -> str {
+    let nil_i: Chain<i64> = Chain.Nil
+    let ci = Chain.Cons(10, Chain.Cons(20, nil_i))
+    let nil_s: Chain<str> = Chain.Nil
+    let cs = Chain.Cons("hi", Chain.Cons("world", nil_s))
+    let head_s = chain_head(cs, "none")
+    return "generic {chain_i64_sum(ci)} {chain_head(ci, 0)} {chain_str_len(cs)} {head_s}"
+}
+
+fn check_opt() -> str {
+    let a = OptRec.Next(Some(OptRec.Leaf(5)))
+    let b = OptRec.Next(none)
+    return "opt {opt_sum(a) + opt_sum(b)}"
+}
+
+fn check_tup() -> str {
+    let t = TupRec.Both((TupRec.Pair((TupRec.Leaf(3), 4)), TupRec.Leaf(5)))
+    return "tup {tup_sum(t)}"
+}
+
+fn check_map_cow() -> str {
+    let mut inner_map: {str: MapRec} = {"x": MapRec.Leaf(4), "y": MapRec.Leaf(9)}
+    let inner_snap = inner_map
+    let sub: {str: MapRec} = {"z": MapRec.Leaf(15)}
+    inner_map["x"] = MapRec.Branch(sub)
+    let orig_x = match inner_snap["x"] {
+        MapRec.Leaf(v) => v
+        MapRec.Branch(_) => -1
+    }
+    let updated_x = match inner_map["x"] {
+        MapRec.Leaf(v) => v
+        MapRec.Branch(m) => match m["z"] {
+            MapRec.Leaf(v) => v
+            MapRec.Branch(_) => -1
+        }
+    }
+    let top = MapRec.Branch(inner_map)
+    let top_copy = top
+    let top_len = match top_copy {
+        MapRec.Leaf(_) => 0
+        MapRec.Branch(m) => m.len
+    }
+    return "map {orig_x} {updated_x} {top_len}"
+}
+
+pub fn main() {
+    println(check_direct())
+    println(check_named())
+    println(check_via_struct_cow())
+    println(check_list_struct_cow())
+    println(check_mutual())
+    println(check_ui_column())
+    println(check_generic())
+    println(check_opt())
+    println(check_tup())
+    println(check_map_cow())
+}
+
+test "recursive_enums_all_forms" {
+    assert check_direct() == "direct 6 6 3"
+    assert check_named() == "named -7 7"
+    assert check_via_struct_cow() == "via 41 31"
+    assert check_list_struct_cow() == "list 20 12"
+    assert check_mutual() == "mutual -9 -15"
+    assert check_ui_column() == "ui 36"
+    assert check_generic() == "generic 30 10 7 hi"
+    assert check_opt() == "opt 106"
+    assert check_tup() == "tup 12"
+    assert check_map_cow() == "map 4 15 2"
+}

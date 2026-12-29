@@ -441,7 +441,7 @@ fn multi_package_workspace_test_build_and_release_e2e_native_executables() {
     assert!(run_debug.status.success());
     assert_eq!(String::from_utf8_lossy(&run_debug.stdout).trim(), "55");
 
-    // 5. `avocet build --release` verifies MLIR->LLVM release pass & produces working binary.
+    // 5. `avocet build --release` compiles with LLVM & produces working binary.
     let out_rel = Command::new(avocet_bin())
         .args(["build", "--release"])
         .current_dir(&root)
@@ -454,7 +454,8 @@ fn multi_package_workspace_test_build_and_release_e2e_native_executables() {
         String::from_utf8_lossy(&out_rel.stderr)
     );
     assert!(rel_stdout.contains("[release]"));
-    assert!(rel_stdout.contains("MLIR->LLVM:"));
+    assert!(!rel_stdout.contains("MLIR->LLVM:"), "{rel_stdout}");
+    assert!(rel_stdout.contains("LLVM -O3:"), "{rel_stdout}");
 
     let rel_bin = root.join("target/release").join(exe_name);
     assert!(
@@ -2214,4 +2215,288 @@ test "cross-module generic with self-qualified fields passes strict audit" {
             "{flags:?}"
         );
     }
+}
+
+#[test]
+fn offline_and_frozen_preserve_git_lock_checksum_across_commands() {
+    let root = temp_workspace_dir("offline_git_lock_checksum");
+    let repo = root.join("dep_repo");
+    let app = root.join("app");
+
+    write_file(
+        &repo.join("Avocet.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+    );
+    write_file(
+        &repo.join("src/lib.avo"),
+        "pub fn answer() -> i64 { return 42 }\n",
+    );
+    for args in [
+        &["init", "--quiet", "--initial-branch=main"][..],
+        &["config", "user.email", "ci@avocet.dev"],
+        &["config", "user.name", "Avocet CI"],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "initial"],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("invoke git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let url = repo.to_string_lossy().replace('\\', "/");
+    let manifest_path = app.join("Avocet.toml");
+    let manifest_text = format!(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\ndep = {{ git = \"{url}\", branch = \"main\" }}\n"
+    );
+    write_file(&manifest_path, &manifest_text);
+    write_file(
+        &app.join("src/main.avo"),
+        "use dep\n\npub fn main() {\n    println(dep.answer())\n}\n",
+    );
+
+    let run_avocet = |args: &[&str]| {
+        Command::new(avocet_bin())
+            .args(args)
+            .current_dir(&app)
+            .output()
+            .expect("run avocet")
+    };
+
+    // Step 1: initial lock.
+    let step1 = run_avocet(&["pkg", "lock"]);
+    assert_eq!(
+        step1.status.code(),
+        Some(0),
+        "step 1 pkg lock failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&step1.stdout),
+        String::from_utf8_lossy(&step1.stderr)
+    );
+    let lock_path = app.join("Avocet.lock");
+    let expected_lock = fs::read(&lock_path).expect("read Avocet.lock");
+    let parsed_lock =
+        avocet_pkg::Lockfile::parse(std::str::from_utf8(&expected_lock).unwrap()).unwrap();
+    let dep_entry = parsed_lock
+        .packages
+        .iter()
+        .find(|pkg| pkg.name == "dep")
+        .expect("dep in lockfile");
+    assert!(
+        dep_entry.checksum.starts_with("sha256:") && dep_entry.checksum.len() == 71,
+        "unexpected dep checksum: {}",
+        dep_entry.checksum
+    );
+
+    // Steps 2..9 from the reproduction table: every command exits 0 and preserves Avocet.lock bytes.
+    let sequence: &[&[&str]] = &[
+        &["check", "--locked"],
+        &["check", "--frozen"],
+        &["check", "--offline"],
+        &["check", "--frozen"],
+        &["check", "--locked"],
+        &["pkg", "lock", "--check"],
+        &["pkg", "lock", "--check", "--verify-sources"],
+        &["check"],
+    ];
+    for (idx, args) in sequence.iter().copied().enumerate() {
+        let out = run_avocet(args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "step {} (`avocet {}`) failed:\nstdout: {}\nstderr: {}",
+            idx + 2,
+            args.join(" "),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            fs::read(&lock_path).unwrap(),
+            expected_lock,
+            "step {} (`avocet {}`) changed Avocet.lock bytes",
+            idx + 2,
+            args.join(" ")
+        );
+    }
+
+    // Declaration changes (manifest version and Git ref) reject --frozen with LOCK_OUT_OF_DATE
+    // without touching Avocet.lock.
+    for (label, changed) in [
+        (
+            "version",
+            manifest_text.replace("version = \"0.1.0\"", "version = \"0.2.0\""),
+        ),
+        (
+            "branch",
+            manifest_text.replace("branch = \"main\"", "branch = \"other\""),
+        ),
+    ] {
+        write_file(&manifest_path, &changed);
+        let frozen = run_avocet(&["check", "--frozen"]);
+        assert_eq!(
+            frozen.status.code(),
+            Some(2),
+            "expected --frozen to fail after {label} change"
+        );
+        let stderr = String::from_utf8_lossy(&frozen.stderr);
+        assert!(
+            stderr.contains("LOCK_OUT_OF_DATE"),
+            "{label} change stderr: {stderr}"
+        );
+        assert_eq!(fs::read(&lock_path).unwrap(), expected_lock);
+    }
+    write_file(&manifest_path, &manifest_text);
+
+    // A lockfile whose Git checksum is already empty is rejected by --offline and --frozen
+    // (never silently accepted or rewritten with an empty checksum), and recovered online.
+    let mut empty_checksum_lock = parsed_lock;
+    empty_checksum_lock
+        .packages
+        .iter_mut()
+        .find(|pkg| pkg.name == "dep")
+        .unwrap()
+        .checksum = String::new();
+    let empty_lock_bytes = empty_checksum_lock.to_toml_string().into_bytes();
+    fs::write(&lock_path, &empty_lock_bytes).unwrap();
+
+    for args in [&["check", "--offline"][..], &["check", "--frozen"]] {
+        let out = run_avocet(args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected `{}` to fail on empty Git checksum",
+            args.join(" ")
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("LOCK_OUT_OF_DATE"),
+            "`{}` stderr: {stderr}",
+            args.join(" ")
+        );
+        assert_eq!(fs::read(&lock_path).unwrap(), empty_lock_bytes);
+    }
+
+    let recover = run_avocet(&["pkg", "lock"]);
+    assert_eq!(
+        recover.status.code(),
+        Some(0),
+        "online recovery failed:\n{}",
+        String::from_utf8_lossy(&recover.stderr)
+    );
+    assert_eq!(fs::read(&lock_path).unwrap(), expected_lock);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn offline_and_frozen_preserve_git_lock_checksum_in_workspace() {
+    let root = temp_workspace_dir("offline_git_lock_workspace");
+    let repo = root.join("dep_repo");
+    let ws = root.join("ws");
+
+    write_file(
+        &repo.join("Avocet.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+    );
+    write_file(
+        &repo.join("src/lib.avo"),
+        "pub fn bonus() -> i64 { return 21 }\n",
+    );
+    for args in [
+        &["init", "--quiet", "--initial-branch=main"][..],
+        &["config", "user.email", "ci@avocet.dev"],
+        &["config", "user.name", "Avocet CI"],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "initial"],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("invoke git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let url = repo.to_string_lossy().replace('\\', "/");
+    write_file(
+        &ws.join("Avocet.toml"),
+        "[workspace]\nmembers = [\"packages/lib\", \"packages/app\"]\ndefault-member = \"packages/app\"\n",
+    );
+    write_file(
+        &ws.join("packages/lib/Avocet.toml"),
+        &format!(
+            "[package]\nname = \"lib\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n\n[dependencies]\ndep = {{ git = \"{url}\", branch = \"main\" }}\n"
+        ),
+    );
+    write_file(
+        &ws.join("packages/lib/src/lib.avo"),
+        "use dep\n\npub fn total() -> i64 {\n    return dep.bonus() * 2\n}\n",
+    );
+    let app_manifest = ws.join("packages/app/Avocet.toml");
+    let app_manifest_text = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n";
+    write_file(&app_manifest, app_manifest_text);
+    write_file(
+        &ws.join("packages/app/src/main.avo"),
+        "use lib\n\npub fn main() {\n    println(lib.total())\n}\n",
+    );
+
+    let run_avocet = |args: &[&str]| {
+        Command::new(avocet_bin())
+            .args(args)
+            .current_dir(&ws)
+            .output()
+            .expect("run avocet")
+    };
+
+    let locked = run_avocet(&["pkg", "lock"]);
+    assert_eq!(
+        locked.status.code(),
+        Some(0),
+        "workspace pkg lock failed:\n{}",
+        String::from_utf8_lossy(&locked.stderr)
+    );
+    let lock_path = ws.join("Avocet.lock");
+    let expected_lock = fs::read(&lock_path).unwrap();
+
+    for args in [
+        &["check", "--locked"][..],
+        &["check", "--frozen"],
+        &["check", "--offline"],
+        &["run", "--frozen"],
+        &["pkg", "lock", "--check", "--verify-sources"],
+    ] {
+        let out = run_avocet(args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "workspace `avocet {}` failed:\nstdout: {}\nstderr: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if args == ["run", "--frozen"] {
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+        }
+        assert_eq!(fs::read(&lock_path).unwrap(), expected_lock);
+    }
+
+    write_file(
+        &app_manifest,
+        &app_manifest_text.replace("version = \"0.1.0\"", "version = \"0.2.0\""),
+    );
+    let stale_frozen = run_avocet(&["check", "--frozen"]);
+    assert_eq!(stale_frozen.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&stale_frozen.stderr).contains("LOCK_OUT_OF_DATE"));
+    assert_eq!(fs::read(&lock_path).unwrap(), expected_lock);
+
+    let _ = fs::remove_dir_all(&root);
 }

@@ -18,7 +18,7 @@
 | [0012](0012-llvm-list-tbaa.md) | LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다 |
 | [0013](0013-sort-merge-element-moves.md) | `sort_by` 병합은 힙 원소를 참조 카운트 없이 옮긴다 |
 | [0014](0014-list-index-write-bounds.md) | 리스트 읽기와 쓰기에 같은 범위 실패 계약을 적용한다 |
-| [0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 모듈별 네이티브 선택 요약을 재사용한다 (검토 중) |
+| [0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 모듈별 네이티브 선택 요약을 재사용한다 |
 | [0016](0016-mcp-project-index-cache.md) | MCP 프로젝트 인덱스 의존성 입력을 서버 수명 안에서 재사용한다 |
 | [0017](0017-defer-lang-2-until-iteration-rfc-review.md) | RFC-0017 검토까지 LANG-2를 보류한다 (검토 중) |
 | [0018](0018-generic-map-value-storage.md) | Map 값은 공통 descriptor와 typed 소유권 계약으로 저장한다 |
@@ -31,3 +31,7 @@
 | [0025](0025-unified-value-storage-and-release.md) | 네이티브 값의 저장과 해제 분류를 공통 ReleasePlan으로 단일화한다 |
 | [0026](0026-strict-llvm-release-policy-and-async-lowering.md) | 호스트 Release 빌드를 기본 fail-closed LLVM으로 전환하고 명시적 Cranelift 폴백 옵션을 둔다 |
 | [0027](0027-declarative-native-builds.md) | 패키지의 C 소스는 선언형으로 소스 밖에서 빌드한다 |
+| [0028](0028-contract-clause-calls.md) | 계약식에는 판정된 함수와 순수한 내장 연산을 허용한다 |
+| [0029](0029-associated-function-calls.md) | 사용자 타입의 연관 함수를 타입 이름으로 호출한다 |
+| [0030](0030-trait-contract-inheritance.md) | 트레이트 메서드의 계약을 구현 메서드가 물려받는다 |
+| [0031](0031-struct-field-visibility.md) | 구조체의 비공개 필드는 정의 모듈에서만 접근한다 |

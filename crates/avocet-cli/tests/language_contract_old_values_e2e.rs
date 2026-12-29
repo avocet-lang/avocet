@@ -1,4 +1,4 @@
-//! Native entry snapshots, checked evaluation, and WASM's current target diagnostic.
+//! Entry snapshots and their checked evaluation in every backend.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -211,7 +211,7 @@ fn check_values(dir: &Path, mut command: Command) -> Output {
 fn check_traps(dir: &Path, traps: &[(&str, &str)], mut run: impl FnMut() -> Command) {
     for (case, code) in traps {
         let output = run_case(&mut run(), dir, case);
-        assert_eq!(output.status.code(), Some(101), "{case}: {output:?}");
+        assert!(!output.status.success(), "{case}: {output:?}");
         assert!(stdout(&output).is_empty(), "{case}: {output:?}");
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(code),
@@ -321,34 +321,6 @@ fn old_contracts_aot() {
 #[cfg(feature = "mlir")]
 #[test]
 fn old_contracts_wasm() {
-    let dir = scratch("wasm");
-    let source = dir.join("wasm.avo");
-    let wasm = dir.join("wasm.wasm");
-    fs::write(&source, "fn f(n: i64) -> i64\n    ensures result == old(n)\n{ return n }\npub fn main() { println(f(42)) }\n").unwrap();
-    let check = avocet()
-        .args(["check", "--target=wasm32-wasip2"])
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert_eq!(check.status.code(), Some(1), "{check:?}");
-    assert!(stdout(&check).contains("E4017"), "{check:?}");
-    let build = || {
-        avocet()
-            .args(["build", "--target=wasm32-wasip2"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&wasm)
-            .output()
-            .unwrap()
-    };
-    let rejected = build();
-    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
-    assert!(
-        String::from_utf8_lossy(&rejected.stderr).contains("avocet.old"),
-        "{rejected:?}"
-    );
-    assert!(!wasm.exists());
-
     let available = Command::new("wasmtime")
         .arg("--version")
         .output()
@@ -357,18 +329,31 @@ fn old_contracts_wasm() {
         available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
         "Wasmtime CLI is required"
     );
-    if available {
-        let control = fs::read_to_string(&source).unwrap().replace("old(n)", "n");
-        fs::write(&source, control).unwrap();
-        let output = build();
-        assert!(output.status.success(), "{output:?}");
-        let output = Command::new("wasmtime")
-            .args(["run", "-C", "cache=n"])
-            .arg(wasm.with_extension("component.wasm"))
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(stdout(&output), "42\n");
+    if !available {
+        return;
     }
+    let dir = scratch("wasm");
+    let source = dir.join("cases.avo");
+    let wasm = dir.join("cases.wasm");
+    // The target has no timer.
+    fs::write(&source, SOURCE.replace("    task.sleep_ms(1)\n", "")).unwrap();
+    let build = avocet()
+        .args(["build", "--target=wasm32-wasip2"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&wasm)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{build:?}");
+    let run = || {
+        let mut command = Command::new("wasmtime");
+        command
+            .args(["run", "-C", "cache=n"])
+            .arg(wasm.with_extension("component.wasm"));
+        command
+    };
+    check_values(&dir, run());
+    check_traps(&dir, &CONTRACT_TRAPS, run);
+    check_traps(&dir, &ARITHMETIC_TRAPS, run);
     fs::remove_dir_all(dir).unwrap();
 }

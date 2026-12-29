@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-25
+last-reviewed: 2026-12-30
 related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 ---
 
@@ -13,19 +13,20 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Overview
 
-[리스트 읽기·쓰기 범위 위반](../../adr/0014-list-index-write-bounds.md)은 공통 CFG의 원본 대괄호 위치와 인덱스·길이를 전달한다. AOT 헬퍼는 101로 종료한다. JIT는 같은 인자를 스레드별로 보관하고 기존 트랩 전파 경로로 호스트에 복귀해 [AI-JSON 진단](../../../crates/avocet-codegen-cranelift/src/runtime.rs)을 생성한다. [회귀 테스트](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)
+[리스트 읽기·쓰기 범위 위반](../../adr/0014-list-index-write-bounds.md)은 공통 CFG의 원본 대괄호 위치와 인덱스·길이를 전달한다. AOT 헬퍼는 101로 종료한다. JIT는 기존 트랩 전파 경로로 호스트에 복귀하고, 모든 테스트가 끝난 뒤 [진단](../../../crates/avocet-codegen-cranelift/src/runtime.rs)을 만든다. [회귀 테스트](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)
 
 `test`의 JIT와 Debug의 AOT를 담당하고, Release에서 LLVM이 하강하지 못하는 함수를 만든다. JIT와 AOT는 같은 하강 코드를 사용하며 결과를 메모리에 올리는지 오브젝트로 쓰는지만 다르다.
 
 ## Algorithms
 
-- **소유권 CFG 단일 경로.** 모든 사용자 함수·메서드·`test` 본문을 소유권 분석이 끝난 CFG MIR로만 하강한다. `requires`/`ensures`/`old(...)` 계약은 독립 네이티브 계약 래퍼(`jit_contracts.rs`)가 감싸고, `std.par`의 SIMD·GPU·스칼라 커널은 CFG 안에서 직접 하강한다(`jit_par.rs`). 레거시 트리 방출기는 제거했다. 내장 함수 `std.par.zip_map`의 `requires`는 래퍼 없이 호출 앞의 MIR `check_requires`로 검사한다.
-- **계약 스냅샷 소유권.** [계약 래퍼](../../../crates/avocet-codegen-cranelift/src/jit_contracts.rs)는 `requires` 뒤에 발생 위치별 `old(...)` 값을 평가하고, 관리형 값의 참조를 본문 호출과 `ensures` 검사 동안 보유한다. 정상 반환과 취소, JIT 트랩에서 공통 해제 계획을 사용한다. 취소로 완료되지 않은 비동기 본문은 사후 조건을 검사할 반환값이 없다. [LLVM 하강](llvm.md#계약의-진입-스냅샷) · [백엔드 회귀](../../../crates/avocet-cli/tests/language_contract_old_values_e2e.rs)
-- **JIT.** `test` 블록을 실행한다. 런타임 함수는 프로세스 안의 심볼로 등록하고, C 라이브러리는 실행할 때 연다. JIT 코드 할당은 서로 가까운 주소를 보장하지 않으므로 함수 참조를 근접 배치로 취급하지 않는다. x86-64에서는 주소 크기 재배치를 사용해 32비트 상대 호출의 거리 제한을 피한다. [재배치 회귀 테스트](../../../crates/avocet-codegen-cranelift/src/jit.rs)
+- **소유권 CFG 단일 경로.** 모든 사용자 함수·메서드·`test` 본문을 소유권 분석이 끝난 CFG MIR로만 하강한다. `requires`/`ensures`/`old(...)`도 [MIR 함수](../mir/contract-clauses.md)로 하강하고, `std.par`의 SIMD·GPU·스칼라 커널은 CFG 안에서 직접 하강한다([`support/par.rs`](../../../crates/avocet-codegen-cranelift/src/support/par.rs)). 레거시 트리 방출기는 제거했다. 내장 함수 `std.par.zip_map`의 `requires`는 래퍼 없이 호출 앞의 MIR `check_requires`로 검사한다.
+- **계약 래퍼.** `requires`만 있고 인자를 제자리에서 갱신하는 함수는 호출이 없는 본문 경로를 쓴다. [`support/contracts.rs`](../../../crates/avocet-codegen-cranelift/src/support/contracts.rs)의 래퍼가 본문 앞에서 `requires`를 검사한다. 다른 계약은 모두 CFG에서 검사한다.
+- **JIT.** `test` 블록을 실행한다. 런타임 함수는 프로세스 안의 심볼로 등록하고([`jit/symbols.rs`](../../../crates/avocet-codegen-cranelift/src/jit/symbols.rs)), C 라이브러리는 실행할 때 연다. JIT 코드 할당은 서로 가까운 주소를 보장하지 않으므로 함수 참조를 근접 배치로 취급하지 않는다. x86-64에서는 주소 크기 재배치를 사용해 32비트 상대 호출의 거리 제한을 피한다. [재배치 회귀 테스트](../../../crates/avocet-codegen-cranelift/src/jit/far_module.rs)
 - **AOT.** 재배치 가능한 오브젝트와 문자열 구역을 만들고 시스템 링커로 런타임과 묶는다.
 - **작업 공간 오브젝트.** 빌드 전 네이티브 검사가 구한 내보내기(`native_codegen_selection`)를 `BuildOptions::native_exports`로 받으면, 모든 모듈이 수렴한 내보내기를 보므로 모듈을 한 번씩 CPU 수만큼 병렬로 컴파일한다. 받지 않으면(명시한 네이티브 타깃 등) 의존 순서대로 컴파일하고, 뒤 모듈의 내보내기를 부르는 모듈을 수렴할 때까지 다시 컴파일한다. 두 방식의 오브젝트는 미정의 심볼의 선언 순서만 다르다.
 - **네이티브 검사의 고정점.** 제네릭 본문이 있으면 내보내기가 바뀌지 않을 때까지 모든 모듈을 다시 선택한다. 두 번째 패스부터는 호출하는 이름들의 가져온 내보내기·함수·메서드가 지난 선택과 같은 모듈을 다시 선택하지 않는다. 선택은 가져온 항목을 호출 대상 이름으로만 읽는다.
-- **쓰지 않는 결과의 적재 제거.** 런타임 함수가 out 슬롯에 돌려준 값을 프로그램이 버려도 하강 코드는 그 값을 읽고, Cranelift 0.116은 결과를 쓰지 않는 적재도 기계어로 만든다. 그래서 CFG 본문의 CLIF를 완성한 뒤 [`jit_unused_loads.rs`](../../../crates/avocet-codegen-cranelift/src/jit_unused_loads.rs)가 쓰이지 않는 적재와 그 결과만 쓰던 순수 명령을 제거한다. 대상은 함수 자신의 스택 슬롯 범위 안을 읽는 적재뿐이다. 다른 메모리의 적재는 트랩할 수 있으므로 남긴다. 함수 캐시의 키는 제거한 뒤의 CLIF로 계산하므로 캐시 신원은 바뀌지 않는다. LLVM은 `-O3`가 같은 적재를 제거한다.
+- **값 슬롯.** 지역 변수와 임시 값마다 [`cfg/slots.rs`](../../../crates/avocet-codegen-cranelift/src/cfg/slots.rs)의 슬롯을 하나 둔다. 쓰기가 한 번이고 그 쓰기가 모든 읽기를 지배하면 SSA `Value`를 그대로 보관하고, 나머지만 Cranelift `Variable`로 만든다. Cranelift 0.116은 변수마다 블록 번호까지의 표를 가지므로, 중간 결과를 모두 변수로 만들면 긴 함수의 시간과 메모리가 길이의 제곱으로 는다([측정](../../reports/benchmarks/large-function-policy-windows.md)). 대입 밖에서 값을 바꾸는 곳(복합 대입, 쓰기 시 복사, 호출 뒤에 다시 읽는 `mut` 인자, 합친 재사용 토큰)은 모두 두 번째 쓰기로 센다. 비동기 본문은 중단할 때 모든 값을 프레임에 저장하고 되읽으므로 전부 변수다.
+- **쓰지 않는 결과의 적재 제거.** 런타임 함수가 out 슬롯에 돌려준 값을 프로그램이 버려도 하강 코드는 그 값을 읽고, Cranelift 0.116은 결과를 쓰지 않는 적재도 기계어로 만든다. 그래서 CFG 본문의 CLIF를 완성한 뒤 [`support/unused_loads.rs`](../../../crates/avocet-codegen-cranelift/src/support/unused_loads.rs)가 쓰이지 않는 적재와 그 결과만 쓰던 순수 명령을 제거한다. 대상은 함수 자신의 스택 슬롯 범위 안을 읽는 적재뿐이다. 다른 메모리의 적재는 트랩할 수 있으므로 남긴다. 함수 캐시의 키는 제거한 뒤의 CLIF로 계산하므로 캐시 신원은 바뀌지 않는다. LLVM은 `-O3`가 같은 적재를 제거한다.
 - **풀 호출 지점과 쓰기 시 복사의 본 경로.** Cranelift 0.116은 분기 확률을 모르므로 드문 경로를 cold 블록으로 표시해 본 경로가 점프 없이 이어지게 한다. 풀 ID 검사는 상태가 0이 아닐 때만 cold 블록으로 가고, 결과 `bool`은 분기 전에 계산해 합류 블록에 매개변수를 두지 않는다. 쓰기 시 복사는 공유된 객체를 복사하는 경로 전체(성공·실패)가 cold이고, 실패하면 합류하지 않고 트랩으로 반환하며, 이전 객체를 먼저 놓은 뒤 복사본을 읽어 두 값이 함께 살아 있지 않게 한다. 128비트 ID는 `isplit`으로 두 워드로 나눈다. trivial 1-word 원소의 `Pool.set`은 [단어 진입점](../memory/pool-and-handle.md#performance-considerations)을 부르고 `ARENA_INVALID`만 트랩으로 보낸다. [hotfix](../../hotfix/completed/2026-12-25-value-storage-performance-regressions.md)
 - **증분 컴파일.** 함수마다 위치를 제외한 MIR의 지문을 계산하고, `(모듈, 심볼, 지문)`으로 오브젝트를 기억한다. 바뀐 함수만 다시 만든다.
 
@@ -38,13 +39,15 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 - 옵션과 `Result`는 레코드 필드, 튜플 원소, 리스트 원소, enum 페이로드, 다른 옵션·`Result`의 페이로드에서도 자신의 상자(payload가 한 워드면 16바이트, 두 워드면 24바이트)를 가리키는 한 워드다(`none`은 0). `Id<T>?`는 상자 없이 두 워드를 차지한다. 소유자의 스캐너는 그 상자를 상자 타입의 스캐너로 해제한다.
 - 레코드·튜플·태그 상자는 필드 정렬과 관계없이 8바이트 정렬로 할당하고 해제한다. 쓰기 시 복사도 같다.
 - 레코드의 튜플 필드는 바인딩이 만든 워드 튜플을 가리킨다. 좁은 정수 원소도 워드로 저장하고 읽는다.
+- 값을 바꾸는 하강 코드를 추가하면 `cfg/slots.rs`의 `for_each_update`에도 추가한다. 빠뜨리면 `Value` 슬롯의 두 번째 쓰기에서 컴파일러가 중단되고, 지배하지 않는 읽기는 Cranelift 검증기가 거부한다.
 - JIT와 AOT의 관찰 가능한 결과가 같다.
+- JIT 트랩은 진단에 쓸 실행 시점의 값(호출 위치, 리스트 인덱스·길이·위치, 시프트 횟수, `clamp` 경계)을 `Trap` 하나에 담는다. 트랩이 난 스레드가 그 자리에서 담고, 태스크와 테스트의 경계에서는 `Trap` 전체를 넘긴다. 진단은 다른 스레드에서 다른 테스트가 끝난 뒤 만들므로 스레드 지역 상태를 읽지 않는다. [회귀 테스트](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)
 - 지문에는 코드에 영향을 주는 모든 입력이 들어간다. 소스 위치는 들어가지 않는다.
-- 호스트 대상의 `check`, `run`, `build`는 [공통 사전 검사](../../../crates/avocet-codegen-cranelift/src/jit_project.rs)에서 모듈별 선택 결과가 안정될 때까지 분석한다. 지원되는 FBIP 경로를 포함해 사용할 수 있는 경로가 없는 본문은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)에 따라 `E4017`로 보고한다.
+- 호스트 대상의 `check`, `run`, `build`는 [공통 사전 검사](../../../crates/avocet-codegen-cranelift/src/support/project.rs)에서 모듈별 선택 결과가 안정될 때까지 분석한다. 지원되는 FBIP 경로를 포함해 사용할 수 있는 경로가 없는 본문은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)에 따라 `E4017`로 보고한다.
 
 ## Testing and Verification
 
-[`crates/avocet-codegen-cranelift/tests`](../../../crates/avocet-codegen-cranelift/tests)가 JIT, AOT, FFI, 증분 빌드를 검사한다. CI는 같은 테스트 일부를 ASAN에서 실행한다. [`language_ui_fixtures_and_native_values_e2e.rs`](../../../crates/avocet-cli/tests/language_ui_fixtures_and_native_values_e2e.rs)는 `tests/ui/pass`의 모든 픽스처를 엄격 할당 감사로 실행하고, 리터럴 패턴과 중첩 옵션·`Result` 픽스처를 `run`·Debug·Release에서 비교한다. 버린 결과의 부작용·오류 검사·해제는 [`memory_pool_id_layout_e2e.rs`](../../../crates/avocet-cli/tests/memory_pool_id_layout_e2e.rs)와 [`discarded_results.avo`](../../../tests/llvm_values/discarded_results.avo)가 검사한다.
+[`crates/avocet-codegen-cranelift/tests`](../../../crates/avocet-codegen-cranelift/tests)가 JIT, AOT, FFI, 증분 빌드를 검사한다. CI는 같은 테스트 일부를 ASAN에서 실행한다. [`language_ui_fixtures_and_native_values_e2e.rs`](../../../crates/avocet-cli/tests/language_ui_fixtures_and_native_values_e2e.rs)는 `tests/ui/pass`의 모든 픽스처를 엄격 할당 감사로 실행하고, 리터럴 패턴과 중첩 옵션·`Result` 픽스처를 `run`·Debug·Release에서 비교한다. 버린 결과의 부작용·오류 검사·해제는 [`memory_pool_id_layout_e2e.rs`](../../../crates/avocet-cli/tests/memory_pool_id_layout_e2e.rs)와 [`discarded_results.avo`](../../../tests/llvm_values/discarded_results.avo)가 검사한다. 어떤 값이 변수로 남는지는 `cfg/slots.rs`의 단위 테스트가 확인한다.
 
 ## Implementation Status
 
@@ -53,6 +56,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 ## Known Limitations
 
 - `Map.get`·`remove`, `Pool.get`·`remove`, `List.pop`의 결과는 버려도 `Optional`을 만드는 데 쓰이므로 적재와 상자 할당이 남는다.
+- 여러 번 쓰는 변수는 여전히 변수×블록 크기의 표를 만든다. 반복문이 많은 함수는 반복문마다 유도 변수가 하나 남는다.
 - 반복문 머리를 정렬하지 않고 Intel JCC erratum(32바이트 경계를 걸치는 분기)도 피하지 않는다. 그래서 그 영향을 받는 CPU(예: Coffee Lake)에서는 같은 반복문이 함수 위치만 바뀌어도 6~15% 느려지거나 빨라진다. Cranelift 측정은 위치를 바꾼 여러 빌드로 판단한다.
 - 개발 트리에서 링커는 `debug`와 `release` 중 최근에 수정된 런타임을 고른다. 성능을 측정할 때는 `AVOCET_RT_DIR`을 지정한다.
 - 작업 공간 빌드 캐시의 키, 무효화, 경고 재출력은 [DESIGN-TOOL-005](../tooling/workspace-build-cache.md)가 정한다. 빌드 사이에 유지되는 함수 캐시는 [DESIGN-CG-007](object-cache.md)이 정한다.

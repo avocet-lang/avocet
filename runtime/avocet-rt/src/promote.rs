@@ -1,277 +1,83 @@
-//! Iterative Object-Tree Atomic RC Promotion (`kind = 00 -> 01`) for `avocet-rt`
-//! (Week 26, RFC-0001 §4.2).
+//! Promotion of a value to atomic reference counts (`kind = 00 -> 01`) when it crosses a task
+//! boundary (RFC-0001 §4.2, ADR-0025 Q3).
 //!
-//! When an Avocet heap object crosses a `task.scope` `s.spawn` thread boundary, the
-//! compiler emits a promotion boundary call that transitions the object and every
-//! reachable heap child from `HeaderKind::ThreadLocal` (`00`) to `HeaderKind::SharedAtomic` (`01`).
+//! The compiler describes the captured type with a table of words, and the runtime walks the
+//! value with it. The table is a graph: a recursive type refers back to its own node.
 //!
-//! ## Key Properties
+//! | Node | Words |
+//! | --- | --- |
+//! | Leaf | `[0]`: only the header, for a string, a list of scalars or a runtime handle |
+//! | List | `[1, child]`: every element is a pointer to a value of node `child` |
+//! | Fields | `[2, count, (offset, child)...]`: the pointers at these byte offsets |
+//! | Variants | `[3, count, fields...]`: the `Fields` node of each tag, or `0` for a tag without pointers |
 //!
-//! - **O(1) stack depth**: Uses a thread-local worklist (`PROMOTE_WORKLIST`) so promoting a
-//!   1,000,000-node linked list or deep tree never overflows the OS call stack.
-//! - **O(1) short-circuiting**: Objects already marked `SharedAtomic` (`01`) or `StaticConst`
-//!   (`10`) are skipped immediately without traversing their subtrees (since promotion is
-//!   monotone and every descendant of a `SharedAtomic` object is already atomic or static).
-//! - **TSAN-clean**: Every `00 -> 01` transition uses `ObjHeader::promote_to_atomic` with
-//!   `Ordering::AcqRel` before the object is published across the `task.scope` spawn edge.
+//! A node is named by the index of its first word, and the root is at index 0. `Variants` reads
+//! the tag from the first word of the box. Null pointers (`none`) are skipped.
+//!
+//! - The walk does not stop at an atomic object. An object stays atomic when its task scope ends,
+//!   and an update in place can then store thread-local children in it.
+//! - A worklist replaces recursion, so deep values do not overflow the stack.
+//! - An object with several references is visited once, so shared parts are not walked again.
 
-use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 
 use crate::alloc::header_ptr_const;
 use crate::collections::list_elems_raw;
 use crate::header::HeaderKind;
 
-/// Type-specific child pointer scanner invoked during atomic RC promotion.
-///
-/// The scanner inspects owned RC child pointers inside `payload_ptr` and calls
-/// [`avocet_promote_enqueue_child`] for each non-null child pointer.
-pub type PromoteScanFn = unsafe extern "C" fn(payload_ptr: *mut u8);
+/// Node kinds of a promotion table.
+pub const PROMOTE_LEAF: i64 = 0;
+pub const PROMOTE_LIST: i64 = 1;
+pub const PROMOTE_FIELDS: i64 = 2;
+pub const PROMOTE_VARIANTS: i64 = 3;
 
-#[derive(Copy, Clone)]
-struct PromoteEntry {
-    payload_ptr: *mut u8,
-    scan: Option<PromoteScanFn>,
-}
-
-/// Thread-local telemetry for atomic RC object-tree promotion.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct PromoteStats {
-    pub promoted_nodes: u64,
-    pub already_atomic_skips: u64,
-    pub static_const_skips: u64,
-    pub max_worklist_len: usize,
-}
-
-thread_local! {
-    static PROMOTE_WORKLIST: RefCell<Vec<PromoteEntry>> = const { RefCell::new(Vec::new()) };
-    static IS_PROMOTING: Cell<bool> = const { Cell::new(false) };
-    static PROMOTE_STATS: Cell<PromoteStats> = const { Cell::new(PromoteStats {
-        promoted_nodes: 0,
-        already_atomic_skips: 0,
-        static_const_skips: 0,
-        max_worklist_len: 0,
-    }) };
-}
-
-/// Returns a snapshot of the current thread's atomic promotion telemetry.
-pub fn promote_stats() -> PromoteStats {
-    PROMOTE_STATS.with(Cell::get)
-}
-
-/// Resets the current thread's atomic promotion telemetry to zero.
-pub fn reset_promote_stats() {
-    PROMOTE_STATS.with(|s| s.set(PromoteStats::default()));
-}
-
-#[inline]
-fn try_promote_header(payload_ptr: *mut u8) -> bool {
-    if payload_ptr.is_null() {
-        return false;
-    }
-    let hdr = unsafe { &*header_ptr_const(payload_ptr) };
-    match hdr.kind() {
-        HeaderKind::ThreadLocal => {
-            if hdr.promote_to_atomic() {
-                PROMOTE_STATS.with(|s| {
-                    let mut st = s.get();
-                    st.promoted_nodes += 1;
-                    s.set(st);
-                });
-                true
-            } else {
-                PROMOTE_STATS.with(|s| {
-                    let mut st = s.get();
-                    st.already_atomic_skips += 1;
-                    s.set(st);
-                });
-                false
-            }
-        }
-        HeaderKind::SharedAtomic => {
-            PROMOTE_STATS.with(|s| {
-                let mut st = s.get();
-                st.already_atomic_skips += 1;
-                s.set(st);
-            });
-            false
-        }
-        HeaderKind::StaticConst | HeaderKind::Reserved => {
-            PROMOTE_STATS.with(|s| {
-                let mut st = s.get();
-                st.static_const_skips += 1;
-                s.set(st);
-            });
-            false
-        }
-    }
-}
-
-#[inline]
-fn push_worklist(entry: PromoteEntry) {
-    PROMOTE_WORKLIST.with(|w| {
-        let mut list = w.borrow_mut();
-        list.push(entry);
-        let len = list.len();
-        PROMOTE_STATS.with(|s| {
-            let mut st = s.get();
-            if len > st.max_worklist_len {
-                st.max_worklist_len = len;
-                s.set(st);
-            }
-        });
-    });
-}
-
-#[inline]
-fn pop_worklist() -> Option<PromoteEntry> {
-    PROMOTE_WORKLIST.with(|w| w.borrow_mut().pop())
-}
-
-/// Enqueues a child heap object onto the thread-local promotion worklist if it is non-null
-/// and transitions from `ThreadLocal` (`00`) to `SharedAtomic` (`01`).
-///
-/// Called by compiler-generated type-specific [`PromoteScanFn`] scanners.
+/// Promotes `value` and everything it owns, and returns the number of objects that changed
+/// from thread-local to atomic.
 ///
 /// # Safety
-/// `child_ptr` must be null or a valid Avocet heap/static payload pointer.
+/// `value` must be null or a live Avocet payload pointer, and `table` a promotion table of its
+/// type. No other thread may count references to a thread-local part of the value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_promote_enqueue_child(
-    child_ptr: *mut u8,
-    scan: Option<PromoteScanFn>,
-) {
-    if try_promote_header(child_ptr) && scan.is_some() {
-        push_worklist(PromoteEntry {
-            payload_ptr: child_ptr,
-            scan,
-        });
-    }
-}
-
-/// Promotes `payload_ptr` and all reachable RC-managed descendants from `ThreadLocal` (`00`)
-/// to `SharedAtomic` (`01`) iteratively in **O(1)** stack depth.
-///
-/// Returns the total number of objects transitioned from `00` to `01` by this call.
-///
-/// # Safety
-/// `payload_ptr` must be null or a valid Avocet heap/static payload pointer compatible with `scan`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_promote_tree(
-    payload_ptr: *mut u8,
-    scan: Option<PromoteScanFn>,
-) -> usize {
-    if !try_promote_header(payload_ptr) {
-        return 0;
-    }
-
-    let start_promoted = PROMOTE_STATS.with(|s| s.get().promoted_nodes);
-    if scan.is_some() {
-        push_worklist(PromoteEntry { payload_ptr, scan });
-    }
-
-    // Re-entrancy guard: if invoked inside an active promotion loop, let the outer loop drain.
-    let already_promoting = IS_PROMOTING.with(|flag| {
-        if flag.get() {
-            true
+pub unsafe extern "C" fn avocet_promote_value(value: *mut u8, table: *const i64) -> usize {
+    let word = |at: usize| unsafe { *table.add(at) };
+    let mut promoted = 0;
+    let mut visited = HashSet::new();
+    let mut work = vec![(value, 0)];
+    while let Some((object, node)) = work.pop() {
+        if object.is_null() {
+            continue;
+        }
+        // SAFETY: a non-null pointer of the walk is a live object, by the contract above.
+        let header = unsafe { &*header_ptr_const(object) };
+        if header.kind() == HeaderKind::StaticConst {
+            continue;
+        }
+        promoted += usize::from(header.promote_to_atomic());
+        let kind = word(node);
+        if kind == PROMOTE_LEAF || (header.ref_count() > 0 && !visited.insert(object)) {
+            continue;
+        }
+        if kind == PROMOTE_LIST {
+            let child = word(node + 1) as usize;
+            let elems = unsafe { list_elems_raw(object) };
+            work.extend(elems.iter().map(|&elem| (elem as usize as *mut u8, child)));
+            continue;
+        }
+        let fields = if kind == PROMOTE_VARIANTS {
+            let tag = unsafe { *(object as *const i64) } as usize;
+            debug_assert!(tag < word(node + 1) as usize);
+            match word(node + 2 + tag) as usize {
+                0 => continue,
+                fields => fields,
+            }
         } else {
-            flag.set(true);
-            false
-        }
-    });
-    if already_promoting {
-        return 1;
-    }
-
-    while let Some(entry) = pop_worklist() {
-        if let Some(child_scan) = entry.scan {
-            // SAFETY: `entry.payload_ptr` is a live object whose header was just promoted.
-            unsafe { child_scan(entry.payload_ptr) };
+            node
+        };
+        for field in 0..word(fields + 1) as usize {
+            let offset = word(fields + 2 + 2 * field) as usize;
+            let child = word(fields + 3 + 2 * field) as usize;
+            work.push((unsafe { *(object.add(offset) as *const *mut u8) }, child));
         }
     }
-
-    IS_PROMOTING.with(|flag| flag.set(false));
-    let end_promoted = PROMOTE_STATS.with(|s| s.get().promoted_nodes);
-    // Include the root node itself (which incremented `promoted_nodes` before `start_promoted`).
-    (end_promoted - start_promoted) as usize + 1
-}
-
-/// Promotes a Perceus heap string (`AvocetStr`, leaf object with no RC children) from `00` to `01`.
-///
-/// Returns `1` if promoted, `0` if null/already atomic/static const.
-///
-/// # Safety
-/// `s` must be null or a valid Avocet string payload pointer.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_promote_str(s: *mut u8) -> usize {
-    usize::from(try_promote_header(s))
-}
-
-/// Promotes a Perceus heap list (`AvocetList`) holding non-RC primitive elements (`[i64]`, `[f64]`,
-/// `[bool]`, `[Id<T>]`) from `00` to `01`.
-///
-/// Returns `1` if promoted, `0` if null/already atomic/static const.
-///
-/// # Safety
-/// `list` must be null or a valid pointer returned by `avocet_list_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_promote_list_shallow(list: *mut u8) -> usize {
-    usize::from(try_promote_header(list))
-}
-
-/// Promotes a Perceus heap list (`AvocetList`) holding RC-managed elements (e.g. `[str]`, `[Node]`)
-/// from `00` to `01`, recursively promoting every non-null element with `elem_scan`.
-///
-/// Returns the total number of heap objects transitioned from `00` to `01`.
-///
-/// # Safety
-/// `list` must be null or a valid pointer returned by `avocet_list_new` whose elements are
-/// null or valid Avocet payload pointers compatible with `elem_scan`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_promote_list(
-    list: *mut u8,
-    elem_scan: Option<PromoteScanFn>,
-) -> usize {
-    if !try_promote_header(list) {
-        return 0;
-    }
-    let mut count = 1usize;
-    let elems = unsafe { list_elems_raw(list) };
-    for &raw_word in elems {
-        let child = raw_word as usize as *mut u8;
-        if !child.is_null() {
-            count += unsafe { avocet_promote_tree(child, elem_scan) };
-        }
-    }
-    count
-}
-
-/// Promotes a tagged union box (`enum`, `Option<T>`, `Result<T, E>`) and any RC-managed payload
-/// fields selected by bitmask `rc_field_mask` (bit `i` = field `i` is a heap pointer).
-///
-/// Returns the total number of heap objects transitioned from `00` to `01`.
-///
-/// # Safety
-/// `tagged` must be null or a valid pointer returned by `avocet_tagged_alloc`/`avocet_tagged_new1`
-/// with at least `arity` fields; every field whose bit is set in `rc_field_mask` must be null or
-/// a valid Avocet payload pointer compatible with `field_scan`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_promote_tagged(
-    tagged: *mut u8,
-    arity: usize,
-    rc_field_mask: u64,
-    field_scan: Option<PromoteScanFn>,
-) -> usize {
-    if !try_promote_header(tagged) {
-        return 0;
-    }
-    let mut count = 1usize;
-    let slots = tagged as *const i64;
-    for i in 0..arity.min(64) {
-        if (rc_field_mask & (1u64 << i)) != 0 {
-            let child = unsafe { *slots.add(1 + i) } as usize as *mut u8;
-            if !child.is_null() {
-                count += unsafe { avocet_promote_tree(child, field_scan) };
-            }
-        }
-    }
-    count
+    promoted
 }

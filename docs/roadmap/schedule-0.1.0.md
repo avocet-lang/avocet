@@ -765,4 +765,4 @@ RC.1 was not released because Week 83 gates were incomplete and GitHub access wa
 
 ## Status
 
-`v0.1.0` was released on 2026-12-13. The planned `v0.1.0-rc.1` was not issued; its gate status remains as recorded in Weeks 80–84.
+`v0.1.0` was released on 2026-12-14. The planned `v0.1.0-rc.1` was not issued; its gate status remains as recorded in Weeks 80–84.

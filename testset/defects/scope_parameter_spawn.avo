@@ -1,0 +1,14 @@
+async fn double(n: i64) -> i64 {
+    return n * 2
+}
+
+async fn sum_doubles(s: TaskScope, a: i64, b: i64) -> i64 {
+    let left = s.spawn(|| double(a))
+    let right = s.spawn(|| double(b))
+    return await left + await right
+}
+
+test "a helper spawns in the scope it receives" {
+    let total = await task.scope(|s| sum_doubles(s, 2, 3))
+    assert total == 10
+}

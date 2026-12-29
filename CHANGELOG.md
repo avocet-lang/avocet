@@ -3,7 +3,108 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Plans and release gates are in [`docs/roadmap/`](docs/roadmap/README.md). The weekly log of Weeks 1–98 is archived in [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](docs/archive/legacy-milestones/weekly-changelog-week01-98.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
-## [0.1.7] - Unreleased
+## [0.1.8] - Unreleased
+
+Release 0.1.8 allows function calls in contract clauses, checks the contracts of trait methods and every change of a record with an `invariant`, and fixes many programs that `check` or a backend rejected or compiled wrongly. The compact language specification is `v0.4.23`.
+
+### Added
+
+- **Function calls in contract clauses ([RFC-0030](docs/rfcs/0030-contract-clause-calls.md)).** `requires` and `ensures` can call built-in operations and functions without side effects, such as `requires s.starts_with("a")` or `requires positive(n)`, with the same result on every backend. Such clauses passed `check` and then failed to build. Indexing, bitwise operators, `??`, `if`, `match`, enum values with a payload and string interpolation also work. A call that is not allowed reports `E4030` at the call and at its cause.
+- **`old(...)` in WebAssembly.** Postconditions that read entry values now compile for `wasm32-wasip2`, and a violated `ensures` traps as `E3013`.
+
+### Changed
+
+- **Private struct fields ([RFC-0028](docs/rfcs/0028-struct-field-visibility.md)).** This breaks existing code. A struct field without `pub` can be named only in the module that defines the struct. Reading, assigning or initializing it in another module, or converting its struct to or from JSON there, is `E4011`. Mark the field `pub`, or add a function to the defining module.
+- **Private fields in WASM components.** `check` and `build` for `wasm32-wasip2` report `E4017` for an exported struct with a private field, also in a program of one module. Mark every field `pub`, or remove `pub` from a struct that the host does not use.
+- **No `pub` on enum variant fields.** It had no effect and is now `E1020`. Apply the suggested patch or delete it; `avocet fmt` reports the error and does not remove it.
+- **MLIR analysis on request.** `avocet build --release` no longer runs the MLIR analysis behind the `MLIR->LLVM` summary line. `--verbose` runs it and prints the line; `--emit-llvm-ir` still runs it when Cranelift compiles the program. The backend, exit code, and output never depended on it.
+- **Faster Debug builds of long functions.** The Cranelift backend keeps a value that is written once as an SSA value instead of a tracked variable, so the time for a function with many intermediate results no longer grows with the square of its length.
+- **Faster checks of programs with many methods.** The compiler no longer searches every function for each method call, so the time grows with the size of the program instead of its square. `avocet check` of a 40,000-line program with many small types takes a third less time.
+- **Warning for very large functions (`W7001`).** `check`, `build`, `run`, `test`, and the language server report a function of more than 10,000 MIR instructions, because LLVM optimization time grows much faster than the length of a function.
+- **WASM lowering diagnostics.** `build` reports source-located lowering failures like `check`, including AI-JSON and exit code 1 instead of the previous plain error and exit code 2. Internal and tool failures retain their existing handling.
+
+### Fixed
+
+- **Failed checks in tasks under `avocet test`.** A list index out of range, an invalid shift count, or invalid `clamp` bounds in a spawned task now reports its location and values as outside a task. `E3023` had neither, `E3024` showed the count as `unknown`, and `E3025` showed both bounds as 0.
+- **Iterative release of deep closure and container chains on native targets.** Dropping long chains of closures—directly or interleaved with lists, nested lists, maps, pools, tuples, records, enums, `Option`, or `Result`—no longer overflows the call stack in the JIT, Debug, or LLVM Release. `avocet_closure_drop`, managed-value `avocet_map_drop_v1`, managed-value `avocet_arena_drop`, `avocet_list_drop_closures`, and `avocet_list_drop_with_drop_at` now share the thread-local deferred-drop worklist, preserving FFI pinning, re-entrancy safety, shared ownership, cross-thread release, and a direct path for closures whose captures cannot form a chain.
+- **C struct pointer field reads in LLVM Release.** Scalar and nullable pointer fields now use the target layout offset and match Cranelift, including reads after a C call changes the field.
+- **Target-aware C header conditionals.** `use c` now follows the requested build target, shares macro and include-guard state across headers, and rejects indeterminate conditions when their possible declaration or state results differ. Target macros match clang C17 defaults (keeping build-varying options indeterminate without treating mode-inverting flags like `-fno-ms-extensions` as indeterminate); compiler-version ranges, dynamic built-in macros, and unresolved includes stay indeterminate when they can change the result. C17 trigraphs, line splicing, comments, empty object-like macros, simple function-like macro invocations, character constants, and signed integer conversions follow C preprocessing. The DLPack 1.3 header projects through its C enum branch without losing later declarations.
+- **Length invariants in LLVM Release.** `invariant name.len > 0` read a parameter or local of the function that builds the record instead of the field, so valid records could trap with `E3014` and invalid ones could pass.
+- **Parentheses in `avocet fmt`.** The formatter keeps the parentheses around a struct literal in the head of an `if`, `while`, `for` or `match` and in contract clauses. It removed them, and the result no longer compiled.
+- **Values read by `assert`.** `assert xs[0].flag` no longer releases `xs` before it reads the condition when that is the last use. It failed with `E3023` on native targets, and record or map fields were read after their release. A new record no longer reuses the memory of a record that a later `assert` reads.
+- **Offline and frozen Git lockfile checksums.** `--offline` and `--frozen` now carry over the existing lock v2 SHA-256 checksum for unchanged Git dependencies instead of clearing it or rejecting a valid `Avocet.lock` with `LOCK_OUT_OF_DATE`. Carried-over checksums stay separate from verified content digests so the workspace build cache still hashes snapshot files on disk, while missing or invalid Git checksums, lock v1 Git entries, and manifest or source changes fail without modifying `Avocet.lock`.
+- **Package changes after an interrupted command.** `pkg add` and `pkg remove` no longer fail forever with `failed to create recovery journal staging` after an earlier command was killed while it prepared its recovery journal. Leftover directories are removed under the workspace lock.
+- **Package changes on Windows while files are scanned.** `pkg add` and `pkg remove` no longer fail with `failed to activate recovery journal` when another program, such as antivirus software, briefly opens a journal file. The rename is retried for up to 5 seconds; a lasting denial is still reported.
+- **Aliased read-only and `mut` list arguments in C calls.** Passing the same list variable to both a read-only (`const T *`, `const void *`) and a `mut` (`T *`, `void *`) parameter of one C call now captures the read-only argument in a temporary reference before the call so `make_unique` copies the `mut` buffer once. Both buffers stay pinned across the call and the temporary is released afterward; non-overlapping calls remain zero-copy. C code that passed the same list twice expecting in-place updates through identical pointers now receives distinct buffers and should take a single `mut` parameter instead.
+- **Cyclic imports in MCP and LSP.** Mutual and self-referential `use` declarations—outside or inside a package, across two or more files—no longer panic the MCP server or emit spurious `E4017` diagnostics in the LSP. Both servers keep `VirtualDeps` acyclic using strongly connected components, report `E4002` at the cyclic `use` path, update diagnostics when an edit introduces or breaks a cycle, and keep unrelated modules cached.
+- **`std.par` kernel function calls, floating-point `min`/`max`, `clamp`, and `check` parity.** `std.par.map`, `zip_map`, and `reduce` kernels now support floating-point `min`/`max` (preserving NaN propagation and signed-zero ordering), integer and floating-point `clamp` (`E3025`), integer bitwise operators and checked shifts (`E3024`), narrow unsigned `~`, local `const` declarations, and non-recursive pure-scalar user function calls (including cross-module functions, shadowed locals, left-to-right single argument evaluation, and early `return`s) across JIT, Debug, and LLVM Release via common MIR expansion. Recursive functions, host stdlib calls, and unsupported kernel constructs are now diagnosed in `check` (`E5010`/`E4017`) at their source locations instead of failing during code generation.
+- **Recursive `enum` values in LLVM Release.** Removes the stale self-list-only guard in `lower.rs::native_enum_variant` so strict `--release` compiles direct, struct-variant, struct-mediated, struct-list-mediated, mutually recursive, generic, and `Option`/tuple/Map-mediated recursive enums through the shared `ReleasePlan` and iterative deferred-drop scanners (`avocet_drop_deferred`, `avocet_enqueue_deferred_child`, `avocet_list_drop_boxed`/`sized`, `avocet_map_drop_v1`) with zero Cranelift fallbacks, keeping existing `Column([Node<M>])` list-recursive release unchanged and diagnosing unsupported forms (polymorphic recursion, unsupported Map keys, stored scoped capabilities) at their source locations.
+- **Comparisons read as type arguments.** `both(a < b, c > (d))` passes two comparisons. A `<` in an expression opens type arguments only when it is attached to the name before it.
+- **Struct literals in the head of `if`, `while`, `for`, and `match`.** A struct literal inside call arguments, an index, a list, or `old(...)` no longer needs parentheses, and `avocet fmt` no longer adds them.
+- **First key of a map literal.** A map literal can start with a negative number, a call, a field, or any other expression, such as `{-1: "below"}`. Only a literal or a name was accepted.
+- **`T??` in types.** `i64??` is `(i64?)?`. The lexer reads `??` as one token, and the type parser rejected it.
+- **Function types as type arguments.** `Pool.new<fn(i64) -> i64>()` and other calls accept a function type between `<` and `>`.
+- **Chained tuple indexes.** `t.0.1` reads and assigns the element `(t.0).1`.
+- **`return ()`.** A function that returns `()` can return the unit value, also from a call: `return log.add(line)`.
+- **Literals in bit operations.** `let mask: u8 = 1 << 3` and `const MASK: u8 = ~5` take the declared width, as arithmetic does.
+- **Large literals in conversions.** `f64(18446744073709551615)` and other conversions accept literals above the `i64` range as `u64`.
+- **Direct output of `Duration`.** `println(d)` prints the text that `"{d}"` gives, such as `1.5s`.
+- **Integer patterns.** A pattern literal that does not fit the matched type, such as `300` for a `u8`, is `E4001`. The arm could never run.
+- **`old(...)` outside `ensures`.** It is now `E1027`. In a function body it returned the changed value, and in `requires` the build failed without a location.
+- **Scope handles in function types.** `fn(i64) -> [TaskHandle<i64>]` is `E2044` (`E6010` for FFI types) on every target; it was `E4017` for the native ABI.
+- **`mut` in trait implementations.** An implementation whose `self` or parameter differs from the trait in `mut` is `E4001`. A call through a bound could crash or change the caller's value.
+- **Closures that change the list they visit.** `any`, `all`, `find`, and `sort_by` visit the list as it was at the call. Clearing it gave a wrong answer, and pushing to it never ended.
+- **Signature of `main`.** `check` reports `E4001` for a `main` with parameters or a return type other than `()` and `i32`. `-> str` was ignored, and parameters failed in the linker step without a location. Change `-> i64` to `-> i32`.
+- **Duplicate methods in separate `impl` blocks.** The second definition, or a second implementation of a trait for one type, is `E4004` instead of `E4017` from the backend.
+- **Number of type arguments.** `Holder<i64, str>` or a bare `Holder` for a type with one parameter is `E4003` with the expected number instead of `E4017`.
+- **Type arguments on enum variants.** `Slot.Empty<i64>` is a value of `Slot<i64>`, and `Slot.Full<i64>` without a call is a constructor function.
+- **`std.io.print` and `std.io.println`.** Both are listed in the specification and now work like the global functions.
+- **`+=` on `str` and `Duration`.** `text += "b"` and `total -= time.ms(5)` work on variables, fields, elements, and map entries.
+- **`return` in closures and `async` blocks.** `return` and `?` use the block's own result type. They were checked against the enclosing function, so a block with another type was `E4001`.
+- **Nested optionals.** An `i64?` given where an `(i64?)?` is expected is wrapped once. It was stored as it was, so a stored `none` was read as an absent value and a present one crashed.
+- **`Ok(1)` for a `Result<i64?, E>`.** The payload is wrapped as `Ok(Some(1))`. It was stored unwrapped, and reading it crashed. An existing `Result<i64, E>`, `[i64]`, tuple or map given where the parts are optional is now `E4001` instead of memory corruption.
+- **Expected type in optional slots.** `let n: u8? = 5`, `let xs: [i64]? = []`, `let r: Result<i64, str>? = Ok(1)` and a lambda in a function slot compile. They needed an explicit `Some(...)`.
+- **`push(3)` on a `[i64?]`.** List methods and `Pool.insert`/`set` wrap a plain value. They were `E4017`.
+- **List methods on immutable values.** `push`, `pop`, `insert`, `remove` and `clear` need a mutable receiver (`E2042`), like the map and pool methods. They changed the caller's list through a read-only parameter and could free a captured list twice. Declare the variable with `mut`.
+- **Order of constants.** A constant can use one that is declared later. It was `E4017` or stopped the whole test run.
+- **Cyclic constants.** `check` reports `E4007` at the declaration. They passed when unused, and the build failed without a location.
+- **Optional constants.** `const LIMIT: i64? = none` and `= 5` compile. They were `E4017` and `E4007`. `none ?? 3` compiles too.
+- **`u64.to_str()`.** It returns the same text as `"{n}"`. It was `E4017`.
+- **`sorted` on narrow elements.** `i8` to `i32`, `u8` to `u32`, `f32` and `bool` lists sort. They were `E4017`.
+- **`Ok(none) == Ok(none)`.** Comparisons whose contents have no type of their own, also `Ok([]) == Ok([])`, compile. They were `E4017`.
+- **`contains` and `index_of`.** They compare elements with `==`, so lists of records, tuples, enums, optionals and lists work. They were `E4014`.
+- **`clone()`.** It works on every value type. It was `E4008` or `E4017`, although the `E2041` advice recommends it.
+- **Narrow integers in JSON tuples.** `std.json.encode((level, true))` with a `u8` reads that `u8`. It read the bytes after it as well and wrote an unrelated number, and decoding such a tuple stopped the program.
+- **Float to integer.** `i64(1e19)`, `i64(nan)` and `i8(nan)` raise `E3021` on every backend and in constants. They gave the nearest limit or `0`. WASM also checks `u64`.
+- **`Duration` arithmetic.** `+`, `-`, `mul`, `abs`, `Instant.plus` and `since` raise `E3021` when the result is outside 64-bit nanoseconds. They wrapped in the JIT and in Debug builds, and `mul` wrapped in Release too.
+- **`time.sec(n)` out of range.** A count that 64-bit nanoseconds cannot hold raises `E3021`. `time.sec(9223372036854775807)` was `-1s`.
+- **`impl<T: Score> Ranked<T>`.** Every method of the impl can use the bound, and calling one checks it. The bound was ignored, and using it was `E4008`.
+- **`T: Display`.** A value of such a type parameter can be printed and interpolated. It was `E4001`.
+- **Bounds on structs and enums.** `struct Ranked<T: Score>` rejects a type argument that does not implement `Score` (`E4014`). The bound was ignored.
+- **Function values in adapters.** `map`, `filter`, `fold`, `sort_by` and the other adapters take a stored closure, a variant constructor and another module's function. They were `E4001`. A function whose parameter type is not the element type is now `E4001`; it was accepted.
+- **Standard library functions as values.** `let clean = std.path.normalize` works. It was `E4002`. An unknown name used as a value through a module alias is now `E4002`; it was accepted.
+- **Generic traits.** `impl Convert<str> for Celsius` compares its methods with `T` as `str`. It was `E4001`. A wrong number of type arguments, and a generic trait in a bound, are now `E4003`.
+- **Traits with the same method name.** A type can implement several traits that declare the same method, also from different modules, and a bound selects the method of its trait. The call was `E4017`. A direct call that only the traits declare is `E4008`.
+- **Memory reuse of generic records.** A record could take over the memory of a dropped record with other type arguments, such as `Box<bool>` after `Box<i64>`, although their sizes differ.
+- **Traits for built-in types.** `impl Doubled for i64` can be called, also for `str`, `[T]`, `T?`, maps, tuples, standard library types, types of other modules and generic types with fixed arguments (`Box<i64>`). These were `E4008`, `E4014` or `E4017`. A bound on an implementation is now checked where a type has to satisfy the trait. Methods of a built-in type without a trait, and `impl<T> Tr for T`, are `E4001`.
+- **Functions of a type.** `Point.origin()` and `lib.Counter.new()` call the functions that an `impl` declares without `self`; they were `E4002` or `E4008`. Type arguments follow the function name (`Box.empty<i64>()`). A call on a value (`p.origin()`), which failed in the build, is `E4008` in `check`. A function named like a variant of its enum is `E4004`.
+- **Handles passed by `mut`.** In a Debug build and in `avocet test`, a variable of type `Id<T>` or `Id<T>?` passed to a `mut` parameter held a wrong handle after the call.
+- **`mut` parameters of closures.** `|x: mut i64| { x += 1 }` changed a copy, and the variable of the caller kept its value. The function type is written `fn(mut i64)`, and calls follow the rules of `mut` arguments. A closure with a `mut` parameter passed as `fn([T])` changes its own copy; it changed the list of the caller.
+- **Functions with `mut` parameters as values.** `let step = increment` was `E4017` for `fn increment(x: mut i64)`. The value has the type `fn(mut i64)`, and calling it changes the variable passed.
+- **Generic functions in `std.par` kernels.** A kernel that called `pick<T>` with numbers was `E5010` ("heap type 'T'"), and so was a kernel in a generic function. Both are checked with the type arguments of the call. A generic function of another module was `E4017` in a kernel.
+- **Task scopes as parameters.** `s.spawn(..)` in a function that takes `s: TaskScope` was `E2044`. A helper now spawns in the scope of its caller. A `task.scope` inside another one can use the outer scope, which failed in the build. Assigning a `TaskHandle<T>` or `TaskScope` to a `mut` parameter, or returning one from a closure, is `E2044`.
+- **Loops in `std.par` kernels.** A kernel could not use `while`, `for`, `match`, a `mut` variable or a contract, nor call a function that did (`E4017`). Such kernels now run as an ordinary loop on the CPU. A kernel that changes a captured variable is still `E4017`.
+- **Failing tests stay alone.** A test with an error next to a closure or a generic call (`[1].flat_map(|x| [x])`) ended `avocet test` with "Cranelift JIT failed" and no location. Only that test fails now, with its own diagnostic.
+- **Endless generic recursion.** A generic function that called itself with an ever larger type (`nest([value])` in `nest<T>(value: T)`) made `check` and `build` run until the memory was exhausted. It is `E4031` at that call. A generic call may now pass through any number of modules; more than 16 was an error without a location.
+- **Deeply nested code.** Thousands of nested blocks or a chain of 2,000 calls ended the compiler with a stack overflow. Code of up to 8,192 levels compiles, and deeper code is `E1031` with its location. `avocet fmt` no longer hangs on about a hundred nested calls with closures.
+- **Contracts of trait methods.** `requires` and `ensures` in a trait were ignored. Every implementation now inherits them, in direct calls and calls through the trait, so a program that broke one now stops with `E3012` or `E3013`. A `requires` in a trait implementation is `E4032`: move it to the trait. Errors inside the contracts of a trait are reported.
+- **Contracts on methods of generic types in Release.** `impl<T> Box<T>` with a `requires` or `ensures` failed in `--release` with an error from clang.
+- **Conditions of `invariant`.** A condition can now use everything a contract clause can: list lengths, `f32`, string order, options, tuples, nested fields, enums and pure functions. Native builds rejected these with `E4017`, and WASM rejected calls, `and`/`or` and nested fields. A condition with a side effect is `E4030`.
+- **When an `invariant` is checked.** Updating a list or map field in place, changing a nested record, and changing a record in a list or map now check every record that contains the change. Programs that broke an invariant this way now stop with `E3014`.
+- **Lists changed between task scopes.** A string added to a list that an earlier task had captured could be freed while tasks of the next scope still read it, and the program crashed.
+- **Values captured by tasks.** A closure given to `s.spawn` or `task.timeout` can capture optionals, `Result` values, enums, tuples, generic records and lists of them. It failed with `E4017`, or with an internal error in `avocet test`. Maps, pools and function values still cannot cross a task boundary, and the error now names them.
+
+## [0.1.7] - 2026-12-27
 
 Release 0.1.7 completes structural equality on every backend, compiles host Release builds entirely with LLVM, and brings heap reclamation, maps, and most of the core language to WebAssembly. Its validation is in the [release gate](docs/reports/release-validation/v0.1.7-release-gate.md). The compact language specification is `v0.4.21`.
 
@@ -89,9 +190,9 @@ Release 0.1.6 fixes correctness and memory-safety defects, implements Pool/Id ge
 - **Left-hand `none` and `Result` equality typing.** Removes `E4017` for `none == x`/`none != x` (including contracts and `Id<T>?`), types `Ok(1) == Err("e")` and `Err("a") == Err("a")` without `<error>` diagnostics, and fixes open binding inference (`let out = none`), LLVM `[()]` element stride, `[bool]` `push` fallback, and `let m = {:}` `E4017`.
 - **Deterministic MCP cache testing.** Verifies `avocet_check` Salsa query reuse via executed `WillExecute` events instead of wall-clock thresholds.
 
-## [0.1.5] - Unreleased
+## [0.1.5] - Not released
 
-Release 0.1.5 implements the common generic Map architecture (LANG-7, [RFC-0008](docs/rfcs/0008-generic-map-value-storage.md)) and resolves the 0.1.4 Map performance regression. Its validation is in the [release gate](docs/reports/release-validation/v0.1.5-release-gate.md). The compact language specification is `v0.4.19`.
+Release 0.1.5 implements the common generic Map architecture (LANG-7, [RFC-0008](docs/rfcs/0008-generic-map-value-storage.md)) and resolves the 0.1.4 Map performance regression. Its validation is in the [release gate](docs/reports/release-validation/v0.1.5-release-gate.md). The compact language specification is `v0.4.19`. It was not tagged or published separately; its changes were first published in 0.1.6.
 
 ### Added
 
@@ -111,9 +212,9 @@ Release 0.1.5 implements the common generic Map architecture (LANG-7, [RFC-0008]
 - **Nested pattern-match transitive borrow use-after-free.** `avocet-mir` FBIP RC-pair elision now tracks transitive borrow sources across projections so nested patterns like `(Some(Some(before)), Some(Some(after)))` do not elide RC pairs before an outer tuple drop.
 - **Linux `atexit` TLS teardown and Windows `.rlib` feature-marker scanning.** `avocet-rt` guards `DEFERRED_FREE_LIST` and counter dumps with `try_with` during process teardown; Cranelift's native linker checks compiled `ar` archive symbol tables/objects instead of raw `.rlib` bytes so `lib.rmeta` metadata does not cause false positives on Windows.
 
-## [0.1.4] - Unreleased
+## [0.1.4] - Not released
 
-Release 0.1.4 covers LANG-1, LANG-3 to LANG-5 and the LANG-6 attributes. Its validation is in the [release gate](docs/reports/release-validation/v0.1.4-release-gate.md). The compact language specification is `v0.4.18`.
+Release 0.1.4 covers LANG-1, LANG-3 to LANG-5 and the LANG-6 attributes. Its validation is in the [release gate](docs/reports/release-validation/v0.1.4-release-gate.md). The compact language specification is `v0.4.18`. The `v0.1.4` tag has no GitHub Release; its changes were first published in 0.1.6.
 
 ### Known issues
 
@@ -161,9 +262,9 @@ Release 0.1.4 covers LANG-1, LANG-3 to LANG-5 and the LANG-6 attributes. Its val
 - `avocet check` of a workspace prints each warning once instead of twice, and `avocet test --error-format ai-json` of a workspace includes warnings, as for a single file.
 - An attribute before an expression or lambda is `E4022` instead of a chain of syntax errors, and `@deprecated()`/`@experimental()` are `E4021` like `@inline()`: write the attribute without parentheses.
 
-## [0.1.3] - Unreleased
+## [0.1.3] - 2026-12-21
 
-Release 0.1.3 covers the 0.1.3 performance and safety work. Its current validation status is in the [W7 release candidate report](docs/reports/release-validation/0.1.3-w7-release-candidate.md).
+Release 0.1.3 covers the 0.1.3 performance and safety work. Its validation before the release is in the [W7 release candidate report](docs/reports/release-validation/0.1.3-w7-release-candidate.md).
 
 ### Added and improved
 
@@ -172,7 +273,7 @@ Release 0.1.3 covers the 0.1.3 performance and safety work. Its current validati
 - Native selection preserves cross-module generic trait callbacks while using the dependency-first fast path for closures without generic bodies.
 - The compact language specification is `v0.4.17`.
 
-## [0.1.2] - Unreleased
+## [0.1.2] - 2026-12-18
 
 Release 0.1.2 addresses COR-1 through COR-6. See the [release gate](docs/reports/release-validation/v0.1.2-release-gate.md).
 
@@ -245,7 +346,7 @@ Release 0.1.1 covers Weeks 85–98. The release gate results and a benchmark com
 - **Struct variants of another module's enum keep their fields (Week 97).** In a module that declared an enum of its own, `shape.Shape.LinearGradient { start: s, end: e, stops: xs }` was built without its field values by `run`, `test` and Debug builds, so reading them gave wrong values or crashed.
 - **Removed pool values stay valid (Week 97).** Reading a value taken out of a `Pool` while setting a new record of the same type could read freed memory, and crashed on Linux.
 
-## [0.1.0] - 2026-12-13
+## [0.1.0] - 2026-12-14
 
 ### Added
 

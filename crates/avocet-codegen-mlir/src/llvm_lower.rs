@@ -2765,6 +2765,31 @@ impl LlvmIrEmitter {
                         );
                     }
                 }
+                MlirOp::AvocetPromoteAtomic { value, table, .. } if !table.is_empty() => {
+                    self.decls
+                        .insert("declare i64 @avocet_promote_value(ptr, ptr)".to_string());
+                    let words: Vec<_> = table.iter().map(|word| format!("i64 {word}")).collect();
+                    let constant = format!(
+                        "internal constant [{} x i64] [{}], align 8",
+                        words.len(),
+                        words.join(", ")
+                    );
+                    let symbol = match self.dtors.get(&constant) {
+                        Some(symbol) => symbol.clone(),
+                        None => {
+                            let symbol = format!("@avocet.capture.{}", self.dtors.len());
+                            self.globals.push(format!("{symbol} = {constant}"));
+                            self.dtors.insert(constant, symbol.clone());
+                            symbol
+                        }
+                    };
+                    let v = self.resolve_val(value, remap);
+                    let promoted = self.fresh("promoted");
+                    let _ = writeln!(
+                        out,
+                        "  {promoted} = call i64 @avocet_promote_value(ptr {v}, ptr {symbol})"
+                    );
+                }
                 MlirOp::AvocetPromoteAtomic { value, .. } => {
                     self.decls
                         .insert("declare void @avocet_promote_atomic(ptr)".to_string());
@@ -3800,6 +3825,17 @@ impl LlvmIrEmitter {
                             (result, operands.as_slice())
                         {
                             let v = self.resolve_val(value, remap);
+                            // `time.secs_f64` is the one conversion that does not trap.
+                            if attrs.iter().any(|(key, _)| key == "saturating") {
+                                self.decls
+                                    .insert("declare i64 @llvm.fptosi.sat.i64.f64(double)".into());
+                                let _ = writeln!(
+                                    out,
+                                    "  {} = call i64 @llvm.fptosi.sat.i64.f64(double {v})",
+                                    format_llvm_val(res)
+                                );
+                                continue;
+                            }
                             let target =
                                 numeric_cast_target(attrs).expect("validated numeric target");
                             let from_u64 = attrs.iter().any(|(key, value)| {
@@ -4761,6 +4797,46 @@ impl LlvmIrEmitter {
                                 "  {} = getelementptr i8, ptr {ptr}, i64 0",
                                 format_llvm_val(res)
                             );
+                        }
+                    }
+                    "avocet.ffi_read_field" if self.executable => {
+                        if let (Some((res, ty)), [(base, _)]) = (result, operands.as_slice()) {
+                            let base = self.resolve_val(base, remap);
+                            let addr = self.fresh("c_field_addr");
+                            let kind = string_attr(attrs, "kind").unwrap_or("");
+                            let stored = match kind {
+                                "i8" | "u8" | "bool" => "i8",
+                                "i16" | "u16" => "i16",
+                                "i32" | "u32" => "i32",
+                                "i64" | "u64" => "i64",
+                                "f32" => "float",
+                                "f64" => "double",
+                                "ptr" => "ptr",
+                                _ => unreachable!("validated C field kind"),
+                            };
+                            let output = mlir_ty_to_llvm_ir(ty);
+                            let dest = format_llvm_val(res);
+                            let value = if stored == output {
+                                dest.clone()
+                            } else {
+                                self.fresh("c_field")
+                            };
+                            let _ = writeln!(
+                                out,
+                                "  {addr} = getelementptr i8, ptr {base}, i64 {}\n  {value} = load {stored}, ptr {addr}, align 1",
+                                generic_int_attr(attrs, "offset")
+                            );
+                            if stored != output {
+                                let op = if kind == "bool" && output == "i1" {
+                                    "trunc"
+                                } else if kind.starts_with('i') {
+                                    "sext"
+                                } else {
+                                    "zext"
+                                };
+                                let _ =
+                                    writeln!(out, "  {dest} = {op} {stored} {value} to {output}");
+                            }
                         }
                     }
                     // An `Id<T>` slot holds its 16-byte `i128`, `none` (0) until assigned
@@ -7527,24 +7603,24 @@ entry:
                 let op = if from_u64 { "uitofp" } else { "sitofp" };
                 format!("{converted} = {op} i64 {value} to {to}")
             }
-            (src @ ("double" | "float"), "i64") if *target == avocet_hir::Ty::U64 => {
-                // Exact IEEE 754 representation of 2^64 (18446744073709551616.0) in LLVM hex float.
-                let ge_zero = self.fresh("cast_ge0");
-                let lt_max = self.fresh("cast_lt2p64");
+            (src @ ("double" | "float"), "i64") => {
+                // `[0, 2^64)` or `[-2^63, 2^63)` as LLVM hex floats. The ordered comparisons are
+                // false for NaN.
+                let (low, high, op) = if *target == avocet_hir::Ty::U64 {
+                    ("0.0", "0x43F0000000000000", "fptoui")
+                } else {
+                    ("0xC3E0000000000000", "0x43E0000000000000", "fptosi")
+                };
+                let ge_low = self.fresh("cast_ge");
+                let lt_high = self.fresh("cast_lt");
                 let fits = self.fresh("cast_fits");
                 let _ = writeln!(
                     out,
-                    "  {ge_zero} = fcmp oge {src} {value}, 0.0\n  {lt_max} = fcmp olt {src} {value}, 0x43F0000000000000\n  {fits} = and i1 {ge_zero}, {lt_max}"
+                    "  {ge_low} = fcmp oge {src} {value}, {low}\n  {lt_high} = fcmp olt {src} {value}, {high}\n  {fits} = and i1 {ge_low}, {lt_high}"
                 );
                 self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
                 let suffix = if src == "double" { "f64" } else { "f32" };
-                let intrinsic = format!("@llvm.fptoui.sat.i64.{suffix}");
-                self.decls.insert(format!("declare i64 {intrinsic}({src})"));
-                format!("{converted} = call i64 {intrinsic}({src} {value})")
-            }
-            (src @ ("double" | "float"), "i64") => {
-                let suffix = if src == "double" { "f64" } else { "f32" };
-                let intrinsic = format!("@llvm.fptosi.sat.i64.{suffix}");
+                let intrinsic = format!("@llvm.{op}.sat.i64.{suffix}");
                 self.decls.insert(format!("declare i64 {intrinsic}({src})"));
                 format!("{converted} = call i64 {intrinsic}({src} {value})")
             }

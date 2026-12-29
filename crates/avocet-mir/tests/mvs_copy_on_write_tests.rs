@@ -224,6 +224,42 @@ fn checked(input: [i64], n: i64) -> [i64] {
     );
 }
 
+/// A caller makes a list unique before it passes it to a `mut` parameter, so a function whose
+/// callers are all known does not check that parameter again. One without a caller does.
+#[test]
+fn list_uniqueness_reaches_callees_through_several_calls() {
+    let chain = "fn inner(xs: mut [i64]) {
+    xs[0] = 1
+}
+
+fn middle(xs: mut [i64]) {
+    xs[0] = 2
+    inner(xs)
+}
+
+fn outer(xs: mut [i64]) {
+    xs[0] = 3
+    middle(xs)
+}
+
+fn fresh(n: i64) -> [i64] {
+    let mut xs = [n, n]
+    xs.push(n)
+    outer(xs)
+    return xs
+}
+";
+    let checks = |program: &MirProgram| {
+        ["inner", "middle", "outer"].map(|name| make_unique_places(cfg(program, name)).len())
+    };
+    assert_eq!(checks(&lower(chain)), [0, 0, 0]);
+
+    let uncalled = "\nfn uncalled(xs: mut [i64]) {\n    xs[0] = 4\n    middle(xs)\n}\n";
+    let program = lower(&format!("{chain}{uncalled}"));
+    assert_eq!(checks(&program), [0, 0, 0]);
+    assert_eq!(make_unique_places(cfg(&program, "uncalled")), ["xs"]);
+}
+
 #[test]
 fn sort_by_work_buffers_remain_unique_across_merge_loops() {
     let program =

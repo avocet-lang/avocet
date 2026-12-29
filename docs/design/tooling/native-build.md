@@ -4,7 +4,7 @@ id: DESIGN-TOOL-006
 type: design
 status: active
 implementation: not-started
-since: v0.1.9
+since: v0.1.10
 last-reviewed: 2026-12-26
 related: [RFC-0024, RFC-0029, ADR-0027, DESIGN-TOOL-001, DESIGN-TOOL-005, DESIGN-RT-001]
 ---
@@ -255,7 +255,7 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 - [`native.rs`](../../../crates/avocet-pkg/src/native.rs): `NativeSpec`, `NativePlan`, `native_plan`
 - [`main.rs`](../../../crates/avocet-cli/src/main.rs): `compile_workspace_to_mir_stages`, `workspace_build_cache`, `ffi_link_options`, `copy_runtime_files`
 - [`linker.rs`](../../../crates/avocet-codegen-cranelift/src/linker.rs): `NativeLibs`, `find_msvc_lib_exe`
-- [`jit_ffi.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ffi.rs): `FfiLinkOptions`, `load_foreign_symbols`
+- [`jit_ffi.rs`](../../../crates/avocet-codegen-cranelift/src/support/ffi.rs): `FfiLinkOptions`, `load_foreign_symbols`
 
 ## Known Limitations
 

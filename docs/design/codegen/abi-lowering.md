@@ -83,7 +83,7 @@ CI는 Windows x64, Linux x86-64, macOS에서 실행한다.
 
 ## Implementation Status
 
-Cranelift([`jit_c_abi.rs`](../../../crates/avocet-codegen-cranelift/src/jit_c_abi.rs))와 LLVM([`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs))에 구현되어 있다.
+Cranelift([`jit_c_abi.rs`](../../../crates/avocet-codegen-cranelift/src/support/c_abi.rs))와 LLVM([`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs))에 구현되어 있다.
 
 ## Related Documents
 

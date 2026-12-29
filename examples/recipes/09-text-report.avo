@@ -2,8 +2,8 @@
 // `std.core` string methods, `std.collections` list methods, and format specs.
 
 pub struct Score {
-    name: str
-    points: i64
+    pub name: str
+    pub points: i64
 }
 
 struct Node {

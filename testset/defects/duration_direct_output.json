@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "duration_direct_output.avo",
+      "name": "a duration prints like its interpolation",
+      "status": "success"
+    }
+  ]
+}

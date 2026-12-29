@@ -1,0 +1,10 @@
+fn increment(x: mut i64) {
+    x += 1
+}
+
+test "a function with a mut parameter is a value" {
+    let step = increment
+    let mut n = 1
+    step(n)
+    assert n == 2
+}

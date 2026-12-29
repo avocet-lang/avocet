@@ -505,3 +505,73 @@ fn report_matches_the_evidence() {
          AVOCET_UPDATE_STDLIB_COVERAGE=1 cargo test -p avocet-cli --test stdlib_api_coverage_e2e"
     );
 }
+
+/// Modules whose functions all depend on something outside their arguments or change it.
+const IMPURE_MODULES: [&str; 10] = [
+    "std.db.",
+    "std.env.",
+    "std.fs.",
+    "std.http.",
+    "std.io.",
+    "std.net.",
+    "std.par.",
+    "std.process.",
+    "std.task.",
+    "std.tensor.",
+];
+const IMPURE_APIS: [&str; 8] = [
+    "print",
+    "println",
+    "std.arena.Pool.new",
+    "std.arena.Pool.with_capacity",
+    "std.time.Instant.elapsed",
+    "std.time.now",
+    "std.time.sleep",
+    "std.time.unix_ms",
+];
+/// Listed names of pure modules that are not calls: fields and marker traits.
+const NOT_CALLS: [&str; 15] = [
+    "std.arena.ArenaSlot.generation",
+    "std.arena.ArenaSlot.value",
+    "std.arena.Id.generation",
+    "std.arena.Id.index",
+    "std.json.Deserialize",
+    "std.json.JsonError.column",
+    "std.json.JsonError.line",
+    "std.json.JsonError.msg",
+    "std.json.Serialize",
+    "std.url.Url.fragment",
+    "std.url.Url.host",
+    "std.url.Url.path",
+    "std.url.Url.port",
+    "std.url.Url.query",
+    "std.url.Url.scheme",
+];
+
+/// A new API has to be allowed in contract clauses, or listed above as one that is not.
+#[test]
+fn contract_clauses_classify_every_api() {
+    let Coverage { apis, .. } = coverage("contract_calls");
+    let allowed: BTreeSet<&str> = avocet_hir::PURE_BUILTINS
+        .iter()
+        .chain(avocet_hir::LOCAL_MUTATION_BUILTINS)
+        .copied()
+        .collect();
+    let mut problems = Vec::new();
+    for api in apis.keys().map(String::as_str) {
+        let classes = [
+            allowed.contains(api),
+            IMPURE_APIS.contains(&api) || IMPURE_MODULES.iter().any(|m| api.starts_with(m)),
+            NOT_CALLS.contains(&api),
+        ];
+        if classes.iter().filter(|class| **class).count() != 1 {
+            problems.push(format!("{api}: allowed, impure, not a call = {classes:?}"));
+        }
+    }
+    for api in allowed.into_iter().chain(IMPURE_APIS).chain(NOT_CALLS) {
+        if !apis.contains_key(api) {
+            problems.push(format!("{api}: not a public API"));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

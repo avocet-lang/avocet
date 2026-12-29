@@ -1,0 +1,12 @@
+fn describe(value: i64??) -> str {
+    return match value {
+        Some(Some(n)) => "value {n}"
+        Some(none) => "stored none"
+        none => "missing"
+    }
+}
+
+test "a stored none differs from a missing value" {
+    assert describe(Some(none)) == "stored none"
+    assert describe(none) == "missing"
+}

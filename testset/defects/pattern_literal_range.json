@@ -1,0 +1,8 @@
+{
+  "compile": {
+    "status": "failure",
+    "file": "pattern_literal_range.avo",
+    "error_code": "E4001"
+  },
+  "tests": []
+}

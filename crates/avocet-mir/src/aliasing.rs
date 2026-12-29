@@ -222,7 +222,7 @@ pub fn find_second_class_ref_type(ty: &Ty) -> Option<String> {
             }
             None
         }
-        Ty::List(elem) | Ty::Optional(elem) => find_second_class_ref_type(elem),
+        Ty::List(elem) | Ty::Optional(elem) | Ty::Mut(elem) => find_second_class_ref_type(elem),
         Ty::Map { key, value } => {
             find_second_class_ref_type(key).or_else(|| find_second_class_ref_type(value))
         }

@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "contains_structural_equality.avo",
+      "name": "contains compares records by value",
+      "status": "success"
+    },
+    {
+      "file": "contains_structural_equality.avo",
+      "name": "index_of compares tuples and optionals by value",
+      "status": "success"
+    }
+  ]
+}

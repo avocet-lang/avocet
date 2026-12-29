@@ -1,0 +1,61 @@
+enum Command {
+    Set(i64)
+    Reset
+}
+
+struct Rules {
+    keep: fn(i64) -> bool
+}
+
+fn choose(log: mut [str], name: str, by: i64) -> fn(i64) -> i64 {
+    log.push(name)
+    return |x| x * by
+}
+
+fn numbers(log: mut [str]) -> [i64] {
+    log.push("numbers")
+    return [1, 2, 3]
+}
+
+fn start(log: mut [str]) -> i64 {
+    log.push("start")
+    return 10
+}
+
+fn mapped<T, U>(items: [T], f: fn(T) -> U) -> [U] { return items.map(f) }
+
+test "every adapter calls a function value" {
+    let by = 2
+    let double = |x: i64| x * by
+    let big = |x: i64| x > 1
+    let add = |sum: i64, x: i64| sum + x
+    let xs = [1, 2, 3]
+    assert xs.map(double) == [2, 4, 6]
+    assert xs.filter(big) == [2, 3]
+    assert xs.any(big)
+    assert not xs.all(big)
+    assert (xs.find(big) ?? 0) == 2
+    assert xs.fold(0, add) == 6
+    assert xs.filter(big).map(double).fold(1, add) == 11
+}
+
+test "a parameter, a field and a variant constructor" {
+    let rules = Rules { keep: |x| x != 2 }
+    assert [1, 2, 3].filter(rules.keep) == [1, 3]
+    assert mapped([1, 2], |x| "n{x}") == ["n1", "n2"]
+    assert mapped([3], Command.Set) == [Command.Set(3)]
+    assert [4].map(Command.Set) == [Command.Set(4)]
+}
+
+test "the function value is evaluated once after the receiver" {
+    let mut log: [str] = []
+    assert numbers(log).map(choose(log, "f", 3)) == [3, 6, 9]
+    assert log == ["numbers", "f"]
+}
+
+test "an empty list still evaluates the function value" {
+    let mut log: [str] = []
+    let empty: [i64] = []
+    assert empty.map(choose(log, "f", 3)).len() == 0
+    assert log == ["f"]
+}

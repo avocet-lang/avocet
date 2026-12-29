@@ -100,7 +100,7 @@ target/debug/avocet check examples/hotfix/problem/optional_field.avo
 | 참조 카운팅 여부 | `needs_rc` | MIR, Cranelift, LLVM이 쓴다. HIR의 `sort_by`는 복제본 `sort_elem_needs_rc`를 따로 가졌다(이번에 제거). |
 | 상자가 없는 옵션(0이 `none`) | `is_niche_optional` | Cranelift에만 있었고 LLVM의 `release_kind`는 `ffi.*` 전체를 상자 없음으로 보았다(이번에 통합). |
 | 해제 방법, LLVM | [`release_kind`](../../../crates/avocet-codegen-mlir/src/lower.rs) | 타입을 재귀로 한 번 분류하고 모든 위치가 쓴다. |
-| 해제 방법, Cranelift | [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs), [`jit_values.rs`](../../../crates/avocet-codegen-cranelift/src/jit_values.rs) | 위치마다 따로 분류한다. 아래 5절. |
+| 해제 방법, Cranelift | [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs), [`jit_values.rs`](../../../crates/avocet-codegen-cranelift/src/support/values.rs) | 위치마다 따로 분류한다. 아래 5절. |
 | 맵 값의 복제·해제 | RFC-0008 `ValueDescriptorV1` | 맵만 쓴다. List, Pool, Closure는 아직 쓰지 않는다. |
 
 `time_value`를 `payload_kind`에서 재사용하는 것은 계약과 맞는다. 시간 타입은 한 워드이고 참조 카운팅 대상이 아니다. 더 넓은 `plain_word`는 쓸 수 없다. `Id<T>`는 두 워드이고, `ffi.View<T>?`·`ffi.PinGuard<T>?`·`TaskHandle<T>?` 매개변수는 E4017만이 막고 있기 때문이다.
@@ -166,7 +166,7 @@ Cranelift의 앞 다섯 항목은 모두 "이 값을 이 위치에 저장하고 
 1. [x] [`value_layout.rs`](../../../crates/avocet-hir/src/value_layout.rs): 옵션에 상자가 있는지를 정하는 `is_niche_optional`과 `needs_rc`를 한곳에 두었다. `needs_rc`는 상자가 있는 옵션과 모든 `Result`를 payload와 관계없이 센다. MIR과 Cranelift는 이 정의를 재노출한다.
 2. [x] [`core_methods.rs`](../../../crates/avocet-hir/src/lower/core_methods.rs): `needs_rc`의 복제본을 지웠다. `[Duration?]`의 정렬이 `[i64?]`와 같은 수의 참조 카운팅 연산을 쓴다.
 3. [x] [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)(LLVM): `release_kind`가 같은 `is_niche_optional`을 쓴다.
-4. [x] [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs): `payload_kind`가 시간 타입을 스칼라로, 리스트를 기존 `list_field`로 분류한다. 그래서 `[Duration]?`와 `[Id<T>]?`도 지원한다.
+4. [x] [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs): `payload_kind`가 시간 타입을 스칼라로, 리스트를 기존 `list_field`로 분류한다. 그래서 `[Duration]?`와 `[Id<T>]?`도 지원한다.
 5. [x] 같은 파일: 맵 값이 `Duration?`이거나 옵션 enum이면 E4017로 진단한다. 전에는 `check`를 통과한 뒤 `test`가 내부 오류로 실패했다.
 6. [x] fixture, CLI e2e, `needs_rc` 단위 테스트를 추가하고 [Perceus 설계](../../design/memory/perceus.md)를 고쳤다.
 

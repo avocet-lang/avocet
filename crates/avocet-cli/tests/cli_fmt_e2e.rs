@@ -187,3 +187,28 @@ fn string_concatenation_requires_two_strings() {
             .contains("string concatenation")
     );
 }
+
+#[test]
+fn cli_fmt_check_accepts_its_own_output_for_crlf_and_mixed_files() {
+    let bin = env!("CARGO_BIN_EXE_avocet");
+    let path = std::env::temp_dir().join(format!("avocet_fmt_crlf_{}.avo", std::process::id()));
+    let run = |args: &[&str]| {
+        let output = Command::new(bin).args(args).arg(&path).output();
+        output.expect("failed to execute avocet fmt").status.code()
+    };
+    let source = "/* outer\r\n   comment */\r\nfn   f() -> str {\r\n    return \"\"\"\r\nvalue\"\"\"\r\n}\r\n";
+    let mixed = source.replace("{\r\n", "{\n");
+    for text in [source, mixed.as_str()] {
+        fs::write(&path, text).unwrap();
+        assert_eq!(run(&["fmt", "--check"]), Some(1));
+        assert_eq!(run(&["fmt"]), Some(0));
+        assert_eq!(run(&["fmt", "--check"]), Some(0));
+        let formatted = fs::read_to_string(&path).unwrap();
+        assert!(formatted.contains("fn f() -> str {"));
+        assert!(formatted.contains("\"\"\"\r\nvalue\"\"\""));
+        if text == source {
+            assert_eq!(formatted, source.replace("fn   f", "fn f"));
+        }
+    }
+    fs::remove_file(&path).unwrap();
+}

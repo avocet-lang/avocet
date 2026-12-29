@@ -120,7 +120,7 @@ pub enum State {
     Ready
     Details {
         /// Result code details.
-        pub code: i64
+        code: i64
     }
 }
 
@@ -363,9 +363,10 @@ fn repeated_manifest_build_reuses_cached_output_and_source_edits_invalidate_it()
     let _ = fs::remove_dir_all(root);
 }
 
-/// Offline resolution leaves package checksums empty, so the build cache has to hash the
-/// sources itself: edits to the entry package, a path dependency or a cached Git snapshot are
-/// misses, unchanged sources are hits, and the lockfile is what offline resolution writes.
+/// Offline resolution leaves verified package checksums empty (keeping any carried-over Git
+/// lock checksum separate), so the build cache hashes the files on disk: edits to the entry
+/// package, a path dependency, or a cached Git snapshot are misses, unchanged sources are hits,
+/// and the lockfile keeps its original `pkg lock` bytes and Git checksum.
 #[test]
 fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
     let root = temp_dir("offline-build-cache");
@@ -423,6 +424,8 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
         .output()
         .unwrap();
     assert_success(&lock);
+    let lock_before = fs::read(app.join("Avocet.lock")).unwrap();
+    assert!(String::from_utf8_lossy(&lock_before).contains("checksum = \"sha256:"));
 
     let offline = |command: &str| {
         let output = cli()
@@ -448,7 +451,6 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
     };
 
     assert_rebuilt("111");
-    let lock_before = fs::read(app.join("Avocet.lock")).unwrap();
 
     write(app.join("src/main.avo"), &main_source(2));
     assert_rebuilt("112");

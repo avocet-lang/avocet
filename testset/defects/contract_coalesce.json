@@ -1,0 +1,18 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "contract_coalesce.avo",
+      "name": "a precondition can use a fallback",
+      "status": "success"
+    },
+    {
+      "file": "contract_coalesce.avo",
+      "name": "a failed fallback precondition traps",
+      "status": "failure",
+      "error_code": "E3012"
+    }
+  ]
+}

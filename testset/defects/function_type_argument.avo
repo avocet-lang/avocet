@@ -1,0 +1,9 @@
+test "a function type is an explicit type argument" {
+    let mut steps = Pool.new<fn(i64) -> i64>()
+    let id = steps.insert(|x| x + 1)
+    let result = match steps.get(id) {
+        Some(step) => step(4)
+        none => 0
+    }
+    assert result == 5
+}

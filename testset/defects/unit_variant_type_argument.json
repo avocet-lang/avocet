@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "unit_variant_type_argument.avo",
+      "name": "a unit variant accepts explicit type arguments",
+      "status": "success"
+    }
+  ]
+}

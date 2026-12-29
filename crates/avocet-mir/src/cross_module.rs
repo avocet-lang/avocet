@@ -12,9 +12,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use avocet_hir::{FnId, FnSig, HirEnum, HirEnumVariantKind, HirStruct, ModuleExport, Ty};
+use avocet_hir::{
+    FnId, FnSig, HirEnum, HirEnumVariantKind, HirStruct, ModuleExport, Ty, encode_symbol,
+    invariant_fn,
+};
 
-use crate::mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirProgram, MirStmt, MirStringPart};
+use crate::invariants::{GenericRecords, type_args};
+use crate::mir::{
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirImplFn, MirProgram, MirStmt, MirStringPart,
+};
+use crate::monomorph::{EndlessInstances, exceeds_limits};
+use crate::mvs::trait_method_name;
 
 /// A concrete instance of a generic function that another module calls.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -42,19 +50,6 @@ pub(crate) fn is_cross_module_instance(name: &str) -> bool {
     !name.starts_with('$') && name.contains('$')
 }
 
-/// Escapes `text` into `[A-Za-z0-9_]`, injectively: `_` becomes `__` and any other byte `_xx`.
-fn encode_symbol(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        match byte {
-            b'_' => out.push_str("__"),
-            b if b.is_ascii_alphanumeric() => out.push(b as char),
-            b => out.push_str(&format!("_{b:02x}")),
-        }
-    }
-    out
-}
-
 /// What lowering one module needs to know about generics across module boundaries.
 #[derive(Clone, Debug, Default)]
 pub struct CrossModuleGenerics {
@@ -72,6 +67,9 @@ pub struct CrossModuleGenerics {
     /// Definitions of other modules' types the instances use, under qualified names.
     foreign_structs: Vec<HirStruct>,
     foreign_enums: Vec<HirEnum>,
+    /// The trait methods that functions of other modules implement. An instance can be for a
+    /// type whose implementation this module does not import.
+    impl_fns: Vec<MirImplFn>,
 }
 
 impl CrossModuleGenerics {
@@ -97,7 +95,7 @@ impl CrossModuleGenerics {
                 continue;
             }
             for (fname, (is_pub, sig)) in &export.functions {
-                if (*is_pub || sig.is_default_thunk()) && !sig.generic_params.is_empty() {
+                if (*is_pub || sig.is_synthesized()) && !sig.generic_params.is_empty() {
                     imported.insert((name.clone(), fname.clone()), sig.clone());
                 }
             }
@@ -105,15 +103,18 @@ impl CrossModuleGenerics {
                 for m in methods {
                     let generic =
                         !m.impl_generic_params.is_empty() || !m.sig.generic_params.is_empty();
-                    // Trait methods are reached through trait dispatch, which keeps the impl.
-                    if m.is_pub && generic && m.trait_name.is_none() {
+                    if m.is_pub && generic && m.function.is_none() {
+                        let mut sig = m.sig.clone();
+                        if let Some(trait_name) = &m.trait_name {
+                            sig.name = trait_method_name(name, trait_name, &sig.name);
+                        }
                         imported_methods.insert(
-                            (ty.clone(), m.sig.name.clone()),
+                            (ty.clone(), sig.name.clone()),
                             ImportedMethod {
                                 module: name.clone(),
                                 impl_params: m.impl_generic_params.clone(),
                                 target: m.target_type.clone(),
-                                sig: m.sig.clone(),
+                                sig,
                             },
                         );
                     }
@@ -128,9 +129,42 @@ impl CrossModuleGenerics {
             instances,
             foreign_structs: Vec::new(),
             foreign_enums: Vec::new(),
+            impl_fns: Vec::new(),
         };
         cx.collect_foreign_types(exports);
+        if !cx.instances.is_empty() {
+            cx.collect_impl_fns(exports);
+        }
         cx
+    }
+
+    fn collect_impl_fns(&mut self, exports: &HashMap<String, ModuleExport>) {
+        let mut found = Vec::new();
+        for (name, export) in exports.iter().filter(|(name, _)| **name != self.module) {
+            for m in export.methods_by_type.values().flatten() {
+                if let (Some(function), Some(trait_name)) = (&m.function, &m.trait_name) {
+                    found.push(MirImplFn {
+                        method: trait_method_name(name, trait_name, &m.sig.name),
+                        generic_params: m.impl_generic_params.clone(),
+                        target_type: self.to_module_view(&m.target_type, name, &self.module),
+                        module: Some(name.clone()),
+                        function: function.clone(),
+                    });
+                }
+            }
+        }
+        found.sort_by(|a, b| (&a.module, &a.function).cmp(&(&b.module, &b.function)));
+        self.impl_fns = found;
+    }
+
+    /// Adds the implementations that `program` does not import but its instances can call.
+    pub(crate) fn add_impl_fns(&self, program: &mut MirProgram) {
+        for f in &self.impl_fns {
+            let known = |g: &MirImplFn| (&g.module, &g.function) == (&f.module, &f.function);
+            if !program.impl_fns.iter().any(known) {
+                program.impl_fns.push(f.clone());
+            }
+        }
     }
 
     /// Adds the qualified definitions of other modules' types that the instances mention,
@@ -276,6 +310,29 @@ impl CrossModuleGenerics {
         )
     }
 
+    /// The instance that evaluates invariant `index` of another module's record type, if its
+    /// function has type parameters.
+    fn invariant_instance(
+        &self,
+        def: &HirStruct,
+        record: &Ty,
+        index: usize,
+    ) -> Option<GenericInstance> {
+        let (module, name) = def.name.rsplit_once('.')?;
+        let template = invariant_fn(name, index);
+        let sig = self.imported.get(&(module.to_string(), template.clone()))?;
+        let type_args = type_args(def, record, &sig.generic_params);
+        Some(GenericInstance {
+            module: module.to_string(),
+            template,
+            receiver: None,
+            type_args: type_args
+                .iter()
+                .map(|ty| self.to_module_view(ty, &self.module, module))
+                .collect(),
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn instance_of(
         &self,
@@ -329,7 +386,7 @@ fn named_types(ty: &Ty, out: &mut Vec<String>) {
                 named_types(a, out);
             }
         }
-        Ty::List(inner) | Ty::Optional(inner) => named_types(inner, out),
+        Ty::List(inner) | Ty::Optional(inner) | Ty::Mut(inner) => named_types(inner, out),
         Ty::Map { key, value } => {
             named_types(key, out);
             named_types(value, out);
@@ -357,6 +414,7 @@ fn map_named(ty: &Ty, rename: &dyn Fn(&str) -> String) -> Ty {
         },
         Ty::List(inner) => Ty::List(m(inner)),
         Ty::Optional(inner) => Ty::Optional(m(inner)),
+        Ty::Mut(inner) => Ty::Mut(m(inner)),
         Ty::Map { key, value } => Ty::Map {
             key: m(key),
             value: m(value),
@@ -389,7 +447,9 @@ fn unify(pattern: &Ty, concrete: &Ty, generics: &[String], subst: &mut HashMap<S
                 unify(p, c, generics, subst);
             }
         }
-        (Ty::List(p), Ty::List(c)) | (Ty::Optional(p), Ty::Optional(c)) => {
+        (Ty::List(p), Ty::List(c))
+        | (Ty::Optional(p), Ty::Optional(c))
+        | (Ty::Mut(p), Ty::Mut(c)) => {
             unify(p, c, generics, subst);
         }
         (Ty::Map { key, value }, Ty::Map { key: ck, value: cv }) => {
@@ -437,9 +497,7 @@ pub(crate) fn instance_roots(program: &MirProgram, cx: &CrossModuleGenerics) -> 
                     RootTemplate::Function(program.functions.iter().find(|f| generic(f, i))?.sig.id)
                 }
                 Some(ty) => program.impls.iter().enumerate().find_map(|(imp, block)| {
-                    if block.trait_name.is_some()
-                        || block.target_type.named_type_name() != Some(ty.as_str())
-                    {
+                    if block.target_type.named_type_name() != Some(ty.as_str()) {
                         return None;
                     }
                     let meth = block.methods.iter().position(|m| {
@@ -472,16 +530,33 @@ pub(crate) struct InstanceRoot {
 }
 
 /// Renames calls to other modules' generic functions in concrete bodies to their instances and
-/// returns the instances they need.
+/// returns the instances they need, and the first call that needs endless ones.
 pub(crate) fn rewrite_imported_generic_calls(
     program: &mut MirProgram,
     cx: &CrossModuleGenerics,
-) -> Vec<GenericInstance> {
+) -> (Vec<GenericInstance>, Option<EndlessInstances>) {
     let mut requests = Vec::new();
+    let mut endless = None;
     if cx.imported.is_empty() && cx.imported_methods.is_empty() {
-        return requests;
+        return (requests, endless);
     }
+    let structs = program.imported_structs.clone();
+    let mut records = GenericRecords::new(structs.iter());
+    let mut invariant_fns = std::mem::take(&mut program.invariant_fns);
     let mut visit = |expr: &mut MirExpr| {
+        for (record, def) in records.find(&expr.ty) {
+            let names = (0..def.invariants.len()).map(|index| {
+                let Some(instance) = cx.invariant_instance(def, &record, index) else {
+                    return invariant_fn(&def.name, index);
+                };
+                let name = format!("{}.{}", instance.module, instance.export_name());
+                if !requests.contains(&instance) {
+                    requests.push(instance);
+                }
+                name
+            });
+            invariant_fns.insert(record.to_string(), names.collect());
+        }
         let ret = expr.ty.clone();
         let MirExprKind::Call { callee, args } = &mut expr.kind else {
             return;
@@ -500,6 +575,13 @@ pub(crate) fn rewrite_imported_generic_calls(
             _ => return,
         };
         if let Some(instance) = instance {
+            if exceeds_limits(&instance.type_args) {
+                endless.get_or_insert_with(|| EndlessInstances {
+                    function: crate::source_method_name(name).to_string(),
+                    span: expr.span,
+                });
+                return;
+            }
             *name = instance.export_name();
             if !requests.contains(&instance) {
                 requests.push(instance);
@@ -524,7 +606,8 @@ pub(crate) fn rewrite_imported_generic_calls(
     for t in &mut program.tests {
         walk_block(&mut t.body, &mut visit);
     }
-    requests
+    program.invariant_fns = invariant_fns;
+    (requests, endless)
 }
 
 /// Visits every expression in `block`, operands first.
@@ -567,7 +650,7 @@ pub fn walk_block(block: &mut MirBlock, visit: &mut dyn FnMut(&mut MirExpr)) {
     }
 }
 
-fn walk_expr(expr: &mut MirExpr, visit: &mut dyn FnMut(&mut MirExpr)) {
+pub(crate) fn walk_expr(expr: &mut MirExpr, visit: &mut dyn FnMut(&mut MirExpr)) {
     match &mut expr.kind {
         MirExprKind::Call { callee, args } => {
             for a in args.iter_mut() {

@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.1
-last-reviewed: 2026-12-24
+last-reviewed: 2026-12-30
 related: [ARCH-COMP-001, DESIGN-MIR-001, DESIGN-CG-002]
 ---
 
@@ -29,6 +29,10 @@ related: [ARCH-COMP-001, DESIGN-MIR-001, DESIGN-CG-002]
 
 MIR에서 구체 타입이 정해진 호출을 모아 인스턴스를 만들고, 인스턴스 안의 제네릭 호출도 반복해 처리한다. 그 뒤 CFG를 다시 만들어 소유권 패스가 구체 타입을 보게 한다.
 
+타입 인자가 한도(중첩 64단계, 타입 1,024개)를 넘는 첫 호출에서 단형화를 멈추고 그 호출에 `E4031`을 낸다. 인스턴스의 수가 끝없이 늘려면 타입도 끝없이 커져야 하므로 타입의 크기만 제한한다. 다른 모듈에 요청하는 인스턴스에도 같은 한도를 적용한다.
+
+MIR에서 트레이트 메서드의 이름은 트레이트를 포함한다(`lib--Named-label`, [`trait_method_name`](../../../crates/avocet-mir/src/mvs.rs)). HIR의 호출은 어느 트레이트의 메서드인지 `HirCallee::Method::trait_name`에 기록하고, MIR이 모듈 이름까지 붙여 호출과 구현에 같은 이름을 쓴다. 따라서 한 타입이 같은 이름의 메서드를 가진 트레이트를 여럿 구현해도 단형화, 모듈 간 연결, 모든 백엔드가 이름만으로 구현을 정한다. 식별자에 없는 `-`를 쓰므로 내장 메서드와 겹치지 않는다. 진단에는 `source_method_name`이 준 원래 이름을 쓴다.
+
 메서드 인스턴스는 호출 해석에 쓰는 메서드 이름을 유지하고 CFG 본문 이름에는 구체 수신 타입을 붙인다. 따라서 같은 모듈의 서로 다른 타입이 같은 이름과 타입 인자의 메서드를 가져도 MLIR의 함수 심볼이 충돌하지 않는다. Cranelift의 메서드 탐색과 모듈 간 인스턴스 요청은 기존 이름을 사용한다. [회귀 테스트](../../../crates/avocet-cli/tests/wasm_cross_module_e2e.rs)
 
 ### 모듈 간 인스턴스
@@ -47,7 +51,13 @@ MIR에서 구체 타입이 정해진 호출을 모아 인스턴스를 만들고,
 2. 정해지지 않은 매개변수는 기대 타입으로 정한다. 기대 타입은 `let` 주석, `return`, 매개변수, 구조체 필드, 리스트 원소, `if`와 `match` 분기, 기본값에서 오고 중첩 호출 안쪽으로 전달된다.
 3. 둘이 충돌하거나 끝까지 정해지지 않으면 `E4001`이다. 정해지지 않은 매개변수의 이름과 타입 인자를 적는 패치를 함께 보고한다.
 
-트레이트 제약은 트레이트와 구현을 모두 정의 모듈 이름으로 한정해 비교한다.
+타입 이름만으로 구현을 정할 수 없는 `impl` 블록이 있다. 내장 타입, 다른 모듈의 타입, 타입 인자를 정한 제네릭 타입이 대상일 때다. HIR은 이런 블록의 메서드를 수신자를 첫 인자로 받는 함수로도 만든다(`HirImpl::functions`, `lib--Named-label$impl$i64`). 수신 타입을 아는 호출은 HIR이 바로 이 함수의 호출로 바꾼다. 수신자가 타입 매개변수면 단형화가 `MirProgram::impl_fns`에서 대상 타입이 맞는 함수를 찾는다. 이 표에는 가져온 모듈의 구현이 들어 있고, 인스턴스를 만드는 모듈에는 `CrossModuleGenerics`가 나머지 모듈의 구현을 더한다. 그 뒤의 모듈 간 호출, 제네릭 인스턴스, 백엔드 처리는 일반 함수와 같다. 구현이 타입에 적용되는지는 어디서나 `Ty::match_target`으로 정한다.
+
+`self`가 없는 함수도 같은 방식으로 함수가 된다(`origin$impl$Point`). `Type.name(args)`는 HIR에서 이 함수의 호출이 되며 `impl`의 타입 매개변수가 함수의 타입 매개변수 앞에 놓인다. `pub` 타입의 `pub` 함수는 WIT에 `point-origin`으로 나간다.
+
+제네릭 트레이트의 구현은 `resolve_trait_path`가 준 타입 매개변수를 구현의 타입 인자로 치환한 시그니처와 비교한다(`lower_impl`). 제약에는 타입 인자를 쓸 자리가 없으므로 제네릭 트레이트를 거부한다.
+
+트레이트 제약은 트레이트와 구현을 모두 정의 모듈 이름으로 한정해 비교한다. `impl`의 제약은 각 메서드 시그니처의 `generic_bounds`에 넣는다. 본문 검사와 호출 검사가 같은 목록을 쓰고, 다른 모듈에도 시그니처와 함께 전달된다. 구조체와 enum의 제약은 `HirProgram::type_bounds`에 있다. 타입 표기와 생성한 값의 타입을 모아 두었다가 모든 구현을 등록한 뒤 `check_type_bounds`가 검사한다. 그래서 선언 순서가 결과에 영향을 주지 않는다.
 
 ### 열린 바인딩
 
@@ -72,6 +82,8 @@ MIR에서 구체 타입이 정해진 호출을 모아 인스턴스를 만들고,
 | 모듈 간 인스턴스, `check`와 실행의 일치 | [cli_check_build_parity_e2e.rs](../../../crates/avocet-cli/tests/cli_check_build_parity_e2e.rs) |
 | 선언 기본값 | [language_declaration_defaults_e2e.rs](../../../crates/avocet-cli/tests/language_declaration_defaults_e2e.rs) |
 | 기대 타입 추론 | [language_generic_inference_e2e.rs](../../../crates/avocet-cli/tests/language_generic_inference_e2e.rs) |
+| 트레이트 구현의 대상 타입 | [language_defect_cases_e2e.rs](../../../crates/avocet-cli/tests/language_defect_cases_e2e.rs)의 `trait_targets`, `trait_std_targets`, [defect_rules_tests.rs](../../../crates/avocet-hir/tests/defect_rules_tests.rs) |
+| 연관 함수 | [language_defect_cases_e2e.rs](../../../crates/avocet-cli/tests/language_defect_cases_e2e.rs)의 `associated_functions`, [defect_rules_tests.rs](../../../crates/avocet-hir/tests/defect_rules_tests.rs) |
 | 열린 바인딩 | [open_binding_tests.rs](../../../crates/avocet-hir/tests/open_binding_tests.rs), [memory_storage_matrix_e2e.rs](../../../crates/avocet-cli/tests/memory_storage_matrix_e2e.rs)의 `open_bindings_take_the_type_of_their_use_in_every_backend` |
 
 ## Implementation Status

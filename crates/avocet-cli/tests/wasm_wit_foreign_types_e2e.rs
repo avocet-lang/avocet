@@ -1,5 +1,5 @@
 //! End-to-end verification for foreign-module records and enums in WASM WIT exports
-//! (`docs/hotfix/2026-12-26-wit-foreign-types.md`, DESIGN-CG-005).
+//! (`docs/hotfix/completed/2026-12-26-wit-foreign-types.md`, DESIGN-CG-005).
 //!
 //! Verifies:
 //! 1. Cross-backend parity (JIT, Debug, strict LLVM Release without Cranelift fallback, WASM)

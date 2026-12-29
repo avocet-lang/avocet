@@ -43,7 +43,13 @@ pub struct NativeRelease {
 impl NativeRelease {
     /// The number of concrete user functions and methods.
     pub fn total_fns(&self) -> usize {
-        self.llvm_symbols.len() + self.cranelift_fns.len()
+        self.llvm_fns() + self.cranelift_fns.len()
+    }
+
+    /// The number of these that LLVM compiles. A contract clause counts as part of its function.
+    pub fn llvm_fns(&self) -> usize {
+        let clause = |symbol: &&String| !avocet_mir::contracts::is_clause_symbol(symbol);
+        self.llvm_symbols.iter().filter(clause).count()
     }
 }
 
@@ -152,32 +158,37 @@ fn imported_fns<'a>(
             imports.push((callee, module_fn_symbol(name, &function.sig.name), function));
             continue;
         }
-        // A method of another module's type: `module.Type::method`.
+        // A method of another module's type: `module.Type::method`. Any other module can implement
+        // a trait for the type.
         let Some((qualified, method)) = callee.split_once("::") else {
             continue;
         };
-        let target = module
+        let mut others = module
             .project
             .iter()
-            .filter(|(name, _)| name != module.name)
-            .filter_map(|(name, mir)| {
-                let ty = qualified.strip_prefix(name.as_str())?.strip_prefix('.')?;
-                mir.impls
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, imp)| {
-                        imp.generic_params.is_empty() && impl_type_name(&imp.target_type) == ty
-                    })
-                    .find_map(|(imp_idx, imp)| {
-                        let (m_idx, m) = imp.methods.iter().enumerate().find(|(_, m)| {
+            .filter(|(name, _)| name != module.name);
+        let target = others.find_map(|(name, mir)| {
+            let own = qualified
+                .strip_prefix(name.as_str())
+                .and_then(|rest| rest.strip_prefix('.'));
+            let implements = |imp: &avocet_mir::MirImpl| {
+                let ty = impl_type_name(&imp.target_type);
+                imp.generic_params.is_empty() && (Some(ty.as_str()) == own || ty == qualified)
+            };
+            mir.impls
+                .iter()
+                .enumerate()
+                .filter(|(_, imp)| implements(imp))
+                .find_map(|(imp_idx, imp)| {
+                    let (m_idx, m) =
+                        imp.methods.iter().enumerate().find(|(_, m)| {
                             m.sig.name == method && m.sig.generic_params.is_empty()
                         })?;
-                        Some((name, ty, imp_idx, m_idx, m))
-                    })
-            })
-            .max_by_key(|(name, ..)| name.len());
-        if let Some((name, ty, imp_idx, m_idx, m)) = target {
-            let symbol = method_symbol(Some(name), imp_idx, m_idx, ty, method);
+                    let ty = impl_type_name(&imp.target_type);
+                    Some((method_symbol(Some(name), imp_idx, m_idx, &ty, method), m))
+                })
+        });
+        if let Some((symbol, m)) = target {
             imports.push((callee.clone(), symbol, m));
         }
     }
@@ -367,7 +378,7 @@ fn prepare(
         );
         // A Cranelift caller in another module hands an `owned` argument over only to a
         // function it calls with the native convention.
-        let exported = function.sig.is_pub || function.sig.is_default_thunk();
+        let exported = function.sig.is_pub || function.sig.is_synthesized();
         let stranded_owned = workspace.is_some_and(|module| {
             exported
                 && takes_owned_heap(function)
@@ -785,6 +796,29 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     (operands.as_slice(), result),
                     ([(_, MlirType::AvocetPtr)], Some((_, MlirType::AvocetObj)))
                 ),
+                "avocet.ffi_read_field" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                        && matches!(
+                            (string_attr(attrs, "kind"), result),
+                            (Some("i8" | "u8"), Some((_, MlirType::I8 | MlirType::I64)))
+                                | (
+                                    Some("i16" | "u16"),
+                                    Some((_, MlirType::I16 | MlirType::I64))
+                                )
+                                | (
+                                    Some("i32" | "u32"),
+                                    Some((_, MlirType::I32 | MlirType::I64))
+                                )
+                                | (Some("i64" | "u64"), Some((_, MlirType::I64)))
+                                | (Some("bool"), Some((_, MlirType::I1 | MlirType::I64)))
+                                | (Some("f32"), Some((_, MlirType::F32)))
+                                | (Some("f64"), Some((_, MlirType::F64)))
+                                | (Some("ptr"), Some((_, MlirType::AvocetObj)))
+                        )
+                        && attrs
+                            .iter()
+                            .any(|(k, v)| k == "offset" && matches!(v, MlirAttr::Int(_)))
+                }
                 "avocet.task_sleep_ms" => matches!(operands.as_slice(), [(_, MlirType::I64)]),
                 "avocet.task_await" => matches!(
                     operands.as_slice(),
@@ -2056,7 +2090,11 @@ fn emit_closure_adapter(
             abi.params[..arity]
                 .iter()
                 .enumerate()
-                .map(|(i, (ty, _))| format!("{} %w{i}", clif_ty(ty))),
+                .map(|(i, (ty, is_mut))| {
+                    // The address of a `mut` argument is a word.
+                    let word = if *is_mut { "i64" } else { clif_ty(ty) };
+                    format!("{word} %w{i}")
+                }),
         )
         .collect();
     let _ = writeln!(

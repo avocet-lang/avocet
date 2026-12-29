@@ -1,0 +1,17 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "struct_literal_in_condition_call.avo",
+      "name": "a call in an if condition takes a struct literal",
+      "status": "success"
+    },
+    {
+      "file": "struct_literal_in_condition_call.avo",
+      "name": "a call in a match value takes a struct literal",
+      "status": "success"
+    }
+  ]
+}

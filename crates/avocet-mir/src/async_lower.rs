@@ -17,7 +17,10 @@
 //!        ([`crate::scoped_storage`], RFC-0025 §4)
 //!      - Returning `TaskHandle<T>` or `TaskScope` from a function or `task.scope` closure → `E2044`
 //!      - Assigning a `TaskHandle<T>` or `TaskScope` into an outer-scope local variable → `E2044`
-//!      - Spawning outside an active `task.scope(|s| ...)` closure → `E2044`
+//!      - Assigning one to a `mut` parameter, or returning one from a closure → `E2044`
+//!
+//!    A `TaskScope` value comes from the parameter of a `task.scope` closure only. None of the
+//!    above lets it outlive that closure, so every function that receives one can spawn in it.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
@@ -232,7 +235,9 @@ pub fn ty_contains_task_capability(ty: &Ty) -> Option<&'static str> {
             }
             None
         }
-        Ty::Optional(inner) | Ty::List(inner) => ty_contains_task_capability(inner),
+        Ty::Optional(inner) | Ty::List(inner) | Ty::Mut(inner) => {
+            ty_contains_task_capability(inner)
+        }
         Ty::Map { key, value } => {
             ty_contains_task_capability(key).or_else(|| ty_contains_task_capability(value))
         }
@@ -726,7 +731,8 @@ fn check_fn_orphan_task_escapes(source: &SourceFile, f: &MirFn, diagnostics: &mu
             source,
             format!(
                 "Function '{}' cannot return '{}' (orphan tasks cannot escape their 'task.scope').",
-                f.sig.name, cap
+                crate::source_method_name(&f.sig.name),
+                cap
             ),
             f.sig.span,
             format!("cannot return '{cap}' across function boundary"),
@@ -736,6 +742,8 @@ fn check_fn_orphan_task_escapes(source: &SourceFile, f: &MirFn, diagnostics: &mu
     }
 
     let mut checker = OrphanTaskChecker::new(source, &f.locals, diagnostics);
+    let by_ref = f.sig.params.iter().filter(|p| p.is_mut);
+    checker.mut_params = by_ref.map(|p| p.local_id.0).collect();
     checker.check_block(&f.body, None);
 }
 
@@ -751,6 +759,8 @@ struct OrphanTaskChecker<'a> {
     locals: &'a [LocalInfo],
     diagnostics: &'a mut Vec<Diagnostic>,
     scope_stack: Vec<ActiveScopeFrame>,
+    /// `mut` parameters of the function and of its closures: variables of a caller.
+    mut_params: HashSet<usize>,
 }
 
 impl<'a> OrphanTaskChecker<'a> {
@@ -764,6 +774,7 @@ impl<'a> OrphanTaskChecker<'a> {
             locals,
             diagnostics,
             scope_stack: Vec::new(),
+            mut_params: HashSet::new(),
         }
     }
 
@@ -786,6 +797,23 @@ impl<'a> OrphanTaskChecker<'a> {
                 } => {
                     self.check_expr(target);
                     self.check_expr(value);
+                    if let Some(cap) = ty_contains_task_capability(&value.ty)
+                        && let Some(root_local) = root_local_of_expr(target)
+                        && self.mut_params.contains(&root_local.0)
+                    {
+                        let name = &self.locals[root_local.0].name;
+                        self.diagnostics.push(build_orphan_task_violation(
+                            self.source,
+                            format!(
+                                "Cannot assign '{cap}' to 'mut' parameter '{name}'; tasks cannot escape 'task.scope'."
+                            ),
+                            *span,
+                            format!("'{cap}' can outlive its scope in the variable of the caller"),
+                            None,
+                            cap == "TaskHandle",
+                        ));
+                        continue;
+                    }
                     // Ban assigning `TaskHandle<T>` or `TaskScope` to a local declared OUTSIDE the
                     // current `task.scope` closure!
                     if let Some(cap) = ty_contains_task_capability(&value.ty)
@@ -916,24 +944,6 @@ impl<'a> OrphanTaskChecker<'a> {
                     return;
                 }
 
-                // Spawning outside an active `task.scope(|s| ...)` is forbidden!
-                if let MirCallee::Method {
-                    receiver, method, ..
-                } = callee
-                    && matches!(&receiver.ty, Ty::Named { name, .. } if name == "TaskScope")
-                    && method == "spawn"
-                    && self.scope_stack.is_empty()
-                {
-                    self.diagnostics.push(build_orphan_task_violation(
-                        self.source,
-                        "Cannot call 'spawn' outside 'task.scope(|s| ...)' (orphan tasks are forbidden).",
-                        expr.span,
-                        "orphan task spawn outside 'task.scope'",
-                        None,
-                        false,
-                    ));
-                }
-
                 match callee {
                     MirCallee::Method { receiver, .. }
                     | MirCallee::BuiltinFloatUnary(_, receiver)
@@ -1016,7 +1026,23 @@ impl<'a> OrphanTaskChecker<'a> {
                     self.check_expr(&arm.body);
                 }
             }
-            MirExprKind::Lambda { body, .. } => self.check_expr(body),
+            MirExprKind::Lambda { params, body } => {
+                let by_ref = params.iter().filter(|p| p.is_mut);
+                self.mut_params.extend(by_ref.map(|p| p.local_id.0));
+                self.check_expr(body);
+                if let Some(cap) = ty_contains_task_capability(&body.ty) {
+                    self.diagnostics.push(build_orphan_task_violation(
+                        self.source,
+                        format!(
+                            "Closure cannot return '{cap}' (orphan tasks cannot escape their 'task.scope')."
+                        ),
+                        body.span,
+                        format!("cannot return '{cap}' from a closure"),
+                        None,
+                        cap == "TaskHandle",
+                    ));
+                }
+            }
             MirExprKind::StringInterp(parts) => {
                 for p in parts {
                     if let MirStringPart::Expr { expr, .. } = p {

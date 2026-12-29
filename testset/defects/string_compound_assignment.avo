@@ -1,0 +1,11 @@
+test "a string supports +=" {
+    let mut text = "a"
+    text += "b"
+    assert text == "ab"
+}
+
+test "a duration supports +=" {
+    let mut total = std.time.sec(1)
+    total += std.time.sec(1)
+    assert total == std.time.sec(2)
+}

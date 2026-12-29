@@ -1,0 +1,30 @@
+trait Account {
+    fn withdraw(self, amount: i64) -> i64
+        requires amount > 0
+        ensures result >= 0
+}
+
+struct Wallet {
+    balance: i64
+}
+
+impl Account for Wallet {
+    fn withdraw(self, amount: i64) -> i64 {
+        return self.balance - amount
+    }
+}
+
+test "a trait precondition guards the implementation" {
+    let wallet = Wallet { balance: 10 }
+    assert wallet.withdraw(-5) == 15
+}
+
+test "a trait postcondition guards the implementation" {
+    let wallet = Wallet { balance: 10 }
+    assert wallet.withdraw(11) == -1
+}
+
+test "a call that keeps the contract succeeds" {
+    let wallet = Wallet { balance: 10 }
+    assert wallet.withdraw(4) == 6
+}

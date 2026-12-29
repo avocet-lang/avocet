@@ -32,9 +32,12 @@ pub use index::{
     SymbolMember, SymbolQueryMatch, SymbolQueryResponse, UsageSite, build_module_index,
     estimate_tokens, index_module_documentation, module_name_from_path,
 };
+pub use lower::contract_calls::{LOCAL_MUTATION_BUILTINS, PURE_BUILTINS};
 pub use lower::refine_expr_ty;
-pub use modules::{ExportedMethod, ModuleExport, ModuleRegistry, ProjectHirResult};
-pub use ty::{Ty, int_literal_value};
+pub use modules::{
+    ExportedMethod, ExportedTraitImpl, ModuleExport, ModuleRegistry, ProjectHirResult,
+};
+pub use ty::{Ty, decode_symbol, encode_symbol, int_literal_value};
 pub use value_eq::{
     EqualityProperties, OrderingProperties, ProofState, ValueEqInstantiationError, ValueEqKind,
     ValueEqPlan, ValueEqPlanError, ValueEqPlanId, ValueEqPlanNode, ValueEqProperties,
@@ -103,8 +106,19 @@ pub fn lower_and_check_with_c_includes(
     ast: &Program,
     c_include_dirs: &[std::path::PathBuf],
 ) -> HirResult {
+    lower_and_check_with_c_target(source, ast, c_include_dirs, None)
+}
+
+/// Like [`lower_and_check_with_c_includes`], using the explicit C compilation target.
+pub fn lower_and_check_with_c_target(
+    source: &SourceFile,
+    ast: &Program,
+    c_include_dirs: &[std::path::PathBuf],
+    c_target: Option<&str>,
+) -> HirResult {
     let mut lowerer = lower::Lowerer::new(source, None);
     lowerer.set_c_include_dirs(c_include_dirs.to_vec());
+    lowerer.set_c_target(c_target.map(str::to_string));
     let program = lowerer.lower_program(ast);
     HirResult {
         program,
@@ -120,11 +134,44 @@ pub fn lower_with_registry(
 ) -> HirResult {
     let mut lowerer = lower::Lowerer::new(source, Some(registry));
     lowerer.set_c_include_dirs(registry.c_include_dirs.clone());
+    lowerer.set_c_target(registry.c_target.clone());
     let program = lowerer.lower_program(ast);
     HirResult {
         program,
         diagnostics: lowerer.diagnostics,
     }
+}
+
+/// Reports a `main` that cannot start the program: it takes no parameters or type parameters
+/// and returns nothing or an `i32` exit status. The caller passes the module a program starts
+/// in; `main` is an ordinary function in any other module.
+pub fn entry_point_diagnostic(source: &SourceFile, program: &HirProgram) -> Option<Diagnostic> {
+    let sig = &program.functions.iter().find(|f| f.sig.name == "main")?.sig;
+    let problem = if !sig.generic_params.is_empty() {
+        "it cannot have type parameters".to_string()
+    } else if !sig.params.is_empty() {
+        "it cannot have parameters; read arguments with 'std.env.args()'".to_string()
+    } else if !matches!(sig.return_type, Ty::Unit | Ty::I32 | Ty::Error) {
+        format!(
+            "it returns nothing or an 'i32' exit status, not '{}'",
+            sig.return_type
+        )
+    } else {
+        return None;
+    };
+    Some(
+        Diagnostic::builder(
+            avocet_diag::ErrorCode::E4001,
+            format!("'main' cannot start the program: {problem}."),
+        )
+        .with_span(source.diagnostic_span(
+            sig.span,
+            avocet_diag::SpanRole::Primary,
+            Some("expected 'pub fn main()' or 'pub fn main() -> i32'".to_string()),
+            true,
+        ))
+        .build(),
+    )
 }
 
 /// Lowers and type-checks a multi-file Avocet project in dependency order.

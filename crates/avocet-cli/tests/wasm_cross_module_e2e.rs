@@ -519,13 +519,15 @@ fn an_unsupported_body_is_reported_in_its_module() {
         "unsupported_kernel",
         &[("lib.avo", lib), ("main.avo", main)],
     );
-    let (ok, text) = avocet(
-        &["check", "--target", "wasm32-wasip2"],
-        &dir.join("main.avo"),
-    );
-    assert!(!ok, "{text}");
-    assert_eq!(text.matches("error[E4017]").count(), 1, "{text}");
-    assert!(text.contains("lib.avo:3:8"), "{text}");
+    for command in ["check", "build"] {
+        let (ok, text) = avocet(
+            &[command, "--target", "wasm32-wasip2"],
+            &dir.join("main.avo"),
+        );
+        assert!(!ok, "{text}");
+        assert_eq!(text.matches("error[E4017]").count(), 1, "{text}");
+        assert!(text.contains("lib.avo:3:8"), "{text}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

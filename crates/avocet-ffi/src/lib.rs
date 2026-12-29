@@ -25,7 +25,8 @@ pub use avocet_abi;
 pub use cabi::{CCall, CPart, CRecord, c_scalar, plan_c_call};
 pub use cheader::{
     CField, CFnPtr, CFnSig, CHeader, CParam, CStruct, CTarget, CType, CallbackBinding,
-    default_link_library, load_c_header, parse_c_header, parse_c_header_for, resolve_header,
+    default_link_library, load_c_header, load_c_header_for, parse_c_header, parse_c_header_for,
+    parse_c_header_for_triple, resolve_header,
 };
 pub use pystub::{
     PyFnSig, PyFunction, PyParam, PyParamKind, PyStubFile, PyStubSet, PySymbol, PyType,

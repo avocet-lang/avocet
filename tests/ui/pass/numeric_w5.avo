@@ -1,3 +1,11 @@
+test "shifts bind less tightly than arithmetic and tighter than bitwise operators" {
+    let one = 1
+    assert one + 2 << 3 == 24
+    assert one << 3 - 1 == 4
+    assert 64 >> one + 2 == 8
+    assert 6 & one << 1 == 2
+}
+
 test "checked bitwise and shift operations" {
     assert (u8(0) ^ u8(255)) == 255
     assert (~u8(0)) == u8(255)

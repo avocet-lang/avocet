@@ -1,0 +1,49 @@
+fn divide(a: i64, b: i64) -> Result<i64, str> {
+    if b == 0 { return Err("zero") }
+    return Ok(a / b)
+}
+
+fn label(value: i64) -> str {
+    let kind = |n: i64| {
+        if n < 0 { return 0 }
+        return n * 2
+    }
+    return "v{kind(value)}"
+}
+
+test "a closure returns its own type" {
+    assert label(-1) == "v0"
+    assert label(4) == "v8"
+}
+
+test "returns and the last value fix the type together" {
+    let small = |n: i64| {
+        if n > 1 { return none }
+        Some(n)
+    }
+    assert small(1) == Some(1)
+    assert small(2) == none
+    let checked = |n: i64| {
+        if n > 5 { return Err("big") }
+        return Ok(n)
+    }
+    assert checked(1) == Ok(1)
+    assert checked(9) == Err("big")
+}
+
+test "a propagated error leaves only the closure" {
+    let next = |a: i64, b: i64| {
+        let value = divide(a, b)?
+        Ok(value + 1)
+    }
+    assert next(4, 2) == Ok(3)
+    assert next(4, 0) == Err("zero")
+}
+
+test "nested closures return separately" {
+    let outer = |n: i64| {
+        let inner = |m: i64| { return "s{m}" }
+        return inner(n).len
+    }
+    assert outer(10) == 3
+}

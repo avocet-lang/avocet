@@ -1,0 +1,11 @@
+fn lookup(found: bool) -> Result<i64?, str> {
+    if found {
+        return Ok(7)
+    }
+    return Ok(none)
+}
+
+test "a plain value becomes an optional ok payload" {
+    assert lookup(false) == Ok(none)
+    assert lookup(true) == Ok(Some(7))
+}

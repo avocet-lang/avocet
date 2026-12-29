@@ -1,0 +1,22 @@
+use std.path as path
+
+struct Steps {
+    clean: fn(str) -> str
+}
+
+fn apply(f: fn(f32) -> f32, x: f32) -> f32 { return f(x) }
+
+test "std functions are stored, passed and mapped" {
+    let steps = Steps { clean: std.path.normalize }
+    assert (steps.clean)("a/./b") == "a/b"
+    let base = path.file_name
+    assert (base("a/b.txt") ?? "") == "b.txt"
+    assert ["x/./y", "z"].map(path.normalize) == ["x/y", "z"]
+    assert [1.0, 4.0].map(std.math.sqrt) == [1.0, 2.0]
+}
+
+test "sqrt takes the expected float type" {
+    assert apply(std.math.sqrt, 9.0) == 3.0
+    let root = std.math.sqrt
+    assert root(16.0) == 4.0
+}

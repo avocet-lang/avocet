@@ -254,7 +254,16 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
                 let methods = t
                     .methods
                     .iter()
-                    .map(|m| format!("{}{}", attrs(&m.attrs, m.name.span), m.name.name))
+                    .map(|m| {
+                        let clauses: Vec<&str> =
+                            m.contracts.iter().map(|c| c.raw_text.as_str()).collect();
+                        format!(
+                            "{}{}[{}]",
+                            attrs(&m.attrs, m.name.span),
+                            m.name.name,
+                            clauses.join(",")
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(",");
                 item_signatures.push(format!(
@@ -467,6 +476,7 @@ fn format_type_expr(ty: &TypeExpr) -> String {
                 .map_or_else(|| "()".to_string(), |t| format_type_expr(t));
             format!("fn({ps})->{r}")
         }
+        TypeKind::Mut(inner) => format!("mut {}", format_type_expr(inner)),
         TypeKind::SelfType => "Self".to_string(),
         TypeKind::Error => "<error>".to_string(),
     }

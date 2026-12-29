@@ -1,0 +1,45 @@
+trait Combine<Other, Out> {
+    fn combine(self, other: Other) -> Out
+    fn both(self, others: [Other]) -> Out?
+}
+
+struct Pair {
+    left: i64
+}
+
+struct Box<T> {
+    value: T
+}
+
+impl Combine<str, [str]> for Pair {
+    fn combine(self, other: str) -> [str] { return ["{self.left}", other] }
+
+    fn both(self, others: [str]) -> [str]? {
+        if others.len() == 0 { return none }
+        return others
+    }
+}
+
+impl<T> Combine<T, Box<T>> for Box<T> {
+    fn combine(self, other: T) -> Box<T> { return Box { value: other } }
+
+    fn both(self, others: [T]) -> Box<T>? {
+        for item in others { return Box { value: item } }
+        return none
+    }
+}
+
+test "a trait with two type parameters" {
+    let pair = Pair { left: 1 }
+    assert pair.combine("a") == ["1", "a"]
+    assert pair.both([]) == none
+    assert (pair.both(["b"]) ?? []) == ["b"]
+}
+
+test "type arguments that are parameters of the impl" {
+    let text = Box { value: "x" }
+    assert text.combine("y").value == "y"
+    let number = Box { value: 1 }
+    assert number.combine(2).value == 2
+    assert (number.both([3]) ?? Box { value: 0 }).value == 3
+}

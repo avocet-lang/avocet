@@ -270,22 +270,13 @@ pub fn main() {
             invocation.arg("-o").arg(&wasm);
         }
         let output = invocation.output().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(if command == "check" { 1 } else { 2 }),
-            "{command}: {output:?}"
-        );
+        assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
         let report = format!(
             "{}{}",
             stdout(&output),
             String::from_utf8_lossy(&output.stderr)
         );
-        let diagnostic = if command == "check" {
-            "E4017"
-        } else {
-            "WebAssembly (wasm32-wasip2) lowering failed"
-        };
-        assert!(report.contains(diagnostic), "{command}: {report}");
+        assert!(report.contains("E4017"), "{command}: {report}");
     }
     assert!(!wasm.exists());
 }

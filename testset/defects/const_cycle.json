@@ -1,0 +1,8 @@
+{
+  "compile": {
+    "status": "failure",
+    "file": "const_cycle.avo",
+    "error_code": "E4007"
+  },
+  "tests": []
+}

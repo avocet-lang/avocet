@@ -42,6 +42,33 @@ record_field = 6 100 200
 after_release = 6 100 200 3
 text_elements = c! b! d!
 ";
+/// Same list variable passed as read-only and `mut` arguments to C (hotfix 11p).
+const ALIASED_LISTS: &str = "\
+avocet_same_var = 1 100 2
+i8_read_first = 1 100 2
+i16_read_first = 1 100 2
+i32_read_first = 1 100 2
+i64_read_first = 1 100 2
+u8_read_first = 1 100 2
+u16_read_first = 1 100 2
+u32_read_first = 1 100 2
+u64_read_first = 1 100 2
+f32_read_first = 1.5 100 2.5
+f64_read_first = 1.5 100 2.5
+bool_read_first = 1 false true
+mut_first = 1 100 2
+two_reads_then_mut = 11 100 2
+mut_then_two_reads = 11 100 2
+const_void_read = 1 100 2
+const_void_and_void_mut = 1 100 2
+other_var_read = 1 100 1
+struct_field_read = 1 100 1
+via_mut_param = 1 100 2
+while_pinned = 1 3 100
+with_cstr = 3001 3100 100 hi!
+dead_after_call = 1
+no_copy_when_disjoint = true true true 1 57
+";
 const STRUCTS: &str = "11 18\n3 -4 8\n1.75 42 1\n1.5 2.25 3.125 7009\n255 1\n-2 -1 7 8 0\n255 3 -32768\n503 -4\n118.75 543225 31233 8231\n";
 
 fn avocet() -> Command {
@@ -85,6 +112,7 @@ fn library(compiler: &str, case: &str) -> PathBuf {
     let mut cc = Command::new(compiler);
     if cfg!(windows) {
         cc.arg("-shared")
+            .arg("-Wl,--export-all-symbols")
             .arg("-o")
             .arg(dir.join("ffi_data.dll"))
             .arg(format!(
@@ -98,7 +126,11 @@ fn library(compiler: &str, case: &str) -> PathBuf {
         cc.args(["-fPIC", "-shared", "-o"])
             .arg(dir.join("libffi_data.so"));
     }
-    let built = cc.arg(fixtures().join("ffi_data.c")).output().unwrap();
+    let built = cc
+        .arg(fixtures().join("ffi_data.c"))
+        .arg(fixtures().join("field_read.c"))
+        .output()
+        .unwrap();
     assert!(built.status.success(), "{}", text(&built));
     dir
 }
@@ -142,8 +174,26 @@ fn lists_and_structs_agree_on_every_path_for_structs() {
 }
 
 #[test]
+fn c_pointer_fields_agree_on_every_path() {
+    agree_on_every_path(
+        "field_read",
+        "-128 255 -32768 65535 -2147483648 4294967295 -9223372036854775808 18446744073709551615 1.5 2.25 true 42 -1 123 246\n127 0 32767 0 2147483647 0 9223372036854775807 0 -1.5 -2.25 false 42\n",
+    );
+}
+
+#[test]
 fn updating_a_pinned_list_keeps_the_buffer_c_reads() {
     agree_on_every_path("pinned_lists", PINNED_LISTS);
+}
+
+#[test]
+fn aliased_read_and_mut_c_list_arguments_preserve_read_values() {
+    agree_on_every_path("aliased_lists", ALIASED_LISTS);
+}
+
+#[test]
+fn c_str_view_len_agrees_on_every_path() {
+    agree_on_every_path("c_str_view", "5:hello\n");
 }
 
 fn agree_on_every_path(name: &str, expected: &str) {
@@ -158,6 +208,11 @@ fn agree_on_every_path(name: &str, expected: &str) {
     let run = avocet_with(&lib, &["run"], &file);
     assert!(run.status.success(), "{name} run: {}", text(&run));
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{name} run");
+    if name == "field_read" {
+        let run = avocet_with(&lib, &["run", "--release"], &file);
+        assert!(run.status.success(), "{name} run --release: {}", text(&run));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+    }
 
     for profile in [&[][..], &["--release"][..]] {
         let exe = lib.join(format!(
@@ -167,6 +222,10 @@ fn agree_on_every_path(name: &str, expected: &str) {
         ));
         let mut args = vec!["build"];
         args.extend_from_slice(profile);
+        let ir = lib.join("field_read.ll");
+        if name == "field_read" && !profile.is_empty() {
+            args.extend(["--emit-llvm-ir", ir.to_str().unwrap()]);
+        }
         args.extend(["-o", exe.to_str().unwrap()]);
         let built = avocet_with(&lib, &args, &file);
         assert!(
@@ -174,6 +233,31 @@ fn agree_on_every_path(name: &str, expected: &str) {
             "{name} build {profile:?}: {}",
             text(&built)
         );
+        if name == "field_read" && !profile.is_empty() {
+            let llvm = fs::read_to_string(ir).unwrap();
+            let loads: Vec<_> = llvm
+                .lines()
+                .filter(|line| line.contains("load ") && line.contains("%c_field_addr"))
+                .collect();
+            assert!(loads.len() >= 20, "{llvm}");
+            for line in loads {
+                assert!(
+                    line.contains("align 1")
+                        && !line.contains("!tbaa")
+                        && !line.contains("!invariant.load")
+                        && !line.contains("!alias.scope")
+                        && !line.contains("!noalias"),
+                    "{line}"
+                );
+            }
+            assert!(
+                !String::from_utf8_lossy(&built.stderr)
+                    .to_lowercase()
+                    .contains("fallback"),
+                "{}",
+                text(&built)
+            );
+        }
         let ran = with_library(Command::new(&exe), &lib).output().unwrap();
         assert!(ran.status.success(), "{name} {profile:?}: {}", text(&ran));
         assert_eq!(

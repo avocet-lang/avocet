@@ -4,6 +4,59 @@ use std.par
 const SHIFT: i64 = -3
 const SCALE: f32 = 2.5
 const FLIP: bool = true
+const SECRET_ADD: i64 = 5
+
+fn twice(x: i64) -> i64 {
+    return x * 2
+}
+
+fn add_secret(x: i64) -> i64 {
+    const LOCAL_K: i64 = 2
+    let t = x + SECRET_ADD
+    return t + LOCAL_K
+}
+
+fn piecewise(x: f64) -> f64 {
+    let t = x * 2.0
+    if t < 0.0 {
+        let neg = 0.0
+        return neg
+    }
+    let capped = t + 1.0
+    if capped > 10.0 {
+        return 10.0
+    }
+    return capped
+}
+
+fn partial_return(x: i64) -> i64 {
+    if x < 0 {
+        return 0
+    } else {
+        let _keep = x + 1
+    }
+    return twice(x) + add_secret(x)
+}
+
+fn ignore_arg(x: i64) -> i64 {
+    return 42
+}
+
+fn use_twice(x: i64) -> i64 {
+    return x + x
+}
+
+fn relu64(x: f64) -> f64 {
+    return x.max(0.0)
+}
+
+fn fused_relu_clamp(a: [f64]) -> [f64] {
+    return par.map(par.map(a, |x| relu64(x)), |x| x.clamp(0.0, 5.0))
+}
+
+fn fused_clamp_max_reduce(a: [f64]) -> f64 {
+    return par.reduce(par.map(a, |x| x.clamp(-2.0, 4.0)), 0.0, |acc, x| acc.max(x))
+}
 
 fn checked_zip(a: [i64], b: [i64]) -> [i64] {
     return par.zip_map(a, b, |x, y| 12 / x + y)
@@ -39,6 +92,151 @@ fn constants() -> bool {
     let full = par.map([1, 2], |x| u64(x) < LIMIT)
     let halves = par.reduce(par.map([3.0, 5.0], |x| RATE * x + RATE), RATE, |s, x| s + x)
     return shifted[0] == -2 and shifted[1] == -1 and scaled[0] == f32(6.0) and full[1] and halves == 5.5
+}
+
+fn float_minmax_and_clamp() -> bool {
+    let nan64: f64 = 0.0 / 0.0
+    let nan32: f32 = f32(0.0) / f32(0.0)
+    let inf64: f64 = 1.0 / 0.0
+    let ninf64: f64 = -1.0 / 0.0
+    let inf32: f32 = f32(1.0) / f32(0.0)
+    let neg0_64: f64 = -0.0
+    let pos0_64: f64 = 0.0
+    let neg0_32: f32 = f32(-0.0)
+    let pos0_32: f32 = f32(0.0)
+
+    // map / zip_map / reduce with f32 and f64 min & max
+    let m64 = par.map([-2.0, 3.0, inf64, ninf64], |x| x.max(0.0))
+    let z64 = par.zip_map([1.0, 5.0, nan64, 2.0], [3.0, 2.0, 1.0, nan64], |x, y| x.min(y))
+    let r64_max = par.reduce([1.0, 4.0, 2.5], 0.0, |a, x| a.max(x))
+    let r64_min = par.reduce([1.0, -4.0, 2.5], 0.0, |a, x| a.min(x))
+    let r32_max = par.reduce([f32(1.0), f32(2.0)], f32(0.0), |a, x| a.max(x))
+    let r32_min = par.reduce([f32(1.0), f32(-2.0)], f32(0.0), |a, x| a.min(x))
+    let r64_nan = par.reduce([1.0, nan64, 2.0], 0.0, |a, x| a.max(x))
+    let r32_nan = par.reduce([f32(1.0), nan32], f32(0.0), |a, x| a.min(x))
+
+    // Signed zero ordering in both operand orders (f64 and f32)
+    let zmin64 = par.zip_map([neg0_64, pos0_64], [pos0_64, neg0_64], |x, y| x.min(y))
+    let zmax64 = par.zip_map([neg0_64, pos0_64], [pos0_64, neg0_64], |x, y| x.max(y))
+    let zmin32 = par.zip_map([neg0_32, pos0_32], [pos0_32, neg0_32], |x, y| x.min(y))
+    let zmax32 = par.zip_map([neg0_32, pos0_32], [pos0_32, neg0_32], |x, y| x.max(y))
+    let zeros_ok = (1.0 / zmin64[0]) < 0.0
+        and (1.0 / zmin64[1]) < 0.0
+        and (1.0 / zmax64[0]) > 0.0
+        and (1.0 / zmax64[1]) > 0.0
+        and (f32(1.0) / zmin32[0]) < f32(0.0)
+        and (f32(1.0) / zmin32[1]) < f32(0.0)
+        and (f32(1.0) / zmax32[0]) > f32(0.0)
+        and (f32(1.0) / zmax32[1]) > f32(0.0)
+
+    // Clamp on f64, f32, i64, i8, u32 including NaN receiver and infinities
+    let cl64 = par.map([-5.0, 2.5, 9.0, nan64, inf64, ninf64], |x| x.clamp(0.0, 5.0))
+    let cl32 = par.map([f32(-1.0), f32(3.0), inf32, nan32], |x| x.clamp(f32(0.0), f32(2.0)))
+    let cl_inf = par.map([ninf64, 3.0, inf64], |x| x.clamp(ninf64, inf64))
+    let cli64 = par.map([-10, 3, 20], |x| x.clamp(0, 5))
+    let cli8_in: [i8] = [-20, 4, 50]
+    let cli8 = par.map(cli8_in, |x| x.clamp(i8(-5), i8(10)))
+    let clu32_in: [u32] = [1, 100, 4000000000]
+    let clu32 = par.map(clu32_in, |x| x.clamp(u32(10), u32(3000000000)))
+
+    // Empty inputs skip invalid clamp bounds and preserve reduce init (-0.0)
+    let empty64: [f64] = []
+    let bad_lo: f64 = 5.0
+    let bad_hi: f64 = 1.0
+    let empty_clamp = par.map(empty64, |x| x.clamp(bad_lo, bad_hi))
+    let empty_affine_clamp = par.map(empty64, |x| bad_lo.clamp(bad_lo, bad_hi) * x + 1.0)
+    let empty_red_neg0 = par.reduce(empty64, neg0_64, |a, x| a.max(x))
+
+    // Bitwise ops and checked shifts inside kernels
+    let bytes: [u8] = [u8(0), u8(15), u8(240)]
+    let inv = par.map(bytes, |x| ~x)
+    let shifted_u8 = par.map([u8(1), u8(200)], |x| (x << 1) & u8(255))
+    let shifted_i8 = par.map([i8(-128), i8(16)], |x| (x >> 2) | i8(1))
+
+    let clamp_ok = cl64[0] == 0.0
+        and cl64[1] == 2.5
+        and cl64[2] == 5.0
+        and cl64[3] != cl64[3]
+        and cl64[4] == 5.0
+        and cl64[5] == 0.0
+        and cl32[0] == f32(0.0)
+        and cl32[1] == f32(2.0)
+        and cl32[2] == f32(2.0)
+        and cl32[3] != cl32[3]
+        and cl_inf[0] == ninf64
+        and cl_inf[1] == 3.0
+        and cl_inf[2] == inf64
+        and cli64[0] == 0
+        and cli64[1] == 3
+        and cli64[2] == 5
+        and cli8[0] == i8(-5)
+        and cli8[1] == i8(4)
+        and cli8[2] == i8(10)
+        and clu32[0] == u32(10)
+        and clu32[1] == u32(100)
+        and clu32[2] == u32(3000000000)
+        and empty_clamp.len == 0
+        and empty_affine_clamp.len == 0
+        and (1.0 / empty_red_neg0) < 0.0
+
+    let bits_ok = inv[0] == u8(255)
+        and inv[1] == u8(240)
+        and inv[2] == u8(15)
+        and shifted_u8[0] == u8(2)
+        and shifted_u8[1] == u8(144)
+        and shifted_i8[0] == i8(-31)
+        and shifted_i8[1] == i8(5)
+
+    return m64[0] == 0.0
+        and m64[1] == 3.0
+        and m64[2] == inf64
+        and m64[3] == 0.0
+        and z64[0] == 1.0
+        and z64[1] == 2.0
+        and z64[2] != z64[2]
+        and z64[3] != z64[3]
+        and r64_max == 4.0
+        and r64_min == -4.0
+        and r32_max == f32(2.0)
+        and r32_min == f32(-2.0)
+        and r64_nan != r64_nan
+        and r32_nan != r32_nan
+        and zeros_ok
+        and clamp_ok
+        and bits_ok
+}
+
+fn user_functions() -> bool {
+    // Same-name locals in caller, kernel, and callee + repeated calls + direct fn ref
+    let t: i64 = 100
+    let direct = par.map([1, 2, 3], twice)
+    let shadowed = par.map([1, 2, 3], |x| {
+        const LOCAL_K: i64 = 10
+        let t = x + 1
+        add_secret(t) + add_secret(x) + LOCAL_K
+    })
+    let pw = par.map([-3.0, 2.0, 7.0], |x| piecewise(x))
+    let pr = par.map([-1, 0, 3], |x| partial_return(x))
+    let once = par.map([2, 3], |x| use_twice(x + 1) + ignore_arg(x))
+    let fused_rc = fused_relu_clamp([-2.0, 3.0, 8.0])
+    let fused_cm = fused_clamp_max_reduce([-5.0, 1.5, 9.0])
+    return t == 100
+        and direct[0] == 2
+        and direct[2] == 6
+        and shadowed[0] == (2 + 7) + (1 + 7) + 10
+        and shadowed[2] == (4 + 7) + (3 + 7) + 10
+        and pw[0] == 0.0
+        and pw[1] == 5.0
+        and pw[2] == 10.0
+        and pr[0] == 0
+        and pr[1] == 7
+        and pr[2] == 16
+        and once[0] == 48
+        and once[1] == 50
+        and fused_rc[0] == 0.0
+        and fused_rc[1] == 3.0
+        and fused_rc[2] == 5.0
+        and fused_cm == 4.0
 }
 
 fn values() -> bool {
@@ -82,7 +280,7 @@ fn values() -> bool {
     let nan = par.map([-1.0], |x| { let root = x.sqrt()
         root != root
     })
-    return constants() and narrow and unsigned and float_ok and empty_ok
+    return constants() and float_minmax_and_clamp() and user_functions() and narrow and unsigned and float_ok and empty_ok
         and branch[0] == 99 and branch[1] == 6 and branch[2] == 99
         and projected == 19 and constant == 42 and identity == 7 and roots[2] == 3.0 and nan[0]
         and fused_map([0.0, 3.0])[1] == 2.0 and fused_map_reduce([1.0, 4.0]) == 3.0
@@ -133,6 +331,44 @@ fn trap(code: str) {
     if code == "ordered-traps" {
         let xs: [i64] = [1, 9223372036854775807]
         println(par.reduce(par.map(xs, |x| x + 1), 15, |acc, x| acc / (x - 2)))
+    }
+    if code == "clamp-float" {
+        let lo: f64 = 5.0
+        let hi: f64 = 1.0
+        println(par.map([2.0], |x| x.clamp(lo, hi)).len)
+    }
+    if code == "clamp-nan-lo" {
+        let nan: f64 = 0.0 / 0.0
+        println(par.map([2.0], |x| x.clamp(nan, 5.0)).len)
+    }
+    if code == "clamp-nan-hi" {
+        let nan: f32 = f32(0.0) / f32(0.0)
+        println(par.map([f32(2.0)], |x| x.clamp(f32(0.0), nan)).len)
+    }
+    if code == "clamp-int" {
+        let lo: i64 = 5
+        let hi: i64 = 1
+        println(par.map([2], |x| x.clamp(lo, hi)).len)
+    }
+    if code == "clamp-u32" {
+        let lo: u32 = 4000000000
+        let hi: u32 = 1
+        println(par.map([u32(5)], |x| x.clamp(lo, hi)).len)
+    }
+    if code == "shift-neg" {
+        let sh: i64 = -1
+        println(par.map([1], |x| x << sh).len)
+    }
+    if code == "shift-wide" {
+        let sh: u8 = u8(8)
+        println(par.map([u8(1)], |x| x << sh).len)
+    }
+    if code == "arg-once-trap" {
+        println(par.map([0], |x| ignore_arg(10 / x)).len)
+    }
+    if code == "clamp-trap-order" {
+        let xs: [f64] = [1.0, 2.0]
+        println(par.map(par.map(xs, |x| x.clamp(x, 1.5)), |x| 10 / (i64(x) - 1)).len)
     }
 }
 

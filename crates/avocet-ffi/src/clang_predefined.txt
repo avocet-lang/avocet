@@ -1,0 +1,2186 @@
+# clang 23.1.7 C17: target, name, stability (D/V/P), baseline replacement
+x86_64-pc-windows-msvc	_CRT_USE_BUILTIN_OFFSETOF	D	1
+x86_64-pc-windows-msvc	_INTEGRAL_MAX_BITS	D	64
+x86_64-pc-windows-msvc	_MSC_BUILD	D	1
+x86_64-pc-windows-msvc	_MSC_EXTENSIONS	D	1
+x86_64-pc-windows-msvc	_MSC_FULL_VER	D	195237032
+x86_64-pc-windows-msvc	_MSC_VER	D	1952
+x86_64-pc-windows-msvc	_MSVC_CONSTEXPR_ATTRIBUTE	D	1
+x86_64-pc-windows-msvc	_MSVC_EXECUTION_CHARACTER_SET	D	65001
+x86_64-pc-windows-msvc	_MSVC_TRADITIONAL	D	1
+x86_64-pc-windows-msvc	_MT	P	
+x86_64-pc-windows-msvc	_M_AMD64	D	100
+x86_64-pc-windows-msvc	_M_FP_CONTRACT	D	1
+x86_64-pc-windows-msvc	_M_FP_PRECISE	D	1
+x86_64-pc-windows-msvc	_M_X64	D	100
+x86_64-pc-windows-msvc	_WIN32	D	1
+x86_64-pc-windows-msvc	_WIN64	D	1
+x86_64-pc-windows-msvc	__ATOMIC_ACQUIRE	D	2
+x86_64-pc-windows-msvc	__ATOMIC_ACQ_REL	D	4
+x86_64-pc-windows-msvc	__ATOMIC_CONSUME	D	1
+x86_64-pc-windows-msvc	__ATOMIC_RELAXED	D	0
+x86_64-pc-windows-msvc	__ATOMIC_RELEASE	D	3
+x86_64-pc-windows-msvc	__ATOMIC_SEQ_CST	D	5
+x86_64-pc-windows-msvc	__AVX2__	P	
+x86_64-pc-windows-msvc	__AVX__	P	
+x86_64-pc-windows-msvc	__BIGGEST_ALIGNMENT__	D	16
+x86_64-pc-windows-msvc	__BITINT_MAXWIDTH__	D	8388608
+x86_64-pc-windows-msvc	__BMI2__	P	
+x86_64-pc-windows-msvc	__BMI__	P	
+x86_64-pc-windows-msvc	__BOOL_WIDTH__	D	1
+x86_64-pc-windows-msvc	__BYTE_ORDER__	D	__ORDER_LITTLE_ENDIAN__
+x86_64-pc-windows-msvc	__CHAR16_TYPE__	D	unsigned short
+x86_64-pc-windows-msvc	__CHAR32_TYPE__	D	unsigned int
+x86_64-pc-windows-msvc	__CHAR_BIT__	D	8
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_BOOL_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_CHAR16_T_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_CHAR32_T_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_CHAR_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_INT_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_LLONG_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_LONG_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_POINTER_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_SHORT_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CLANG_ATOMIC_WCHAR_T_LOCK_FREE	D	2
+x86_64-pc-windows-msvc	__CONSTANT_CFSTRINGS__	D	1
+x86_64-pc-windows-msvc	__CRC32__	P	
+x86_64-pc-windows-msvc	__DBL_DECIMAL_DIG__	D	17
+x86_64-pc-windows-msvc	__DBL_DENORM_MIN__	D	4.9406564584124654e-324
+x86_64-pc-windows-msvc	__DBL_DIG__	D	15
+x86_64-pc-windows-msvc	__DBL_EPSILON__	D	2.2204460492503131e-16
+x86_64-pc-windows-msvc	__DBL_HAS_DENORM__	D	1
+x86_64-pc-windows-msvc	__DBL_HAS_INFINITY__	D	1
+x86_64-pc-windows-msvc	__DBL_HAS_QUIET_NAN__	D	1
+x86_64-pc-windows-msvc	__DBL_MANT_DIG__	D	53
+x86_64-pc-windows-msvc	__DBL_MAX_10_EXP__	D	308
+x86_64-pc-windows-msvc	__DBL_MAX_EXP__	D	1024
+x86_64-pc-windows-msvc	__DBL_MAX__	D	1.7976931348623157e+308
+x86_64-pc-windows-msvc	__DBL_MIN_10_EXP__	D	(-307)
+x86_64-pc-windows-msvc	__DBL_MIN_EXP__	D	(-1021)
+x86_64-pc-windows-msvc	__DBL_MIN__	D	2.2250738585072014e-308
+x86_64-pc-windows-msvc	__DBL_NORM_MAX__	D	1.7976931348623157e+308
+x86_64-pc-windows-msvc	__DECIMAL_DIG__	D	__LDBL_DECIMAL_DIG__
+x86_64-pc-windows-msvc	__F16C__	P	
+x86_64-pc-windows-msvc	__FINITE_MATH_ONLY__	D	0
+x86_64-pc-windows-msvc	__FLT16_DECIMAL_DIG__	D	5
+x86_64-pc-windows-msvc	__FLT16_DENORM_MIN__	D	5.9604644775390625e-8F16
+x86_64-pc-windows-msvc	__FLT16_DIG__	D	3
+x86_64-pc-windows-msvc	__FLT16_EPSILON__	D	9.765625e-4F16
+x86_64-pc-windows-msvc	__FLT16_HAS_DENORM__	D	1
+x86_64-pc-windows-msvc	__FLT16_HAS_INFINITY__	D	1
+x86_64-pc-windows-msvc	__FLT16_HAS_QUIET_NAN__	D	1
+x86_64-pc-windows-msvc	__FLT16_MANT_DIG__	D	11
+x86_64-pc-windows-msvc	__FLT16_MAX_10_EXP__	D	4
+x86_64-pc-windows-msvc	__FLT16_MAX_EXP__	D	16
+x86_64-pc-windows-msvc	__FLT16_MAX__	D	6.5504e+4F16
+x86_64-pc-windows-msvc	__FLT16_MIN_10_EXP__	D	(-4)
+x86_64-pc-windows-msvc	__FLT16_MIN_EXP__	D	(-13)
+x86_64-pc-windows-msvc	__FLT16_MIN__	D	6.103515625e-5F16
+x86_64-pc-windows-msvc	__FLT16_NORM_MAX__	D	6.5504e+4F16
+x86_64-pc-windows-msvc	__FLT_DECIMAL_DIG__	D	9
+x86_64-pc-windows-msvc	__FLT_DENORM_MIN__	D	1.40129846e-45F
+x86_64-pc-windows-msvc	__FLT_DIG__	D	6
+x86_64-pc-windows-msvc	__FLT_EPSILON__	D	1.19209290e-7F
+x86_64-pc-windows-msvc	__FLT_HAS_DENORM__	D	1
+x86_64-pc-windows-msvc	__FLT_HAS_INFINITY__	D	1
+x86_64-pc-windows-msvc	__FLT_HAS_QUIET_NAN__	D	1
+x86_64-pc-windows-msvc	__FLT_MANT_DIG__	D	24
+x86_64-pc-windows-msvc	__FLT_MAX_10_EXP__	D	38
+x86_64-pc-windows-msvc	__FLT_MAX_EXP__	D	128
+x86_64-pc-windows-msvc	__FLT_MAX__	D	3.40282347e+38F
+x86_64-pc-windows-msvc	__FLT_MIN_10_EXP__	D	(-37)
+x86_64-pc-windows-msvc	__FLT_MIN_EXP__	D	(-125)
+x86_64-pc-windows-msvc	__FLT_MIN__	D	1.17549435e-38F
+x86_64-pc-windows-msvc	__FLT_NORM_MAX__	D	3.40282347e+38F
+x86_64-pc-windows-msvc	__FLT_RADIX__	D	2
+x86_64-pc-windows-msvc	__FMA__	P	
+x86_64-pc-windows-msvc	__FPCLASS_NEGINF	D	0x0004
+x86_64-pc-windows-msvc	__FPCLASS_NEGNORMAL	D	0x0008
+x86_64-pc-windows-msvc	__FPCLASS_NEGSUBNORMAL	D	0x0010
+x86_64-pc-windows-msvc	__FPCLASS_NEGZERO	D	0x0020
+x86_64-pc-windows-msvc	__FPCLASS_POSINF	D	0x0200
+x86_64-pc-windows-msvc	__FPCLASS_POSNORMAL	D	0x0100
+x86_64-pc-windows-msvc	__FPCLASS_POSSUBNORMAL	D	0x0080
+x86_64-pc-windows-msvc	__FPCLASS_POSZERO	D	0x0040
+x86_64-pc-windows-msvc	__FPCLASS_QNAN	D	0x0002
+x86_64-pc-windows-msvc	__FPCLASS_SNAN	D	0x0001
+x86_64-pc-windows-msvc	__FXSR__	D	1
+x86_64-pc-windows-msvc	__GCC_ASM_FLAG_OUTPUTS__	D	1
+x86_64-pc-windows-msvc	__GCC_CONSTRUCTIVE_SIZE	D	64
+x86_64-pc-windows-msvc	__GCC_DESTRUCTIVE_SIZE	D	64
+x86_64-pc-windows-msvc	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1	D	1
+x86_64-pc-windows-msvc	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16	P	
+x86_64-pc-windows-msvc	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2	D	1
+x86_64-pc-windows-msvc	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4	D	1
+x86_64-pc-windows-msvc	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8	D	1
+x86_64-pc-windows-msvc	__INT16_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__INT16_C_SUFFIX__	D	
+x86_64-pc-windows-msvc	__INT16_FMTd__	D	"hd"
+x86_64-pc-windows-msvc	__INT16_FMTi__	D	"hi"
+x86_64-pc-windows-msvc	__INT16_MAX__	D	32767
+x86_64-pc-windows-msvc	__INT16_TYPE__	D	short
+x86_64-pc-windows-msvc	__INT32_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__INT32_C_SUFFIX__	D	
+x86_64-pc-windows-msvc	__INT32_FMTd__	D	"d"
+x86_64-pc-windows-msvc	__INT32_FMTi__	D	"i"
+x86_64-pc-windows-msvc	__INT32_MAX__	D	2147483647
+x86_64-pc-windows-msvc	__INT32_TYPE__	D	int
+x86_64-pc-windows-msvc	__INT64_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__INT64_C_SUFFIX__	D	LL
+x86_64-pc-windows-msvc	__INT64_FMTd__	D	"lld"
+x86_64-pc-windows-msvc	__INT64_FMTi__	D	"lli"
+x86_64-pc-windows-msvc	__INT64_MAX__	D	9223372036854775807LL
+x86_64-pc-windows-msvc	__INT64_TYPE__	D	long long int
+x86_64-pc-windows-msvc	__INT8_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__INT8_C_SUFFIX__	D	
+x86_64-pc-windows-msvc	__INT8_FMTd__	D	"hhd"
+x86_64-pc-windows-msvc	__INT8_FMTi__	D	"hhi"
+x86_64-pc-windows-msvc	__INT8_MAX__	D	127
+x86_64-pc-windows-msvc	__INT8_TYPE__	D	signed char
+x86_64-pc-windows-msvc	__INTMAX_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__INTMAX_C_SUFFIX__	D	LL
+x86_64-pc-windows-msvc	__INTMAX_FMTd__	D	"lld"
+x86_64-pc-windows-msvc	__INTMAX_FMTi__	D	"lli"
+x86_64-pc-windows-msvc	__INTMAX_MAX__	D	9223372036854775807LL
+x86_64-pc-windows-msvc	__INTMAX_TYPE__	D	long long int
+x86_64-pc-windows-msvc	__INTMAX_WIDTH__	D	64
+x86_64-pc-windows-msvc	__INTPTR_FMTd__	D	"lld"
+x86_64-pc-windows-msvc	__INTPTR_FMTi__	D	"lli"
+x86_64-pc-windows-msvc	__INTPTR_MAX__	D	9223372036854775807LL
+x86_64-pc-windows-msvc	__INTPTR_TYPE__	D	long long int
+x86_64-pc-windows-msvc	__INTPTR_WIDTH__	D	64
+x86_64-pc-windows-msvc	__INT_FAST16_FMTd__	D	"hd"
+x86_64-pc-windows-msvc	__INT_FAST16_FMTi__	D	"hi"
+x86_64-pc-windows-msvc	__INT_FAST16_MAX__	D	32767
+x86_64-pc-windows-msvc	__INT_FAST16_TYPE__	D	short
+x86_64-pc-windows-msvc	__INT_FAST16_WIDTH__	D	16
+x86_64-pc-windows-msvc	__INT_FAST32_FMTd__	D	"d"
+x86_64-pc-windows-msvc	__INT_FAST32_FMTi__	D	"i"
+x86_64-pc-windows-msvc	__INT_FAST32_MAX__	D	2147483647
+x86_64-pc-windows-msvc	__INT_FAST32_TYPE__	D	int
+x86_64-pc-windows-msvc	__INT_FAST32_WIDTH__	D	32
+x86_64-pc-windows-msvc	__INT_FAST64_FMTd__	D	"lld"
+x86_64-pc-windows-msvc	__INT_FAST64_FMTi__	D	"lli"
+x86_64-pc-windows-msvc	__INT_FAST64_MAX__	D	9223372036854775807LL
+x86_64-pc-windows-msvc	__INT_FAST64_TYPE__	D	long long int
+x86_64-pc-windows-msvc	__INT_FAST64_WIDTH__	D	64
+x86_64-pc-windows-msvc	__INT_FAST8_FMTd__	D	"hhd"
+x86_64-pc-windows-msvc	__INT_FAST8_FMTi__	D	"hhi"
+x86_64-pc-windows-msvc	__INT_FAST8_MAX__	D	127
+x86_64-pc-windows-msvc	__INT_FAST8_TYPE__	D	signed char
+x86_64-pc-windows-msvc	__INT_FAST8_WIDTH__	D	8
+x86_64-pc-windows-msvc	__INT_LEAST16_FMTd__	D	"hd"
+x86_64-pc-windows-msvc	__INT_LEAST16_FMTi__	D	"hi"
+x86_64-pc-windows-msvc	__INT_LEAST16_MAX__	D	32767
+x86_64-pc-windows-msvc	__INT_LEAST16_TYPE__	D	short
+x86_64-pc-windows-msvc	__INT_LEAST16_WIDTH__	D	16
+x86_64-pc-windows-msvc	__INT_LEAST32_FMTd__	D	"d"
+x86_64-pc-windows-msvc	__INT_LEAST32_FMTi__	D	"i"
+x86_64-pc-windows-msvc	__INT_LEAST32_MAX__	D	2147483647
+x86_64-pc-windows-msvc	__INT_LEAST32_TYPE__	D	int
+x86_64-pc-windows-msvc	__INT_LEAST32_WIDTH__	D	32
+x86_64-pc-windows-msvc	__INT_LEAST64_FMTd__	D	"lld"
+x86_64-pc-windows-msvc	__INT_LEAST64_FMTi__	D	"lli"
+x86_64-pc-windows-msvc	__INT_LEAST64_MAX__	D	9223372036854775807LL
+x86_64-pc-windows-msvc	__INT_LEAST64_TYPE__	D	long long int
+x86_64-pc-windows-msvc	__INT_LEAST64_WIDTH__	D	64
+x86_64-pc-windows-msvc	__INT_LEAST8_FMTd__	D	"hhd"
+x86_64-pc-windows-msvc	__INT_LEAST8_FMTi__	D	"hhi"
+x86_64-pc-windows-msvc	__INT_LEAST8_MAX__	D	127
+x86_64-pc-windows-msvc	__INT_LEAST8_TYPE__	D	signed char
+x86_64-pc-windows-msvc	__INT_LEAST8_WIDTH__	D	8
+x86_64-pc-windows-msvc	__INT_MAX__	D	2147483647
+x86_64-pc-windows-msvc	__INT_WIDTH__	D	32
+x86_64-pc-windows-msvc	__LAHF_SAHF__	P	
+x86_64-pc-windows-msvc	__LDBL_DECIMAL_DIG__	D	17
+x86_64-pc-windows-msvc	__LDBL_DENORM_MIN__	D	4.9406564584124654e-324L
+x86_64-pc-windows-msvc	__LDBL_DIG__	D	15
+x86_64-pc-windows-msvc	__LDBL_EPSILON__	D	2.2204460492503131e-16L
+x86_64-pc-windows-msvc	__LDBL_HAS_DENORM__	D	1
+x86_64-pc-windows-msvc	__LDBL_HAS_INFINITY__	D	1
+x86_64-pc-windows-msvc	__LDBL_HAS_QUIET_NAN__	D	1
+x86_64-pc-windows-msvc	__LDBL_MANT_DIG__	D	53
+x86_64-pc-windows-msvc	__LDBL_MAX_10_EXP__	D	308
+x86_64-pc-windows-msvc	__LDBL_MAX_EXP__	D	1024
+x86_64-pc-windows-msvc	__LDBL_MAX__	D	1.7976931348623157e+308L
+x86_64-pc-windows-msvc	__LDBL_MIN_10_EXP__	D	(-307)
+x86_64-pc-windows-msvc	__LDBL_MIN_EXP__	D	(-1021)
+x86_64-pc-windows-msvc	__LDBL_MIN__	D	2.2250738585072014e-308L
+x86_64-pc-windows-msvc	__LDBL_NORM_MAX__	D	1.7976931348623157e+308L
+x86_64-pc-windows-msvc	__LITTLE_ENDIAN__	D	1
+x86_64-pc-windows-msvc	__LLONG_WIDTH__	D	64
+x86_64-pc-windows-msvc	__LONG_LONG_MAX__	D	9223372036854775807LL
+x86_64-pc-windows-msvc	__LONG_MAX__	D	2147483647L
+x86_64-pc-windows-msvc	__LONG_WIDTH__	D	32
+x86_64-pc-windows-msvc	__LZCNT__	P	
+x86_64-pc-windows-msvc	__MEMORY_SCOPE_CLUSTR	D	5
+x86_64-pc-windows-msvc	__MEMORY_SCOPE_DEVICE	D	1
+x86_64-pc-windows-msvc	__MEMORY_SCOPE_SINGLE	D	4
+x86_64-pc-windows-msvc	__MEMORY_SCOPE_SYSTEM	D	0
+x86_64-pc-windows-msvc	__MEMORY_SCOPE_WRKGRP	D	2
+x86_64-pc-windows-msvc	__MEMORY_SCOPE_WVFRNT	D	3
+x86_64-pc-windows-msvc	__MMX__	D	1
+x86_64-pc-windows-msvc	__MOVBE__	P	
+x86_64-pc-windows-msvc	__NO_INLINE__	P	1
+x86_64-pc-windows-msvc	__NO_MATH_INLINES	D	1
+x86_64-pc-windows-msvc	__OBJC_BOOL_IS_BOOL	D	0
+x86_64-pc-windows-msvc	__OPENCL_MEMORY_SCOPE_ALL_SVM_DEVICES	D	3
+x86_64-pc-windows-msvc	__OPENCL_MEMORY_SCOPE_DEVICE	D	2
+x86_64-pc-windows-msvc	__OPENCL_MEMORY_SCOPE_SUB_GROUP	D	4
+x86_64-pc-windows-msvc	__OPENCL_MEMORY_SCOPE_WORK_GROUP	D	1
+x86_64-pc-windows-msvc	__OPENCL_MEMORY_SCOPE_WORK_ITEM	D	0
+x86_64-pc-windows-msvc	__OPTIMIZE__	P	
+x86_64-pc-windows-msvc	__ORDER_BIG_ENDIAN__	D	4321
+x86_64-pc-windows-msvc	__ORDER_LITTLE_ENDIAN__	D	1234
+x86_64-pc-windows-msvc	__ORDER_PDP_ENDIAN__	D	3412
+x86_64-pc-windows-msvc	__PIC__	P	2
+x86_64-pc-windows-msvc	__POINTER_WIDTH__	D	64
+x86_64-pc-windows-msvc	__POPCNT__	P	
+x86_64-pc-windows-msvc	__PRAGMA_REDEFINE_EXTNAME	D	1
+x86_64-pc-windows-msvc	__PTRDIFF_FMTd__	D	"lld"
+x86_64-pc-windows-msvc	__PTRDIFF_FMTi__	D	"lli"
+x86_64-pc-windows-msvc	__PTRDIFF_MAX__	D	9223372036854775807LL
+x86_64-pc-windows-msvc	__PTRDIFF_TYPE__	D	long long int
+x86_64-pc-windows-msvc	__PTRDIFF_WIDTH__	D	64
+x86_64-pc-windows-msvc	__REGISTER_PREFIX__	D	
+x86_64-pc-windows-msvc	__SCHAR_MAX__	D	127
+x86_64-pc-windows-msvc	__SEG_FS	D	1
+x86_64-pc-windows-msvc	__SEG_GS	D	1
+x86_64-pc-windows-msvc	__SHRT_MAX__	D	32767
+x86_64-pc-windows-msvc	__SHRT_WIDTH__	D	16
+x86_64-pc-windows-msvc	__SIG_ATOMIC_MAX__	D	2147483647
+x86_64-pc-windows-msvc	__SIG_ATOMIC_MIN__	D	(-__SIG_ATOMIC_MAX__ - 1)
+x86_64-pc-windows-msvc	__SIG_ATOMIC_TYPE__	D	int
+x86_64-pc-windows-msvc	__SIG_ATOMIC_WIDTH__	D	32
+x86_64-pc-windows-msvc	__SIZEOF_DOUBLE__	D	8
+x86_64-pc-windows-msvc	__SIZEOF_FLOAT__	D	4
+x86_64-pc-windows-msvc	__SIZEOF_INT128__	D	16
+x86_64-pc-windows-msvc	__SIZEOF_INT__	D	4
+x86_64-pc-windows-msvc	__SIZEOF_LONG_DOUBLE__	D	8
+x86_64-pc-windows-msvc	__SIZEOF_LONG_LONG__	D	8
+x86_64-pc-windows-msvc	__SIZEOF_LONG__	D	4
+x86_64-pc-windows-msvc	__SIZEOF_POINTER__	D	8
+x86_64-pc-windows-msvc	__SIZEOF_PTRDIFF_T__	D	8
+x86_64-pc-windows-msvc	__SIZEOF_SHORT__	D	2
+x86_64-pc-windows-msvc	__SIZEOF_SIZE_T__	D	8
+x86_64-pc-windows-msvc	__SIZEOF_WCHAR_T__	D	2
+x86_64-pc-windows-msvc	__SIZEOF_WINT_T__	D	2
+x86_64-pc-windows-msvc	__SIZE_FMTX__	D	"llX"
+x86_64-pc-windows-msvc	__SIZE_FMTo__	D	"llo"
+x86_64-pc-windows-msvc	__SIZE_FMTu__	D	"llu"
+x86_64-pc-windows-msvc	__SIZE_FMTx__	D	"llx"
+x86_64-pc-windows-msvc	__SIZE_MAX__	D	18446744073709551615ULL
+x86_64-pc-windows-msvc	__SIZE_TYPE__	D	long long unsigned int
+x86_64-pc-windows-msvc	__SIZE_WIDTH__	D	64
+x86_64-pc-windows-msvc	__SSE2_MATH__	D	1
+x86_64-pc-windows-msvc	__SSE2__	D	1
+x86_64-pc-windows-msvc	__SSE3__	P	
+x86_64-pc-windows-msvc	__SSE4_1__	P	
+x86_64-pc-windows-msvc	__SSE4_2__	P	
+x86_64-pc-windows-msvc	__SSE_MATH__	D	1
+x86_64-pc-windows-msvc	__SSE__	D	1
+x86_64-pc-windows-msvc	__SSSE3__	P	
+x86_64-pc-windows-msvc	__STDC_EMBED_EMPTY__	D	2
+x86_64-pc-windows-msvc	__STDC_EMBED_FOUND__	D	1
+x86_64-pc-windows-msvc	__STDC_EMBED_NOT_FOUND__	D	0
+x86_64-pc-windows-msvc	__STDC_HOSTED__	V	1
+x86_64-pc-windows-msvc	__STDC_UTF_16__	D	1
+x86_64-pc-windows-msvc	__STDC_UTF_32__	D	1
+x86_64-pc-windows-msvc	__STDC_VERSION__	D	201710L
+x86_64-pc-windows-msvc	__UINT16_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__UINT16_C_SUFFIX__	D	
+x86_64-pc-windows-msvc	__UINT16_FMTX__	D	"hX"
+x86_64-pc-windows-msvc	__UINT16_FMTo__	D	"ho"
+x86_64-pc-windows-msvc	__UINT16_FMTu__	D	"hu"
+x86_64-pc-windows-msvc	__UINT16_FMTx__	D	"hx"
+x86_64-pc-windows-msvc	__UINT16_MAX__	D	65535
+x86_64-pc-windows-msvc	__UINT16_TYPE__	D	unsigned short
+x86_64-pc-windows-msvc	__UINT32_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__UINT32_C_SUFFIX__	D	U
+x86_64-pc-windows-msvc	__UINT32_FMTX__	D	"X"
+x86_64-pc-windows-msvc	__UINT32_FMTo__	D	"o"
+x86_64-pc-windows-msvc	__UINT32_FMTu__	D	"u"
+x86_64-pc-windows-msvc	__UINT32_FMTx__	D	"x"
+x86_64-pc-windows-msvc	__UINT32_MAX__	D	4294967295U
+x86_64-pc-windows-msvc	__UINT32_TYPE__	D	unsigned int
+x86_64-pc-windows-msvc	__UINT64_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__UINT64_C_SUFFIX__	D	ULL
+x86_64-pc-windows-msvc	__UINT64_FMTX__	D	"llX"
+x86_64-pc-windows-msvc	__UINT64_FMTo__	D	"llo"
+x86_64-pc-windows-msvc	__UINT64_FMTu__	D	"llu"
+x86_64-pc-windows-msvc	__UINT64_FMTx__	D	"llx"
+x86_64-pc-windows-msvc	__UINT64_MAX__	D	18446744073709551615ULL
+x86_64-pc-windows-msvc	__UINT64_TYPE__	D	long long unsigned int
+x86_64-pc-windows-msvc	__UINT8_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__UINT8_C_SUFFIX__	D	
+x86_64-pc-windows-msvc	__UINT8_FMTX__	D	"hhX"
+x86_64-pc-windows-msvc	__UINT8_FMTo__	D	"hho"
+x86_64-pc-windows-msvc	__UINT8_FMTu__	D	"hhu"
+x86_64-pc-windows-msvc	__UINT8_FMTx__	D	"hhx"
+x86_64-pc-windows-msvc	__UINT8_MAX__	D	255
+x86_64-pc-windows-msvc	__UINT8_TYPE__	D	unsigned char
+x86_64-pc-windows-msvc	__UINTMAX_C	D	__avocet_function_macro__
+x86_64-pc-windows-msvc	__UINTMAX_C_SUFFIX__	D	ULL
+x86_64-pc-windows-msvc	__UINTMAX_FMTX__	D	"llX"
+x86_64-pc-windows-msvc	__UINTMAX_FMTo__	D	"llo"
+x86_64-pc-windows-msvc	__UINTMAX_FMTu__	D	"llu"
+x86_64-pc-windows-msvc	__UINTMAX_FMTx__	D	"llx"
+x86_64-pc-windows-msvc	__UINTMAX_MAX__	D	18446744073709551615ULL
+x86_64-pc-windows-msvc	__UINTMAX_TYPE__	D	long long unsigned int
+x86_64-pc-windows-msvc	__UINTMAX_WIDTH__	D	64
+x86_64-pc-windows-msvc	__UINTPTR_FMTX__	D	"llX"
+x86_64-pc-windows-msvc	__UINTPTR_FMTo__	D	"llo"
+x86_64-pc-windows-msvc	__UINTPTR_FMTu__	D	"llu"
+x86_64-pc-windows-msvc	__UINTPTR_FMTx__	D	"llx"
+x86_64-pc-windows-msvc	__UINTPTR_MAX__	D	18446744073709551615ULL
+x86_64-pc-windows-msvc	__UINTPTR_TYPE__	D	long long unsigned int
+x86_64-pc-windows-msvc	__UINTPTR_WIDTH__	D	64
+x86_64-pc-windows-msvc	__UINT_FAST16_FMTX__	D	"hX"
+x86_64-pc-windows-msvc	__UINT_FAST16_FMTo__	D	"ho"
+x86_64-pc-windows-msvc	__UINT_FAST16_FMTu__	D	"hu"
+x86_64-pc-windows-msvc	__UINT_FAST16_FMTx__	D	"hx"
+x86_64-pc-windows-msvc	__UINT_FAST16_MAX__	D	65535
+x86_64-pc-windows-msvc	__UINT_FAST16_TYPE__	D	unsigned short
+x86_64-pc-windows-msvc	__UINT_FAST32_FMTX__	D	"X"
+x86_64-pc-windows-msvc	__UINT_FAST32_FMTo__	D	"o"
+x86_64-pc-windows-msvc	__UINT_FAST32_FMTu__	D	"u"
+x86_64-pc-windows-msvc	__UINT_FAST32_FMTx__	D	"x"
+x86_64-pc-windows-msvc	__UINT_FAST32_MAX__	D	4294967295U
+x86_64-pc-windows-msvc	__UINT_FAST32_TYPE__	D	unsigned int
+x86_64-pc-windows-msvc	__UINT_FAST64_FMTX__	D	"llX"
+x86_64-pc-windows-msvc	__UINT_FAST64_FMTo__	D	"llo"
+x86_64-pc-windows-msvc	__UINT_FAST64_FMTu__	D	"llu"
+x86_64-pc-windows-msvc	__UINT_FAST64_FMTx__	D	"llx"
+x86_64-pc-windows-msvc	__UINT_FAST64_MAX__	D	18446744073709551615ULL
+x86_64-pc-windows-msvc	__UINT_FAST64_TYPE__	D	long long unsigned int
+x86_64-pc-windows-msvc	__UINT_FAST8_FMTX__	D	"hhX"
+x86_64-pc-windows-msvc	__UINT_FAST8_FMTo__	D	"hho"
+x86_64-pc-windows-msvc	__UINT_FAST8_FMTu__	D	"hhu"
+x86_64-pc-windows-msvc	__UINT_FAST8_FMTx__	D	"hhx"
+x86_64-pc-windows-msvc	__UINT_FAST8_MAX__	D	255
+x86_64-pc-windows-msvc	__UINT_FAST8_TYPE__	D	unsigned char
+x86_64-pc-windows-msvc	__UINT_LEAST16_FMTX__	D	"hX"
+x86_64-pc-windows-msvc	__UINT_LEAST16_FMTo__	D	"ho"
+x86_64-pc-windows-msvc	__UINT_LEAST16_FMTu__	D	"hu"
+x86_64-pc-windows-msvc	__UINT_LEAST16_FMTx__	D	"hx"
+x86_64-pc-windows-msvc	__UINT_LEAST16_MAX__	D	65535
+x86_64-pc-windows-msvc	__UINT_LEAST16_TYPE__	D	unsigned short
+x86_64-pc-windows-msvc	__UINT_LEAST32_FMTX__	D	"X"
+x86_64-pc-windows-msvc	__UINT_LEAST32_FMTo__	D	"o"
+x86_64-pc-windows-msvc	__UINT_LEAST32_FMTu__	D	"u"
+x86_64-pc-windows-msvc	__UINT_LEAST32_FMTx__	D	"x"
+x86_64-pc-windows-msvc	__UINT_LEAST32_MAX__	D	4294967295U
+x86_64-pc-windows-msvc	__UINT_LEAST32_TYPE__	D	unsigned int
+x86_64-pc-windows-msvc	__UINT_LEAST64_FMTX__	D	"llX"
+x86_64-pc-windows-msvc	__UINT_LEAST64_FMTo__	D	"llo"
+x86_64-pc-windows-msvc	__UINT_LEAST64_FMTu__	D	"llu"
+x86_64-pc-windows-msvc	__UINT_LEAST64_FMTx__	D	"llx"
+x86_64-pc-windows-msvc	__UINT_LEAST64_MAX__	D	18446744073709551615ULL
+x86_64-pc-windows-msvc	__UINT_LEAST64_TYPE__	D	long long unsigned int
+x86_64-pc-windows-msvc	__UINT_LEAST8_FMTX__	D	"hhX"
+x86_64-pc-windows-msvc	__UINT_LEAST8_FMTo__	D	"hho"
+x86_64-pc-windows-msvc	__UINT_LEAST8_FMTu__	D	"hhu"
+x86_64-pc-windows-msvc	__UINT_LEAST8_FMTx__	D	"hhx"
+x86_64-pc-windows-msvc	__UINT_LEAST8_MAX__	D	255
+x86_64-pc-windows-msvc	__UINT_LEAST8_TYPE__	D	unsigned char
+x86_64-pc-windows-msvc	__USER_LABEL_PREFIX__	D	
+x86_64-pc-windows-msvc	__VERSION__	D	"Clang 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+x86_64-pc-windows-msvc	__WCHAR_MAX__	D	65535
+x86_64-pc-windows-msvc	__WCHAR_MIN__	D	0
+x86_64-pc-windows-msvc	__WCHAR_TYPE__	D	unsigned short
+x86_64-pc-windows-msvc	__WCHAR_UNSIGNED__	D	1
+x86_64-pc-windows-msvc	__WCHAR_WIDTH__	D	16
+x86_64-pc-windows-msvc	__WINT_MAX__	D	65535
+x86_64-pc-windows-msvc	__WINT_MIN__	D	0
+x86_64-pc-windows-msvc	__WINT_TYPE__	D	unsigned short
+x86_64-pc-windows-msvc	__WINT_UNSIGNED__	D	1
+x86_64-pc-windows-msvc	__WINT_WIDTH__	D	16
+x86_64-pc-windows-msvc	__XSAVE__	P	
+x86_64-pc-windows-msvc	__amd64	D	1
+x86_64-pc-windows-msvc	__amd64__	D	1
+x86_64-pc-windows-msvc	__clang__	D	1
+x86_64-pc-windows-msvc	__clang_literal_encoding__	D	"UTF-8"
+x86_64-pc-windows-msvc	__clang_major__	D	23
+x86_64-pc-windows-msvc	__clang_minor__	D	1
+x86_64-pc-windows-msvc	__clang_patchlevel__	D	7
+x86_64-pc-windows-msvc	__clang_version__	D	"23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+x86_64-pc-windows-msvc	__clang_wide_literal_encoding__	D	"UTF-16"
+x86_64-pc-windows-msvc	__code_model_small__	D	1
+x86_64-pc-windows-msvc	__k8	P	1
+x86_64-pc-windows-msvc	__k8__	P	1
+x86_64-pc-windows-msvc	__llvm__	D	1
+x86_64-pc-windows-msvc	__pic__	P	2
+x86_64-pc-windows-msvc	__seg_fs	D	__attribute__((address_space(257)))
+x86_64-pc-windows-msvc	__seg_gs	D	__attribute__((address_space(256)))
+x86_64-pc-windows-msvc	__tune_k8__	P	1
+x86_64-pc-windows-msvc	__x86_64	D	1
+x86_64-pc-windows-msvc	__x86_64__	D	1
+x86_64-unknown-linux-gnu	_LP64	D	1
+x86_64-unknown-linux-gnu	_REENTRANT	P	
+x86_64-unknown-linux-gnu	__ATOMIC_ACQUIRE	D	2
+x86_64-unknown-linux-gnu	__ATOMIC_ACQ_REL	D	4
+x86_64-unknown-linux-gnu	__ATOMIC_CONSUME	D	1
+x86_64-unknown-linux-gnu	__ATOMIC_RELAXED	D	0
+x86_64-unknown-linux-gnu	__ATOMIC_RELEASE	D	3
+x86_64-unknown-linux-gnu	__ATOMIC_SEQ_CST	D	5
+x86_64-unknown-linux-gnu	__AVX2__	P	
+x86_64-unknown-linux-gnu	__AVX__	P	
+x86_64-unknown-linux-gnu	__BIGGEST_ALIGNMENT__	D	16
+x86_64-unknown-linux-gnu	__BITINT_MAXWIDTH__	D	8388608
+x86_64-unknown-linux-gnu	__BMI2__	P	
+x86_64-unknown-linux-gnu	__BMI__	P	
+x86_64-unknown-linux-gnu	__BOOL_WIDTH__	D	1
+x86_64-unknown-linux-gnu	__BYTE_ORDER__	D	__ORDER_LITTLE_ENDIAN__
+x86_64-unknown-linux-gnu	__CHAR16_TYPE__	D	unsigned short
+x86_64-unknown-linux-gnu	__CHAR32_TYPE__	D	unsigned int
+x86_64-unknown-linux-gnu	__CHAR_BIT__	D	8
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_BOOL_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_CHAR16_T_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_CHAR32_T_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_CHAR_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_INT_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_LLONG_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_LONG_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_POINTER_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_SHORT_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CLANG_ATOMIC_WCHAR_T_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__CONSTANT_CFSTRINGS__	D	1
+x86_64-unknown-linux-gnu	__CRC32__	P	
+x86_64-unknown-linux-gnu	__DBL_DECIMAL_DIG__	D	17
+x86_64-unknown-linux-gnu	__DBL_DENORM_MIN__	D	4.9406564584124654e-324
+x86_64-unknown-linux-gnu	__DBL_DIG__	D	15
+x86_64-unknown-linux-gnu	__DBL_EPSILON__	D	2.2204460492503131e-16
+x86_64-unknown-linux-gnu	__DBL_HAS_DENORM__	D	1
+x86_64-unknown-linux-gnu	__DBL_HAS_INFINITY__	D	1
+x86_64-unknown-linux-gnu	__DBL_HAS_QUIET_NAN__	D	1
+x86_64-unknown-linux-gnu	__DBL_MANT_DIG__	D	53
+x86_64-unknown-linux-gnu	__DBL_MAX_10_EXP__	D	308
+x86_64-unknown-linux-gnu	__DBL_MAX_EXP__	D	1024
+x86_64-unknown-linux-gnu	__DBL_MAX__	D	1.7976931348623157e+308
+x86_64-unknown-linux-gnu	__DBL_MIN_10_EXP__	D	(-307)
+x86_64-unknown-linux-gnu	__DBL_MIN_EXP__	D	(-1021)
+x86_64-unknown-linux-gnu	__DBL_MIN__	D	2.2250738585072014e-308
+x86_64-unknown-linux-gnu	__DBL_NORM_MAX__	D	1.7976931348623157e+308
+x86_64-unknown-linux-gnu	__DECIMAL_DIG__	D	__LDBL_DECIMAL_DIG__
+x86_64-unknown-linux-gnu	__ELF__	D	1
+x86_64-unknown-linux-gnu	__EXCEPTIONS	P	
+x86_64-unknown-linux-gnu	__F16C__	P	
+x86_64-unknown-linux-gnu	__FINITE_MATH_ONLY__	D	0
+x86_64-unknown-linux-gnu	__FLOAT128__	D	1
+x86_64-unknown-linux-gnu	__FLT16_DECIMAL_DIG__	D	5
+x86_64-unknown-linux-gnu	__FLT16_DENORM_MIN__	D	5.9604644775390625e-8F16
+x86_64-unknown-linux-gnu	__FLT16_DIG__	D	3
+x86_64-unknown-linux-gnu	__FLT16_EPSILON__	D	9.765625e-4F16
+x86_64-unknown-linux-gnu	__FLT16_HAS_DENORM__	D	1
+x86_64-unknown-linux-gnu	__FLT16_HAS_INFINITY__	D	1
+x86_64-unknown-linux-gnu	__FLT16_HAS_QUIET_NAN__	D	1
+x86_64-unknown-linux-gnu	__FLT16_MANT_DIG__	D	11
+x86_64-unknown-linux-gnu	__FLT16_MAX_10_EXP__	D	4
+x86_64-unknown-linux-gnu	__FLT16_MAX_EXP__	D	16
+x86_64-unknown-linux-gnu	__FLT16_MAX__	D	6.5504e+4F16
+x86_64-unknown-linux-gnu	__FLT16_MIN_10_EXP__	D	(-4)
+x86_64-unknown-linux-gnu	__FLT16_MIN_EXP__	D	(-13)
+x86_64-unknown-linux-gnu	__FLT16_MIN__	D	6.103515625e-5F16
+x86_64-unknown-linux-gnu	__FLT16_NORM_MAX__	D	6.5504e+4F16
+x86_64-unknown-linux-gnu	__FLT_DECIMAL_DIG__	D	9
+x86_64-unknown-linux-gnu	__FLT_DENORM_MIN__	D	1.40129846e-45F
+x86_64-unknown-linux-gnu	__FLT_DIG__	D	6
+x86_64-unknown-linux-gnu	__FLT_EPSILON__	D	1.19209290e-7F
+x86_64-unknown-linux-gnu	__FLT_HAS_DENORM__	D	1
+x86_64-unknown-linux-gnu	__FLT_HAS_INFINITY__	D	1
+x86_64-unknown-linux-gnu	__FLT_HAS_QUIET_NAN__	D	1
+x86_64-unknown-linux-gnu	__FLT_MANT_DIG__	D	24
+x86_64-unknown-linux-gnu	__FLT_MAX_10_EXP__	D	38
+x86_64-unknown-linux-gnu	__FLT_MAX_EXP__	D	128
+x86_64-unknown-linux-gnu	__FLT_MAX__	D	3.40282347e+38F
+x86_64-unknown-linux-gnu	__FLT_MIN_10_EXP__	D	(-37)
+x86_64-unknown-linux-gnu	__FLT_MIN_EXP__	D	(-125)
+x86_64-unknown-linux-gnu	__FLT_MIN__	D	1.17549435e-38F
+x86_64-unknown-linux-gnu	__FLT_NORM_MAX__	D	3.40282347e+38F
+x86_64-unknown-linux-gnu	__FLT_RADIX__	D	2
+x86_64-unknown-linux-gnu	__FMA__	P	
+x86_64-unknown-linux-gnu	__FPCLASS_NEGINF	D	0x0004
+x86_64-unknown-linux-gnu	__FPCLASS_NEGNORMAL	D	0x0008
+x86_64-unknown-linux-gnu	__FPCLASS_NEGSUBNORMAL	D	0x0010
+x86_64-unknown-linux-gnu	__FPCLASS_NEGZERO	D	0x0020
+x86_64-unknown-linux-gnu	__FPCLASS_POSINF	D	0x0200
+x86_64-unknown-linux-gnu	__FPCLASS_POSNORMAL	D	0x0100
+x86_64-unknown-linux-gnu	__FPCLASS_POSSUBNORMAL	D	0x0080
+x86_64-unknown-linux-gnu	__FPCLASS_POSZERO	D	0x0040
+x86_64-unknown-linux-gnu	__FPCLASS_QNAN	D	0x0002
+x86_64-unknown-linux-gnu	__FPCLASS_SNAN	D	0x0001
+x86_64-unknown-linux-gnu	__FXSR__	D	1
+x86_64-unknown-linux-gnu	__GCC_ASM_FLAG_OUTPUTS__	D	1
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_BOOL_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_CHAR16_T_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_CHAR32_T_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_CHAR_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_INT_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_LLONG_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_LONG_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_POINTER_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_SHORT_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_TEST_AND_SET_TRUEVAL	D	1
+x86_64-unknown-linux-gnu	__GCC_ATOMIC_WCHAR_T_LOCK_FREE	D	2
+x86_64-unknown-linux-gnu	__GCC_CONSTRUCTIVE_SIZE	D	64
+x86_64-unknown-linux-gnu	__GCC_DESTRUCTIVE_SIZE	D	64
+x86_64-unknown-linux-gnu	__GCC_HAVE_DWARF2_CFI_ASM	P	1
+x86_64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1	D	1
+x86_64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16	P	
+x86_64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2	D	1
+x86_64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4	D	1
+x86_64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8	D	1
+x86_64-unknown-linux-gnu	__GNUC_MINOR__	D	2
+x86_64-unknown-linux-gnu	__GNUC_PATCHLEVEL__	D	1
+x86_64-unknown-linux-gnu	__GNUC_STDC_INLINE__	D	1
+x86_64-unknown-linux-gnu	__GNUC__	D	4
+x86_64-unknown-linux-gnu	__GXX_ABI_VERSION	D	1002
+x86_64-unknown-linux-gnu	__INT16_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__INT16_C_SUFFIX__	D	
+x86_64-unknown-linux-gnu	__INT16_FMTd__	D	"hd"
+x86_64-unknown-linux-gnu	__INT16_FMTi__	D	"hi"
+x86_64-unknown-linux-gnu	__INT16_MAX__	D	32767
+x86_64-unknown-linux-gnu	__INT16_TYPE__	D	short
+x86_64-unknown-linux-gnu	__INT32_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__INT32_C_SUFFIX__	D	
+x86_64-unknown-linux-gnu	__INT32_FMTd__	D	"d"
+x86_64-unknown-linux-gnu	__INT32_FMTi__	D	"i"
+x86_64-unknown-linux-gnu	__INT32_MAX__	D	2147483647
+x86_64-unknown-linux-gnu	__INT32_TYPE__	D	int
+x86_64-unknown-linux-gnu	__INT64_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__INT64_C_SUFFIX__	D	L
+x86_64-unknown-linux-gnu	__INT64_FMTd__	D	"ld"
+x86_64-unknown-linux-gnu	__INT64_FMTi__	D	"li"
+x86_64-unknown-linux-gnu	__INT64_MAX__	D	9223372036854775807L
+x86_64-unknown-linux-gnu	__INT64_TYPE__	D	long int
+x86_64-unknown-linux-gnu	__INT8_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__INT8_C_SUFFIX__	D	
+x86_64-unknown-linux-gnu	__INT8_FMTd__	D	"hhd"
+x86_64-unknown-linux-gnu	__INT8_FMTi__	D	"hhi"
+x86_64-unknown-linux-gnu	__INT8_MAX__	D	127
+x86_64-unknown-linux-gnu	__INT8_TYPE__	D	signed char
+x86_64-unknown-linux-gnu	__INTMAX_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__INTMAX_C_SUFFIX__	D	L
+x86_64-unknown-linux-gnu	__INTMAX_FMTd__	D	"ld"
+x86_64-unknown-linux-gnu	__INTMAX_FMTi__	D	"li"
+x86_64-unknown-linux-gnu	__INTMAX_MAX__	D	9223372036854775807L
+x86_64-unknown-linux-gnu	__INTMAX_TYPE__	D	long int
+x86_64-unknown-linux-gnu	__INTMAX_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__INTPTR_FMTd__	D	"ld"
+x86_64-unknown-linux-gnu	__INTPTR_FMTi__	D	"li"
+x86_64-unknown-linux-gnu	__INTPTR_MAX__	D	9223372036854775807L
+x86_64-unknown-linux-gnu	__INTPTR_TYPE__	D	long int
+x86_64-unknown-linux-gnu	__INTPTR_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__INT_FAST16_FMTd__	D	"hd"
+x86_64-unknown-linux-gnu	__INT_FAST16_FMTi__	D	"hi"
+x86_64-unknown-linux-gnu	__INT_FAST16_MAX__	D	32767
+x86_64-unknown-linux-gnu	__INT_FAST16_TYPE__	D	short
+x86_64-unknown-linux-gnu	__INT_FAST16_WIDTH__	D	16
+x86_64-unknown-linux-gnu	__INT_FAST32_FMTd__	D	"d"
+x86_64-unknown-linux-gnu	__INT_FAST32_FMTi__	D	"i"
+x86_64-unknown-linux-gnu	__INT_FAST32_MAX__	D	2147483647
+x86_64-unknown-linux-gnu	__INT_FAST32_TYPE__	D	int
+x86_64-unknown-linux-gnu	__INT_FAST32_WIDTH__	D	32
+x86_64-unknown-linux-gnu	__INT_FAST64_FMTd__	D	"ld"
+x86_64-unknown-linux-gnu	__INT_FAST64_FMTi__	D	"li"
+x86_64-unknown-linux-gnu	__INT_FAST64_MAX__	D	9223372036854775807L
+x86_64-unknown-linux-gnu	__INT_FAST64_TYPE__	D	long int
+x86_64-unknown-linux-gnu	__INT_FAST64_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__INT_FAST8_FMTd__	D	"hhd"
+x86_64-unknown-linux-gnu	__INT_FAST8_FMTi__	D	"hhi"
+x86_64-unknown-linux-gnu	__INT_FAST8_MAX__	D	127
+x86_64-unknown-linux-gnu	__INT_FAST8_TYPE__	D	signed char
+x86_64-unknown-linux-gnu	__INT_FAST8_WIDTH__	D	8
+x86_64-unknown-linux-gnu	__INT_LEAST16_FMTd__	D	"hd"
+x86_64-unknown-linux-gnu	__INT_LEAST16_FMTi__	D	"hi"
+x86_64-unknown-linux-gnu	__INT_LEAST16_MAX__	D	32767
+x86_64-unknown-linux-gnu	__INT_LEAST16_TYPE__	D	short
+x86_64-unknown-linux-gnu	__INT_LEAST16_WIDTH__	D	16
+x86_64-unknown-linux-gnu	__INT_LEAST32_FMTd__	D	"d"
+x86_64-unknown-linux-gnu	__INT_LEAST32_FMTi__	D	"i"
+x86_64-unknown-linux-gnu	__INT_LEAST32_MAX__	D	2147483647
+x86_64-unknown-linux-gnu	__INT_LEAST32_TYPE__	D	int
+x86_64-unknown-linux-gnu	__INT_LEAST32_WIDTH__	D	32
+x86_64-unknown-linux-gnu	__INT_LEAST64_FMTd__	D	"ld"
+x86_64-unknown-linux-gnu	__INT_LEAST64_FMTi__	D	"li"
+x86_64-unknown-linux-gnu	__INT_LEAST64_MAX__	D	9223372036854775807L
+x86_64-unknown-linux-gnu	__INT_LEAST64_TYPE__	D	long int
+x86_64-unknown-linux-gnu	__INT_LEAST64_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__INT_LEAST8_FMTd__	D	"hhd"
+x86_64-unknown-linux-gnu	__INT_LEAST8_FMTi__	D	"hhi"
+x86_64-unknown-linux-gnu	__INT_LEAST8_MAX__	D	127
+x86_64-unknown-linux-gnu	__INT_LEAST8_TYPE__	D	signed char
+x86_64-unknown-linux-gnu	__INT_LEAST8_WIDTH__	D	8
+x86_64-unknown-linux-gnu	__INT_MAX__	D	2147483647
+x86_64-unknown-linux-gnu	__INT_WIDTH__	D	32
+x86_64-unknown-linux-gnu	__LAHF_SAHF__	P	
+x86_64-unknown-linux-gnu	__LDBL_DECIMAL_DIG__	D	21
+x86_64-unknown-linux-gnu	__LDBL_DENORM_MIN__	D	3.64519953188247460253e-4951L
+x86_64-unknown-linux-gnu	__LDBL_DIG__	D	18
+x86_64-unknown-linux-gnu	__LDBL_EPSILON__	D	1.08420217248550443401e-19L
+x86_64-unknown-linux-gnu	__LDBL_HAS_DENORM__	D	1
+x86_64-unknown-linux-gnu	__LDBL_HAS_INFINITY__	D	1
+x86_64-unknown-linux-gnu	__LDBL_HAS_QUIET_NAN__	D	1
+x86_64-unknown-linux-gnu	__LDBL_MANT_DIG__	D	64
+x86_64-unknown-linux-gnu	__LDBL_MAX_10_EXP__	D	4932
+x86_64-unknown-linux-gnu	__LDBL_MAX_EXP__	D	16384
+x86_64-unknown-linux-gnu	__LDBL_MAX__	D	1.18973149535723176502e+4932L
+x86_64-unknown-linux-gnu	__LDBL_MIN_10_EXP__	D	(-4931)
+x86_64-unknown-linux-gnu	__LDBL_MIN_EXP__	D	(-16381)
+x86_64-unknown-linux-gnu	__LDBL_MIN__	D	3.36210314311209350626e-4932L
+x86_64-unknown-linux-gnu	__LDBL_NORM_MAX__	D	1.18973149535723176502e+4932L
+x86_64-unknown-linux-gnu	__LITTLE_ENDIAN__	D	1
+x86_64-unknown-linux-gnu	__LLONG_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__LONG_LONG_MAX__	D	9223372036854775807LL
+x86_64-unknown-linux-gnu	__LONG_MAX__	D	9223372036854775807L
+x86_64-unknown-linux-gnu	__LONG_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__LP64__	D	1
+x86_64-unknown-linux-gnu	__LZCNT__	P	
+x86_64-unknown-linux-gnu	__MEMORY_SCOPE_CLUSTR	D	5
+x86_64-unknown-linux-gnu	__MEMORY_SCOPE_DEVICE	D	1
+x86_64-unknown-linux-gnu	__MEMORY_SCOPE_SINGLE	D	4
+x86_64-unknown-linux-gnu	__MEMORY_SCOPE_SYSTEM	D	0
+x86_64-unknown-linux-gnu	__MEMORY_SCOPE_WRKGRP	D	2
+x86_64-unknown-linux-gnu	__MEMORY_SCOPE_WVFRNT	D	3
+x86_64-unknown-linux-gnu	__MMX__	D	1
+x86_64-unknown-linux-gnu	__MOVBE__	P	
+x86_64-unknown-linux-gnu	__NO_INLINE__	P	1
+x86_64-unknown-linux-gnu	__NO_MATH_INLINES	D	1
+x86_64-unknown-linux-gnu	__OBJC_BOOL_IS_BOOL	D	0
+x86_64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_ALL_SVM_DEVICES	D	3
+x86_64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_DEVICE	D	2
+x86_64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_SUB_GROUP	D	4
+x86_64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_WORK_GROUP	D	1
+x86_64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_WORK_ITEM	D	0
+x86_64-unknown-linux-gnu	__OPTIMIZE__	P	
+x86_64-unknown-linux-gnu	__ORDER_BIG_ENDIAN__	D	4321
+x86_64-unknown-linux-gnu	__ORDER_LITTLE_ENDIAN__	D	1234
+x86_64-unknown-linux-gnu	__ORDER_PDP_ENDIAN__	D	3412
+x86_64-unknown-linux-gnu	__PIC__	P	2
+x86_64-unknown-linux-gnu	__PIE__	P	2
+x86_64-unknown-linux-gnu	__POINTER_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__POPCNT__	P	
+x86_64-unknown-linux-gnu	__PRAGMA_REDEFINE_EXTNAME	D	1
+x86_64-unknown-linux-gnu	__PTRDIFF_FMTd__	D	"ld"
+x86_64-unknown-linux-gnu	__PTRDIFF_FMTi__	D	"li"
+x86_64-unknown-linux-gnu	__PTRDIFF_MAX__	D	9223372036854775807L
+x86_64-unknown-linux-gnu	__PTRDIFF_TYPE__	D	long int
+x86_64-unknown-linux-gnu	__PTRDIFF_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__REGISTER_PREFIX__	D	
+x86_64-unknown-linux-gnu	__SCHAR_MAX__	D	127
+x86_64-unknown-linux-gnu	__SEG_FS	D	1
+x86_64-unknown-linux-gnu	__SEG_GS	D	1
+x86_64-unknown-linux-gnu	__SHRT_MAX__	D	32767
+x86_64-unknown-linux-gnu	__SHRT_WIDTH__	D	16
+x86_64-unknown-linux-gnu	__SIG_ATOMIC_MAX__	D	2147483647
+x86_64-unknown-linux-gnu	__SIG_ATOMIC_MIN__	D	(-__SIG_ATOMIC_MAX__ - 1)
+x86_64-unknown-linux-gnu	__SIG_ATOMIC_TYPE__	D	int
+x86_64-unknown-linux-gnu	__SIG_ATOMIC_WIDTH__	D	32
+x86_64-unknown-linux-gnu	__SIZEOF_DOUBLE__	D	8
+x86_64-unknown-linux-gnu	__SIZEOF_FLOAT128__	D	16
+x86_64-unknown-linux-gnu	__SIZEOF_FLOAT__	D	4
+x86_64-unknown-linux-gnu	__SIZEOF_INT128__	D	16
+x86_64-unknown-linux-gnu	__SIZEOF_INT__	D	4
+x86_64-unknown-linux-gnu	__SIZEOF_LONG_DOUBLE__	D	16
+x86_64-unknown-linux-gnu	__SIZEOF_LONG_LONG__	D	8
+x86_64-unknown-linux-gnu	__SIZEOF_LONG__	D	8
+x86_64-unknown-linux-gnu	__SIZEOF_POINTER__	D	8
+x86_64-unknown-linux-gnu	__SIZEOF_PTRDIFF_T__	D	8
+x86_64-unknown-linux-gnu	__SIZEOF_SHORT__	D	2
+x86_64-unknown-linux-gnu	__SIZEOF_SIZE_T__	D	8
+x86_64-unknown-linux-gnu	__SIZEOF_WCHAR_T__	D	4
+x86_64-unknown-linux-gnu	__SIZEOF_WINT_T__	D	4
+x86_64-unknown-linux-gnu	__SIZE_FMTX__	D	"lX"
+x86_64-unknown-linux-gnu	__SIZE_FMTo__	D	"lo"
+x86_64-unknown-linux-gnu	__SIZE_FMTu__	D	"lu"
+x86_64-unknown-linux-gnu	__SIZE_FMTx__	D	"lx"
+x86_64-unknown-linux-gnu	__SIZE_MAX__	D	18446744073709551615UL
+x86_64-unknown-linux-gnu	__SIZE_TYPE__	D	long unsigned int
+x86_64-unknown-linux-gnu	__SIZE_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__SSE2_MATH__	D	1
+x86_64-unknown-linux-gnu	__SSE2__	D	1
+x86_64-unknown-linux-gnu	__SSE3__	P	
+x86_64-unknown-linux-gnu	__SSE4_1__	P	
+x86_64-unknown-linux-gnu	__SSE4_2__	P	
+x86_64-unknown-linux-gnu	__SSE_MATH__	D	1
+x86_64-unknown-linux-gnu	__SSE__	D	1
+x86_64-unknown-linux-gnu	__SSSE3__	P	
+x86_64-unknown-linux-gnu	__STDC_EMBED_EMPTY__	D	2
+x86_64-unknown-linux-gnu	__STDC_EMBED_FOUND__	D	1
+x86_64-unknown-linux-gnu	__STDC_EMBED_NOT_FOUND__	D	0
+x86_64-unknown-linux-gnu	__STDC_HOSTED__	V	1
+x86_64-unknown-linux-gnu	__STDC_UTF_16__	D	1
+x86_64-unknown-linux-gnu	__STDC_UTF_32__	D	1
+x86_64-unknown-linux-gnu	__STDC_VERSION__	D	201710L
+x86_64-unknown-linux-gnu	__STDC__	D	1
+x86_64-unknown-linux-gnu	__STRICT_ANSI__	P	1
+x86_64-unknown-linux-gnu	__UINT16_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__UINT16_C_SUFFIX__	D	
+x86_64-unknown-linux-gnu	__UINT16_FMTX__	D	"hX"
+x86_64-unknown-linux-gnu	__UINT16_FMTo__	D	"ho"
+x86_64-unknown-linux-gnu	__UINT16_FMTu__	D	"hu"
+x86_64-unknown-linux-gnu	__UINT16_FMTx__	D	"hx"
+x86_64-unknown-linux-gnu	__UINT16_MAX__	D	65535
+x86_64-unknown-linux-gnu	__UINT16_TYPE__	D	unsigned short
+x86_64-unknown-linux-gnu	__UINT32_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__UINT32_C_SUFFIX__	D	U
+x86_64-unknown-linux-gnu	__UINT32_FMTX__	D	"X"
+x86_64-unknown-linux-gnu	__UINT32_FMTo__	D	"o"
+x86_64-unknown-linux-gnu	__UINT32_FMTu__	D	"u"
+x86_64-unknown-linux-gnu	__UINT32_FMTx__	D	"x"
+x86_64-unknown-linux-gnu	__UINT32_MAX__	D	4294967295U
+x86_64-unknown-linux-gnu	__UINT32_TYPE__	D	unsigned int
+x86_64-unknown-linux-gnu	__UINT64_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__UINT64_C_SUFFIX__	D	UL
+x86_64-unknown-linux-gnu	__UINT64_FMTX__	D	"lX"
+x86_64-unknown-linux-gnu	__UINT64_FMTo__	D	"lo"
+x86_64-unknown-linux-gnu	__UINT64_FMTu__	D	"lu"
+x86_64-unknown-linux-gnu	__UINT64_FMTx__	D	"lx"
+x86_64-unknown-linux-gnu	__UINT64_MAX__	D	18446744073709551615UL
+x86_64-unknown-linux-gnu	__UINT64_TYPE__	D	long unsigned int
+x86_64-unknown-linux-gnu	__UINT8_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__UINT8_C_SUFFIX__	D	
+x86_64-unknown-linux-gnu	__UINT8_FMTX__	D	"hhX"
+x86_64-unknown-linux-gnu	__UINT8_FMTo__	D	"hho"
+x86_64-unknown-linux-gnu	__UINT8_FMTu__	D	"hhu"
+x86_64-unknown-linux-gnu	__UINT8_FMTx__	D	"hhx"
+x86_64-unknown-linux-gnu	__UINT8_MAX__	D	255
+x86_64-unknown-linux-gnu	__UINT8_TYPE__	D	unsigned char
+x86_64-unknown-linux-gnu	__UINTMAX_C	D	__avocet_function_macro__
+x86_64-unknown-linux-gnu	__UINTMAX_C_SUFFIX__	D	UL
+x86_64-unknown-linux-gnu	__UINTMAX_FMTX__	D	"lX"
+x86_64-unknown-linux-gnu	__UINTMAX_FMTo__	D	"lo"
+x86_64-unknown-linux-gnu	__UINTMAX_FMTu__	D	"lu"
+x86_64-unknown-linux-gnu	__UINTMAX_FMTx__	D	"lx"
+x86_64-unknown-linux-gnu	__UINTMAX_MAX__	D	18446744073709551615UL
+x86_64-unknown-linux-gnu	__UINTMAX_TYPE__	D	long unsigned int
+x86_64-unknown-linux-gnu	__UINTMAX_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__UINTPTR_FMTX__	D	"lX"
+x86_64-unknown-linux-gnu	__UINTPTR_FMTo__	D	"lo"
+x86_64-unknown-linux-gnu	__UINTPTR_FMTu__	D	"lu"
+x86_64-unknown-linux-gnu	__UINTPTR_FMTx__	D	"lx"
+x86_64-unknown-linux-gnu	__UINTPTR_MAX__	D	18446744073709551615UL
+x86_64-unknown-linux-gnu	__UINTPTR_TYPE__	D	long unsigned int
+x86_64-unknown-linux-gnu	__UINTPTR_WIDTH__	D	64
+x86_64-unknown-linux-gnu	__UINT_FAST16_FMTX__	D	"hX"
+x86_64-unknown-linux-gnu	__UINT_FAST16_FMTo__	D	"ho"
+x86_64-unknown-linux-gnu	__UINT_FAST16_FMTu__	D	"hu"
+x86_64-unknown-linux-gnu	__UINT_FAST16_FMTx__	D	"hx"
+x86_64-unknown-linux-gnu	__UINT_FAST16_MAX__	D	65535
+x86_64-unknown-linux-gnu	__UINT_FAST16_TYPE__	D	unsigned short
+x86_64-unknown-linux-gnu	__UINT_FAST32_FMTX__	D	"X"
+x86_64-unknown-linux-gnu	__UINT_FAST32_FMTo__	D	"o"
+x86_64-unknown-linux-gnu	__UINT_FAST32_FMTu__	D	"u"
+x86_64-unknown-linux-gnu	__UINT_FAST32_FMTx__	D	"x"
+x86_64-unknown-linux-gnu	__UINT_FAST32_MAX__	D	4294967295U
+x86_64-unknown-linux-gnu	__UINT_FAST32_TYPE__	D	unsigned int
+x86_64-unknown-linux-gnu	__UINT_FAST64_FMTX__	D	"lX"
+x86_64-unknown-linux-gnu	__UINT_FAST64_FMTo__	D	"lo"
+x86_64-unknown-linux-gnu	__UINT_FAST64_FMTu__	D	"lu"
+x86_64-unknown-linux-gnu	__UINT_FAST64_FMTx__	D	"lx"
+x86_64-unknown-linux-gnu	__UINT_FAST64_MAX__	D	18446744073709551615UL
+x86_64-unknown-linux-gnu	__UINT_FAST64_TYPE__	D	long unsigned int
+x86_64-unknown-linux-gnu	__UINT_FAST8_FMTX__	D	"hhX"
+x86_64-unknown-linux-gnu	__UINT_FAST8_FMTo__	D	"hho"
+x86_64-unknown-linux-gnu	__UINT_FAST8_FMTu__	D	"hhu"
+x86_64-unknown-linux-gnu	__UINT_FAST8_FMTx__	D	"hhx"
+x86_64-unknown-linux-gnu	__UINT_FAST8_MAX__	D	255
+x86_64-unknown-linux-gnu	__UINT_FAST8_TYPE__	D	unsigned char
+x86_64-unknown-linux-gnu	__UINT_LEAST16_FMTX__	D	"hX"
+x86_64-unknown-linux-gnu	__UINT_LEAST16_FMTo__	D	"ho"
+x86_64-unknown-linux-gnu	__UINT_LEAST16_FMTu__	D	"hu"
+x86_64-unknown-linux-gnu	__UINT_LEAST16_FMTx__	D	"hx"
+x86_64-unknown-linux-gnu	__UINT_LEAST16_MAX__	D	65535
+x86_64-unknown-linux-gnu	__UINT_LEAST16_TYPE__	D	unsigned short
+x86_64-unknown-linux-gnu	__UINT_LEAST32_FMTX__	D	"X"
+x86_64-unknown-linux-gnu	__UINT_LEAST32_FMTo__	D	"o"
+x86_64-unknown-linux-gnu	__UINT_LEAST32_FMTu__	D	"u"
+x86_64-unknown-linux-gnu	__UINT_LEAST32_FMTx__	D	"x"
+x86_64-unknown-linux-gnu	__UINT_LEAST32_MAX__	D	4294967295U
+x86_64-unknown-linux-gnu	__UINT_LEAST32_TYPE__	D	unsigned int
+x86_64-unknown-linux-gnu	__UINT_LEAST64_FMTX__	D	"lX"
+x86_64-unknown-linux-gnu	__UINT_LEAST64_FMTo__	D	"lo"
+x86_64-unknown-linux-gnu	__UINT_LEAST64_FMTu__	D	"lu"
+x86_64-unknown-linux-gnu	__UINT_LEAST64_FMTx__	D	"lx"
+x86_64-unknown-linux-gnu	__UINT_LEAST64_MAX__	D	18446744073709551615UL
+x86_64-unknown-linux-gnu	__UINT_LEAST64_TYPE__	D	long unsigned int
+x86_64-unknown-linux-gnu	__UINT_LEAST8_FMTX__	D	"hhX"
+x86_64-unknown-linux-gnu	__UINT_LEAST8_FMTo__	D	"hho"
+x86_64-unknown-linux-gnu	__UINT_LEAST8_FMTu__	D	"hhu"
+x86_64-unknown-linux-gnu	__UINT_LEAST8_FMTx__	D	"hhx"
+x86_64-unknown-linux-gnu	__UINT_LEAST8_MAX__	D	255
+x86_64-unknown-linux-gnu	__UINT_LEAST8_TYPE__	D	unsigned char
+x86_64-unknown-linux-gnu	__USER_LABEL_PREFIX__	D	
+x86_64-unknown-linux-gnu	__VERSION__	D	"Clang 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+x86_64-unknown-linux-gnu	__WCHAR_MAX__	D	2147483647
+x86_64-unknown-linux-gnu	__WCHAR_MIN__	D	(-__WCHAR_MAX__ - 1)
+x86_64-unknown-linux-gnu	__WCHAR_TYPE__	D	int
+x86_64-unknown-linux-gnu	__WCHAR_WIDTH__	D	32
+x86_64-unknown-linux-gnu	__WINT_MAX__	D	4294967295U
+x86_64-unknown-linux-gnu	__WINT_MIN__	D	0U
+x86_64-unknown-linux-gnu	__WINT_TYPE__	D	unsigned int
+x86_64-unknown-linux-gnu	__WINT_UNSIGNED__	D	1
+x86_64-unknown-linux-gnu	__WINT_WIDTH__	D	32
+x86_64-unknown-linux-gnu	__XSAVE__	P	
+x86_64-unknown-linux-gnu	__amd64	D	1
+x86_64-unknown-linux-gnu	__amd64__	D	1
+x86_64-unknown-linux-gnu	__clang__	D	1
+x86_64-unknown-linux-gnu	__clang_literal_encoding__	D	"UTF-8"
+x86_64-unknown-linux-gnu	__clang_major__	D	23
+x86_64-unknown-linux-gnu	__clang_minor__	D	1
+x86_64-unknown-linux-gnu	__clang_patchlevel__	D	7
+x86_64-unknown-linux-gnu	__clang_version__	D	"23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+x86_64-unknown-linux-gnu	__clang_wide_literal_encoding__	D	"UTF-32"
+x86_64-unknown-linux-gnu	__code_model_small__	D	1
+x86_64-unknown-linux-gnu	__gnu_linux__	D	1
+x86_64-unknown-linux-gnu	__k8	P	1
+x86_64-unknown-linux-gnu	__k8__	P	1
+x86_64-unknown-linux-gnu	__linux	D	1
+x86_64-unknown-linux-gnu	__linux__	D	1
+x86_64-unknown-linux-gnu	__llvm__	D	1
+x86_64-unknown-linux-gnu	__pic__	P	2
+x86_64-unknown-linux-gnu	__pie__	P	2
+x86_64-unknown-linux-gnu	__seg_fs	D	__attribute__((address_space(257)))
+x86_64-unknown-linux-gnu	__seg_gs	D	__attribute__((address_space(256)))
+x86_64-unknown-linux-gnu	__tune_k8__	P	1
+x86_64-unknown-linux-gnu	__unix	D	1
+x86_64-unknown-linux-gnu	__unix__	D	1
+x86_64-unknown-linux-gnu	__x86_64	D	1
+x86_64-unknown-linux-gnu	__x86_64__	D	1
+x86_64-unknown-linux-gnu	linux	P	
+x86_64-unknown-linux-gnu	unix	P	
+aarch64-unknown-linux-gnu	_LP64	D	1
+aarch64-unknown-linux-gnu	_REENTRANT	P	
+aarch64-unknown-linux-gnu	__AARCH64EL__	D	1
+aarch64-unknown-linux-gnu	__AARCH64_CMODEL_SMALL__	D	1
+aarch64-unknown-linux-gnu	__ARM_64BIT_STATE	D	1
+aarch64-unknown-linux-gnu	__ARM_ACLE	D	202420
+aarch64-unknown-linux-gnu	__ARM_ACLE_VERSION	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__ARM_ALIGN_MAX_STACK_PWR	D	4
+aarch64-unknown-linux-gnu	__ARM_ARCH	D	8
+aarch64-unknown-linux-gnu	__ARM_ARCH_ISA_A64	D	1
+aarch64-unknown-linux-gnu	__ARM_ARCH_PROFILE	D	'A'
+aarch64-unknown-linux-gnu	__ARM_FEATURE_ATOMICS	P	
+aarch64-unknown-linux-gnu	__ARM_FEATURE_CLZ	D	1
+aarch64-unknown-linux-gnu	__ARM_FEATURE_CRC32	P	
+aarch64-unknown-linux-gnu	__ARM_FEATURE_DIRECTED_ROUNDING	D	1
+aarch64-unknown-linux-gnu	__ARM_FEATURE_DIV	D	1
+aarch64-unknown-linux-gnu	__ARM_FEATURE_FMA	D	1
+aarch64-unknown-linux-gnu	__ARM_FEATURE_IDIV	D	1
+aarch64-unknown-linux-gnu	__ARM_FEATURE_LDREX	D	0xF
+aarch64-unknown-linux-gnu	__ARM_FEATURE_NUMERIC_MAXMIN	D	1
+aarch64-unknown-linux-gnu	__ARM_FEATURE_QRDMX	P	
+aarch64-unknown-linux-gnu	__ARM_FEATURE_UNALIGNED	D	1
+aarch64-unknown-linux-gnu	__ARM_FP	D	0xE
+aarch64-unknown-linux-gnu	__ARM_FP16_ARGS	D	1
+aarch64-unknown-linux-gnu	__ARM_FP16_FORMAT_IEEE	D	1
+aarch64-unknown-linux-gnu	__ARM_NEON	D	1
+aarch64-unknown-linux-gnu	__ARM_NEON_FP	D	0xE
+aarch64-unknown-linux-gnu	__ARM_NEON_SVE_BRIDGE	D	1
+aarch64-unknown-linux-gnu	__ARM_PCS_AAPCS64	D	1
+aarch64-unknown-linux-gnu	__ARM_PREFETCH_RANGE	D	1
+aarch64-unknown-linux-gnu	__ARM_SIZEOF_MINIMAL_ENUM	D	4
+aarch64-unknown-linux-gnu	__ARM_SIZEOF_WCHAR_T	D	4
+aarch64-unknown-linux-gnu	__ARM_STATE_ZA	D	1
+aarch64-unknown-linux-gnu	__ARM_STATE_ZT0	D	1
+aarch64-unknown-linux-gnu	__ATOMIC_ACQUIRE	D	2
+aarch64-unknown-linux-gnu	__ATOMIC_ACQ_REL	D	4
+aarch64-unknown-linux-gnu	__ATOMIC_CONSUME	D	1
+aarch64-unknown-linux-gnu	__ATOMIC_RELAXED	D	0
+aarch64-unknown-linux-gnu	__ATOMIC_RELEASE	D	3
+aarch64-unknown-linux-gnu	__ATOMIC_SEQ_CST	D	5
+aarch64-unknown-linux-gnu	__BIGGEST_ALIGNMENT__	D	16
+aarch64-unknown-linux-gnu	__BITINT_MAXWIDTH__	D	128
+aarch64-unknown-linux-gnu	__BOOL_WIDTH__	D	1
+aarch64-unknown-linux-gnu	__BYTE_ORDER__	D	__ORDER_LITTLE_ENDIAN__
+aarch64-unknown-linux-gnu	__CHAR16_TYPE__	D	unsigned short
+aarch64-unknown-linux-gnu	__CHAR32_TYPE__	D	unsigned int
+aarch64-unknown-linux-gnu	__CHAR_BIT__	D	8
+aarch64-unknown-linux-gnu	__CHAR_UNSIGNED__	D	1
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_BOOL_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_CHAR16_T_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_CHAR32_T_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_CHAR_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_INT_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_LLONG_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_LONG_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_POINTER_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_SHORT_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CLANG_ATOMIC_WCHAR_T_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__CONSTANT_CFSTRINGS__	D	1
+aarch64-unknown-linux-gnu	__DBL_DECIMAL_DIG__	D	17
+aarch64-unknown-linux-gnu	__DBL_DENORM_MIN__	D	4.9406564584124654e-324
+aarch64-unknown-linux-gnu	__DBL_DIG__	D	15
+aarch64-unknown-linux-gnu	__DBL_EPSILON__	D	2.2204460492503131e-16
+aarch64-unknown-linux-gnu	__DBL_HAS_DENORM__	D	1
+aarch64-unknown-linux-gnu	__DBL_HAS_INFINITY__	D	1
+aarch64-unknown-linux-gnu	__DBL_HAS_QUIET_NAN__	D	1
+aarch64-unknown-linux-gnu	__DBL_MANT_DIG__	D	53
+aarch64-unknown-linux-gnu	__DBL_MAX_10_EXP__	D	308
+aarch64-unknown-linux-gnu	__DBL_MAX_EXP__	D	1024
+aarch64-unknown-linux-gnu	__DBL_MAX__	D	1.7976931348623157e+308
+aarch64-unknown-linux-gnu	__DBL_MIN_10_EXP__	D	(-307)
+aarch64-unknown-linux-gnu	__DBL_MIN_EXP__	D	(-1021)
+aarch64-unknown-linux-gnu	__DBL_MIN__	D	2.2250738585072014e-308
+aarch64-unknown-linux-gnu	__DBL_NORM_MAX__	D	1.7976931348623157e+308
+aarch64-unknown-linux-gnu	__DECIMAL_DIG__	D	__LDBL_DECIMAL_DIG__
+aarch64-unknown-linux-gnu	__ELF__	D	1
+aarch64-unknown-linux-gnu	__EXCEPTIONS	P	
+aarch64-unknown-linux-gnu	__FINITE_MATH_ONLY__	D	0
+aarch64-unknown-linux-gnu	__FLT16_DECIMAL_DIG__	D	5
+aarch64-unknown-linux-gnu	__FLT16_DENORM_MIN__	D	5.9604644775390625e-8F16
+aarch64-unknown-linux-gnu	__FLT16_DIG__	D	3
+aarch64-unknown-linux-gnu	__FLT16_EPSILON__	D	9.765625e-4F16
+aarch64-unknown-linux-gnu	__FLT16_HAS_DENORM__	D	1
+aarch64-unknown-linux-gnu	__FLT16_HAS_INFINITY__	D	1
+aarch64-unknown-linux-gnu	__FLT16_HAS_QUIET_NAN__	D	1
+aarch64-unknown-linux-gnu	__FLT16_MANT_DIG__	D	11
+aarch64-unknown-linux-gnu	__FLT16_MAX_10_EXP__	D	4
+aarch64-unknown-linux-gnu	__FLT16_MAX_EXP__	D	16
+aarch64-unknown-linux-gnu	__FLT16_MAX__	D	6.5504e+4F16
+aarch64-unknown-linux-gnu	__FLT16_MIN_10_EXP__	D	(-4)
+aarch64-unknown-linux-gnu	__FLT16_MIN_EXP__	D	(-13)
+aarch64-unknown-linux-gnu	__FLT16_MIN__	D	6.103515625e-5F16
+aarch64-unknown-linux-gnu	__FLT16_NORM_MAX__	D	6.5504e+4F16
+aarch64-unknown-linux-gnu	__FLT_DECIMAL_DIG__	D	9
+aarch64-unknown-linux-gnu	__FLT_DENORM_MIN__	D	1.40129846e-45F
+aarch64-unknown-linux-gnu	__FLT_DIG__	D	6
+aarch64-unknown-linux-gnu	__FLT_EPSILON__	D	1.19209290e-7F
+aarch64-unknown-linux-gnu	__FLT_HAS_DENORM__	D	1
+aarch64-unknown-linux-gnu	__FLT_HAS_INFINITY__	D	1
+aarch64-unknown-linux-gnu	__FLT_HAS_QUIET_NAN__	D	1
+aarch64-unknown-linux-gnu	__FLT_MANT_DIG__	D	24
+aarch64-unknown-linux-gnu	__FLT_MAX_10_EXP__	D	38
+aarch64-unknown-linux-gnu	__FLT_MAX_EXP__	D	128
+aarch64-unknown-linux-gnu	__FLT_MAX__	D	3.40282347e+38F
+aarch64-unknown-linux-gnu	__FLT_MIN_10_EXP__	D	(-37)
+aarch64-unknown-linux-gnu	__FLT_MIN_EXP__	D	(-125)
+aarch64-unknown-linux-gnu	__FLT_MIN__	D	1.17549435e-38F
+aarch64-unknown-linux-gnu	__FLT_NORM_MAX__	D	3.40282347e+38F
+aarch64-unknown-linux-gnu	__FLT_RADIX__	D	2
+aarch64-unknown-linux-gnu	__FPCLASS_NEGINF	D	0x0004
+aarch64-unknown-linux-gnu	__FPCLASS_NEGNORMAL	D	0x0008
+aarch64-unknown-linux-gnu	__FPCLASS_NEGSUBNORMAL	D	0x0010
+aarch64-unknown-linux-gnu	__FPCLASS_NEGZERO	D	0x0020
+aarch64-unknown-linux-gnu	__FPCLASS_POSINF	D	0x0200
+aarch64-unknown-linux-gnu	__FPCLASS_POSNORMAL	D	0x0100
+aarch64-unknown-linux-gnu	__FPCLASS_POSSUBNORMAL	D	0x0080
+aarch64-unknown-linux-gnu	__FPCLASS_POSZERO	D	0x0040
+aarch64-unknown-linux-gnu	__FPCLASS_QNAN	D	0x0002
+aarch64-unknown-linux-gnu	__FPCLASS_SNAN	D	0x0001
+aarch64-unknown-linux-gnu	__FP_FAST_FMA	D	1
+aarch64-unknown-linux-gnu	__FP_FAST_FMAF	D	1
+aarch64-unknown-linux-gnu	__FUNCTION_MULTI_VERSIONING_SUPPORT_LEVEL	D	202430
+aarch64-unknown-linux-gnu	__GCC_ASM_FLAG_OUTPUTS__	D	1
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_BOOL_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_CHAR16_T_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_CHAR32_T_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_CHAR_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_INT_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_LLONG_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_LONG_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_POINTER_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_SHORT_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_TEST_AND_SET_TRUEVAL	D	1
+aarch64-unknown-linux-gnu	__GCC_ATOMIC_WCHAR_T_LOCK_FREE	D	2
+aarch64-unknown-linux-gnu	__GCC_CONSTRUCTIVE_SIZE	D	64
+aarch64-unknown-linux-gnu	__GCC_DESTRUCTIVE_SIZE	D	256
+aarch64-unknown-linux-gnu	__GCC_HAVE_DWARF2_CFI_ASM	P	1
+aarch64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1	D	1
+aarch64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16	D	1
+aarch64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2	D	1
+aarch64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4	D	1
+aarch64-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8	D	1
+aarch64-unknown-linux-gnu	__GNUC_MINOR__	D	2
+aarch64-unknown-linux-gnu	__GNUC_PATCHLEVEL__	D	1
+aarch64-unknown-linux-gnu	__GNUC_STDC_INLINE__	D	1
+aarch64-unknown-linux-gnu	__GNUC__	D	4
+aarch64-unknown-linux-gnu	__GXX_ABI_VERSION	D	1002
+aarch64-unknown-linux-gnu	__INT16_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__INT16_C_SUFFIX__	D	
+aarch64-unknown-linux-gnu	__INT16_FMTd__	D	"hd"
+aarch64-unknown-linux-gnu	__INT16_FMTi__	D	"hi"
+aarch64-unknown-linux-gnu	__INT16_MAX__	D	32767
+aarch64-unknown-linux-gnu	__INT16_TYPE__	D	short
+aarch64-unknown-linux-gnu	__INT32_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__INT32_C_SUFFIX__	D	
+aarch64-unknown-linux-gnu	__INT32_FMTd__	D	"d"
+aarch64-unknown-linux-gnu	__INT32_FMTi__	D	"i"
+aarch64-unknown-linux-gnu	__INT32_MAX__	D	2147483647
+aarch64-unknown-linux-gnu	__INT32_TYPE__	D	int
+aarch64-unknown-linux-gnu	__INT64_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__INT64_C_SUFFIX__	D	L
+aarch64-unknown-linux-gnu	__INT64_FMTd__	D	"ld"
+aarch64-unknown-linux-gnu	__INT64_FMTi__	D	"li"
+aarch64-unknown-linux-gnu	__INT64_MAX__	D	9223372036854775807L
+aarch64-unknown-linux-gnu	__INT64_TYPE__	D	long int
+aarch64-unknown-linux-gnu	__INT8_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__INT8_C_SUFFIX__	D	
+aarch64-unknown-linux-gnu	__INT8_FMTd__	D	"hhd"
+aarch64-unknown-linux-gnu	__INT8_FMTi__	D	"hhi"
+aarch64-unknown-linux-gnu	__INT8_MAX__	D	127
+aarch64-unknown-linux-gnu	__INT8_TYPE__	D	signed char
+aarch64-unknown-linux-gnu	__INTMAX_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__INTMAX_C_SUFFIX__	D	L
+aarch64-unknown-linux-gnu	__INTMAX_FMTd__	D	"ld"
+aarch64-unknown-linux-gnu	__INTMAX_FMTi__	D	"li"
+aarch64-unknown-linux-gnu	__INTMAX_MAX__	D	9223372036854775807L
+aarch64-unknown-linux-gnu	__INTMAX_TYPE__	D	long int
+aarch64-unknown-linux-gnu	__INTMAX_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__INTPTR_FMTd__	D	"ld"
+aarch64-unknown-linux-gnu	__INTPTR_FMTi__	D	"li"
+aarch64-unknown-linux-gnu	__INTPTR_MAX__	D	9223372036854775807L
+aarch64-unknown-linux-gnu	__INTPTR_TYPE__	D	long int
+aarch64-unknown-linux-gnu	__INTPTR_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__INT_FAST16_FMTd__	D	"hd"
+aarch64-unknown-linux-gnu	__INT_FAST16_FMTi__	D	"hi"
+aarch64-unknown-linux-gnu	__INT_FAST16_MAX__	D	32767
+aarch64-unknown-linux-gnu	__INT_FAST16_TYPE__	D	short
+aarch64-unknown-linux-gnu	__INT_FAST16_WIDTH__	D	16
+aarch64-unknown-linux-gnu	__INT_FAST32_FMTd__	D	"d"
+aarch64-unknown-linux-gnu	__INT_FAST32_FMTi__	D	"i"
+aarch64-unknown-linux-gnu	__INT_FAST32_MAX__	D	2147483647
+aarch64-unknown-linux-gnu	__INT_FAST32_TYPE__	D	int
+aarch64-unknown-linux-gnu	__INT_FAST32_WIDTH__	D	32
+aarch64-unknown-linux-gnu	__INT_FAST64_FMTd__	D	"ld"
+aarch64-unknown-linux-gnu	__INT_FAST64_FMTi__	D	"li"
+aarch64-unknown-linux-gnu	__INT_FAST64_MAX__	D	9223372036854775807L
+aarch64-unknown-linux-gnu	__INT_FAST64_TYPE__	D	long int
+aarch64-unknown-linux-gnu	__INT_FAST64_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__INT_FAST8_FMTd__	D	"hhd"
+aarch64-unknown-linux-gnu	__INT_FAST8_FMTi__	D	"hhi"
+aarch64-unknown-linux-gnu	__INT_FAST8_MAX__	D	127
+aarch64-unknown-linux-gnu	__INT_FAST8_TYPE__	D	signed char
+aarch64-unknown-linux-gnu	__INT_FAST8_WIDTH__	D	8
+aarch64-unknown-linux-gnu	__INT_LEAST16_FMTd__	D	"hd"
+aarch64-unknown-linux-gnu	__INT_LEAST16_FMTi__	D	"hi"
+aarch64-unknown-linux-gnu	__INT_LEAST16_MAX__	D	32767
+aarch64-unknown-linux-gnu	__INT_LEAST16_TYPE__	D	short
+aarch64-unknown-linux-gnu	__INT_LEAST16_WIDTH__	D	16
+aarch64-unknown-linux-gnu	__INT_LEAST32_FMTd__	D	"d"
+aarch64-unknown-linux-gnu	__INT_LEAST32_FMTi__	D	"i"
+aarch64-unknown-linux-gnu	__INT_LEAST32_MAX__	D	2147483647
+aarch64-unknown-linux-gnu	__INT_LEAST32_TYPE__	D	int
+aarch64-unknown-linux-gnu	__INT_LEAST32_WIDTH__	D	32
+aarch64-unknown-linux-gnu	__INT_LEAST64_FMTd__	D	"ld"
+aarch64-unknown-linux-gnu	__INT_LEAST64_FMTi__	D	"li"
+aarch64-unknown-linux-gnu	__INT_LEAST64_MAX__	D	9223372036854775807L
+aarch64-unknown-linux-gnu	__INT_LEAST64_TYPE__	D	long int
+aarch64-unknown-linux-gnu	__INT_LEAST64_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__INT_LEAST8_FMTd__	D	"hhd"
+aarch64-unknown-linux-gnu	__INT_LEAST8_FMTi__	D	"hhi"
+aarch64-unknown-linux-gnu	__INT_LEAST8_MAX__	D	127
+aarch64-unknown-linux-gnu	__INT_LEAST8_TYPE__	D	signed char
+aarch64-unknown-linux-gnu	__INT_LEAST8_WIDTH__	D	8
+aarch64-unknown-linux-gnu	__INT_MAX__	D	2147483647
+aarch64-unknown-linux-gnu	__INT_WIDTH__	D	32
+aarch64-unknown-linux-gnu	__LDBL_DECIMAL_DIG__	D	36
+aarch64-unknown-linux-gnu	__LDBL_DENORM_MIN__	D	6.47517511943802511092443895822764655e-4966L
+aarch64-unknown-linux-gnu	__LDBL_DIG__	D	33
+aarch64-unknown-linux-gnu	__LDBL_EPSILON__	D	1.92592994438723585305597794258492732e-34L
+aarch64-unknown-linux-gnu	__LDBL_HAS_DENORM__	D	1
+aarch64-unknown-linux-gnu	__LDBL_HAS_INFINITY__	D	1
+aarch64-unknown-linux-gnu	__LDBL_HAS_QUIET_NAN__	D	1
+aarch64-unknown-linux-gnu	__LDBL_MANT_DIG__	D	113
+aarch64-unknown-linux-gnu	__LDBL_MAX_10_EXP__	D	4932
+aarch64-unknown-linux-gnu	__LDBL_MAX_EXP__	D	16384
+aarch64-unknown-linux-gnu	__LDBL_MAX__	D	1.18973149535723176508575932662800702e+4932L
+aarch64-unknown-linux-gnu	__LDBL_MIN_10_EXP__	D	(-4931)
+aarch64-unknown-linux-gnu	__LDBL_MIN_EXP__	D	(-16381)
+aarch64-unknown-linux-gnu	__LDBL_MIN__	D	3.36210314311209350626267781732175260e-4932L
+aarch64-unknown-linux-gnu	__LDBL_NORM_MAX__	D	1.18973149535723176508575932662800702e+4932L
+aarch64-unknown-linux-gnu	__LITTLE_ENDIAN__	D	1
+aarch64-unknown-linux-gnu	__LLONG_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__LONG_LONG_MAX__	D	9223372036854775807LL
+aarch64-unknown-linux-gnu	__LONG_MAX__	D	9223372036854775807L
+aarch64-unknown-linux-gnu	__LONG_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__LP64__	D	1
+aarch64-unknown-linux-gnu	__MEMORY_SCOPE_CLUSTR	D	5
+aarch64-unknown-linux-gnu	__MEMORY_SCOPE_DEVICE	D	1
+aarch64-unknown-linux-gnu	__MEMORY_SCOPE_SINGLE	D	4
+aarch64-unknown-linux-gnu	__MEMORY_SCOPE_SYSTEM	D	0
+aarch64-unknown-linux-gnu	__MEMORY_SCOPE_WRKGRP	D	2
+aarch64-unknown-linux-gnu	__MEMORY_SCOPE_WVFRNT	D	3
+aarch64-unknown-linux-gnu	__NO_INLINE__	P	1
+aarch64-unknown-linux-gnu	__OBJC_BOOL_IS_BOOL	D	0
+aarch64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_ALL_SVM_DEVICES	D	3
+aarch64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_DEVICE	D	2
+aarch64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_SUB_GROUP	D	4
+aarch64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_WORK_GROUP	D	1
+aarch64-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_WORK_ITEM	D	0
+aarch64-unknown-linux-gnu	__OPTIMIZE__	P	
+aarch64-unknown-linux-gnu	__ORDER_BIG_ENDIAN__	D	4321
+aarch64-unknown-linux-gnu	__ORDER_LITTLE_ENDIAN__	D	1234
+aarch64-unknown-linux-gnu	__ORDER_PDP_ENDIAN__	D	3412
+aarch64-unknown-linux-gnu	__PIC__	P	2
+aarch64-unknown-linux-gnu	__PIE__	P	2
+aarch64-unknown-linux-gnu	__POINTER_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__PRAGMA_REDEFINE_EXTNAME	D	1
+aarch64-unknown-linux-gnu	__PTRDIFF_FMTd__	D	"ld"
+aarch64-unknown-linux-gnu	__PTRDIFF_FMTi__	D	"li"
+aarch64-unknown-linux-gnu	__PTRDIFF_MAX__	D	9223372036854775807L
+aarch64-unknown-linux-gnu	__PTRDIFF_TYPE__	D	long int
+aarch64-unknown-linux-gnu	__PTRDIFF_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__SCHAR_MAX__	D	127
+aarch64-unknown-linux-gnu	__SHRT_MAX__	D	32767
+aarch64-unknown-linux-gnu	__SHRT_WIDTH__	D	16
+aarch64-unknown-linux-gnu	__SIG_ATOMIC_MAX__	D	2147483647
+aarch64-unknown-linux-gnu	__SIG_ATOMIC_MIN__	D	(-__SIG_ATOMIC_MAX__ - 1)
+aarch64-unknown-linux-gnu	__SIG_ATOMIC_TYPE__	D	int
+aarch64-unknown-linux-gnu	__SIG_ATOMIC_WIDTH__	D	32
+aarch64-unknown-linux-gnu	__SIZEOF_DOUBLE__	D	8
+aarch64-unknown-linux-gnu	__SIZEOF_FLOAT__	D	4
+aarch64-unknown-linux-gnu	__SIZEOF_INT128__	D	16
+aarch64-unknown-linux-gnu	__SIZEOF_INT__	D	4
+aarch64-unknown-linux-gnu	__SIZEOF_LONG_DOUBLE__	D	16
+aarch64-unknown-linux-gnu	__SIZEOF_LONG_LONG__	D	8
+aarch64-unknown-linux-gnu	__SIZEOF_LONG__	D	8
+aarch64-unknown-linux-gnu	__SIZEOF_POINTER__	D	8
+aarch64-unknown-linux-gnu	__SIZEOF_PTRDIFF_T__	D	8
+aarch64-unknown-linux-gnu	__SIZEOF_SHORT__	D	2
+aarch64-unknown-linux-gnu	__SIZEOF_SIZE_T__	D	8
+aarch64-unknown-linux-gnu	__SIZEOF_WCHAR_T__	D	4
+aarch64-unknown-linux-gnu	__SIZEOF_WINT_T__	D	4
+aarch64-unknown-linux-gnu	__SIZE_FMTX__	D	"lX"
+aarch64-unknown-linux-gnu	__SIZE_FMTo__	D	"lo"
+aarch64-unknown-linux-gnu	__SIZE_FMTu__	D	"lu"
+aarch64-unknown-linux-gnu	__SIZE_FMTx__	D	"lx"
+aarch64-unknown-linux-gnu	__SIZE_MAX__	D	18446744073709551615UL
+aarch64-unknown-linux-gnu	__SIZE_TYPE__	D	long unsigned int
+aarch64-unknown-linux-gnu	__SIZE_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__STDC_EMBED_EMPTY__	D	2
+aarch64-unknown-linux-gnu	__STDC_EMBED_FOUND__	D	1
+aarch64-unknown-linux-gnu	__STDC_EMBED_NOT_FOUND__	D	0
+aarch64-unknown-linux-gnu	__STDC_HOSTED__	V	1
+aarch64-unknown-linux-gnu	__STDC_UTF_16__	D	1
+aarch64-unknown-linux-gnu	__STDC_UTF_32__	D	1
+aarch64-unknown-linux-gnu	__STDC_VERSION__	D	201710L
+aarch64-unknown-linux-gnu	__STDC__	D	1
+aarch64-unknown-linux-gnu	__STRICT_ANSI__	P	1
+aarch64-unknown-linux-gnu	__UINT16_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__UINT16_C_SUFFIX__	D	
+aarch64-unknown-linux-gnu	__UINT16_FMTX__	D	"hX"
+aarch64-unknown-linux-gnu	__UINT16_FMTo__	D	"ho"
+aarch64-unknown-linux-gnu	__UINT16_FMTu__	D	"hu"
+aarch64-unknown-linux-gnu	__UINT16_FMTx__	D	"hx"
+aarch64-unknown-linux-gnu	__UINT16_MAX__	D	65535
+aarch64-unknown-linux-gnu	__UINT16_TYPE__	D	unsigned short
+aarch64-unknown-linux-gnu	__UINT32_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__UINT32_C_SUFFIX__	D	U
+aarch64-unknown-linux-gnu	__UINT32_FMTX__	D	"X"
+aarch64-unknown-linux-gnu	__UINT32_FMTo__	D	"o"
+aarch64-unknown-linux-gnu	__UINT32_FMTu__	D	"u"
+aarch64-unknown-linux-gnu	__UINT32_FMTx__	D	"x"
+aarch64-unknown-linux-gnu	__UINT32_MAX__	D	4294967295U
+aarch64-unknown-linux-gnu	__UINT32_TYPE__	D	unsigned int
+aarch64-unknown-linux-gnu	__UINT64_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__UINT64_C_SUFFIX__	D	UL
+aarch64-unknown-linux-gnu	__UINT64_FMTX__	D	"lX"
+aarch64-unknown-linux-gnu	__UINT64_FMTo__	D	"lo"
+aarch64-unknown-linux-gnu	__UINT64_FMTu__	D	"lu"
+aarch64-unknown-linux-gnu	__UINT64_FMTx__	D	"lx"
+aarch64-unknown-linux-gnu	__UINT64_MAX__	D	18446744073709551615UL
+aarch64-unknown-linux-gnu	__UINT64_TYPE__	D	long unsigned int
+aarch64-unknown-linux-gnu	__UINT8_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__UINT8_C_SUFFIX__	D	
+aarch64-unknown-linux-gnu	__UINT8_FMTX__	D	"hhX"
+aarch64-unknown-linux-gnu	__UINT8_FMTo__	D	"hho"
+aarch64-unknown-linux-gnu	__UINT8_FMTu__	D	"hhu"
+aarch64-unknown-linux-gnu	__UINT8_FMTx__	D	"hhx"
+aarch64-unknown-linux-gnu	__UINT8_MAX__	D	255
+aarch64-unknown-linux-gnu	__UINT8_TYPE__	D	unsigned char
+aarch64-unknown-linux-gnu	__UINTMAX_C	D	__avocet_function_macro__
+aarch64-unknown-linux-gnu	__UINTMAX_C_SUFFIX__	D	UL
+aarch64-unknown-linux-gnu	__UINTMAX_FMTX__	D	"lX"
+aarch64-unknown-linux-gnu	__UINTMAX_FMTo__	D	"lo"
+aarch64-unknown-linux-gnu	__UINTMAX_FMTu__	D	"lu"
+aarch64-unknown-linux-gnu	__UINTMAX_FMTx__	D	"lx"
+aarch64-unknown-linux-gnu	__UINTMAX_MAX__	D	18446744073709551615UL
+aarch64-unknown-linux-gnu	__UINTMAX_TYPE__	D	long unsigned int
+aarch64-unknown-linux-gnu	__UINTMAX_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__UINTPTR_FMTX__	D	"lX"
+aarch64-unknown-linux-gnu	__UINTPTR_FMTo__	D	"lo"
+aarch64-unknown-linux-gnu	__UINTPTR_FMTu__	D	"lu"
+aarch64-unknown-linux-gnu	__UINTPTR_FMTx__	D	"lx"
+aarch64-unknown-linux-gnu	__UINTPTR_MAX__	D	18446744073709551615UL
+aarch64-unknown-linux-gnu	__UINTPTR_TYPE__	D	long unsigned int
+aarch64-unknown-linux-gnu	__UINTPTR_WIDTH__	D	64
+aarch64-unknown-linux-gnu	__UINT_FAST16_FMTX__	D	"hX"
+aarch64-unknown-linux-gnu	__UINT_FAST16_FMTo__	D	"ho"
+aarch64-unknown-linux-gnu	__UINT_FAST16_FMTu__	D	"hu"
+aarch64-unknown-linux-gnu	__UINT_FAST16_FMTx__	D	"hx"
+aarch64-unknown-linux-gnu	__UINT_FAST16_MAX__	D	65535
+aarch64-unknown-linux-gnu	__UINT_FAST16_TYPE__	D	unsigned short
+aarch64-unknown-linux-gnu	__UINT_FAST32_FMTX__	D	"X"
+aarch64-unknown-linux-gnu	__UINT_FAST32_FMTo__	D	"o"
+aarch64-unknown-linux-gnu	__UINT_FAST32_FMTu__	D	"u"
+aarch64-unknown-linux-gnu	__UINT_FAST32_FMTx__	D	"x"
+aarch64-unknown-linux-gnu	__UINT_FAST32_MAX__	D	4294967295U
+aarch64-unknown-linux-gnu	__UINT_FAST32_TYPE__	D	unsigned int
+aarch64-unknown-linux-gnu	__UINT_FAST64_FMTX__	D	"lX"
+aarch64-unknown-linux-gnu	__UINT_FAST64_FMTo__	D	"lo"
+aarch64-unknown-linux-gnu	__UINT_FAST64_FMTu__	D	"lu"
+aarch64-unknown-linux-gnu	__UINT_FAST64_FMTx__	D	"lx"
+aarch64-unknown-linux-gnu	__UINT_FAST64_MAX__	D	18446744073709551615UL
+aarch64-unknown-linux-gnu	__UINT_FAST64_TYPE__	D	long unsigned int
+aarch64-unknown-linux-gnu	__UINT_FAST8_FMTX__	D	"hhX"
+aarch64-unknown-linux-gnu	__UINT_FAST8_FMTo__	D	"hho"
+aarch64-unknown-linux-gnu	__UINT_FAST8_FMTu__	D	"hhu"
+aarch64-unknown-linux-gnu	__UINT_FAST8_FMTx__	D	"hhx"
+aarch64-unknown-linux-gnu	__UINT_FAST8_MAX__	D	255
+aarch64-unknown-linux-gnu	__UINT_FAST8_TYPE__	D	unsigned char
+aarch64-unknown-linux-gnu	__UINT_LEAST16_FMTX__	D	"hX"
+aarch64-unknown-linux-gnu	__UINT_LEAST16_FMTo__	D	"ho"
+aarch64-unknown-linux-gnu	__UINT_LEAST16_FMTu__	D	"hu"
+aarch64-unknown-linux-gnu	__UINT_LEAST16_FMTx__	D	"hx"
+aarch64-unknown-linux-gnu	__UINT_LEAST16_MAX__	D	65535
+aarch64-unknown-linux-gnu	__UINT_LEAST16_TYPE__	D	unsigned short
+aarch64-unknown-linux-gnu	__UINT_LEAST32_FMTX__	D	"X"
+aarch64-unknown-linux-gnu	__UINT_LEAST32_FMTo__	D	"o"
+aarch64-unknown-linux-gnu	__UINT_LEAST32_FMTu__	D	"u"
+aarch64-unknown-linux-gnu	__UINT_LEAST32_FMTx__	D	"x"
+aarch64-unknown-linux-gnu	__UINT_LEAST32_MAX__	D	4294967295U
+aarch64-unknown-linux-gnu	__UINT_LEAST32_TYPE__	D	unsigned int
+aarch64-unknown-linux-gnu	__UINT_LEAST64_FMTX__	D	"lX"
+aarch64-unknown-linux-gnu	__UINT_LEAST64_FMTo__	D	"lo"
+aarch64-unknown-linux-gnu	__UINT_LEAST64_FMTu__	D	"lu"
+aarch64-unknown-linux-gnu	__UINT_LEAST64_FMTx__	D	"lx"
+aarch64-unknown-linux-gnu	__UINT_LEAST64_MAX__	D	18446744073709551615UL
+aarch64-unknown-linux-gnu	__UINT_LEAST64_TYPE__	D	long unsigned int
+aarch64-unknown-linux-gnu	__UINT_LEAST8_FMTX__	D	"hhX"
+aarch64-unknown-linux-gnu	__UINT_LEAST8_FMTo__	D	"hho"
+aarch64-unknown-linux-gnu	__UINT_LEAST8_FMTu__	D	"hhu"
+aarch64-unknown-linux-gnu	__UINT_LEAST8_FMTx__	D	"hhx"
+aarch64-unknown-linux-gnu	__UINT_LEAST8_MAX__	D	255
+aarch64-unknown-linux-gnu	__UINT_LEAST8_TYPE__	D	unsigned char
+aarch64-unknown-linux-gnu	__USER_LABEL_PREFIX__	D	
+aarch64-unknown-linux-gnu	__VERSION__	D	"Clang 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+aarch64-unknown-linux-gnu	__WCHAR_MAX__	D	4294967295U
+aarch64-unknown-linux-gnu	__WCHAR_MIN__	D	0U
+aarch64-unknown-linux-gnu	__WCHAR_TYPE__	D	unsigned int
+aarch64-unknown-linux-gnu	__WCHAR_UNSIGNED__	D	1
+aarch64-unknown-linux-gnu	__WCHAR_WIDTH__	D	32
+aarch64-unknown-linux-gnu	__WINT_MAX__	D	4294967295U
+aarch64-unknown-linux-gnu	__WINT_MIN__	D	0U
+aarch64-unknown-linux-gnu	__WINT_TYPE__	D	unsigned int
+aarch64-unknown-linux-gnu	__WINT_UNSIGNED__	D	1
+aarch64-unknown-linux-gnu	__WINT_WIDTH__	D	32
+aarch64-unknown-linux-gnu	__aarch64__	D	1
+aarch64-unknown-linux-gnu	__clang__	D	1
+aarch64-unknown-linux-gnu	__clang_literal_encoding__	D	"UTF-8"
+aarch64-unknown-linux-gnu	__clang_major__	D	23
+aarch64-unknown-linux-gnu	__clang_minor__	D	1
+aarch64-unknown-linux-gnu	__clang_patchlevel__	D	7
+aarch64-unknown-linux-gnu	__clang_version__	D	"23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+aarch64-unknown-linux-gnu	__clang_wide_literal_encoding__	D	"UTF-32"
+aarch64-unknown-linux-gnu	__gnu_linux__	D	1
+aarch64-unknown-linux-gnu	__linux	D	1
+aarch64-unknown-linux-gnu	__linux__	D	1
+aarch64-unknown-linux-gnu	__llvm__	D	1
+aarch64-unknown-linux-gnu	__pic__	P	2
+aarch64-unknown-linux-gnu	__pie__	P	2
+aarch64-unknown-linux-gnu	__unix	D	1
+aarch64-unknown-linux-gnu	__unix__	D	1
+aarch64-unknown-linux-gnu	linux	P	
+aarch64-unknown-linux-gnu	unix	P	
+aarch64-apple-darwin	TARGET_IPHONE_SIMULATOR	D	0
+aarch64-apple-darwin	TARGET_OS_DRIVERKIT	D	0
+aarch64-apple-darwin	TARGET_OS_EMBEDDED	D	0
+aarch64-apple-darwin	TARGET_OS_FIRMWARE	D	0
+aarch64-apple-darwin	TARGET_OS_IOS	D	0
+aarch64-apple-darwin	TARGET_OS_IPHONE	D	0
+aarch64-apple-darwin	TARGET_OS_LINUX	D	0
+aarch64-apple-darwin	TARGET_OS_MAC	D	1
+aarch64-apple-darwin	TARGET_OS_MACCATALYST	D	0
+aarch64-apple-darwin	TARGET_OS_NANO	D	0
+aarch64-apple-darwin	TARGET_OS_OSX	D	1
+aarch64-apple-darwin	TARGET_OS_SIMULATOR	D	0
+aarch64-apple-darwin	TARGET_OS_TV	D	0
+aarch64-apple-darwin	TARGET_OS_UEFI	D	0
+aarch64-apple-darwin	TARGET_OS_UIKITFORMAC	D	0
+aarch64-apple-darwin	TARGET_OS_UNIX	D	0
+aarch64-apple-darwin	TARGET_OS_VISION	D	0
+aarch64-apple-darwin	TARGET_OS_WATCH	D	0
+aarch64-apple-darwin	TARGET_OS_WIN32	D	0
+aarch64-apple-darwin	TARGET_OS_WINDOWS	D	0
+aarch64-apple-darwin	_LP64	D	1
+aarch64-apple-darwin	_REENTRANT	P	
+aarch64-apple-darwin	__AARCH64EL__	D	1
+aarch64-apple-darwin	__AARCH64_CMODEL_SMALL__	D	1
+aarch64-apple-darwin	__AARCH64_SIMD__	D	1
+aarch64-apple-darwin	__APPLE_CC__	D	6000
+aarch64-apple-darwin	__APPLE__	D	1
+aarch64-apple-darwin	__ARM64_ARCH_8__	D	1
+aarch64-apple-darwin	__ARM_64BIT_STATE	D	1
+aarch64-apple-darwin	__ARM_ACLE	D	202420
+aarch64-apple-darwin	__ARM_ACLE_VERSION	D	__avocet_function_macro__
+aarch64-apple-darwin	__ARM_ALIGN_MAX_STACK_PWR	D	4
+aarch64-apple-darwin	__ARM_ARCH	D	8
+aarch64-apple-darwin	__ARM_ARCH_ISA_A64	D	1
+aarch64-apple-darwin	__ARM_ARCH_PROFILE	D	'A'
+aarch64-apple-darwin	__ARM_FEATURE_AES	P	1
+aarch64-apple-darwin	__ARM_FEATURE_ATOMICS	D	1
+aarch64-apple-darwin	__ARM_FEATURE_CLZ	D	1
+aarch64-apple-darwin	__ARM_FEATURE_COMPLEX	P	1
+aarch64-apple-darwin	__ARM_FEATURE_CRC32	D	1
+aarch64-apple-darwin	__ARM_FEATURE_CRYPTO	P	1
+aarch64-apple-darwin	__ARM_FEATURE_DIRECTED_ROUNDING	D	1
+aarch64-apple-darwin	__ARM_FEATURE_DIV	D	1
+aarch64-apple-darwin	__ARM_FEATURE_DOTPROD	P	1
+aarch64-apple-darwin	__ARM_FEATURE_FMA	D	1
+aarch64-apple-darwin	__ARM_FEATURE_FP16_FML	P	1
+aarch64-apple-darwin	__ARM_FEATURE_FP16_SCALAR_ARITHMETIC	P	1
+aarch64-apple-darwin	__ARM_FEATURE_FP16_VECTOR_ARITHMETIC	P	1
+aarch64-apple-darwin	__ARM_FEATURE_IDIV	D	1
+aarch64-apple-darwin	__ARM_FEATURE_JCVT	P	1
+aarch64-apple-darwin	__ARM_FEATURE_LDREX	D	0xF
+aarch64-apple-darwin	__ARM_FEATURE_NUMERIC_MAXMIN	D	1
+aarch64-apple-darwin	__ARM_FEATURE_PAUTH	P	1
+aarch64-apple-darwin	__ARM_FEATURE_QRDMX	D	1
+aarch64-apple-darwin	__ARM_FEATURE_RCPC	P	1
+aarch64-apple-darwin	__ARM_FEATURE_SHA2	P	1
+aarch64-apple-darwin	__ARM_FEATURE_SHA3	P	1
+aarch64-apple-darwin	__ARM_FEATURE_SHA512	P	1
+aarch64-apple-darwin	__ARM_FEATURE_UNALIGNED	D	1
+aarch64-apple-darwin	__ARM_FP	D	0xE
+aarch64-apple-darwin	__ARM_FP16_ARGS	D	1
+aarch64-apple-darwin	__ARM_FP16_FORMAT_IEEE	D	1
+aarch64-apple-darwin	__ARM_NEON	D	1
+aarch64-apple-darwin	__ARM_NEON_FP	D	0xE
+aarch64-apple-darwin	__ARM_NEON_SVE_BRIDGE	D	1
+aarch64-apple-darwin	__ARM_NEON__	D	1
+aarch64-apple-darwin	__ARM_PCS_AAPCS64	D	1
+aarch64-apple-darwin	__ARM_PREFETCH_RANGE	D	1
+aarch64-apple-darwin	__ARM_SIZEOF_MINIMAL_ENUM	D	4
+aarch64-apple-darwin	__ARM_SIZEOF_WCHAR_T	D	4
+aarch64-apple-darwin	__ARM_STATE_ZA	D	1
+aarch64-apple-darwin	__ARM_STATE_ZT0	D	1
+aarch64-apple-darwin	__ATOMIC_ACQUIRE	D	2
+aarch64-apple-darwin	__ATOMIC_ACQ_REL	D	4
+aarch64-apple-darwin	__ATOMIC_CONSUME	D	1
+aarch64-apple-darwin	__ATOMIC_RELAXED	D	0
+aarch64-apple-darwin	__ATOMIC_RELEASE	D	3
+aarch64-apple-darwin	__ATOMIC_SEQ_CST	D	5
+aarch64-apple-darwin	__BIGGEST_ALIGNMENT__	D	8
+aarch64-apple-darwin	__BITINT_MAXWIDTH__	D	128
+aarch64-apple-darwin	__BLOCKS__	D	1
+aarch64-apple-darwin	__BOOL_WIDTH__	D	1
+aarch64-apple-darwin	__BYTE_ORDER__	D	__ORDER_LITTLE_ENDIAN__
+aarch64-apple-darwin	__CHAR16_TYPE__	D	unsigned short
+aarch64-apple-darwin	__CHAR32_TYPE__	D	unsigned int
+aarch64-apple-darwin	__CHAR_BIT__	D	8
+aarch64-apple-darwin	__CLANG_ATOMIC_BOOL_LOCK_FREE	D	2
+aarch64-apple-darwin	__CLANG_ATOMIC_CHAR16_T_LOCK_FREE	D	2
+aarch64-apple-darwin	__CLANG_ATOMIC_CHAR32_T_LOCK_FREE	D	2
+aarch64-apple-darwin	__CLANG_ATOMIC_CHAR_LOCK_FREE	D	2
+aarch64-apple-darwin	__CLANG_ATOMIC_INT_LOCK_FREE	D	2
+aarch64-apple-darwin	__CLANG_ATOMIC_LLONG_LOCK_FREE	D	2
+aarch64-apple-darwin	__CLANG_ATOMIC_LONG_LOCK_FREE	D	2
+aarch64-apple-darwin	__CLANG_ATOMIC_POINTER_LOCK_FREE	D	2
+aarch64-apple-darwin	__CLANG_ATOMIC_SHORT_LOCK_FREE	D	2
+aarch64-apple-darwin	__CLANG_ATOMIC_WCHAR_T_LOCK_FREE	D	2
+aarch64-apple-darwin	__CONSTANT_CFSTRINGS__	D	1
+aarch64-apple-darwin	__DBL_DECIMAL_DIG__	D	17
+aarch64-apple-darwin	__DBL_DENORM_MIN__	D	4.9406564584124654e-324
+aarch64-apple-darwin	__DBL_DIG__	D	15
+aarch64-apple-darwin	__DBL_EPSILON__	D	2.2204460492503131e-16
+aarch64-apple-darwin	__DBL_HAS_DENORM__	D	1
+aarch64-apple-darwin	__DBL_HAS_INFINITY__	D	1
+aarch64-apple-darwin	__DBL_HAS_QUIET_NAN__	D	1
+aarch64-apple-darwin	__DBL_MANT_DIG__	D	53
+aarch64-apple-darwin	__DBL_MAX_10_EXP__	D	308
+aarch64-apple-darwin	__DBL_MAX_EXP__	D	1024
+aarch64-apple-darwin	__DBL_MAX__	D	1.7976931348623157e+308
+aarch64-apple-darwin	__DBL_MIN_10_EXP__	D	(-307)
+aarch64-apple-darwin	__DBL_MIN_EXP__	D	(-1021)
+aarch64-apple-darwin	__DBL_MIN__	D	2.2250738585072014e-308
+aarch64-apple-darwin	__DBL_NORM_MAX__	D	1.7976931348623157e+308
+aarch64-apple-darwin	__DECIMAL_DIG__	D	__LDBL_DECIMAL_DIG__
+aarch64-apple-darwin	__DYNAMIC__	D	1
+aarch64-apple-darwin	__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__	D	1040
+aarch64-apple-darwin	__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__	D	1040
+aarch64-apple-darwin	__EXCEPTIONS	P	
+aarch64-apple-darwin	__FINITE_MATH_ONLY__	D	0
+aarch64-apple-darwin	__FLT16_DECIMAL_DIG__	D	5
+aarch64-apple-darwin	__FLT16_DENORM_MIN__	D	5.9604644775390625e-8F16
+aarch64-apple-darwin	__FLT16_DIG__	D	3
+aarch64-apple-darwin	__FLT16_EPSILON__	D	9.765625e-4F16
+aarch64-apple-darwin	__FLT16_HAS_DENORM__	D	1
+aarch64-apple-darwin	__FLT16_HAS_INFINITY__	D	1
+aarch64-apple-darwin	__FLT16_HAS_QUIET_NAN__	D	1
+aarch64-apple-darwin	__FLT16_MANT_DIG__	D	11
+aarch64-apple-darwin	__FLT16_MAX_10_EXP__	D	4
+aarch64-apple-darwin	__FLT16_MAX_EXP__	D	16
+aarch64-apple-darwin	__FLT16_MAX__	D	6.5504e+4F16
+aarch64-apple-darwin	__FLT16_MIN_10_EXP__	D	(-4)
+aarch64-apple-darwin	__FLT16_MIN_EXP__	D	(-13)
+aarch64-apple-darwin	__FLT16_MIN__	D	6.103515625e-5F16
+aarch64-apple-darwin	__FLT16_NORM_MAX__	D	6.5504e+4F16
+aarch64-apple-darwin	__FLT_DECIMAL_DIG__	D	9
+aarch64-apple-darwin	__FLT_DENORM_MIN__	D	1.40129846e-45F
+aarch64-apple-darwin	__FLT_DIG__	D	6
+aarch64-apple-darwin	__FLT_EPSILON__	D	1.19209290e-7F
+aarch64-apple-darwin	__FLT_HAS_DENORM__	D	1
+aarch64-apple-darwin	__FLT_HAS_INFINITY__	D	1
+aarch64-apple-darwin	__FLT_HAS_QUIET_NAN__	D	1
+aarch64-apple-darwin	__FLT_MANT_DIG__	D	24
+aarch64-apple-darwin	__FLT_MAX_10_EXP__	D	38
+aarch64-apple-darwin	__FLT_MAX_EXP__	D	128
+aarch64-apple-darwin	__FLT_MAX__	D	3.40282347e+38F
+aarch64-apple-darwin	__FLT_MIN_10_EXP__	D	(-37)
+aarch64-apple-darwin	__FLT_MIN_EXP__	D	(-125)
+aarch64-apple-darwin	__FLT_MIN__	D	1.17549435e-38F
+aarch64-apple-darwin	__FLT_NORM_MAX__	D	3.40282347e+38F
+aarch64-apple-darwin	__FLT_RADIX__	D	2
+aarch64-apple-darwin	__FPCLASS_NEGINF	D	0x0004
+aarch64-apple-darwin	__FPCLASS_NEGNORMAL	D	0x0008
+aarch64-apple-darwin	__FPCLASS_NEGSUBNORMAL	D	0x0010
+aarch64-apple-darwin	__FPCLASS_NEGZERO	D	0x0020
+aarch64-apple-darwin	__FPCLASS_POSINF	D	0x0200
+aarch64-apple-darwin	__FPCLASS_POSNORMAL	D	0x0100
+aarch64-apple-darwin	__FPCLASS_POSSUBNORMAL	D	0x0080
+aarch64-apple-darwin	__FPCLASS_POSZERO	D	0x0040
+aarch64-apple-darwin	__FPCLASS_QNAN	D	0x0002
+aarch64-apple-darwin	__FPCLASS_SNAN	D	0x0001
+aarch64-apple-darwin	__FP_FAST_FMA	D	1
+aarch64-apple-darwin	__FP_FAST_FMAF	D	1
+aarch64-apple-darwin	__FUNCTION_MULTI_VERSIONING_SUPPORT_LEVEL	D	202430
+aarch64-apple-darwin	__GCC_ASM_FLAG_OUTPUTS__	D	1
+aarch64-apple-darwin	__GCC_ATOMIC_BOOL_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_ATOMIC_CHAR16_T_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_ATOMIC_CHAR32_T_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_ATOMIC_CHAR_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_ATOMIC_INT_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_ATOMIC_LLONG_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_ATOMIC_LONG_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_ATOMIC_POINTER_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_ATOMIC_SHORT_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_ATOMIC_TEST_AND_SET_TRUEVAL	D	1
+aarch64-apple-darwin	__GCC_ATOMIC_WCHAR_T_LOCK_FREE	D	2
+aarch64-apple-darwin	__GCC_CONSTRUCTIVE_SIZE	D	64
+aarch64-apple-darwin	__GCC_DESTRUCTIVE_SIZE	D	128
+aarch64-apple-darwin	__GCC_HAVE_DWARF2_CFI_ASM	P	1
+aarch64-apple-darwin	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1	D	1
+aarch64-apple-darwin	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16	D	1
+aarch64-apple-darwin	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2	D	1
+aarch64-apple-darwin	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4	D	1
+aarch64-apple-darwin	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8	D	1
+aarch64-apple-darwin	__GNUC_MINOR__	D	2
+aarch64-apple-darwin	__GNUC_PATCHLEVEL__	D	1
+aarch64-apple-darwin	__GNUC_STDC_INLINE__	D	1
+aarch64-apple-darwin	__GNUC__	D	4
+aarch64-apple-darwin	__GXX_ABI_VERSION	D	1002
+aarch64-apple-darwin	__HAVE_FUNCTION_MULTI_VERSIONING	D	1
+aarch64-apple-darwin	__INT16_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__INT16_C_SUFFIX__	D	
+aarch64-apple-darwin	__INT16_FMTd__	D	"hd"
+aarch64-apple-darwin	__INT16_FMTi__	D	"hi"
+aarch64-apple-darwin	__INT16_MAX__	D	32767
+aarch64-apple-darwin	__INT16_TYPE__	D	short
+aarch64-apple-darwin	__INT32_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__INT32_C_SUFFIX__	D	
+aarch64-apple-darwin	__INT32_FMTd__	D	"d"
+aarch64-apple-darwin	__INT32_FMTi__	D	"i"
+aarch64-apple-darwin	__INT32_MAX__	D	2147483647
+aarch64-apple-darwin	__INT32_TYPE__	D	int
+aarch64-apple-darwin	__INT64_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__INT64_C_SUFFIX__	D	LL
+aarch64-apple-darwin	__INT64_FMTd__	D	"lld"
+aarch64-apple-darwin	__INT64_FMTi__	D	"lli"
+aarch64-apple-darwin	__INT64_MAX__	D	9223372036854775807LL
+aarch64-apple-darwin	__INT64_TYPE__	D	long long int
+aarch64-apple-darwin	__INT8_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__INT8_C_SUFFIX__	D	
+aarch64-apple-darwin	__INT8_FMTd__	D	"hhd"
+aarch64-apple-darwin	__INT8_FMTi__	D	"hhi"
+aarch64-apple-darwin	__INT8_MAX__	D	127
+aarch64-apple-darwin	__INT8_TYPE__	D	signed char
+aarch64-apple-darwin	__INTMAX_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__INTMAX_C_SUFFIX__	D	L
+aarch64-apple-darwin	__INTMAX_FMTd__	D	"ld"
+aarch64-apple-darwin	__INTMAX_FMTi__	D	"li"
+aarch64-apple-darwin	__INTMAX_MAX__	D	9223372036854775807L
+aarch64-apple-darwin	__INTMAX_TYPE__	D	long int
+aarch64-apple-darwin	__INTMAX_WIDTH__	D	64
+aarch64-apple-darwin	__INTPTR_FMTd__	D	"ld"
+aarch64-apple-darwin	__INTPTR_FMTi__	D	"li"
+aarch64-apple-darwin	__INTPTR_MAX__	D	9223372036854775807L
+aarch64-apple-darwin	__INTPTR_TYPE__	D	long int
+aarch64-apple-darwin	__INTPTR_WIDTH__	D	64
+aarch64-apple-darwin	__INT_FAST16_FMTd__	D	"hd"
+aarch64-apple-darwin	__INT_FAST16_FMTi__	D	"hi"
+aarch64-apple-darwin	__INT_FAST16_MAX__	D	32767
+aarch64-apple-darwin	__INT_FAST16_TYPE__	D	short
+aarch64-apple-darwin	__INT_FAST16_WIDTH__	D	16
+aarch64-apple-darwin	__INT_FAST32_FMTd__	D	"d"
+aarch64-apple-darwin	__INT_FAST32_FMTi__	D	"i"
+aarch64-apple-darwin	__INT_FAST32_MAX__	D	2147483647
+aarch64-apple-darwin	__INT_FAST32_TYPE__	D	int
+aarch64-apple-darwin	__INT_FAST32_WIDTH__	D	32
+aarch64-apple-darwin	__INT_FAST64_FMTd__	D	"lld"
+aarch64-apple-darwin	__INT_FAST64_FMTi__	D	"lli"
+aarch64-apple-darwin	__INT_FAST64_MAX__	D	9223372036854775807LL
+aarch64-apple-darwin	__INT_FAST64_TYPE__	D	long long int
+aarch64-apple-darwin	__INT_FAST64_WIDTH__	D	64
+aarch64-apple-darwin	__INT_FAST8_FMTd__	D	"hhd"
+aarch64-apple-darwin	__INT_FAST8_FMTi__	D	"hhi"
+aarch64-apple-darwin	__INT_FAST8_MAX__	D	127
+aarch64-apple-darwin	__INT_FAST8_TYPE__	D	signed char
+aarch64-apple-darwin	__INT_FAST8_WIDTH__	D	8
+aarch64-apple-darwin	__INT_LEAST16_FMTd__	D	"hd"
+aarch64-apple-darwin	__INT_LEAST16_FMTi__	D	"hi"
+aarch64-apple-darwin	__INT_LEAST16_MAX__	D	32767
+aarch64-apple-darwin	__INT_LEAST16_TYPE__	D	short
+aarch64-apple-darwin	__INT_LEAST16_WIDTH__	D	16
+aarch64-apple-darwin	__INT_LEAST32_FMTd__	D	"d"
+aarch64-apple-darwin	__INT_LEAST32_FMTi__	D	"i"
+aarch64-apple-darwin	__INT_LEAST32_MAX__	D	2147483647
+aarch64-apple-darwin	__INT_LEAST32_TYPE__	D	int
+aarch64-apple-darwin	__INT_LEAST32_WIDTH__	D	32
+aarch64-apple-darwin	__INT_LEAST64_FMTd__	D	"lld"
+aarch64-apple-darwin	__INT_LEAST64_FMTi__	D	"lli"
+aarch64-apple-darwin	__INT_LEAST64_MAX__	D	9223372036854775807LL
+aarch64-apple-darwin	__INT_LEAST64_TYPE__	D	long long int
+aarch64-apple-darwin	__INT_LEAST64_WIDTH__	D	64
+aarch64-apple-darwin	__INT_LEAST8_FMTd__	D	"hhd"
+aarch64-apple-darwin	__INT_LEAST8_FMTi__	D	"hhi"
+aarch64-apple-darwin	__INT_LEAST8_MAX__	D	127
+aarch64-apple-darwin	__INT_LEAST8_TYPE__	D	signed char
+aarch64-apple-darwin	__INT_LEAST8_WIDTH__	D	8
+aarch64-apple-darwin	__INT_MAX__	D	2147483647
+aarch64-apple-darwin	__INT_WIDTH__	D	32
+aarch64-apple-darwin	__LDBL_DECIMAL_DIG__	D	17
+aarch64-apple-darwin	__LDBL_DENORM_MIN__	D	4.9406564584124654e-324L
+aarch64-apple-darwin	__LDBL_DIG__	D	15
+aarch64-apple-darwin	__LDBL_EPSILON__	D	2.2204460492503131e-16L
+aarch64-apple-darwin	__LDBL_HAS_DENORM__	D	1
+aarch64-apple-darwin	__LDBL_HAS_INFINITY__	D	1
+aarch64-apple-darwin	__LDBL_HAS_QUIET_NAN__	D	1
+aarch64-apple-darwin	__LDBL_MANT_DIG__	D	53
+aarch64-apple-darwin	__LDBL_MAX_10_EXP__	D	308
+aarch64-apple-darwin	__LDBL_MAX_EXP__	D	1024
+aarch64-apple-darwin	__LDBL_MAX__	D	1.7976931348623157e+308L
+aarch64-apple-darwin	__LDBL_MIN_10_EXP__	D	(-307)
+aarch64-apple-darwin	__LDBL_MIN_EXP__	D	(-1021)
+aarch64-apple-darwin	__LDBL_MIN__	D	2.2250738585072014e-308L
+aarch64-apple-darwin	__LDBL_NORM_MAX__	D	1.7976931348623157e+308L
+aarch64-apple-darwin	__LITTLE_ENDIAN__	D	1
+aarch64-apple-darwin	__LLONG_WIDTH__	D	64
+aarch64-apple-darwin	__LONG_LONG_MAX__	D	9223372036854775807LL
+aarch64-apple-darwin	__LONG_MAX__	D	9223372036854775807L
+aarch64-apple-darwin	__LONG_WIDTH__	D	64
+aarch64-apple-darwin	__LP64__	D	1
+aarch64-apple-darwin	__MACH__	D	1
+aarch64-apple-darwin	__MEMORY_SCOPE_CLUSTR	D	5
+aarch64-apple-darwin	__MEMORY_SCOPE_DEVICE	D	1
+aarch64-apple-darwin	__MEMORY_SCOPE_SINGLE	D	4
+aarch64-apple-darwin	__MEMORY_SCOPE_SYSTEM	D	0
+aarch64-apple-darwin	__MEMORY_SCOPE_WRKGRP	D	2
+aarch64-apple-darwin	__MEMORY_SCOPE_WVFRNT	D	3
+aarch64-apple-darwin	__NO_INLINE__	P	1
+aarch64-apple-darwin	__NO_MATH_ERRNO__	D	1
+aarch64-apple-darwin	__OBJC_BOOL_IS_BOOL	D	1
+aarch64-apple-darwin	__OPENCL_MEMORY_SCOPE_ALL_SVM_DEVICES	D	3
+aarch64-apple-darwin	__OPENCL_MEMORY_SCOPE_DEVICE	D	2
+aarch64-apple-darwin	__OPENCL_MEMORY_SCOPE_SUB_GROUP	D	4
+aarch64-apple-darwin	__OPENCL_MEMORY_SCOPE_WORK_GROUP	D	1
+aarch64-apple-darwin	__OPENCL_MEMORY_SCOPE_WORK_ITEM	D	0
+aarch64-apple-darwin	__OPTIMIZE__	P	
+aarch64-apple-darwin	__ORDER_BIG_ENDIAN__	D	4321
+aarch64-apple-darwin	__ORDER_LITTLE_ENDIAN__	D	1234
+aarch64-apple-darwin	__ORDER_PDP_ENDIAN__	D	3412
+aarch64-apple-darwin	__PIC__	P	2
+aarch64-apple-darwin	__POINTER_WIDTH__	D	64
+aarch64-apple-darwin	__PRAGMA_REDEFINE_EXTNAME	D	1
+aarch64-apple-darwin	__PTRDIFF_FMTd__	D	"ld"
+aarch64-apple-darwin	__PTRDIFF_FMTi__	D	"li"
+aarch64-apple-darwin	__PTRDIFF_MAX__	D	9223372036854775807L
+aarch64-apple-darwin	__PTRDIFF_TYPE__	D	long int
+aarch64-apple-darwin	__PTRDIFF_WIDTH__	D	64
+aarch64-apple-darwin	__REGISTER_PREFIX__	D	
+aarch64-apple-darwin	__SCHAR_MAX__	D	127
+aarch64-apple-darwin	__SHRT_MAX__	D	32767
+aarch64-apple-darwin	__SHRT_WIDTH__	D	16
+aarch64-apple-darwin	__SIG_ATOMIC_MAX__	D	2147483647
+aarch64-apple-darwin	__SIG_ATOMIC_MIN__	D	(-__SIG_ATOMIC_MAX__ - 1)
+aarch64-apple-darwin	__SIG_ATOMIC_TYPE__	D	int
+aarch64-apple-darwin	__SIG_ATOMIC_WIDTH__	D	32
+aarch64-apple-darwin	__SIZEOF_DOUBLE__	D	8
+aarch64-apple-darwin	__SIZEOF_FLOAT__	D	4
+aarch64-apple-darwin	__SIZEOF_INT128__	D	16
+aarch64-apple-darwin	__SIZEOF_INT__	D	4
+aarch64-apple-darwin	__SIZEOF_LONG_DOUBLE__	D	8
+aarch64-apple-darwin	__SIZEOF_LONG_LONG__	D	8
+aarch64-apple-darwin	__SIZEOF_LONG__	D	8
+aarch64-apple-darwin	__SIZEOF_POINTER__	D	8
+aarch64-apple-darwin	__SIZEOF_PTRDIFF_T__	D	8
+aarch64-apple-darwin	__SIZEOF_SHORT__	D	2
+aarch64-apple-darwin	__SIZEOF_SIZE_T__	D	8
+aarch64-apple-darwin	__SIZEOF_WCHAR_T__	D	4
+aarch64-apple-darwin	__SIZEOF_WINT_T__	D	4
+aarch64-apple-darwin	__SIZE_FMTX__	D	"lX"
+aarch64-apple-darwin	__SIZE_FMTo__	D	"lo"
+aarch64-apple-darwin	__SIZE_FMTu__	D	"lu"
+aarch64-apple-darwin	__SIZE_FMTx__	D	"lx"
+aarch64-apple-darwin	__SIZE_MAX__	D	18446744073709551615UL
+aarch64-apple-darwin	__SIZE_TYPE__	D	long unsigned int
+aarch64-apple-darwin	__SIZE_WIDTH__	D	64
+aarch64-apple-darwin	__SSP__	D	1
+aarch64-apple-darwin	__STDC_EMBED_EMPTY__	D	2
+aarch64-apple-darwin	__STDC_EMBED_FOUND__	D	1
+aarch64-apple-darwin	__STDC_EMBED_NOT_FOUND__	D	0
+aarch64-apple-darwin	__STDC_HOSTED__	V	1
+aarch64-apple-darwin	__STDC_NO_THREADS__	D	1
+aarch64-apple-darwin	__STDC_UTF_16__	D	1
+aarch64-apple-darwin	__STDC_UTF_32__	D	1
+aarch64-apple-darwin	__STDC_VERSION__	D	201710L
+aarch64-apple-darwin	__STDC__	D	1
+aarch64-apple-darwin	__STRICT_ANSI__	P	1
+aarch64-apple-darwin	__UINT16_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__UINT16_C_SUFFIX__	D	
+aarch64-apple-darwin	__UINT16_FMTX__	D	"hX"
+aarch64-apple-darwin	__UINT16_FMTo__	D	"ho"
+aarch64-apple-darwin	__UINT16_FMTu__	D	"hu"
+aarch64-apple-darwin	__UINT16_FMTx__	D	"hx"
+aarch64-apple-darwin	__UINT16_MAX__	D	65535
+aarch64-apple-darwin	__UINT16_TYPE__	D	unsigned short
+aarch64-apple-darwin	__UINT32_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__UINT32_C_SUFFIX__	D	U
+aarch64-apple-darwin	__UINT32_FMTX__	D	"X"
+aarch64-apple-darwin	__UINT32_FMTo__	D	"o"
+aarch64-apple-darwin	__UINT32_FMTu__	D	"u"
+aarch64-apple-darwin	__UINT32_FMTx__	D	"x"
+aarch64-apple-darwin	__UINT32_MAX__	D	4294967295U
+aarch64-apple-darwin	__UINT32_TYPE__	D	unsigned int
+aarch64-apple-darwin	__UINT64_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__UINT64_C_SUFFIX__	D	ULL
+aarch64-apple-darwin	__UINT64_FMTX__	D	"llX"
+aarch64-apple-darwin	__UINT64_FMTo__	D	"llo"
+aarch64-apple-darwin	__UINT64_FMTu__	D	"llu"
+aarch64-apple-darwin	__UINT64_FMTx__	D	"llx"
+aarch64-apple-darwin	__UINT64_MAX__	D	18446744073709551615ULL
+aarch64-apple-darwin	__UINT64_TYPE__	D	long long unsigned int
+aarch64-apple-darwin	__UINT8_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__UINT8_C_SUFFIX__	D	
+aarch64-apple-darwin	__UINT8_FMTX__	D	"hhX"
+aarch64-apple-darwin	__UINT8_FMTo__	D	"hho"
+aarch64-apple-darwin	__UINT8_FMTu__	D	"hhu"
+aarch64-apple-darwin	__UINT8_FMTx__	D	"hhx"
+aarch64-apple-darwin	__UINT8_MAX__	D	255
+aarch64-apple-darwin	__UINT8_TYPE__	D	unsigned char
+aarch64-apple-darwin	__UINTMAX_C	D	__avocet_function_macro__
+aarch64-apple-darwin	__UINTMAX_C_SUFFIX__	D	UL
+aarch64-apple-darwin	__UINTMAX_FMTX__	D	"lX"
+aarch64-apple-darwin	__UINTMAX_FMTo__	D	"lo"
+aarch64-apple-darwin	__UINTMAX_FMTu__	D	"lu"
+aarch64-apple-darwin	__UINTMAX_FMTx__	D	"lx"
+aarch64-apple-darwin	__UINTMAX_MAX__	D	18446744073709551615UL
+aarch64-apple-darwin	__UINTMAX_TYPE__	D	long unsigned int
+aarch64-apple-darwin	__UINTMAX_WIDTH__	D	64
+aarch64-apple-darwin	__UINTPTR_FMTX__	D	"lX"
+aarch64-apple-darwin	__UINTPTR_FMTo__	D	"lo"
+aarch64-apple-darwin	__UINTPTR_FMTu__	D	"lu"
+aarch64-apple-darwin	__UINTPTR_FMTx__	D	"lx"
+aarch64-apple-darwin	__UINTPTR_MAX__	D	18446744073709551615UL
+aarch64-apple-darwin	__UINTPTR_TYPE__	D	long unsigned int
+aarch64-apple-darwin	__UINTPTR_WIDTH__	D	64
+aarch64-apple-darwin	__UINT_FAST16_FMTX__	D	"hX"
+aarch64-apple-darwin	__UINT_FAST16_FMTo__	D	"ho"
+aarch64-apple-darwin	__UINT_FAST16_FMTu__	D	"hu"
+aarch64-apple-darwin	__UINT_FAST16_FMTx__	D	"hx"
+aarch64-apple-darwin	__UINT_FAST16_MAX__	D	65535
+aarch64-apple-darwin	__UINT_FAST16_TYPE__	D	unsigned short
+aarch64-apple-darwin	__UINT_FAST32_FMTX__	D	"X"
+aarch64-apple-darwin	__UINT_FAST32_FMTo__	D	"o"
+aarch64-apple-darwin	__UINT_FAST32_FMTu__	D	"u"
+aarch64-apple-darwin	__UINT_FAST32_FMTx__	D	"x"
+aarch64-apple-darwin	__UINT_FAST32_MAX__	D	4294967295U
+aarch64-apple-darwin	__UINT_FAST32_TYPE__	D	unsigned int
+aarch64-apple-darwin	__UINT_FAST64_FMTX__	D	"llX"
+aarch64-apple-darwin	__UINT_FAST64_FMTo__	D	"llo"
+aarch64-apple-darwin	__UINT_FAST64_FMTu__	D	"llu"
+aarch64-apple-darwin	__UINT_FAST64_FMTx__	D	"llx"
+aarch64-apple-darwin	__UINT_FAST64_MAX__	D	18446744073709551615ULL
+aarch64-apple-darwin	__UINT_FAST64_TYPE__	D	long long unsigned int
+aarch64-apple-darwin	__UINT_FAST8_FMTX__	D	"hhX"
+aarch64-apple-darwin	__UINT_FAST8_FMTo__	D	"hho"
+aarch64-apple-darwin	__UINT_FAST8_FMTu__	D	"hhu"
+aarch64-apple-darwin	__UINT_FAST8_FMTx__	D	"hhx"
+aarch64-apple-darwin	__UINT_FAST8_MAX__	D	255
+aarch64-apple-darwin	__UINT_FAST8_TYPE__	D	unsigned char
+aarch64-apple-darwin	__UINT_LEAST16_FMTX__	D	"hX"
+aarch64-apple-darwin	__UINT_LEAST16_FMTo__	D	"ho"
+aarch64-apple-darwin	__UINT_LEAST16_FMTu__	D	"hu"
+aarch64-apple-darwin	__UINT_LEAST16_FMTx__	D	"hx"
+aarch64-apple-darwin	__UINT_LEAST16_MAX__	D	65535
+aarch64-apple-darwin	__UINT_LEAST16_TYPE__	D	unsigned short
+aarch64-apple-darwin	__UINT_LEAST32_FMTX__	D	"X"
+aarch64-apple-darwin	__UINT_LEAST32_FMTo__	D	"o"
+aarch64-apple-darwin	__UINT_LEAST32_FMTu__	D	"u"
+aarch64-apple-darwin	__UINT_LEAST32_FMTx__	D	"x"
+aarch64-apple-darwin	__UINT_LEAST32_MAX__	D	4294967295U
+aarch64-apple-darwin	__UINT_LEAST32_TYPE__	D	unsigned int
+aarch64-apple-darwin	__UINT_LEAST64_FMTX__	D	"llX"
+aarch64-apple-darwin	__UINT_LEAST64_FMTo__	D	"llo"
+aarch64-apple-darwin	__UINT_LEAST64_FMTu__	D	"llu"
+aarch64-apple-darwin	__UINT_LEAST64_FMTx__	D	"llx"
+aarch64-apple-darwin	__UINT_LEAST64_MAX__	D	18446744073709551615ULL
+aarch64-apple-darwin	__UINT_LEAST64_TYPE__	D	long long unsigned int
+aarch64-apple-darwin	__UINT_LEAST8_FMTX__	D	"hhX"
+aarch64-apple-darwin	__UINT_LEAST8_FMTo__	D	"hho"
+aarch64-apple-darwin	__UINT_LEAST8_FMTu__	D	"hhu"
+aarch64-apple-darwin	__UINT_LEAST8_FMTx__	D	"hhx"
+aarch64-apple-darwin	__UINT_LEAST8_MAX__	D	255
+aarch64-apple-darwin	__UINT_LEAST8_TYPE__	D	unsigned char
+aarch64-apple-darwin	__USER_LABEL_PREFIX__	D	_
+aarch64-apple-darwin	__VERSION__	D	"Clang 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+aarch64-apple-darwin	__WCHAR_MAX__	D	2147483647
+aarch64-apple-darwin	__WCHAR_MIN__	D	(-__WCHAR_MAX__ - 1)
+aarch64-apple-darwin	__WCHAR_TYPE__	D	int
+aarch64-apple-darwin	__WCHAR_WIDTH__	D	32
+aarch64-apple-darwin	__WINT_MAX__	D	2147483647
+aarch64-apple-darwin	__WINT_MIN__	D	(-__WINT_MAX__ - 1)
+aarch64-apple-darwin	__WINT_TYPE__	D	int
+aarch64-apple-darwin	__WINT_WIDTH__	D	32
+aarch64-apple-darwin	__aarch64__	D	1
+aarch64-apple-darwin	__arm64	D	1
+aarch64-apple-darwin	__arm64__	D	1
+aarch64-apple-darwin	__block	D	__attribute__((__blocks__(byref)))
+aarch64-apple-darwin	__clang__	D	1
+aarch64-apple-darwin	__clang_literal_encoding__	D	"UTF-8"
+aarch64-apple-darwin	__clang_major__	D	23
+aarch64-apple-darwin	__clang_minor__	D	1
+aarch64-apple-darwin	__clang_patchlevel__	D	7
+aarch64-apple-darwin	__clang_version__	D	"23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+aarch64-apple-darwin	__clang_wide_literal_encoding__	D	"UTF-32"
+aarch64-apple-darwin	__llvm__	D	1
+aarch64-apple-darwin	__nonnull	D	_Nonnull
+aarch64-apple-darwin	__null_unspecified	D	_Null_unspecified
+aarch64-apple-darwin	__nullable	D	_Nullable
+aarch64-apple-darwin	__pic__	P	2
+aarch64-apple-darwin	__strong	D	
+aarch64-apple-darwin	__unsafe_unretained	D	
+aarch64-apple-darwin	__weak	D	__attribute__((objc_gc(weak)))
+riscv64gc-unknown-linux-gnu	_LP64	D	1
+riscv64gc-unknown-linux-gnu	_REENTRANT	P	
+riscv64gc-unknown-linux-gnu	__ATOMIC_ACQUIRE	D	2
+riscv64gc-unknown-linux-gnu	__ATOMIC_ACQ_REL	D	4
+riscv64gc-unknown-linux-gnu	__ATOMIC_CONSUME	D	1
+riscv64gc-unknown-linux-gnu	__ATOMIC_RELAXED	D	0
+riscv64gc-unknown-linux-gnu	__ATOMIC_RELEASE	D	3
+riscv64gc-unknown-linux-gnu	__ATOMIC_SEQ_CST	D	5
+riscv64gc-unknown-linux-gnu	__BIGGEST_ALIGNMENT__	D	16
+riscv64gc-unknown-linux-gnu	__BITINT_MAXWIDTH__	D	8388608
+riscv64gc-unknown-linux-gnu	__BOOL_WIDTH__	D	1
+riscv64gc-unknown-linux-gnu	__BYTE_ORDER__	D	__ORDER_LITTLE_ENDIAN__
+riscv64gc-unknown-linux-gnu	__CHAR16_TYPE__	D	unsigned short
+riscv64gc-unknown-linux-gnu	__CHAR32_TYPE__	D	unsigned int
+riscv64gc-unknown-linux-gnu	__CHAR_BIT__	D	8
+riscv64gc-unknown-linux-gnu	__CHAR_UNSIGNED__	D	1
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_BOOL_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_CHAR16_T_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_CHAR32_T_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_CHAR_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_INT_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_LLONG_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_LONG_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_POINTER_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_SHORT_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CLANG_ATOMIC_WCHAR_T_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__CONSTANT_CFSTRINGS__	D	1
+riscv64gc-unknown-linux-gnu	__DBL_DECIMAL_DIG__	D	17
+riscv64gc-unknown-linux-gnu	__DBL_DENORM_MIN__	D	4.9406564584124654e-324
+riscv64gc-unknown-linux-gnu	__DBL_DIG__	D	15
+riscv64gc-unknown-linux-gnu	__DBL_EPSILON__	D	2.2204460492503131e-16
+riscv64gc-unknown-linux-gnu	__DBL_HAS_DENORM__	D	1
+riscv64gc-unknown-linux-gnu	__DBL_HAS_INFINITY__	D	1
+riscv64gc-unknown-linux-gnu	__DBL_HAS_QUIET_NAN__	D	1
+riscv64gc-unknown-linux-gnu	__DBL_MANT_DIG__	D	53
+riscv64gc-unknown-linux-gnu	__DBL_MAX_10_EXP__	D	308
+riscv64gc-unknown-linux-gnu	__DBL_MAX_EXP__	D	1024
+riscv64gc-unknown-linux-gnu	__DBL_MAX__	D	1.7976931348623157e+308
+riscv64gc-unknown-linux-gnu	__DBL_MIN_10_EXP__	D	(-307)
+riscv64gc-unknown-linux-gnu	__DBL_MIN_EXP__	D	(-1021)
+riscv64gc-unknown-linux-gnu	__DBL_MIN__	D	2.2250738585072014e-308
+riscv64gc-unknown-linux-gnu	__DBL_NORM_MAX__	D	1.7976931348623157e+308
+riscv64gc-unknown-linux-gnu	__DECIMAL_DIG__	D	__LDBL_DECIMAL_DIG__
+riscv64gc-unknown-linux-gnu	__ELF__	D	1
+riscv64gc-unknown-linux-gnu	__EXCEPTIONS	P	
+riscv64gc-unknown-linux-gnu	__FINITE_MATH_ONLY__	D	0
+riscv64gc-unknown-linux-gnu	__FLT16_DECIMAL_DIG__	D	5
+riscv64gc-unknown-linux-gnu	__FLT16_DENORM_MIN__	D	5.9604644775390625e-8F16
+riscv64gc-unknown-linux-gnu	__FLT16_DIG__	D	3
+riscv64gc-unknown-linux-gnu	__FLT16_EPSILON__	D	9.765625e-4F16
+riscv64gc-unknown-linux-gnu	__FLT16_HAS_DENORM__	D	1
+riscv64gc-unknown-linux-gnu	__FLT16_HAS_INFINITY__	D	1
+riscv64gc-unknown-linux-gnu	__FLT16_HAS_QUIET_NAN__	D	1
+riscv64gc-unknown-linux-gnu	__FLT16_MANT_DIG__	D	11
+riscv64gc-unknown-linux-gnu	__FLT16_MAX_10_EXP__	D	4
+riscv64gc-unknown-linux-gnu	__FLT16_MAX_EXP__	D	16
+riscv64gc-unknown-linux-gnu	__FLT16_MAX__	D	6.5504e+4F16
+riscv64gc-unknown-linux-gnu	__FLT16_MIN_10_EXP__	D	(-4)
+riscv64gc-unknown-linux-gnu	__FLT16_MIN_EXP__	D	(-13)
+riscv64gc-unknown-linux-gnu	__FLT16_MIN__	D	6.103515625e-5F16
+riscv64gc-unknown-linux-gnu	__FLT16_NORM_MAX__	D	6.5504e+4F16
+riscv64gc-unknown-linux-gnu	__FLT_DECIMAL_DIG__	D	9
+riscv64gc-unknown-linux-gnu	__FLT_DENORM_MIN__	D	1.40129846e-45F
+riscv64gc-unknown-linux-gnu	__FLT_DIG__	D	6
+riscv64gc-unknown-linux-gnu	__FLT_EPSILON__	D	1.19209290e-7F
+riscv64gc-unknown-linux-gnu	__FLT_HAS_DENORM__	D	1
+riscv64gc-unknown-linux-gnu	__FLT_HAS_INFINITY__	D	1
+riscv64gc-unknown-linux-gnu	__FLT_HAS_QUIET_NAN__	D	1
+riscv64gc-unknown-linux-gnu	__FLT_MANT_DIG__	D	24
+riscv64gc-unknown-linux-gnu	__FLT_MAX_10_EXP__	D	38
+riscv64gc-unknown-linux-gnu	__FLT_MAX_EXP__	D	128
+riscv64gc-unknown-linux-gnu	__FLT_MAX__	D	3.40282347e+38F
+riscv64gc-unknown-linux-gnu	__FLT_MIN_10_EXP__	D	(-37)
+riscv64gc-unknown-linux-gnu	__FLT_MIN_EXP__	D	(-125)
+riscv64gc-unknown-linux-gnu	__FLT_MIN__	D	1.17549435e-38F
+riscv64gc-unknown-linux-gnu	__FLT_NORM_MAX__	D	3.40282347e+38F
+riscv64gc-unknown-linux-gnu	__FLT_RADIX__	D	2
+riscv64gc-unknown-linux-gnu	__FPCLASS_NEGINF	D	0x0004
+riscv64gc-unknown-linux-gnu	__FPCLASS_NEGNORMAL	D	0x0008
+riscv64gc-unknown-linux-gnu	__FPCLASS_NEGSUBNORMAL	D	0x0010
+riscv64gc-unknown-linux-gnu	__FPCLASS_NEGZERO	D	0x0020
+riscv64gc-unknown-linux-gnu	__FPCLASS_POSINF	D	0x0200
+riscv64gc-unknown-linux-gnu	__FPCLASS_POSNORMAL	D	0x0100
+riscv64gc-unknown-linux-gnu	__FPCLASS_POSSUBNORMAL	D	0x0080
+riscv64gc-unknown-linux-gnu	__FPCLASS_POSZERO	D	0x0040
+riscv64gc-unknown-linux-gnu	__FPCLASS_QNAN	D	0x0002
+riscv64gc-unknown-linux-gnu	__FPCLASS_SNAN	D	0x0001
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_BOOL_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_CHAR16_T_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_CHAR32_T_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_CHAR_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_INT_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_LLONG_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_LONG_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_POINTER_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_SHORT_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_TEST_AND_SET_TRUEVAL	D	1
+riscv64gc-unknown-linux-gnu	__GCC_ATOMIC_WCHAR_T_LOCK_FREE	D	2
+riscv64gc-unknown-linux-gnu	__GCC_CONSTRUCTIVE_SIZE	D	64
+riscv64gc-unknown-linux-gnu	__GCC_DESTRUCTIVE_SIZE	D	64
+riscv64gc-unknown-linux-gnu	__GCC_HAVE_DWARF2_CFI_ASM	P	1
+riscv64gc-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1	D	1
+riscv64gc-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2	D	1
+riscv64gc-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4	D	1
+riscv64gc-unknown-linux-gnu	__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8	D	1
+riscv64gc-unknown-linux-gnu	__GNUC_MINOR__	D	2
+riscv64gc-unknown-linux-gnu	__GNUC_PATCHLEVEL__	D	1
+riscv64gc-unknown-linux-gnu	__GNUC_STDC_INLINE__	D	1
+riscv64gc-unknown-linux-gnu	__GNUC__	D	4
+riscv64gc-unknown-linux-gnu	__GXX_ABI_VERSION	D	1002
+riscv64gc-unknown-linux-gnu	__INT16_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__INT16_C_SUFFIX__	D	
+riscv64gc-unknown-linux-gnu	__INT16_FMTd__	D	"hd"
+riscv64gc-unknown-linux-gnu	__INT16_FMTi__	D	"hi"
+riscv64gc-unknown-linux-gnu	__INT16_MAX__	D	32767
+riscv64gc-unknown-linux-gnu	__INT16_TYPE__	D	short
+riscv64gc-unknown-linux-gnu	__INT32_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__INT32_C_SUFFIX__	D	
+riscv64gc-unknown-linux-gnu	__INT32_FMTd__	D	"d"
+riscv64gc-unknown-linux-gnu	__INT32_FMTi__	D	"i"
+riscv64gc-unknown-linux-gnu	__INT32_MAX__	D	2147483647
+riscv64gc-unknown-linux-gnu	__INT32_TYPE__	D	int
+riscv64gc-unknown-linux-gnu	__INT64_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__INT64_C_SUFFIX__	D	L
+riscv64gc-unknown-linux-gnu	__INT64_FMTd__	D	"ld"
+riscv64gc-unknown-linux-gnu	__INT64_FMTi__	D	"li"
+riscv64gc-unknown-linux-gnu	__INT64_MAX__	D	9223372036854775807L
+riscv64gc-unknown-linux-gnu	__INT64_TYPE__	D	long int
+riscv64gc-unknown-linux-gnu	__INT8_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__INT8_C_SUFFIX__	D	
+riscv64gc-unknown-linux-gnu	__INT8_FMTd__	D	"hhd"
+riscv64gc-unknown-linux-gnu	__INT8_FMTi__	D	"hhi"
+riscv64gc-unknown-linux-gnu	__INT8_MAX__	D	127
+riscv64gc-unknown-linux-gnu	__INT8_TYPE__	D	signed char
+riscv64gc-unknown-linux-gnu	__INTMAX_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__INTMAX_C_SUFFIX__	D	L
+riscv64gc-unknown-linux-gnu	__INTMAX_FMTd__	D	"ld"
+riscv64gc-unknown-linux-gnu	__INTMAX_FMTi__	D	"li"
+riscv64gc-unknown-linux-gnu	__INTMAX_MAX__	D	9223372036854775807L
+riscv64gc-unknown-linux-gnu	__INTMAX_TYPE__	D	long int
+riscv64gc-unknown-linux-gnu	__INTMAX_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__INTPTR_FMTd__	D	"ld"
+riscv64gc-unknown-linux-gnu	__INTPTR_FMTi__	D	"li"
+riscv64gc-unknown-linux-gnu	__INTPTR_MAX__	D	9223372036854775807L
+riscv64gc-unknown-linux-gnu	__INTPTR_TYPE__	D	long int
+riscv64gc-unknown-linux-gnu	__INTPTR_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__INT_FAST16_FMTd__	D	"hd"
+riscv64gc-unknown-linux-gnu	__INT_FAST16_FMTi__	D	"hi"
+riscv64gc-unknown-linux-gnu	__INT_FAST16_MAX__	D	32767
+riscv64gc-unknown-linux-gnu	__INT_FAST16_TYPE__	D	short
+riscv64gc-unknown-linux-gnu	__INT_FAST16_WIDTH__	D	16
+riscv64gc-unknown-linux-gnu	__INT_FAST32_FMTd__	D	"d"
+riscv64gc-unknown-linux-gnu	__INT_FAST32_FMTi__	D	"i"
+riscv64gc-unknown-linux-gnu	__INT_FAST32_MAX__	D	2147483647
+riscv64gc-unknown-linux-gnu	__INT_FAST32_TYPE__	D	int
+riscv64gc-unknown-linux-gnu	__INT_FAST32_WIDTH__	D	32
+riscv64gc-unknown-linux-gnu	__INT_FAST64_FMTd__	D	"ld"
+riscv64gc-unknown-linux-gnu	__INT_FAST64_FMTi__	D	"li"
+riscv64gc-unknown-linux-gnu	__INT_FAST64_MAX__	D	9223372036854775807L
+riscv64gc-unknown-linux-gnu	__INT_FAST64_TYPE__	D	long int
+riscv64gc-unknown-linux-gnu	__INT_FAST64_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__INT_FAST8_FMTd__	D	"hhd"
+riscv64gc-unknown-linux-gnu	__INT_FAST8_FMTi__	D	"hhi"
+riscv64gc-unknown-linux-gnu	__INT_FAST8_MAX__	D	127
+riscv64gc-unknown-linux-gnu	__INT_FAST8_TYPE__	D	signed char
+riscv64gc-unknown-linux-gnu	__INT_FAST8_WIDTH__	D	8
+riscv64gc-unknown-linux-gnu	__INT_LEAST16_FMTd__	D	"hd"
+riscv64gc-unknown-linux-gnu	__INT_LEAST16_FMTi__	D	"hi"
+riscv64gc-unknown-linux-gnu	__INT_LEAST16_MAX__	D	32767
+riscv64gc-unknown-linux-gnu	__INT_LEAST16_TYPE__	D	short
+riscv64gc-unknown-linux-gnu	__INT_LEAST16_WIDTH__	D	16
+riscv64gc-unknown-linux-gnu	__INT_LEAST32_FMTd__	D	"d"
+riscv64gc-unknown-linux-gnu	__INT_LEAST32_FMTi__	D	"i"
+riscv64gc-unknown-linux-gnu	__INT_LEAST32_MAX__	D	2147483647
+riscv64gc-unknown-linux-gnu	__INT_LEAST32_TYPE__	D	int
+riscv64gc-unknown-linux-gnu	__INT_LEAST32_WIDTH__	D	32
+riscv64gc-unknown-linux-gnu	__INT_LEAST64_FMTd__	D	"ld"
+riscv64gc-unknown-linux-gnu	__INT_LEAST64_FMTi__	D	"li"
+riscv64gc-unknown-linux-gnu	__INT_LEAST64_MAX__	D	9223372036854775807L
+riscv64gc-unknown-linux-gnu	__INT_LEAST64_TYPE__	D	long int
+riscv64gc-unknown-linux-gnu	__INT_LEAST64_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__INT_LEAST8_FMTd__	D	"hhd"
+riscv64gc-unknown-linux-gnu	__INT_LEAST8_FMTi__	D	"hhi"
+riscv64gc-unknown-linux-gnu	__INT_LEAST8_MAX__	D	127
+riscv64gc-unknown-linux-gnu	__INT_LEAST8_TYPE__	D	signed char
+riscv64gc-unknown-linux-gnu	__INT_LEAST8_WIDTH__	D	8
+riscv64gc-unknown-linux-gnu	__INT_MAX__	D	2147483647
+riscv64gc-unknown-linux-gnu	__INT_WIDTH__	D	32
+riscv64gc-unknown-linux-gnu	__LDBL_DECIMAL_DIG__	D	36
+riscv64gc-unknown-linux-gnu	__LDBL_DENORM_MIN__	D	6.47517511943802511092443895822764655e-4966L
+riscv64gc-unknown-linux-gnu	__LDBL_DIG__	D	33
+riscv64gc-unknown-linux-gnu	__LDBL_EPSILON__	D	1.92592994438723585305597794258492732e-34L
+riscv64gc-unknown-linux-gnu	__LDBL_HAS_DENORM__	D	1
+riscv64gc-unknown-linux-gnu	__LDBL_HAS_INFINITY__	D	1
+riscv64gc-unknown-linux-gnu	__LDBL_HAS_QUIET_NAN__	D	1
+riscv64gc-unknown-linux-gnu	__LDBL_MANT_DIG__	D	113
+riscv64gc-unknown-linux-gnu	__LDBL_MAX_10_EXP__	D	4932
+riscv64gc-unknown-linux-gnu	__LDBL_MAX_EXP__	D	16384
+riscv64gc-unknown-linux-gnu	__LDBL_MAX__	D	1.18973149535723176508575932662800702e+4932L
+riscv64gc-unknown-linux-gnu	__LDBL_MIN_10_EXP__	D	(-4931)
+riscv64gc-unknown-linux-gnu	__LDBL_MIN_EXP__	D	(-16381)
+riscv64gc-unknown-linux-gnu	__LDBL_MIN__	D	3.36210314311209350626267781732175260e-4932L
+riscv64gc-unknown-linux-gnu	__LDBL_NORM_MAX__	D	1.18973149535723176508575932662800702e+4932L
+riscv64gc-unknown-linux-gnu	__LITTLE_ENDIAN__	D	1
+riscv64gc-unknown-linux-gnu	__LLONG_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__LONG_LONG_MAX__	D	9223372036854775807LL
+riscv64gc-unknown-linux-gnu	__LONG_MAX__	D	9223372036854775807L
+riscv64gc-unknown-linux-gnu	__LONG_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__LP64__	D	1
+riscv64gc-unknown-linux-gnu	__MEMORY_SCOPE_CLUSTR	D	5
+riscv64gc-unknown-linux-gnu	__MEMORY_SCOPE_DEVICE	D	1
+riscv64gc-unknown-linux-gnu	__MEMORY_SCOPE_SINGLE	D	4
+riscv64gc-unknown-linux-gnu	__MEMORY_SCOPE_SYSTEM	D	0
+riscv64gc-unknown-linux-gnu	__MEMORY_SCOPE_WRKGRP	D	2
+riscv64gc-unknown-linux-gnu	__MEMORY_SCOPE_WVFRNT	D	3
+riscv64gc-unknown-linux-gnu	__NO_INLINE__	P	1
+riscv64gc-unknown-linux-gnu	__OBJC_BOOL_IS_BOOL	D	0
+riscv64gc-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_ALL_SVM_DEVICES	D	3
+riscv64gc-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_DEVICE	D	2
+riscv64gc-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_SUB_GROUP	D	4
+riscv64gc-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_WORK_GROUP	D	1
+riscv64gc-unknown-linux-gnu	__OPENCL_MEMORY_SCOPE_WORK_ITEM	D	0
+riscv64gc-unknown-linux-gnu	__OPTIMIZE__	P	
+riscv64gc-unknown-linux-gnu	__ORDER_BIG_ENDIAN__	D	4321
+riscv64gc-unknown-linux-gnu	__ORDER_LITTLE_ENDIAN__	D	1234
+riscv64gc-unknown-linux-gnu	__ORDER_PDP_ENDIAN__	D	3412
+riscv64gc-unknown-linux-gnu	__PIC__	P	2
+riscv64gc-unknown-linux-gnu	__PIE__	P	2
+riscv64gc-unknown-linux-gnu	__POINTER_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__PRAGMA_REDEFINE_EXTNAME	D	1
+riscv64gc-unknown-linux-gnu	__PTRDIFF_FMTd__	D	"ld"
+riscv64gc-unknown-linux-gnu	__PTRDIFF_FMTi__	D	"li"
+riscv64gc-unknown-linux-gnu	__PTRDIFF_MAX__	D	9223372036854775807L
+riscv64gc-unknown-linux-gnu	__PTRDIFF_TYPE__	D	long int
+riscv64gc-unknown-linux-gnu	__PTRDIFF_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__SCHAR_MAX__	D	127
+riscv64gc-unknown-linux-gnu	__SHRT_MAX__	D	32767
+riscv64gc-unknown-linux-gnu	__SHRT_WIDTH__	D	16
+riscv64gc-unknown-linux-gnu	__SIG_ATOMIC_MAX__	D	2147483647
+riscv64gc-unknown-linux-gnu	__SIG_ATOMIC_MIN__	D	(-__SIG_ATOMIC_MAX__ - 1)
+riscv64gc-unknown-linux-gnu	__SIG_ATOMIC_TYPE__	D	int
+riscv64gc-unknown-linux-gnu	__SIG_ATOMIC_WIDTH__	D	32
+riscv64gc-unknown-linux-gnu	__SIZEOF_DOUBLE__	D	8
+riscv64gc-unknown-linux-gnu	__SIZEOF_FLOAT__	D	4
+riscv64gc-unknown-linux-gnu	__SIZEOF_INT128__	D	16
+riscv64gc-unknown-linux-gnu	__SIZEOF_INT__	D	4
+riscv64gc-unknown-linux-gnu	__SIZEOF_LONG_DOUBLE__	D	16
+riscv64gc-unknown-linux-gnu	__SIZEOF_LONG_LONG__	D	8
+riscv64gc-unknown-linux-gnu	__SIZEOF_LONG__	D	8
+riscv64gc-unknown-linux-gnu	__SIZEOF_POINTER__	D	8
+riscv64gc-unknown-linux-gnu	__SIZEOF_PTRDIFF_T__	D	8
+riscv64gc-unknown-linux-gnu	__SIZEOF_SHORT__	D	2
+riscv64gc-unknown-linux-gnu	__SIZEOF_SIZE_T__	D	8
+riscv64gc-unknown-linux-gnu	__SIZEOF_WCHAR_T__	D	4
+riscv64gc-unknown-linux-gnu	__SIZEOF_WINT_T__	D	4
+riscv64gc-unknown-linux-gnu	__SIZE_FMTX__	D	"lX"
+riscv64gc-unknown-linux-gnu	__SIZE_FMTo__	D	"lo"
+riscv64gc-unknown-linux-gnu	__SIZE_FMTu__	D	"lu"
+riscv64gc-unknown-linux-gnu	__SIZE_FMTx__	D	"lx"
+riscv64gc-unknown-linux-gnu	__SIZE_MAX__	D	18446744073709551615UL
+riscv64gc-unknown-linux-gnu	__SIZE_TYPE__	D	long unsigned int
+riscv64gc-unknown-linux-gnu	__SIZE_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__STDC_EMBED_EMPTY__	D	2
+riscv64gc-unknown-linux-gnu	__STDC_EMBED_FOUND__	D	1
+riscv64gc-unknown-linux-gnu	__STDC_EMBED_NOT_FOUND__	D	0
+riscv64gc-unknown-linux-gnu	__STDC_HOSTED__	V	1
+riscv64gc-unknown-linux-gnu	__STDC_UTF_16__	D	1
+riscv64gc-unknown-linux-gnu	__STDC_UTF_32__	D	1
+riscv64gc-unknown-linux-gnu	__STDC_VERSION__	D	201710L
+riscv64gc-unknown-linux-gnu	__STDC__	D	1
+riscv64gc-unknown-linux-gnu	__STRICT_ANSI__	P	1
+riscv64gc-unknown-linux-gnu	__UINT16_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__UINT16_C_SUFFIX__	D	
+riscv64gc-unknown-linux-gnu	__UINT16_FMTX__	D	"hX"
+riscv64gc-unknown-linux-gnu	__UINT16_FMTo__	D	"ho"
+riscv64gc-unknown-linux-gnu	__UINT16_FMTu__	D	"hu"
+riscv64gc-unknown-linux-gnu	__UINT16_FMTx__	D	"hx"
+riscv64gc-unknown-linux-gnu	__UINT16_MAX__	D	65535
+riscv64gc-unknown-linux-gnu	__UINT16_TYPE__	D	unsigned short
+riscv64gc-unknown-linux-gnu	__UINT32_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__UINT32_C_SUFFIX__	D	U
+riscv64gc-unknown-linux-gnu	__UINT32_FMTX__	D	"X"
+riscv64gc-unknown-linux-gnu	__UINT32_FMTo__	D	"o"
+riscv64gc-unknown-linux-gnu	__UINT32_FMTu__	D	"u"
+riscv64gc-unknown-linux-gnu	__UINT32_FMTx__	D	"x"
+riscv64gc-unknown-linux-gnu	__UINT32_MAX__	D	4294967295U
+riscv64gc-unknown-linux-gnu	__UINT32_TYPE__	D	unsigned int
+riscv64gc-unknown-linux-gnu	__UINT64_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__UINT64_C_SUFFIX__	D	UL
+riscv64gc-unknown-linux-gnu	__UINT64_FMTX__	D	"lX"
+riscv64gc-unknown-linux-gnu	__UINT64_FMTo__	D	"lo"
+riscv64gc-unknown-linux-gnu	__UINT64_FMTu__	D	"lu"
+riscv64gc-unknown-linux-gnu	__UINT64_FMTx__	D	"lx"
+riscv64gc-unknown-linux-gnu	__UINT64_MAX__	D	18446744073709551615UL
+riscv64gc-unknown-linux-gnu	__UINT64_TYPE__	D	long unsigned int
+riscv64gc-unknown-linux-gnu	__UINT8_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__UINT8_C_SUFFIX__	D	
+riscv64gc-unknown-linux-gnu	__UINT8_FMTX__	D	"hhX"
+riscv64gc-unknown-linux-gnu	__UINT8_FMTo__	D	"hho"
+riscv64gc-unknown-linux-gnu	__UINT8_FMTu__	D	"hhu"
+riscv64gc-unknown-linux-gnu	__UINT8_FMTx__	D	"hhx"
+riscv64gc-unknown-linux-gnu	__UINT8_MAX__	D	255
+riscv64gc-unknown-linux-gnu	__UINT8_TYPE__	D	unsigned char
+riscv64gc-unknown-linux-gnu	__UINTMAX_C	D	__avocet_function_macro__
+riscv64gc-unknown-linux-gnu	__UINTMAX_C_SUFFIX__	D	UL
+riscv64gc-unknown-linux-gnu	__UINTMAX_FMTX__	D	"lX"
+riscv64gc-unknown-linux-gnu	__UINTMAX_FMTo__	D	"lo"
+riscv64gc-unknown-linux-gnu	__UINTMAX_FMTu__	D	"lu"
+riscv64gc-unknown-linux-gnu	__UINTMAX_FMTx__	D	"lx"
+riscv64gc-unknown-linux-gnu	__UINTMAX_MAX__	D	18446744073709551615UL
+riscv64gc-unknown-linux-gnu	__UINTMAX_TYPE__	D	long unsigned int
+riscv64gc-unknown-linux-gnu	__UINTMAX_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__UINTPTR_FMTX__	D	"lX"
+riscv64gc-unknown-linux-gnu	__UINTPTR_FMTo__	D	"lo"
+riscv64gc-unknown-linux-gnu	__UINTPTR_FMTu__	D	"lu"
+riscv64gc-unknown-linux-gnu	__UINTPTR_FMTx__	D	"lx"
+riscv64gc-unknown-linux-gnu	__UINTPTR_MAX__	D	18446744073709551615UL
+riscv64gc-unknown-linux-gnu	__UINTPTR_TYPE__	D	long unsigned int
+riscv64gc-unknown-linux-gnu	__UINTPTR_WIDTH__	D	64
+riscv64gc-unknown-linux-gnu	__UINT_FAST16_FMTX__	D	"hX"
+riscv64gc-unknown-linux-gnu	__UINT_FAST16_FMTo__	D	"ho"
+riscv64gc-unknown-linux-gnu	__UINT_FAST16_FMTu__	D	"hu"
+riscv64gc-unknown-linux-gnu	__UINT_FAST16_FMTx__	D	"hx"
+riscv64gc-unknown-linux-gnu	__UINT_FAST16_MAX__	D	65535
+riscv64gc-unknown-linux-gnu	__UINT_FAST16_TYPE__	D	unsigned short
+riscv64gc-unknown-linux-gnu	__UINT_FAST32_FMTX__	D	"X"
+riscv64gc-unknown-linux-gnu	__UINT_FAST32_FMTo__	D	"o"
+riscv64gc-unknown-linux-gnu	__UINT_FAST32_FMTu__	D	"u"
+riscv64gc-unknown-linux-gnu	__UINT_FAST32_FMTx__	D	"x"
+riscv64gc-unknown-linux-gnu	__UINT_FAST32_MAX__	D	4294967295U
+riscv64gc-unknown-linux-gnu	__UINT_FAST32_TYPE__	D	unsigned int
+riscv64gc-unknown-linux-gnu	__UINT_FAST64_FMTX__	D	"lX"
+riscv64gc-unknown-linux-gnu	__UINT_FAST64_FMTo__	D	"lo"
+riscv64gc-unknown-linux-gnu	__UINT_FAST64_FMTu__	D	"lu"
+riscv64gc-unknown-linux-gnu	__UINT_FAST64_FMTx__	D	"lx"
+riscv64gc-unknown-linux-gnu	__UINT_FAST64_MAX__	D	18446744073709551615UL
+riscv64gc-unknown-linux-gnu	__UINT_FAST64_TYPE__	D	long unsigned int
+riscv64gc-unknown-linux-gnu	__UINT_FAST8_FMTX__	D	"hhX"
+riscv64gc-unknown-linux-gnu	__UINT_FAST8_FMTo__	D	"hho"
+riscv64gc-unknown-linux-gnu	__UINT_FAST8_FMTu__	D	"hhu"
+riscv64gc-unknown-linux-gnu	__UINT_FAST8_FMTx__	D	"hhx"
+riscv64gc-unknown-linux-gnu	__UINT_FAST8_MAX__	D	255
+riscv64gc-unknown-linux-gnu	__UINT_FAST8_TYPE__	D	unsigned char
+riscv64gc-unknown-linux-gnu	__UINT_LEAST16_FMTX__	D	"hX"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST16_FMTo__	D	"ho"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST16_FMTu__	D	"hu"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST16_FMTx__	D	"hx"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST16_MAX__	D	65535
+riscv64gc-unknown-linux-gnu	__UINT_LEAST16_TYPE__	D	unsigned short
+riscv64gc-unknown-linux-gnu	__UINT_LEAST32_FMTX__	D	"X"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST32_FMTo__	D	"o"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST32_FMTu__	D	"u"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST32_FMTx__	D	"x"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST32_MAX__	D	4294967295U
+riscv64gc-unknown-linux-gnu	__UINT_LEAST32_TYPE__	D	unsigned int
+riscv64gc-unknown-linux-gnu	__UINT_LEAST64_FMTX__	D	"lX"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST64_FMTo__	D	"lo"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST64_FMTu__	D	"lu"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST64_FMTx__	D	"lx"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST64_MAX__	D	18446744073709551615UL
+riscv64gc-unknown-linux-gnu	__UINT_LEAST64_TYPE__	D	long unsigned int
+riscv64gc-unknown-linux-gnu	__UINT_LEAST8_FMTX__	D	"hhX"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST8_FMTo__	D	"hho"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST8_FMTu__	D	"hhu"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST8_FMTx__	D	"hhx"
+riscv64gc-unknown-linux-gnu	__UINT_LEAST8_MAX__	D	255
+riscv64gc-unknown-linux-gnu	__UINT_LEAST8_TYPE__	D	unsigned char
+riscv64gc-unknown-linux-gnu	__USER_LABEL_PREFIX__	D	
+riscv64gc-unknown-linux-gnu	__VERSION__	D	"Clang 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+riscv64gc-unknown-linux-gnu	__WCHAR_MAX__	D	2147483647
+riscv64gc-unknown-linux-gnu	__WCHAR_MIN__	D	(-__WCHAR_MAX__ - 1)
+riscv64gc-unknown-linux-gnu	__WCHAR_TYPE__	D	int
+riscv64gc-unknown-linux-gnu	__WCHAR_WIDTH__	D	32
+riscv64gc-unknown-linux-gnu	__WINT_MAX__	D	4294967295U
+riscv64gc-unknown-linux-gnu	__WINT_MIN__	D	0U
+riscv64gc-unknown-linux-gnu	__WINT_TYPE__	D	unsigned int
+riscv64gc-unknown-linux-gnu	__WINT_UNSIGNED__	D	1
+riscv64gc-unknown-linux-gnu	__WINT_WIDTH__	D	32
+riscv64gc-unknown-linux-gnu	__clang__	D	1
+riscv64gc-unknown-linux-gnu	__clang_literal_encoding__	D	"UTF-8"
+riscv64gc-unknown-linux-gnu	__clang_major__	D	23
+riscv64gc-unknown-linux-gnu	__clang_minor__	D	1
+riscv64gc-unknown-linux-gnu	__clang_patchlevel__	D	7
+riscv64gc-unknown-linux-gnu	__clang_version__	D	"23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)"
+riscv64gc-unknown-linux-gnu	__clang_wide_literal_encoding__	D	"UTF-32"
+riscv64gc-unknown-linux-gnu	__gnu_linux__	D	1
+riscv64gc-unknown-linux-gnu	__linux	D	1
+riscv64gc-unknown-linux-gnu	__linux__	D	1
+riscv64gc-unknown-linux-gnu	__llvm__	D	1
+riscv64gc-unknown-linux-gnu	__pic__	P	2
+riscv64gc-unknown-linux-gnu	__pie__	P	2
+riscv64gc-unknown-linux-gnu	__riscv	D	1
+riscv64gc-unknown-linux-gnu	__riscv_a	D	2001000
+riscv64gc-unknown-linux-gnu	__riscv_arch_test	D	1
+riscv64gc-unknown-linux-gnu	__riscv_atomic	D	1
+riscv64gc-unknown-linux-gnu	__riscv_c	D	2000000
+riscv64gc-unknown-linux-gnu	__riscv_cmodel_medlow	D	1
+riscv64gc-unknown-linux-gnu	__riscv_compressed	D	1
+riscv64gc-unknown-linux-gnu	__riscv_d	P	2002000
+riscv64gc-unknown-linux-gnu	__riscv_div	D	1
+riscv64gc-unknown-linux-gnu	__riscv_f	P	2002000
+riscv64gc-unknown-linux-gnu	__riscv_fdiv	P	1
+riscv64gc-unknown-linux-gnu	__riscv_flen	P	64
+riscv64gc-unknown-linux-gnu	__riscv_float_abi_double	P	1
+riscv64gc-unknown-linux-gnu	__riscv_float_abi_soft	P	
+riscv64gc-unknown-linux-gnu	__riscv_fsqrt	P	1
+riscv64gc-unknown-linux-gnu	__riscv_i	D	2001000
+riscv64gc-unknown-linux-gnu	__riscv_m	D	2000000
+riscv64gc-unknown-linux-gnu	__riscv_misaligned_avoid	D	1
+riscv64gc-unknown-linux-gnu	__riscv_mul	D	1
+riscv64gc-unknown-linux-gnu	__riscv_muldiv	D	1
+riscv64gc-unknown-linux-gnu	__riscv_v_intrinsic	D	1000000
+riscv64gc-unknown-linux-gnu	__riscv_xlen	D	64
+riscv64gc-unknown-linux-gnu	__riscv_zaamo	D	1000000
+riscv64gc-unknown-linux-gnu	__riscv_zalrsc	D	1000000
+riscv64gc-unknown-linux-gnu	__riscv_zca	D	1000000
+riscv64gc-unknown-linux-gnu	__riscv_zcd	P	1000000
+riscv64gc-unknown-linux-gnu	__riscv_zicsr	P	2000000
+riscv64gc-unknown-linux-gnu	__riscv_zmmul	D	1000000
+riscv64gc-unknown-linux-gnu	__unix	D	1
+riscv64gc-unknown-linux-gnu	__unix__	D	1
+riscv64gc-unknown-linux-gnu	linux	P	
+riscv64gc-unknown-linux-gnu	unix	P	

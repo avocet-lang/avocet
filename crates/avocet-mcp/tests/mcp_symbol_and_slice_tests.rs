@@ -110,6 +110,7 @@ test "charge deducts fee" {
         q_wallet["matches"][0]["invariants"],
         json!(["invariant balance >= 0"])
     );
+    assert_eq!(q_wallet["matches"][0]["members"][0]["is_pub"], true);
 
     // 3. `avocet_query_symbol` on built-in `std.par` returns all std.par functions
     let q_par = server
@@ -455,6 +456,23 @@ pub fn version_len() -> i64 {
         .unwrap();
     assert_eq!(summary["symbol"]["kind"], "header");
     assert!(summary["symbol"]["functions"].as_u64().unwrap() >= 4);
+}
+
+#[test]
+fn mcp_query_symbol_propagates_indeterminate_header_errors() {
+    let dir = std::env::temp_dir().join(format!("avocet_mcp_c_condition_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("unknown.h"), "#include <missing_config_avocet.h>\n#if FEATURE\nint target(void);\n#else\nint other(void);\n#endif\n").unwrap();
+    let mut server = McpServer::new();
+    server.tool_check(json!({"files": [{"path": dir.join("main.avo").to_string_lossy(), "content": "pub fn main() {}"}]})).unwrap();
+    let error = server
+        .tool_query_symbol(json!({"query": "c:unknown.h:target"}))
+        .unwrap_err();
+    assert!(
+        error.contains("indeterminate C conditional") && error.contains("unknown.h"),
+        "{error}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

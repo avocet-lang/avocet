@@ -1,0 +1,30 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "float_to_i64_range.avo",
+      "name": "a float above the i64 range traps",
+      "status": "failure",
+      "error_code": "E3021"
+    },
+    {
+      "file": "float_to_i64_range.avo",
+      "name": "nan has no i64 value",
+      "status": "failure",
+      "error_code": "E3021"
+    },
+    {
+      "file": "float_to_i64_range.avo",
+      "name": "nan has no i32 value",
+      "status": "failure",
+      "error_code": "E3021"
+    },
+    {
+      "file": "float_to_i64_range.avo",
+      "name": "a float inside the range truncates toward zero",
+      "status": "success"
+    }
+  ]
+}

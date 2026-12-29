@@ -2,7 +2,8 @@
 //
 // Build / run against the system SQLite:
 //   avocet run examples/ffi/sqlite_query.avo -I <dir with sqlite3.h>
-//   (Windows SDK: copy um/winsqlite/winsqlite3.h as sqlite3.h and pass `-l winsqlite3`)
+//   (Windows SDK: copy um/winsqlite/winsqlite3.h as sqlite3.h, add `-I <SDK>/shared` and pass
+//   `-l winsqlite3`)
 use c "sqlite3.h" as sqlite
 
 pub enum DbError {

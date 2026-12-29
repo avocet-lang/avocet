@@ -1476,7 +1476,7 @@ unsafe fn export_buffer(list: *mut u8, elem_kind: i64, writable: bool) -> *mut u
         } else {
             crate::alloc::avocet_dup(list);
             // Python may release the list on another thread in either interpreter mode.
-            crate::promote::avocet_promote_list_shallow(list);
+            crate::alloc::avocet_promote_atomic(list);
             let stride = crate::collections::list_stride(list) as isize;
             (BufferStorage::List(list), stride)
         };

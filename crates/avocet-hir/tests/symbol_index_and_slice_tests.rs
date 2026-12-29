@@ -265,3 +265,24 @@ pub fn unrelated_service_fn(x: i64) -> i64 {
         tight.estimated_tokens
     );
 }
+
+#[test]
+fn functions_of_a_type_are_indexed_under_their_source_name() {
+    let module = index_file(
+        "src/shapes.avo",
+        "struct Point { x: i64 }\nimpl Point {\n    fn origin() -> Point { return Point { x: 0 } }\n}\nfn start() -> Point { return Point.origin() }\n",
+    );
+    let symbol = |name: &str| {
+        module
+            .symbols
+            .iter()
+            .find(|s| s.name.ends_with(name))
+            .unwrap()
+    };
+    let examples = &symbol("origin").usage_examples;
+    assert!(
+        examples.iter().any(|e| e.contains("return Point.origin()")),
+        "{examples:?}"
+    );
+    assert!(module.symbols.iter().all(|s| !s.name.contains('$')));
+}

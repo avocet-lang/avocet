@@ -26,7 +26,8 @@ Built [debug] hello
 | `packages` | 작업 공간 빌드의 패키지 수 |
 | `object` | 오브젝트 크기와 사용한 링커(또는 정적 라이브러리 아카이버). Linux에서 `AVOCET_CC`를 지정하지 않았고 `ld.lld`가 있으면 `cc + lld`로 링크합니다. |
 | `time` | 전체 빌드 시간과 프런트엔드, 네이티브 검사, 코드 생성, 링크(또는 아카이브) 시간 |
-| `MLIR->LLVM`, `LLVM -O3` | Release의 MLIR 분석 결과와 LLVM 컴파일 결과 |
+| `LLVM -O3` | Release의 LLVM 컴파일 결과 |
+| `MLIR->LLVM` | `--release --verbose`에서만 출력하는 MLIR 분석 통계. 빌드 결과에는 영향이 없다. |
 | `backend` | `--allow-cranelift-fallback` 또는 교차·오브젝트·GPU 경로로 Release가 전체를 Cranelift로 빌드했을 때 `Cranelift fallback` |
 
 ### 단계별 시간 측정
@@ -121,9 +122,10 @@ Built [release] ...\target\release\checkout.exe
   packages:   2
   object:     ...
   time:       ...
-  MLIR->LLVM: noalias=0, bce=0/0, assumes=0, inline=1, folded=0
   LLVM -O3:   C:\Program Files\LLVM\bin\clang.exe, cfg-bce=0/0, llvm-modules=2/2, llvm-fns=3/3
 ```
+
+매우 큰 함수가 있으면 `W7001` 경고가 나옵니다. LLVM 최적화 시간은 함수 길이보다 빠르게 늘어나므로 함수를 나누면 Release 빌드가 빨라집니다. 최적화 수준은 자동으로 낮추지 않습니다.
 
 `LLVM -O3` 줄의 `llvm-fns=3/3`은 전체 함수 중 LLVM이 컴파일한 함수의 수입니다. 호스트 네이티브 실행 파일 `--release` 빌드에서 LLVM 도구를 찾지 못하거나 하강할 수 없는 함수가 하나라도 있으면 기본값으로 오류(종료 코드 2)로 실패하며 실행 파일을 쓰지 않습니다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md)). 오류 메시지는 함수마다 LLVM이 처음 만난 미지원 연산이나 타입을 원인으로 묶어, 원인별 함수 수와 함수 이름을 최대 세 개까지 보여 줍니다. 메서드는 receiver와 관계없이 이름으로(`method '.chars'`), 타입은 매개변수·반환값·지역 값 어디에 나와도 한 원인으로, C 함수 호출은 하나로 묶입니다.
 

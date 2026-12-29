@@ -59,7 +59,7 @@ Windows x86_64의 Avocet 0.1.6 개발 빌드에서 수정 전 두 명령 모두 
 
 ## 영향과 원인
 
-- **최초 거부 명령과 조건:** `record`의 `MirInst::Assign { place: MirPlace::Index { base: Field(Local(state), "history"), index: Place(Field(Local(state), "revision")) }, rvalue: Use(Place(Field(Local(state), "current"))) }`가 [Cranelift 소유권 CFG 선택](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)의 `MirInst::Assign` (`MirPlace::Index`) 분기에서 `place_supported`를 통과하지 못해 최초 `E4017`(`this operation producing 'Snapshot'`)이 발생했고, 이어서 호출자 `main`이 `record(state, next)`에서 후속 `E4017`을 보고했다.
+- **최초 거부 명령과 조건:** `record`의 `MirInst::Assign { place: MirPlace::Index { base: Field(Local(state), "history"), index: Place(Field(Local(state), "revision")) }, rvalue: Use(Place(Field(Local(state), "current"))) }`가 [Cranelift 소유권 CFG 선택](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs)의 `MirInst::Assign` (`MirPlace::Index`) 분기에서 `place_supported`를 통과하지 못해 최초 `E4017`(`this operation producing 'Snapshot'`)이 발생했고, 이어서 호출자 `main`이 `record(state, next)`에서 후속 `E4017`을 보고했다.
 - **기존 읽기 hotfix와의 차이:** [기존 읽기 hotfix](2026-12-22-restore-revision-native-codegen.md)는 [cfg_builder.rs](../../../crates/avocet-mir/src/cfg_builder.rs)의 `lower_expr(MirExprKind::Index)`(읽기 경로, `Ty::List` 한정)에서만 비단순 인덱스를 임시 값으로 구체화했고, 대입 좌변과 필드 베이스를 내리는 `lower_place(MirExprKind::Index)`는 수정하지 않았다. 쓰기 좌변에서는 읽기와 달리 리스트 수신자(`base`)를 임시 변수로 복사해서는 안 되며 실제 컨테이너 경로(`state.history`)를 유지해야 `make_unique`와 저장이 원본 구조체에 반영된다.
 - **Emitter 제약과 평가 순서:** Cranelift `index_list` 역시 `ConstInt`·`Local`·`Temp` 인덱스만 직접 처리하므로(`Field`는 `"unsupported CFG list index"`), 지원 판정만 완화할 수 없다. 또한 좌변 인덱스를 RHS 평가 전에 임시 값으로 구체화하지 않으면 `state.history[cursor.index] = bump_cursor_and_make(cursor)`처럼 RHS가 인덱스 필드를 변경할 때 평가 순서 계약이 깨지고 `MakeUnique`가 인덱스를 중복 평가하게 된다.
 - **Map 및 중첩 변경 대상의 구조적 비대칭:** 과거 Map 필드 키 수정(커밋 `891e86c1`)이 MIR 정규화 대신 `jit_ownership.rs`에 Map 전용 예외 조건을 추가하고 Map 대입 베이스를 `Local`로 제한해 두어, `state.table[state.key] = v`, `xs[i][k] = v`, `state.table.remove(k)`, `state.history[i].tags.push(v)`, `m[k].field = v`, `m1[k1][k2] = v` 등 중첩 변경 대상 전반에 비대칭과 누락이 남아 있었다. 또한 `buckets["outer"][0]`처럼 Map 읽기를 다시 인덱싱·필드 투영할 때 `lower_place`로 내려가면 Cranelift `eval_index`가 `avocet_map_get_owned_v1`의 소유 복사본을 해제하지 않는 누수도 확인되어 함께 바로잡았다.
@@ -72,7 +72,7 @@ Windows x86_64의 Avocet 0.1.6 개발 빌드에서 수정 전 두 명령 모두 
 - `lower_mutable_place`와 `emit_map_writebacks`를 도입해 Map이 중간 컨테이너(또는 복합 대입·변경 메서드 수신자)인 중첩 변경(`m[k].field = v`, `m[k][i] = v`, `m1[k1][k2] = v`, `m[k].push(v)`, `m[k].remove(k2)`, `m[k] += v`)을 read-modify-write로 일반 하강.
 - Map 읽기를 포함하는 `Field`/`Index` 읽기(`m[k].field`, `m[k][i]`)도 항상 `value.__map_get` 소유 임시 값을 거치도록 통일해 Perceus 자동 해제와 MLIR/LLVM 일치를 보장.
 - [uniqueness.rs](../../../crates/avocet-mir/src/uniqueness.rs)의 `place_ty`에 `Ty::Map` 지원 추가.
-- [jit_ownership.rs](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)에서 Map 전용 키 예외와 `Local` 전용 Map 제한을 제거하고, `MakeUnique`·`Assign`·`CompoundAssign`·변경 메서드 수신자(`List`/`Map`/`Pool`)가 공통 중첩 변경 대상 계약(`mut_root_ok`, `has_map_step`)과 일반 `receiver_path` 파서를 공유하도록 통합. [jit.rs](../../../crates/avocet-codegen-cranelift/src/jit.rs)에서 `MapRemove`의 불필요한 슬롯 역참조를 제거하고 `Temp` 스칼라 복합 대입을 지원.
+- [jit_ownership.rs](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs)에서 Map 전용 키 예외와 `Local` 전용 Map 제한을 제거하고, `MakeUnique`·`Assign`·`CompoundAssign`·변경 메서드 수신자(`List`/`Map`/`Pool`)가 공통 중첩 변경 대상 계약(`mut_root_ok`, `has_map_step`)과 일반 `receiver_path` 파서를 공유하도록 통합. [jit.rs](../../../crates/avocet-codegen-cranelift/src/cfg/insts.rs)에서 `MapRemove`의 불필요한 슬롯 역참조를 제거하고 `Temp` 스칼라 복합 대입을 지원.
 - [lower.rs](../../../crates/avocet-codegen-mlir/src/lower.rs)의 `wasm_method`에 `_tN` 인덱스 해석과 모든 변경 메서드 수신자 슬로팅을 반영.
 - 구조체·리스트·맵 공유(COW), 힙 원소 교체, 범위 트랩(`E3023`), 평가 순서, 소유권(`AVOCET_STRICT_ALLOC_AUDIT=1`), JIT·Debug·LLVM Release 일치 회귀 검증.
 
@@ -123,8 +123,8 @@ Windows x86_64의 Avocet 0.1.6 개발 빌드에서 수정 전 두 명령 모두 
   - [crates/avocet-mir/src/cfg_builder.rs](../../../crates/avocet-mir/src/cfg_builder.rs): `materialize_index_operand`, `lower_mutable_place`, `emit_map_writebacks` 및 Map 읽기-통과(`m[k].field`, `m[k][i]`) `value.__map_get` 정규화.
   - [crates/avocet-mir/src/uniqueness.rs](../../../crates/avocet-mir/src/uniqueness.rs): `place_ty`에 `Ty::Map` 지원 추가.
   - [crates/avocet-mir/tests/perceus_fbip_tests.rs](../../../crates/avocet-mir/tests/perceus_fbip_tests.rs): 정규화된 Map 키 임시 값에 맞춰 FBIP 생존성 테스트 갱신.
-  - [crates/avocet-codegen-cranelift/src/jit_ownership.rs](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs): Map 전용 예외와 `Local` 제한 제거, 공통 중첩 변경 대상 판정(`mut_root_ok`, `has_map_step`) 및 일반 `receiver_path`·`native_call_parts` 통합.
-  - [crates/avocet-codegen-cranelift/src/jit.rs](../../../crates/avocet-codegen-cranelift/src/jit.rs): `MapRemove`의 불필요한 슬롯 역참조 제거 및 `MirPlace::Temp` 복합 대입 지원.
+  - [crates/avocet-codegen-cranelift/src/support/ownership.rs](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs): Map 전용 예외와 `Local` 제한 제거, 공통 중첩 변경 대상 판정(`mut_root_ok`, `has_map_step`) 및 일반 `receiver_path`·`native_call_parts` 통합.
+  - [crates/avocet-codegen-cranelift/src/jit.rs](../../../crates/avocet-codegen-cranelift/src/cfg/insts.rs): `MapRemove`의 불필요한 슬롯 역참조 제거 및 `MirPlace::Temp` 복합 대입 지원.
   - [crates/avocet-codegen-mlir/src/lower.rs](../../../crates/avocet-codegen-mlir/src/lower.rs): `wasm_method`의 `_tN` 인덱스 해석 및 변경 메서드 수신자 슬로팅 일반화.
   - [tests/ui/pass/field_index_list_write.avo](../../../tests/ui/pass/field_index_list_write.avo), [crates/avocet-cli/tests/field_index_list_write_e2e.rs](../../../crates/avocet-cli/tests/language_field_index_list_write_e2e.rs): List·Map·중첩 변경 대상 E2E 및 동적 경계 회귀 추가.
   - [docs/hotfix/completed/2026-12-25-field-index-list-write.md](2026-12-25-field-index-list-write.md), [docs/hotfix/README.md](../README.md): 원인과 검증 결과 기록.

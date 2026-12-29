@@ -9,6 +9,7 @@
 
 mod bounds_flow;
 pub mod contract_opt;
+mod control_flow;
 pub mod dialect;
 mod fat_binary;
 pub mod gpu_nvptx;
@@ -240,13 +241,42 @@ struct WasmLoweredArtifacts {
     binary: WasmBinaryOutput,
 }
 
+/// Distinguishes source lowering failures from failures of the compiler or its tools.
+#[derive(Debug)]
+pub enum WasmError {
+    Lowering(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for WasmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lowering(message) | Self::Internal(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for WasmError {
+    fn from(message: String) -> Self {
+        Self::Internal(message)
+    }
+}
+
+impl From<&str> for WasmError {
+    fn from(message: &str) -> Self {
+        Self::Internal(message.to_string())
+    }
+}
+
 fn lower_and_emit_wasm_module(
     program: &MirProgram,
     options: &MlirLowerOptions,
     export_interface: bool,
-) -> Result<WasmLoweredArtifacts, String> {
+) -> Result<WasmLoweredArtifacts, WasmError> {
     if let Some(what) = wasm_unsupported_std_use(program) {
-        return Err(format!("{what} is not available on wasm32-wasip2 yet"));
+        return Err(WasmError::Lowering(format!(
+            "{what} is not available on wasm32-wasip2 yet"
+        )));
     }
     let mut no_exports;
     let interface_program = if export_interface {
@@ -265,14 +295,16 @@ fn lower_and_emit_wasm_module(
         interface_program,
         &WitOptions::for_module(&options.module_name),
     )?;
+    // A verify error names the function whose lowering is wrong, so it is reported there.
+    let verify = |module: &MlirModule| verify_mlir_module(module).map_err(WasmError::Lowering);
     let mut module = lower::lower_mir_for_wasm(program, options);
-    verify_mlir_module(&module)?;
+    verify(&module)?;
     let contract_opt = bounds_flow::eliminate_redundant_checks(&mut module);
-    verify_mlir_module(&module)?;
+    verify(&module)?;
     let scf_memref = lower_avocet_to_scf_memref(&mut module);
-    verify_mlir_module(&module)?;
+    verify(&module)?;
     let wasm_rc = lower_wasm_single_thread_rc(&mut module);
-    verify_mlir_module(&module)?;
+    verify(&module)?;
     let _ = apply_mvs_noalias_attributes(&mut module);
     let enum_tags = program
         .enums
@@ -303,7 +335,9 @@ pub fn check_wasm_component(
     program: &MirProgram,
     options: &MlirLowerOptions,
 ) -> Result<(), String> {
-    lower_and_emit_wasm_module(program, options, true).map(|_| ())
+    lower_and_emit_wasm_module(program, options, true)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 /// Check a workspace module that is not the selected component interface.
@@ -311,7 +345,9 @@ pub fn check_wasm_module_without_exports(
     program: &MirProgram,
     options: &MlirLowerOptions,
 ) -> Result<(), String> {
-    lower_and_emit_wasm_module(program, options, false).map(|_| ())
+    lower_and_emit_wasm_module(program, options, false)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 /// Full Week 38 WebAssembly (`wasm32-wasip2`) lowering and binary emission pipeline.
@@ -319,7 +355,17 @@ pub fn emit_wasm_component(
     program: &MirProgram,
     options: &MlirLowerOptions,
 ) -> Result<WasmComponentReport, String> {
-    let artifacts = lower_and_emit_wasm_module(program, options, true)?;
+    emit_wasm_component_typed(program, options).map_err(|err| err.to_string())
+}
+
+/// Emits a component while retaining the phase of failures.
+pub fn emit_wasm_component_typed(
+    program: &MirProgram,
+    options: &MlirLowerOptions,
+) -> Result<WasmComponentReport, WasmError> {
+    let mut checked = program.clone();
+    avocet_mir::invariants::check_exported_parameters(&mut checked);
+    let artifacts = lower_and_emit_wasm_module(&checked, options, true)?;
     let llvm_ir = emit_wasm32_llvm_ir(&artifacts.module, &artifacts.wit)?;
     Ok(WasmComponentReport {
         module: artifacts.module,

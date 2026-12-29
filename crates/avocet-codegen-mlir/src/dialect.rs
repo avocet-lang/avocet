@@ -8,7 +8,7 @@
 //!   `avocet.alloc_struct`, `avocet.stack_struct`, `avocet.alloc_list`, `avocet.stack_list`,
 //!   `avocet.field_get`, `avocet.field_set`, `avocet.index_get`, `avocet.index_set`,
 //!   `avocet.promote_atomic`
-//! - **Contracts & Invariants**: `avocet.assume`, `avocet.assert`, `avocet.old`
+//! - **Contracts & Invariants**: `avocet.assume`, `avocet.assert`
 //! - **Data Parallelism**: `avocet.par_map`, `avocet.par_reduce`
 //! - **Structured Concurrency**: `avocet.task.scope`, `avocet.task.spawn`, `avocet.defer_cleanup`
 //!
@@ -570,10 +570,12 @@ pub enum MlirOp {
         result_ty: MlirType,
     },
     /// `avocet.promote_atomic`: Promotes object tree header `kind` bits `00 -> 01` across `s.spawn`.
+    /// With a `table` (`avocet_mir::capture_table`) the runtime also promotes the parts.
     AvocetPromoteAtomic {
         value: MlirValue,
         ty: MlirType,
         promote_fn: String,
+        table: Vec<i64>,
     },
 
     // --- Dedicated `avocet` Dialect: Contracts & Invariants (RFC-0003 §2) ---
@@ -658,6 +660,22 @@ pub enum MlirTerminator {
     Return {
         value: Option<(MlirValue, MlirType)>,
     },
+}
+
+impl MlirTerminator {
+    /// The labels of the blocks this terminator can jump to, in order.
+    pub fn targets(&self) -> impl Iterator<Item = &str> {
+        let targets = match self {
+            MlirTerminator::Br { target } => [Some(target), None],
+            MlirTerminator::CondBr {
+                then_target,
+                else_target,
+                ..
+            } => [Some(then_target), Some(else_target)],
+            MlirTerminator::Return { .. } => [None, None],
+        };
+        targets.into_iter().flatten().map(String::as_str)
+    }
 }
 
 /// Basic block inside an [`MlirFunc`].
@@ -1453,6 +1471,7 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
             value,
             ty,
             promote_fn,
+            ..
         } => match mode {
             MlirPrintMode::Generic => {
                 print_generic_op(

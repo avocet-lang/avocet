@@ -1,0 +1,7 @@
+test "a standard library function is a value" {
+    let root = std.math.sqrt
+    let clean = std.path.normalize
+    let value: f64 = root(4.0)
+    assert value == 2.0
+    assert clean("a/./b") == "a/b"
+}

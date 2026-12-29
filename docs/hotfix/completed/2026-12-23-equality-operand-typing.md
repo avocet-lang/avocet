@@ -45,7 +45,7 @@ error[E4017]: Native code for 'x86_64-unknown-linux-gnu' does not support this o
 
 - 영향받는 사용자·기능·타깃: A는 네이티브 코드 생성, B는 모든 타깃. 피연산자를 바꾸거나 값을 타입이 적힌 변수에 담으면 피할 수 있다.
 - 원인 판단:
-  - A(확인): [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)의 지원 판정이 오른쪽이 `ConstNone`인 경우만 받는다. HIR은 양쪽의 `none`을 모두 받는다.
+  - A(확인): [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/support/ownership.rs)의 지원 판정이 오른쪽이 `ConstNone`인 경우만 받는다. HIR은 양쪽의 `none`을 모두 받는다.
   - B(확인): [`lower.rs`](../../../crates/avocet-hir/src/lower.rs)가 비교 계획을 왼쪽 타입으로만 만든다. `Err("e")`의 `Ok` 타입은 정해지지 않아 `Ty::Error`이고, 이것이 비교할 수 없는 타입으로 보고된다. `Ok`끼리의 비교만 `compares_inferred_ok_values`로 예외 처리한다.
 - 근거: A와 `Err("err") == Ok(1)`은 `78f482b` 직전의 `ff2645a`에서도 거부됐다. 당시 B의 진단은 E4017이었다.
 - 명세상 제한인지 구현 결함인지: A는 구현 결함이다. B에서 `Ok(1) == Err("e")`는 결함이고, 끝까지 타입을 알 수 없는 비교는 계약이 불명확하다.

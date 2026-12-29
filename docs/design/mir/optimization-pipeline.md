@@ -5,8 +5,8 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-27
-related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005, DESIGN-MIR-002, ADR-0011, RFC-0011, RFC-0013]
+last-reviewed: 2026-12-30
+related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005, DESIGN-MIR-002, DESIGN-MIR-006, ADR-0011, RFC-0011, RFC-0013]
 ---
 
 # MIR 검사와 최적화 파이프라인
@@ -40,9 +40,10 @@ Map 항목 안의 필드나 원소는 항목을 임시 변수로 읽어 고친 �
 | ---: | --- | --- | --- |
 | 1 | `mvs`, `aliasing` | HIR을 MIR로 하강하고 `E2041`, `E2042`, `E2043`을 검사한다. CFG 만들기 전에 [IterationPlan adapter gate](iteration-plan.md#plan-model)로 증명된 identity `map`만 제거한다. | 사용자가 쓴 구조에서 검사해야 위치가 정확하고, 최적화가 소유권 cleanup 전에 CFG source를 확정한다. |
 | 2 | `inline` | 반복문에서 부르는 작은 비재귀 함수를 펼침 | 뒤의 재사용과 스택 승격이 함수 경계를 넘어 동작한다. |
-| 3 | `async_lower` | `async` 상태 기계, 태스크 탈출 검사 `E2044` | 태스크 핸들의 수명은 소유권 분석 전에 확정한다. |
-| 4 | `ffi_safety`, `kernel_safety` | `E6010`, `E6022`, `W6030`, `E5010` | 변환되지 않은 사용자 코드를 검사한다. |
+| 3 | `async_lower` | `async` 상태 기계, 태스크 탈출 검사 `E2044`. `TaskScope` 값은 `task.scope` 클로저의 매개변수에서만 나오고 스코프 밖으로 나갈 수 없으므로, 스코프를 받은 함수의 `spawn`은 검사하지 않는다. | 태스크 핸들의 수명은 소유권 분석 전에 확정한다. |
+| 4 | `ffi_safety` | `E6010`, `E6022`, `W6030` | 변환되지 않은 사용자 코드를 검사한다. |
 | 5 | `monomorph`, `cross_module` | 구체 인스턴스 생성, 모듈 간 요청 | 참조 카운팅이 필요한지는 구체 타입이 있어야 안다. |
+| 5a | `kernel_safety`, `par_kernel` | `E5010` 검사, 커널이 부르는 함수를 펼침 | 제네릭 함수가 스칼라만 쓰는지는 타입 인자가 정한다. |
 | 6 | `task_outline` | 태스크 콜백을 함수로 분리(코드 생성할 때만) | 캡처가 소유권 분석에 보여야 한다. |
 | 7 | [`perceus`](../memory/perceus.md) | `dup`, `drop`, 빌림 추론 | 뒤의 패스는 명시된 소유권을 바꾼다. |
 | 8 | [`fbip`](../memory/fbip.md) | 재사용과 `dup`/`drop` 상쇄 | `drop` 위치가 정해진 뒤에 짝을 찾는다. |
@@ -50,6 +51,7 @@ Map 항목 안의 필드나 원소는 항목을 임시 변수로 읽어 고친 �
 | 10 | [`escape`](../memory/stack-promotion.md) | 탈출하지 않는 값을 스택으로 | 남은 힙 할당만 11의 대상이 된다. |
 | 11 | [`uniqueness`](../memory/copy-on-write.md) | 제자리 갱신 전에 `make_unique` 삽입 | 스택에 둔 값에는 검사가 필요 없다. |
 | 12 | `codegen_support` | 미지원 조합을 `E4017`로 보고 | 실제로 코드 생성할 형태를 본다. |
+| 13 | [`large_functions`](../codegen/llvm.md#매우-큰-함수) | 매우 큰 함수를 `W7001`로 경고 | 백엔드가 받는 명령을 센다. |
 
 CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 바이트 오프셋 루프로 하강한다. 순회 원본을 한 번 평가해 루프 동안 소유 참조를 보존하고, 연속 바이트는 건너뛴다. 바이트 읽기는 오프셋이 원본 길이보다 작다고 확인한 경로에서만 실행한다. 본문이 `str` 값을 사용하면 스칼라 하나의 바이트만 복사해 독립적인 문자열로 만든다. 바인딩의 모든 사용이 단일 ASCII 리터럴과의 동등 비교일 때는 첫 바이트로 비교한다. ASCII 바이트와 멀티바이트 스칼라의 첫 바이트 범위는 겹치지 않는다. 리스트 값으로 사용하는 `chars()` 호출은 기존 방식으로 하강한다. CFG 생성에서 도입한 참조와 문자 값의 수명은 Perceus가 분석한다.
 
@@ -63,9 +65,11 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 
 ## Invariants
 
-- 오류 검사는 사용자의 프로그램을 근거로 한다. 최적화가 진단을 바꾸지 않는다.
+- 오류 검사는 사용자의 프로그램을 근거로 한다. 최적화가 진단을 바꾸지 않는다. 예외는 컴파일 비용을 알리는 경고 `W7001`이며, 백엔드가 받는 크기를 근거로 한다.
 - 7 이후의 패스는 각 값의 소유 개수를 보존한다. 어떤 실행 경로에서도 소유한 값은 정확히 한 번 소비되거나 해제된다.
 - CFG의 지역 변수 이름은 본문 안에서 하나의 변수만 가리킨다. 내장 메서드 호출은 수신자와 그 안의 첨자를 이름으로 적기 때문이다(`b.items.push`, `t[i].push`). [CFG 생성](../../../crates/avocet-mir/src/cfg_builder.rs)이 매개변수의 이름은 그대로 두고, 이미 쓰인 이름이거나 임시 값처럼 보이는 이름(`_t0`)의 변수는 `이름#번호`로 바꾼다. 계약 식의 이름은 매개변수를 가리킨다. 사용자에게 보이는 메시지에는 `source_callee`로 원래 이름을 쓴다.
+- 패스와 백엔드는 지역 변수를 [`MirCfgLocals`](../../../crates/avocet-mir/src/cfg_locals.rs)의 `by_id`, `by_name`, `position`으로 찾고, callee에 적힌 이름은 `MirCfgBody::named_place`로 해소한다. 명령마다 목록을 훑으면 긴 함수의 컴파일 시간이 길이의 제곱으로 는다. 색인은 첫 조회에서 만들고 목록을 가변으로 빌리면 버리므로, 한 순회 안에서 조회와 변경을 번갈아 하지 않는다. 색인은 직렬화와 동등 비교에 들어가지 않는다.
+- 패스 사이의 분석 결과는 [분석 결과 공유 설계](analysis-sharing.md)의 규칙에 따라 재사용하고 무효화한다.
 - 값을 읽는 모든 위치를 사용으로 센다. 메서드의 수신 객체, 계약 식, `defer`도 포함한다.
 - 5에서 본문이 바뀌면 CFG를 다시 만든 뒤 7로 넘어간다.
 - 백엔드는 소유권 명령을 추가하거나 빼지 않는다.
@@ -73,6 +77,10 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 ## Testing and Verification
 
 피연산자의 순서와 값은 [`value_eq_evaluation.avo`](../../../tests/llvm_values/value_eq_evaluation.avo)를 네 실행 경로에서 돌리는 [`language_generated_equality_functions_e2e.rs`](../../../crates/avocet-cli/tests/language_generated_equality_functions_e2e.rs)와 [`value_eq_mir_tests.rs`](../../../crates/avocet-mir/tests/value_eq_mir_tests.rs)가 확인한다.
+
+큰 함수의 기준과 대상은 [`large_function_tests.rs`](../../../crates/avocet-mir/tests/large_function_tests.rs)가 확인한다.
+
+지역 변수 조회, 순환 판정, 긴 함수의 처리 시간은 [`cfg_lookup_and_cycle_tests.rs`](../../../crates/avocet-mir/tests/cfg_lookup_and_cycle_tests.rs)가 확인한다.
 
 패스별 단위 테스트는 [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)에 있다. `avocet check --dump-mir`로 결과를 볼 수 있다. 실행 의미는 [`language_mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/language_mvs_value_semantics_e2e.rs)가 JIT, Debug, Release에서 확인한다. 가려진 변수는 같은 파일의 `a_shadowed_binding_is_updated_on_its_own`과 `a_shadowed_binding_is_released_on_its_own`이 WASM까지 확인한다.
 
@@ -84,7 +92,7 @@ UTF-8 순회의 값 및 할당은 [JIT 실행 검사](../../../crates/avocet-cod
 
 ## Known Limitations
 
-호스트 네이티브 검사에서는 MIR 검사 후 [Cranelift 선택 분석](../../../crates/avocet-codegen-cranelift/src/jit_project.rs)을 실행한다. 거부된 본문의 진단은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)을 따른다.
+호스트 네이티브 검사에서는 MIR 검사 후 [Cranelift 선택 분석](../../../crates/avocet-codegen-cranelift/src/support/project.rs)을 실행한다. 거부된 본문의 진단은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)을 따른다.
 
 ## Related Documents
 

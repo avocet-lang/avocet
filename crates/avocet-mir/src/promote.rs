@@ -333,6 +333,7 @@ fn mangle_ty_name(ty: &Ty) -> String {
             }
         }
         Ty::Fn { .. } => "closure".to_string(),
+        Ty::Mut(inner) => format!("mut_{}", mangle_ty_name(inner)),
     }
 }
 
@@ -630,11 +631,7 @@ fn process_body(
             {
                 for (id, name, ty, promote_fn) in promotes {
                     // The CFG name of a shadowed binding differs from its source name.
-                    let name = cfg
-                        .locals
-                        .iter()
-                        .find(|l| l.id == id)
-                        .map_or(name, |l| l.name.clone());
+                    let name = cfg.locals.by_id(id).map_or(name, |l| l.name.clone());
                     new_insts.push(MirInst::PromoteAtomic {
                         place: MirPlace::Local { id, name },
                         ty,

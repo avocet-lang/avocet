@@ -7,7 +7,14 @@ use crate::ty::Ty;
 /// Unifies two branch/arm/element types, refining partially-known types such as
 /// `none` (`Optional(Error)`), `[]` (`List(Error)`), `{:}` (`Map(Error, Error)`),
 /// `Ok(v)` (`Result<T, Error>`), and `Err(e)` (`Result<Error, E>`).
+///
+/// A `T` and a `T?` give a `T?`, because the caller boxes the plain value. Below that level the
+/// types must agree: a value inside a list or `Result` is stored already.
 pub fn unify_branch_types(a: &Ty, b: &Ty) -> Option<Ty> {
+    unify(a, b, true)
+}
+
+fn unify(a: &Ty, b: &Ty, boxes: bool) -> Option<Ty> {
     if a.is_error() {
         return Some(b.clone());
     }
@@ -20,10 +27,10 @@ pub fn unify_branch_types(a: &Ty, b: &Ty) -> Option<Ty> {
 
     match (a, b) {
         (Ty::Optional(inner_a), Ty::Optional(inner_b)) => {
-            unify_branch_types(inner_a, inner_b).map(|u| Ty::Optional(Box::new(u)))
+            unify(inner_a, inner_b, boxes).map(|u| Ty::Optional(Box::new(u)))
         }
-        (Ty::Optional(inner), other) | (other, Ty::Optional(inner)) => {
-            unify_branch_types(inner, other).map(|u| Ty::Optional(Box::new(u)))
+        (Ty::Optional(inner), other) | (other, Ty::Optional(inner)) if boxes => {
+            unify(inner, other, true).map(|u| Ty::Optional(Box::new(u)))
         }
         (
             Ty::Result {
@@ -35,19 +42,19 @@ pub fn unify_branch_types(a: &Ty, b: &Ty) -> Option<Ty> {
                 err: err_b,
             },
         ) => {
-            let ok = unify_branch_types(ok_a, ok_b)?;
-            let err = unify_branch_types(err_a, err_b)?;
+            let ok = unify(ok_a, ok_b, false)?;
+            let err = unify(err_a, err_b, false)?;
             Some(Ty::Result {
                 ok: Box::new(ok),
                 err: Box::new(err),
             })
         }
         (Ty::List(elem_a), Ty::List(elem_b)) => {
-            unify_branch_types(elem_a, elem_b).map(|u| Ty::List(Box::new(u)))
+            unify(elem_a, elem_b, false).map(|u| Ty::List(Box::new(u)))
         }
         (Ty::Map { key: ka, value: va }, Ty::Map { key: kb, value: vb }) => {
-            let key = unify_branch_types(ka, kb)?;
-            let value = unify_branch_types(va, vb)?;
+            let key = unify(ka, kb, false)?;
+            let value = unify(va, vb, false)?;
             Some(Ty::Map {
                 key: Box::new(key),
                 value: Box::new(value),
@@ -56,7 +63,7 @@ pub fn unify_branch_types(a: &Ty, b: &Ty) -> Option<Ty> {
         (Ty::Tuple(ea), Ty::Tuple(eb)) if ea.len() == eb.len() => {
             let mut unified = Vec::with_capacity(ea.len());
             for (x, y) in ea.iter().zip(eb.iter()) {
-                unified.push(unify_branch_types(x, y)?);
+                unified.push(unify(x, y, false)?);
             }
             Some(Ty::Tuple(unified))
         }
@@ -65,7 +72,7 @@ pub fn unify_branch_types(a: &Ty, b: &Ty) -> Option<Ty> {
         {
             let mut unified = Vec::with_capacity(aa.len());
             for (x, y) in aa.iter().zip(ab.iter()) {
-                unified.push(unify_branch_types(x, y)?);
+                unified.push(unify(x, y, false)?);
             }
             Some(Ty::Named {
                 name: na.clone(),

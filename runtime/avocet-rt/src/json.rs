@@ -92,15 +92,16 @@ fn value_layout(ty: &JsonType) -> (usize, usize) {
     }
 }
 
+/// The offsets of the fields of a record or the elements of a tuple. Compiled code stores each
+/// one at the width of its declared type, in both.
 fn aggregate_layout<'a>(
     types: impl ExactSizeIterator<Item = &'a JsonType>,
-    widen_narrow_ints: bool,
 ) -> (usize, usize, Vec<usize>) {
     let mut size: usize = 0;
     let mut align: usize = 1;
     let mut offsets = Vec::new();
     for ty in types {
-        let (field_size, field_align) = field_layout(ty, widen_narrow_ints);
+        let (field_size, field_align) = value_layout(ty);
         size = size.div_ceil(field_align) * field_align;
         offsets.push(size);
         size += field_size;
@@ -110,21 +111,8 @@ fn aggregate_layout<'a>(
     (size, align, offsets)
 }
 
-fn field_layout(ty: &JsonType, widen_narrow_ints: bool) -> (usize, usize) {
-    // The native CFG widens sized integers inside tuple values to i64 before laying out a
-    // Result payload. Preserve the source width in JsonType for range checking, while matching
-    // that runtime tuple representation in storage.
-    if widen_narrow_ints
-        && matches!(ty, JsonType::Signed(bits) | JsonType::Unsigned(bits) if *bits < 64)
-    {
-        (8, 8)
-    } else {
-        value_layout(ty)
-    }
-}
-
-unsafe fn read_field(ptr: *const u8, ty: &JsonType, widen_narrow_ints: bool) -> u64 {
-    let (size, _) = field_layout(ty, widen_narrow_ints);
+unsafe fn read_field(ptr: *const u8, ty: &JsonType) -> u64 {
+    let (size, _) = value_layout(ty);
     let mut word = 0_u64;
     if size != 0 {
         unsafe {
@@ -134,8 +122,8 @@ unsafe fn read_field(ptr: *const u8, ty: &JsonType, widen_narrow_ints: bool) -> 
     word
 }
 
-unsafe fn write_field(ptr: *mut u8, ty: &JsonType, word: u64, widen_narrow_ints: bool) {
-    let (size, _) = field_layout(ty, widen_narrow_ints);
+unsafe fn write_field(ptr: *mut u8, ty: &JsonType, word: u64) {
+    let (size, _) = value_layout(ty);
     if size != 0 {
         unsafe {
             std::ptr::copy_nonoverlapping((&word as *const u64).cast(), ptr, size);
@@ -143,16 +131,16 @@ unsafe fn write_field(ptr: *mut u8, ty: &JsonType, word: u64, widen_narrow_ints:
     }
 }
 
-fn record<'a>(fields: impl ExactSizeIterator<Item = (&'a JsonType, u64)>, tuple: bool) -> u64 {
+fn record<'a>(fields: impl ExactSizeIterator<Item = (&'a JsonType, u64)>) -> u64 {
     let fields: Vec<_> = fields.collect();
-    let (size, _, offsets) = aggregate_layout(fields.iter().map(|(ty, _)| *ty), tuple);
+    let (size, _, offsets) = aggregate_layout(fields.iter().map(|(ty, _)| *ty));
     // Heap record payloads use the runtime's standard 8-byte object alignment even when their
     // inline memory layout has a smaller natural alignment.
     let ptr = avocet_alloc(size, 8);
     unsafe {
         std::ptr::write_bytes(ptr, 0, size);
         for ((ty, word), offset) in fields.into_iter().zip(offsets) {
-            write_field(ptr.add(offset), ty, word, tuple);
+            write_field(ptr.add(offset), ty, word);
         }
     }
     ptr as u64
@@ -187,7 +175,7 @@ pub unsafe extern "C" fn avocet_json_decode(raw: *const u8, layout: *const u8) -
                 error.line() as u64,
                 error.column() as u64,
             ];
-            let payload = record(fields.iter().zip(values), false);
+            let payload = record(fields.iter().zip(values));
             avocet_tagged_new1(1, payload as i64)
         }
     }
@@ -236,20 +224,18 @@ impl Serialize for Word<'_> {
             }
             JsonType::Tuple(elems) => {
                 let mut seq = out.serialize_seq(Some(elems.len()))?;
-                let (_, _, offsets) = aggregate_layout(elems.iter(), true);
+                let (_, _, offsets) = aggregate_layout(elems.iter());
                 for (i, elem) in elems.iter().enumerate() {
-                    let value =
-                        unsafe { read_field((word as *const u8).add(offsets[i]), elem, true) };
+                    let value = unsafe { read_field((word as *const u8).add(offsets[i]), elem) };
                     seq.serialize_element(&Word(elem, value))?;
                 }
                 seq.end()
             }
             JsonType::Record(fields) => {
                 let mut map = out.serialize_map(Some(fields.len()))?;
-                let (_, _, offsets) = aggregate_layout(fields.iter().map(|(_, ty)| ty), false);
+                let (_, _, offsets) = aggregate_layout(fields.iter().map(|(_, ty)| ty));
                 for (i, (name, ty)) in fields.iter().enumerate() {
-                    let value =
-                        unsafe { read_field((word as *const u8).add(offsets[i]), ty, false) };
+                    let value = unsafe { read_field((word as *const u8).add(offsets[i]), ty) };
                     map.serialize_entry(name, &Word(ty, value))?;
                 }
                 map.end()
@@ -299,25 +285,19 @@ impl Drop for Owned<'_> {
                     }
                     avocet_list_drop(ptr);
                 }
-                JsonType::Record(fields) => {
-                    drop_record(ptr, fields.iter().map(|(_, ty)| ty), false)
-                }
-                JsonType::Tuple(elems) => drop_record(ptr, elems.iter(), true),
+                JsonType::Record(fields) => drop_record(ptr, fields.iter().map(|(_, ty)| ty)),
+                JsonType::Tuple(elems) => drop_record(ptr, elems.iter()),
                 _ => {}
             }
         }
     }
 }
 
-unsafe fn drop_record<'a>(
-    ptr: *mut u8,
-    types: impl ExactSizeIterator<Item = &'a JsonType>,
-    tuple: bool,
-) {
+unsafe fn drop_record<'a>(ptr: *mut u8, types: impl ExactSizeIterator<Item = &'a JsonType>) {
     let types: Vec<_> = types.collect();
-    let (size, _, offsets) = aggregate_layout(types.iter().copied(), tuple);
+    let (size, _, offsets) = aggregate_layout(types.iter().copied());
     for (ty, offset) in types.into_iter().zip(offsets) {
-        let word = unsafe { read_field(ptr.add(offset), ty, tuple) };
+        let word = unsafe { read_field(ptr.add(offset), ty) };
         drop(Owned(Word(ty, word)));
     }
     unsafe { avocet_drop(ptr, size, 8) };
@@ -434,7 +414,7 @@ impl<'a, 'de> Visitor<'de> for Seed<'a> {
                 if input.next_element::<de::IgnoredAny>()?.is_some() {
                     return Err(de::Error::invalid_length(elems.len() + 1, &self));
                 }
-                record(elems.iter().zip(items.into_iter().map(Owned::take)), true)
+                record(elems.iter().zip(items.into_iter().map(Owned::take)))
             }
             _ => return Err(de::Error::invalid_type(de::Unexpected::Seq, &self)),
         };
@@ -468,7 +448,6 @@ impl<'a, 'de> Visitor<'de> for Seed<'a> {
                             .into_iter()
                             .map(|item| item.expect("checked field").take()),
                     ),
-                    false,
                 )
             }
             JsonType::Map(elem) => {

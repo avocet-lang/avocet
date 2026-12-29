@@ -6,8 +6,8 @@ use std.path
 use std.time
 
 pub struct Entry {
-    service: str
-    millis: i64
+    pub service: str
+    pub millis: i64
 }
 
 /// Parses `service,millis` lines; malformed lines are skipped.

@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-27
+last-reviewed: 2026-12-29
 related: [DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-004]
 ---
 
@@ -44,7 +44,7 @@ related: [DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-004]
 - 리스트나 풀을 바꾸는 내장 메서드(`push`, `insert`, `pop`, `remove`, `clear`, `set`)의 수신자이거나, 수신자가 그 값의 필드나 원소다(`b.items.push(v)`).
 - 제자리 갱신과 공유가 동시에 일어난다.
 - 중첩 필드·원소의 대입이나 복합 대입을 담는 루트다(`xs[0].n = 1`). COW가 중간 자식을 힙 복사본으로 교체할 수 있으므로 컨테이너가 그 자식을 소유하고 해제해야 한다.
-- CFG 사이클(루프) 안의 할당 지점에서, 해당 할당과 별칭·포함 관계에 있는 값이 그 할당 지점 실행 직전(`live_in`)에 살아 있어 스택 슬롯 재사용 이후까지 이전 반복의 참조가 유지될 수 있다. callee에 이름으로 적힌 내장 메서드의 수신자(`xs.contains(v)`)도 사용으로 센다.
+- CFG 사이클(루프) 안의 할당 지점에서, 해당 할당과 별칭·포함 관계에 있는 값이 그 할당 지점 실행 직전(`live_in`)에 살아 있어 스택 슬롯 재사용 이후까지 이전 반복의 참조가 유지될 수 있다. callee에 이름으로 적힌 내장 메서드의 수신자(`xs.contains(v)`)도 사용으로 센다. 첨자 안에서 읽는 변수도 센다(`xs[ys[0]]`의 `ys`). 사이클 안의 블록은 [`ControlFlow::blocks_on_cycles`](../../../crates/avocet-mir/src/control_flow.rs)가 강연결 요소를 한 번 구해 모두 찾는다.
 - 비동기 본문에서 해당 할당이나 그 별칭, 그 값을 담은 값이 중단 지점 직후에 살아 있다. 중단하면 poll 함수가 반환해 슬롯이 사라지고, 코루틴 프레임에는 슬롯의 주소만 남는다.
 
 중단 지점은 `task.sleep_ms` 호출뿐이다. `await`는 호출한 스레드에서 하위 태스크의 poll을 끝까지 돌리므로 poll 함수가 반환하지 않는다. 스택 승격과 [인라인 인자의 빌림](perceus.md#인라인-호출의-인자)은 [공통 MIR의 `is_suspension_point`](../../../crates/avocet-mir/src/cfg.rs)를 사용한다.

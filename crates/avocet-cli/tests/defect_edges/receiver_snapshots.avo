@@ -1,0 +1,9 @@
+test "sort_by orders the list it was called on" {
+    let mut queue = [3, 1, 2]
+    let sorted = queue.sort_by(|a, b| {
+        queue.clear()
+        a < b
+    })
+    assert sorted == [1, 2, 3]
+    assert queue.len == 0
+}

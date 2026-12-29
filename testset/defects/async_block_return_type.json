@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "async_block_return_type.avo",
+      "name": "an async block returns its own type",
+      "status": "success"
+    }
+  ]
+}

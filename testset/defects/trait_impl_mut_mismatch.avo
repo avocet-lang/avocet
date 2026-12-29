@@ -1,0 +1,23 @@
+trait Score {
+    fn score(self) -> i64
+}
+
+struct Player {
+    points: i64
+}
+
+impl Score for Player {
+    fn score(mut self) -> i64 {
+        self.points += 1
+        return self.points
+    }
+}
+
+fn read_score<T: Score>(item: T) -> i64 {
+    return item.score()
+}
+
+test "an implementation cannot make a receiver mutable" {
+    let player = Player { points: 1 }
+    assert read_score(player) == 2
+}

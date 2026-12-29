@@ -207,7 +207,9 @@ fn collect_private<'t>(
                 collect_private(arg, generics, private, out);
             }
         }
-        ast::TypeKind::List(inner) | ast::TypeKind::Optional(inner) => visit(inner),
+        ast::TypeKind::List(inner) | ast::TypeKind::Optional(inner) | ast::TypeKind::Mut(inner) => {
+            visit(inner)
+        }
         ast::TypeKind::Map { key, value } => {
             visit(key);
             visit(value);

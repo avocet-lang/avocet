@@ -1,0 +1,22 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "optional_element_insertion.avo",
+      "name": "push wraps a plain value",
+      "status": "success"
+    },
+    {
+      "file": "optional_element_insertion.avo",
+      "name": "insert wraps a plain value",
+      "status": "success"
+    },
+    {
+      "file": "optional_element_insertion.avo",
+      "name": "a pool wraps a plain value",
+      "status": "success"
+    }
+  ]
+}

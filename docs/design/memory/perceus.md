@@ -19,6 +19,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 
 - 소유한 값은 모든 경로에서 정확히 한 번 소비되거나 `drop`된다. 실행되지 않는 분기의 값은 분기 입구에서 해제한다. 범위 `for`의 출구처럼 들어오는 간선이 여럿이면 모든 간선에서 쓰이지 않게 된 값을 그 입구에서 해제한다.
 - 살아 있는 값에 `drop`을 넣지 않는다. 이후 경로에 읽기가 하나라도 있으면 살아 있다.
+- 모든 `ContractCheck`의 피연산자는 검사 종류와 무관하게 읽기로 센다. 필드·원소 접근의 기반 값과 인덱스도 검사가 끝날 때까지 살아 있어야 한다.
 - 빌린 값은 호출 대상이 해제하지 않는다.
 - 빌린 지역 변수는 참조를 소유하지 않는다. 빌린 원소를 담은 저장소는 그 변수의 범위 동안 살아 있고 바뀌지 않는다.
 - 호출하는 쪽과 호출 대상은 매개변수의 소유 방식을 같게 본다. 알 수 없는 호출 대상의 매개변수는 빌림이다.
@@ -68,6 +69,7 @@ Perceus는 후보가 지역 변수 또는 그 필드·원소를 읽어 묶이고
 | 빌린 비교자 매개변수 | [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs)의 MIR 검사, [`llvm_pools_and_maps_e2e.rs`](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs)의 JIT·Debug·LLVM Release 실행 |
 | 인라인 인자의 소유권 | [`memory_inline_borrowed_rc_e2e.rs`](../../../crates/avocet-cli/tests/memory_inline_borrowed_rc_e2e.rs)의 MIR 검사, JIT·Debug·엄격 LLVM Release·WASM 실행, JIT 할당 감사와 WASM 힙 계측 |
 | 자기 자신이나 그 일부의 대입 | [`memory_self_assignment_e2e.rs`](../../../crates/avocet-cli/tests/memory_self_assignment_e2e.rs)의 JIT 할당 감사, Debug·LLVM Release 실행, WASM 힙 계측 |
+| `assert`가 읽는 값의 수명과 재사용 | [`perceus_liveness_tests.rs`](../../../crates/avocet-mir/tests/perceus_liveness_tests.rs)의 MIR 검사, [`memory_assert_operand_e2e.rs`](../../../crates/avocet-cli/tests/memory_assert_operand_e2e.rs)의 JIT·Debug·LLVM Release·WASM 실행 |
 | 비동기 프레임과 취소 | [`async_frame_values_e2e.rs`](../../../crates/avocet-cli/tests/async_frame_values_e2e.rs)의 세 네이티브 경로 실행과 엄격 할당 감사 |
 
 ## Implementation Status

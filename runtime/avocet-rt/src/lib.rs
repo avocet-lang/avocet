@@ -84,9 +84,7 @@ pub use pin::{
     avocet_pin_guard_acquire, avocet_pin_guard_release, pin_stats, reset_pin_stats,
 };
 pub use promote::{
-    PromoteScanFn, PromoteStats, avocet_promote_enqueue_child, avocet_promote_list,
-    avocet_promote_list_shallow, avocet_promote_str, avocet_promote_tagged, avocet_promote_tree,
-    promote_stats, reset_promote_stats,
+    PROMOTE_FIELDS, PROMOTE_LEAF, PROMOTE_LIST, PROMOTE_VARIANTS, avocet_promote_value,
 };
 pub use python::{
     PY_KIND_BOOL, PY_KIND_F32, PY_KIND_F64, PY_KIND_I8, PY_KIND_I16, PY_KIND_I32, PY_KIND_I64,

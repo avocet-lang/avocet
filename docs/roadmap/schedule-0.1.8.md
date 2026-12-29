@@ -51,6 +51,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 - [x] `--locked`, `--offline`, `--frozen`을 구현하고 lock 누락·오래됨, offline cache miss 및 `--frozen`과 `--locked --offline` 동등 동작의 CLI E2E를 통과했다.
 - [x] `--locked`, `--offline`, `--frozen`을 `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에서 검증했다. 손상 lock, lock 불일치, 소스 cache miss/무결성, 미완료 트랜잭션 및 의존성 충돌 진단을 확인했고 정상 warm-cache build에서 `clone`, `fetch`, `ls-remote`가 실행되지 않음을 확인했다.
+- [ ] Git 의존성이 있으면 `--frozen`이 유효한 lockfile을 거부하고 `--offline`이 체크섬을 지운다. 위 검증은 이 경우의 성공 여부를 확인하지 않았다. w10에서 고친다.
   - 검증: CLI 단위·E2E 테스트; `cargo test -p avocet-cli --test pkg_workspace_e2e`
 
 ### 0.1.8-w7 — 최소 변경 업데이트와 결과 보고
@@ -65,6 +66,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 ### 0.1.8-w8 — LSP/MCP 제한 분석
 
 - [x] LSP/MCP에서 lock 누락·오래됨·필요 snapshot cache miss 상태의 Git 의존성은 고르지 않고 import 진단으로 제한 분석한다. lock·매니페스트를 바꾸지 않으며, lock 갱신은 다음 요청 경계에서 새 immutable snapshot으로 반영한다.
+- [ ] LSP/MCP가 lock 누락, lock 오래됨, snapshot cache miss를 일반 import 오류와 구분해 원인과 해결 명령을 진단한다(PKG-4). 원인이 해소되면 다음 분석에서 진단이 사라지는 것도 확인한다.
   - 검증: 각 백엔드의 Git package fixture에서 세 제한 상태, lock/source 불변, 업데이트 후 다음 분석 요청의 old/new snapshot 선택을 확인했다.
   - 검증: `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`
 
@@ -77,10 +79,41 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
   - [x] journal 손상/복구 실패 진단은 `TRANSACTION_INCOMPLETE`, 정상 manifest 변경과 stale lock은 `LOCK_OUT_OF_DATE`로 구분했다.
   - 검증: CLI 정상·경계·실패 E2E; `git diff --check`
 
-### 0.1.8-w10 — 빌드·배포 도구와 릴리스 검증
+### 0.1.8-w10 — 오프라인 잠금 체크섬 수정 (PKG-1)
 
-- [ ] Windows 패키지의 Rust 도구 버전 의존성을 제거하고, 사용하지 않는 런타임 링크 제외·작은 Debug 빌드 링크 시간·일반 CI 패키지 smoke test를 완료 근거와 함께 검증한다.
+- [x] Git 의존성이 있는 패키지에서 `--frozen`이 유효한 lockfile을 받아들이고 `--offline`이 체크섬을 지우지 않게 고친다. [hotfix 계획](../hotfix/completed/2026-12-27-offline-git-lock-checksum.md)의 완료 조건을 통과한다.
+  - 선행 조건: 없음. w11~w13과 독립적이지만 w14의 릴리스 검증보다 먼저 끝낸다.
+  - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli --test packages_workspace_e2e --test packages_docs_registry_and_build_cache_e2e`
+
+### 0.1.8-w11 — Rust 없는 Windows 네이티브 빌드 (TOOL-5)
+
+- [ ] Windows 배포 패키지가 `rustc`를 실행하지 않고 런타임을 링크한다. Rust가 없는 환경과 다른 버전의 `rustc`가 있는 환경에서 Debug와 Release 빌드를 확인한다.
+- [ ] MSVC 링커와 Windows SDK 라이브러리의 탐색을 별도 모듈로 만들고 기존 `lib.exe` 탐색을 합친다. [0.1.10-w2](schedule-0.1.10.md#0110-w2--도구-체인-탐색-pkg-7)가 이 모듈에 `cl.exe`와 헤더 탐색을 더한다.
+- [ ] [설치 안내](../guides/installation.md)와 [기술 부채](technical-debt.md)의 `rustc` 조건을 결과에 맞게 고친다.
+  - 선행 조건: 없음
+  - 검증: `cargo test -p avocet-codegen-cranelift`; `cargo test -p avocet-cli --test packages_library_build_e2e`; Rust를 `PATH`에서 뺀 Windows에서 배포 패키지로 빌드·실행
+
+### 0.1.8-w12 — 실행 파일 크기와 링크 시간 (TOOL-1, TOOL-2)
+
+- [ ] 개발 트리의 링커가 런타임을 수정 시각이 아니라 빌드 프로필로 고르게 한다. 측정값이 달라지므로 아래 두 항목보다 먼저 고친다. Debug와 Release 런타임의 수정 순서를 바꿔도 선택이 같은지 회귀 테스트로 확인하고, [기술 부채](technical-debt.md)를 갱신한다.
+- [ ] 사용하지 않는 런타임을 링크에서 제외해 `println`만 쓰는 실행 파일을 1 MB 이하로 만든다.
+- [ ] 작은 파일의 Debug 링크 시간을 150 ms 이하로 줄인다.
+- [ ] 측정 환경과 결과를 보고서에 남긴다.
+  - 선행 조건: w11. 링크 방식이 바뀌면 크기와 시간을 다시 재야 한다.
+  - 검증: `cargo test -p avocet-codegen-cranelift`; 실행 파일 크기와 링크 시간의 측정 보고서; 네이티브 빌드 회귀
+
+### 0.1.8-w13 — 일반 CI의 배포 패키지 스모크 (TOOL-3)
+
+- [ ] 릴리스 workflow에서만 실행하던 배포 패키지 스모크를 일반 CI에서 실행한다.
+- [ ] Windows 스모크는 Rust를 찾을 수 없는 환경에서 네이티브 빌드까지 확인한다.
+  - 선행 조건: w11, w12. 최종 링크 방식과 패키지 구성을 검사한다.
+  - 검증: 일반 CI 실행 결과
+
+### 0.1.8-w14 — 릴리스 검증
+
+- [ ] w4, w5, w8의 남은 항목을 포함해 앞 주차의 완료 근거를 확인하고 공통 릴리스 기준을 통과한다.
 - [x] 현재 Linux 환경에서 `avocet-pkg`, CLI package E2E, LSP, MCP 테스트와 CLI check를 실행했다. Windows와 TOOL-1~3·TOOL-5 검증은 완료하지 않았다.
+  - 선행 조건: w1~w13
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli -- --test-threads=1`; `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`; `cargo check -p avocet-cli`; `python tools/check-docs.py`
 
 ## Acceptance Criteria
@@ -93,4 +126,4 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 ## Status
 
-진행 중이다. lock v2 resolver, lock v1 SHA 복구·명시적 복구 진단, journal/CLI 잠금 모드, 선택·전체 update, LSP/MCP offline 제한 분석이 회귀 검증됐다. Git의 플랫폼별 SSH/TLS 검증, Windows lock/원자 교체, 전용 LSP/MCP lock 원인 진단, Windows 패키지와 TOOL-1~3·TOOL-5의 완료 근거가 남아 있다. 환경에서 실행할 수 없는 항목은 해당 주차에 사유를 기록한다.
+진행 중이다. lock v2 resolver, lock v1 SHA 복구·명시적 복구 진단, journal/CLI 잠금 모드, 선택·전체 update, LSP/MCP offline 제한 분석이 회귀 검증됐다. Git의 플랫폼별 SSH/TLS 검증, Windows lock/원자 교체, 전용 LSP/MCP lock 원인 진단, Git 의존성의 오프라인 체크섬 수정, Windows 패키지와 TOOL-1~3·TOOL-5의 완료 근거가 남아 있다. 환경에서 실행할 수 없는 항목은 해당 주차에 사유를 기록한다. 2026-12-28에 w10을 의존성 순서에 따라 w10~w14로 나눴다.

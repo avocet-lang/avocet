@@ -36,6 +36,29 @@ FD_API void fd_keep_f64(const double *xs, size_t n);
 FD_API void fd_keep_bool(const bool *xs, size_t n);
 FD_API double fd_kept_total(void);
 
+/* Hotfix 11p: same variable passed to read-only and `mut` list parameters. */
+FD_API int64_t fd_raw_i8(const int8_t *in, int8_t *out, size_t n);
+FD_API int64_t fd_raw_i16(const int16_t *in, int16_t *out, size_t n);
+FD_API int64_t fd_raw_i32(const int32_t *in, int32_t *out, size_t n);
+FD_API int64_t fd_raw_i64(const int64_t *in, int64_t *out, size_t n);
+FD_API int64_t fd_raw_u8(const uint8_t *in, uint8_t *out, size_t n);
+FD_API int64_t fd_raw_u16(const uint16_t *in, uint16_t *out, size_t n);
+FD_API int64_t fd_raw_u32(const uint32_t *in, uint32_t *out, size_t n);
+FD_API int64_t fd_raw_u64(const uint64_t *in, uint64_t *out, size_t n);
+FD_API double fd_raw_f32(const float *in, float *out, size_t n);
+FD_API double fd_raw_f64(const double *in, double *out, size_t n);
+FD_API int64_t fd_raw_bool(const bool *in, bool *out, size_t n);
+FD_API int64_t fd_raw_mut_first_i32(int32_t *out, const int32_t *in, size_t n);
+FD_API int64_t fd_raw_two_reads_i32(const int32_t *a, const int32_t *b, int32_t *out, size_t n);
+FD_API int64_t fd_raw_mut_first_two_reads_i32(int32_t *out, const int32_t *a, const int32_t *b, size_t n);
+FD_API int64_t fd_raw_void_read_i32(const void *in, int32_t *out, size_t n);
+FD_API int64_t fd_raw_void_both_i32(const void *in, void *out, size_t n);
+FD_API int64_t fd_raw_with_cstr(const char *tag, const int32_t *in, int32_t *out, size_t n);
+FD_API int64_t fd_buf_addr_const(const void *xs);
+FD_API int64_t fd_buf_addr_mut_i32(int32_t *xs, size_t n);
+FD_API int64_t fd_buf_addr_disjoint_i32(const int32_t *in, int32_t *out, size_t n);
+FD_API int64_t fd_buf_same_const_addr(const void *a, const void *b);
+
 /* FFI-6: structs passed and returned by value. */
 typedef struct { int32_t x, y; } Vec2i;            /* 8 bytes, integers */
 typedef struct { float x, y, z; } Vec3f;           /* 12 bytes, floats only */

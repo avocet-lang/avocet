@@ -1,0 +1,6 @@
+const WIDTH: i64 = HEIGHT * 2
+const HEIGHT: i64 = WIDTH / 2
+
+test "cyclic constants have no value" {
+    assert WIDTH == HEIGHT * 2
+}

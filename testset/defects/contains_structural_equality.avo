@@ -1,0 +1,17 @@
+struct Point {
+    x: i64
+    y: i64
+}
+
+test "contains compares records by value" {
+    let path = [Point { x: 0, y: 0 }, Point { x: 1, y: 2 }]
+    assert path.contains(Point { x: 1, y: 2 })
+    assert not path.contains(Point { x: 2, y: 1 })
+}
+
+test "index_of compares tuples and optionals by value" {
+    let pairs = [(1, "a"), (2, "b")]
+    let slots: [i64?] = [Some(4), none]
+    assert pairs.index_of((2, "b")) == Some(1)
+    assert slots.index_of(none) == Some(1)
+}

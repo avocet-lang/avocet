@@ -1,0 +1,48 @@
+use std.arena as arena
+use std.time as time
+
+struct Node {
+    v: i64
+}
+
+async fn later(n: i64) -> i64 {
+    await time.sleep(time.ms(1))
+    return n
+}
+
+async fn add_later() -> i64 {
+    let step = |x: mut i64, by: i64| { x += by }
+    let mut n = 1
+    step(n, await later(5))
+    let k = await later(1)
+    step(n, k)
+    return n
+}
+
+test "a closure called around an await" {
+    assert await add_later() == 7
+}
+
+test "handles" {
+    let mut pool = arena.Pool.new<Node>()
+    let a = pool.insert(Node { v: 1 })
+    let b = pool.insert(Node { v: 2 })
+    let swap = |x: mut arena.Id<Node>, y: mut arena.Id<Node>| {
+        let first = x
+        x = y
+        y = first
+    }
+    let mut p = a
+    let mut q = b
+    swap(p, q)
+    assert p == b and q == a
+}
+
+test "a comparator changes its own copy" {
+    let xs = [3, 1, 2]
+    let sorted = xs.sort_by(|a: mut i64, b| {
+        a = 0 - a
+        a < 0 - b
+    })
+    assert sorted == [3, 2, 1] and xs == [3, 1, 2]
+}

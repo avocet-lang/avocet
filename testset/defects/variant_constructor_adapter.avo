@@ -1,0 +1,14 @@
+enum Command {
+    Set(i64)
+    Reset
+}
+
+test "map accepts a variant constructor" {
+    let commands = [1, 2].map(Command.Set)
+    assert commands == [Command.Set(1), Command.Set(2)]
+}
+
+test "map accepts a closure held by a variable" {
+    let double = |x: i64| x * 2
+    assert [1, 2].map(double) == [2, 4]
+}

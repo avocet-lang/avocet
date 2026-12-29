@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "deep_block_nesting.avo",
+      "name": "deeply nested blocks compile",
+      "status": "success"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "compile": {
+    "status": "success"
+  },
+  "tests": [
+    {
+      "file": "display_generic_bound.avo",
+      "name": "a Display bound allows interpolation",
+      "status": "success"
+    }
+  ]
+}
