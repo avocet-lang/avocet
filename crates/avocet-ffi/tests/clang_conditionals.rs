@@ -213,6 +213,116 @@ fn missing_includes_never_define_cplusplus_and_are_named() {
 }
 
 #[test]
+fn platform_macros_stay_known_after_a_missing_include() {
+    let targets = [
+        ("x86_64-pc-windows-msvc", 1),
+        ("aarch64-pc-windows-msvc", 1),
+        ("x86_64-unknown-linux-gnu", 2),
+        ("aarch64-unknown-linux-gnu", 2),
+        ("aarch64-apple-darwin", 2),
+        ("riscv64gc-unknown-linux-gnu", 2),
+        ("wasm32-wasip2", 2),
+    ];
+    let export = "#ifdef _WIN32\n#define API __declspec(dllexport)\n#define R 1\n#else\n#define API\n#define R 2\n#endif\nAPI int f(int x);\n";
+    for (target, expected) in targets {
+        for include in ["<stdbool.h>", "<stdio.h>", "\"config.h\""] {
+            let source = format!("#include {include}\n{export}");
+            let h = avocet_ffi::parse_c_header_for_triple(&source, target);
+            assert_eq!(
+                h.constant("R"),
+                Some(expected),
+                "{target}: {include}: {:?}",
+                h.scan_error
+            );
+            assert!(h.function("f").is_some(), "{target}: {include}");
+        }
+    }
+    let linux = "x86_64-unknown-linux-gnu";
+    let missing = "#include <missing.h>\n";
+    for (source, expected) in [
+        ("#if defined(_MSC_VER) && _MSC_VER >= 1900", Some(2)),
+        ("#if defined(__APPLE__) || defined(__aarch64__)", Some(2)),
+        ("#if __riscv_xlen == 64", Some(2)),
+        ("#if defined(__linux__) && defined(__GNUC__)", Some(1)),
+        // A header may define these.
+        ("#ifdef FEATURE", None),
+        ("#ifdef __GLIBC__", None),
+        ("#ifdef WIN32", None),
+        // The missing header does not change what depends on options.
+        ("#ifdef __AVX2__", None),
+        // A visible definition still counts.
+        ("#define _WIN32 1\n#ifdef _WIN32", Some(1)),
+    ] {
+        let full = format!("{missing}{source}\n#define R 1\n#else\n#define R 2\n#endif\n");
+        let h = avocet_ffi::parse_c_header_for_triple(&full, linux);
+        assert_eq!(h.constant("R"), expected, "{source}: {:?}", h.scan_error);
+        assert_eq!(h.scan_error.is_some(), expected.is_none(), "{source}");
+    }
+}
+
+#[test]
+fn headers_with_fixed_macros_match_clang() {
+    let cases = [
+        "#include <stdbool.h>\n#if defined(bool) && true && !false && __bool_true_false_are_defined",
+        "#include <stdbool.h>\n#ifdef FEATURE",
+        "#include <stdbool.h>\n#if bool",
+        "#include <stdalign.h>\n#if defined(alignas) && defined(alignof) && __alignas_is_defined && __alignof_is_defined",
+        "#include <stdnoreturn.h>\n#if defined(noreturn) && !defined(FEATURE)",
+        "#include <iso646.h>\n#if (1 and 0) or not 0 and (6 bitand 3) not_eq (6 bitor 3) and (6 xor 3) == 5 and compl 0 == -1",
+        "#include <iso646.h>\n#if defined(and_eq) && defined(or_eq) && defined(xor_eq) && !defined(FEATURE)",
+        // Without the header these are ordinary identifiers in C17.
+        "#if true || defined(bool)",
+    ];
+    let clang = clang();
+    for target in [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "riscv64gc-unknown-linux-gnu",
+    ] {
+        for (case, expected) in cases.iter().zip([1, 2, 2, 1, 1, 1, 1, 2]) {
+            let source = format!("{case}\n#define R 1\n#else\n#define R 2\n#endif\n");
+            let h = avocet_ffi::parse_c_header_for_triple(&source, target);
+            assert!(
+                h.scan_error.is_none(),
+                "{target}: {case}: {:?}",
+                h.scan_error
+            );
+            assert_eq!(h.constant("R"), Some(expected), "{target}: {case}");
+            let Some(clang) = &clang else { continue };
+            let mut child = Command::new(clang)
+                .args([
+                    "-target",
+                    &target.replace("riscv64gc", "riscv64"),
+                    "-std=c17",
+                    "-ffreestanding",
+                    "-w",
+                    "-x",
+                    "c",
+                    "-E",
+                    "-P",
+                    "-",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            write!(child.stdin.take().unwrap(), "{source}\nRES R\n").unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "clang {target}: {case}");
+            assert!(
+                String::from_utf8(output.stdout)
+                    .unwrap()
+                    .lines()
+                    .any(|line| line.trim() == format!("RES {expected}")),
+                "clang {target}: {case}"
+            );
+        }
+    }
+}
+
+#[test]
 fn uncertain_versions_and_missing_includes_do_not_pick_a_branch() {
     let target = "x86_64-pc-windows-msvc";
     for (condition, expected) in [

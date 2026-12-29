@@ -1321,6 +1321,44 @@ fn unresolved_include(arg: &str, state: &mut ScanState) {
         }
         return;
     }
+    // C17 fixes every macro of these headers.
+    let fixed: &[(&str, &str)] = match name {
+        "stdbool.h" => &[
+            ("bool", "_Bool"),
+            ("true", "1"),
+            ("false", "0"),
+            ("__bool_true_false_are_defined", "1"),
+        ],
+        "stdalign.h" => &[
+            ("alignas", "_Alignas"),
+            ("alignof", "_Alignof"),
+            ("__alignas_is_defined", "1"),
+            ("__alignof_is_defined", "1"),
+        ],
+        "stdnoreturn.h" => &[("noreturn", "_Noreturn")],
+        "iso646.h" => &[
+            ("and", "&&"),
+            ("and_eq", "&="),
+            ("bitand", "&"),
+            ("bitor", "|"),
+            ("compl", "~"),
+            ("not", "!"),
+            ("not_eq", "!="),
+            ("or", "||"),
+            ("or_eq", "|="),
+            ("xor", "^"),
+            ("xor_eq", "^="),
+        ],
+        _ => &[],
+    };
+    if !fixed.is_empty() {
+        for (key, value) in fixed {
+            state
+                .macros
+                .insert((*key).into(), MacroDef::Object((*value).into()));
+        }
+        return;
+    }
     if name == "stddef.h" {
         state.macros.insert("NULL".into(), MacroDef::Unknown);
         state
@@ -2078,11 +2116,53 @@ fn uncertain_predefined(name: &str, state: &ScanState) -> bool {
     !state.explicitly_undefined.contains(name) && state.uncertain_definitions.contains(name)
 }
 
+/// Macros by which a compiler names itself and its target. `ScanState::for_triple` defines those
+/// of the target, and no header defines the others.
+fn identifies_compiler_or_target(name: &str) -> bool {
+    matches!(
+        name,
+        "_WIN32"
+            | "_WIN64"
+            | "__APPLE__"
+            | "__MACH__"
+            | "__linux__"
+            | "__linux"
+            | "__gnu_linux__"
+            | "__unix__"
+            | "__unix"
+            | "__FreeBSD__"
+            | "__NetBSD__"
+            | "__OpenBSD__"
+            | "__wasi__"
+            | "__wasm__"
+            | "__wasm32__"
+            | "__x86_64__"
+            | "__x86_64"
+            | "__amd64__"
+            | "__amd64"
+            | "__i386__"
+            | "__aarch64__"
+            | "__arm64__"
+            | "__arm64"
+            | "__arm__"
+            | "__riscv"
+            | "__riscv_xlen"
+            | "_M_X64"
+            | "_M_AMD64"
+            | "_M_IX86"
+            | "_M_ARM64"
+            | "_MSC_VER"
+            | "__GNUC__"
+            | "__clang__"
+    )
+}
+
 fn may_be_defined(name: &str, state: &ScanState) -> bool {
     // C17 6.10.8.3: a C compiler does not define `__cplusplus` and no header may define it.
     name != "__cplusplus"
         && !state.explicitly_undefined.contains(name)
-        && (!state.missing_includes.is_empty() || uncertain_predefined(name, state))
+        && (uncertain_predefined(name, state)
+            || !state.missing_includes.is_empty() && !identifies_compiler_or_target(name))
 }
 
 fn eval_pp_condition(expr: &str, state: &ScanState) -> Option<bool> {
