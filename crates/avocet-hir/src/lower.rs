@@ -6743,8 +6743,22 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 && self.lookup_local(&id.name).is_none()
                 && !self.lowerer.fn_map.contains_key(&id.name)
             {
-                let lowered_args: Vec<HirExpr> =
-                    args.iter().map(|a| self.check_expr(a, None)).collect();
+                // A literal above the `i64` range is a `u64`, the only type that holds it.
+                let lowered_args: Vec<HirExpr> = args
+                    .iter()
+                    .map(|a| {
+                        let hint = match &a.kind {
+                            ast::ExprKind::IntLit(raw)
+                                if crate::ty::int_literal_value(raw)
+                                    .is_some_and(|v| v > i128::from(i64::MAX)) =>
+                            {
+                                Some(&Ty::U64)
+                            }
+                            _ => None,
+                        };
+                        self.check_expr(a, hint)
+                    })
+                    .collect();
                 if lowered_args.len() != 1 {
                     self.lowerer.emit_error(
                         ErrorCode::E4003,

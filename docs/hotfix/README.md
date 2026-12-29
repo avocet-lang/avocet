@@ -55,7 +55,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 13f | P1 | [`mut` 매개변수가 있는 함수를 값으로 쓸 수 없음](2026-12-28-function-value-mut-parameter.md) | `let step = increment`가 `E4017`. 함수 타입에도 `mut`를 적을 수 없음 | 초안 |
 | 13g | P1 | [표준 라이브러리 함수를 값으로 쓸 수 없음](2026-12-28-std-function-value.md) | `let root = std.math.sqrt`를 `E4002`로 거부 | 초안 |
 | 13h | P1 | [컬렉션 메서드에 variant 생성자와 클로저 변수를 넘길 수 없음](2026-12-28-variant-constructor-adapter.md) | `[1, 2].map(Command.Set)`을 `E4001`로 거부 | 초안 |
-| 13i | P1 | [변환 함수에 `i64` 범위를 넘는 리터럴을 쓸 수 없음](2026-12-28-u64-literal-conversion.md) | 명세의 예 `f64(18446744073709551615)`를 `E4001`로 거부 | 초안 |
 | 13j | P1 | [문자열과 `Duration`에 `+=`를 쓸 수 없음](2026-12-28-string-compound-assignment.md) | `text += "b"`를 `E4001`로 거부 | 초안 |
 | 13l | P1 | [옵션 타입 상수를 만들 수 없음](2026-12-28-const-optional.md) | `const LIMIT: i64? = none`이 `E4017` | 초안 |
 | 13m | P1 | [`Ok(none) == Ok(none)`을 컴파일하지 못함](2026-12-28-ok-none-equality.md) | `Ok(none) == Ok(none)`과 `Ok([]) == Ok([])`이 `E4017` | 초안 |

@@ -56,3 +56,15 @@ fn bitwise_literals_must_fit_the_expected_type() {
         rejects(source, code, text);
     }
 }
+
+/// A literal above the `i64` range is a `u64` in every conversion.
+#[test]
+fn a_converted_literal_can_use_the_whole_u64_range() {
+    for source in [
+        r#"fn f() -> f32 { return f32(18446744073709551615) }"#,
+        r#"fn f() -> u64 { return u64(9223372036854775808) }"#,
+        r#"fn f() -> i64 { return i64(9223372036854775807) }"#,
+    ] {
+        accepts(source);
+    }
+}
