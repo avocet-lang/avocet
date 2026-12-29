@@ -31,6 +31,7 @@ use crate::dialect::{
 };
 use crate::hot_opt::INLINE_HINT_ATTR;
 
+mod aggregates;
 #[cfg(test)]
 mod baseline;
 mod checked_ops;
