@@ -1497,7 +1497,8 @@ fn fbip_keeps_values_read_by_receiver_methods_alive() {
 const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
     ("locals_named_value_task_py", 6, 6, &[]),
     // Streaming character loops keep both vowels and reverse in LLVM.
-    ("remediation_r2_checked", 6, 6, &[]),
+    // One more function: the `invariant` of `Meter`, `Meter$invariant$0` (DESIGN-MIR-005).
+    ("remediation_r2_checked", 7, 7, &[]),
     // One more function: the generated equality function of a compared type (DESIGN-FE-003).
     ("remediation_r2_collections", 6, 6, &[]),
     ("remediation_r2_sys", 4, 4, &[]),
