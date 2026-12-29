@@ -1,6 +1,6 @@
 # Hotfix: 계약식의 리스트 인덱스가 빌드에서 실패함
 
-상태: `구현 완료, 회귀 대기` | 담당: `에이전트` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `CON-4` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/contract_list_index.avo`](../../testset/defects/contract_list_index.avo)
+케이스: [`testset/defects/contract_list_index.avo`](../../../testset/defects/contract_list_index.avo)
 
 ```avocet
 fn head(items: [i64]) -> i64
@@ -70,8 +70,8 @@ error: Cranelift JIT failed: unsupported expression in contract clause: Index { 
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/contract_list_index.avo`](../../testset/defects/contract_list_index.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/contract_list_index.avo`](../../../testset/defects/contract_list_index.avo)
 
 ## 수정 계획
 
@@ -84,9 +84,9 @@ error: Cranelift JIT failed: unsupported expression in contract clause: Index { 
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet test --offline testset/defects/contract_list_index.avo` | 컴파일 성공, “a precondition can read a list element” 통과, “a failed element precondition traps” `E3012` | 통과 |
-| 관련 회귀 | 컴파일러 저장소의 관련 범위 테스트 | 기존 케이스 모두 통과 | 대기 |
+| 재현 사례 | `language_defect_cases_e2e`의 `contract_list_index` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `language_contract_clause_calls_e2e`, `language_contract_conditions_e2e`, `language_contract_old_values_e2e` | 모두 통과 | 16건 통과 |
 
 ## 결과
 
-[11e](completed/2026-12-26-contract-clause-calls.md)가 계약식을 본문과 같은 MIR 함수로 하강하면서 해결됐다. 별도 수정은 없다. `language_contract_clause_calls_e2e`가 JIT, Debug, LLVM Release, WASM에서 같은 결과를 확인한다. 인덱스를 쓰는 조건, 위반(`E3012`), 범위를 벗어난 인덱스(`E3023`)를 포함한다.
+[11e](2026-12-26-contract-clause-calls.md)가 계약식을 본문과 같은 MIR 함수로 하강하면서 해결됐다. 별도 수정은 없다. `language_contract_clause_calls_e2e`가 JIT, Debug, LLVM Release, WASM에서 같은 결과를 확인한다. 인덱스를 쓰는 조건, 위반(`E3012`), 범위를 벗어난 인덱스(`E3023`)를 포함한다. 이 케이스는 `language_defect_cases_e2e`에도 추가했다.

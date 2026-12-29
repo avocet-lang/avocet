@@ -192,5 +192,6 @@ macro_rules! cases {
 cases! {
     contract_bitwise,
     contract_coalesce,
+    contract_list_index,
     shift_precedence,
 }
