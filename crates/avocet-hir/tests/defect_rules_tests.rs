@@ -480,3 +480,35 @@ const B: i64 = 1"#,
         rejects(source, code, text);
     }
 }
+
+/// A cycle is reported once, at its first declaration, whether or not the constant is used.
+#[test]
+fn a_constant_cannot_depend_on_itself() {
+    for (source, code, text) in [
+        (r#"const A: i64 = A + 1"#, "E4007", "'A'"),
+        (
+            r#"const A: i64 = B
+const B: i64 = A"#,
+            "E4007",
+            "'A'",
+        ),
+        (
+            r#"const A: i64 = B
+const B: i64 = C
+const C: i64 = A
+const D: i64 = C + 1"#,
+            "E4007",
+            "'A'",
+        ),
+        (
+            r#"const USE: i64 = A
+const A: i64 = B
+const B: i64 = A
+fn f() -> i64 { return USE }"#,
+            "E4007",
+            "'A'",
+        ),
+    ] {
+        rejects(source, code, text);
+    }
+}

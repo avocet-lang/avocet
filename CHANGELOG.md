@@ -105,6 +105,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`push(3)` on a `[i64?]`.** List methods and `Pool.insert`/`set` wrap a plain value. They were `E4017`.
 - **List methods on immutable values.** `push`, `pop`, `insert`, `remove` and `clear` need a mutable receiver (`E2042`), like the map and pool methods. They changed the caller's list through a read-only parameter and could free a captured list twice. Declare the variable with `mut`.
 - **Order of constants.** A constant can use one that is declared later. It was `E4017` or stopped the whole test run.
+- **Cyclic constants.** `check` reports `E4007` at the declaration. They passed when unused, and the build failed without a location.
 
 ## [0.1.6] - 2026-12-25
 

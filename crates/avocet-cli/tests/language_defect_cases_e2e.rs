@@ -245,6 +245,7 @@ cases! {
     async_block_return_type: native,
     bitwise_literal_expected_type,
     comparison_parsed_as_generic_call,
+    const_cycle,
     const_forward_reference,
     contract_bitwise,
     contract_coalesce,

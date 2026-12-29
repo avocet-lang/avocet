@@ -552,6 +552,8 @@ pub(crate) struct ConstOrder {
     pub sorted: Vec<usize>,
     /// The remaining constants, which are on a cycle or read one that is.
     pub unresolved: Vec<usize>,
+    /// Each cycle once, from the constant that is declared first.
+    pub cycles: Vec<Vec<usize>>,
 }
 
 pub(crate) fn const_order(consts: &[HirConst]) -> ConstOrder {
@@ -582,8 +584,34 @@ pub(crate) fn const_order(consts: &[HirConst]) -> ConstOrder {
             }
         }
     }
-    let unresolved = (0..consts.len()).filter(|&at| waiting[at] > 0).collect();
-    ConstOrder { sorted, unresolved }
+    // A constant that still waits reads another one that does, so following these reads always
+    // ends in a cycle.
+    let unresolved: Vec<usize> = (0..consts.len()).filter(|&at| waiting[at] > 0).collect();
+    let mut cycles = Vec::new();
+    let mut walk_of = vec![usize::MAX; consts.len()];
+    for &start in &unresolved {
+        let mut path = Vec::new();
+        let mut at = start;
+        while walk_of[at] == usize::MAX {
+            walk_of[at] = start;
+            path.push(at);
+            at = *reads[at]
+                .iter()
+                .find(|&&read| waiting[read] > 0)
+                .expect("a waiting constant reads a waiting constant");
+        }
+        if walk_of[at] == start {
+            let mut cycle = path.split_off(path.iter().position(|&p| p == at).unwrap_or(0));
+            let first = (0..cycle.len()).min_by_key(|&i| cycle[i]).unwrap_or(0);
+            cycle.rotate_left(first);
+            cycles.push(cycle);
+        }
+    }
+    ConstOrder {
+        sorted,
+        unresolved,
+        cycles,
+    }
 }
 
 /// The value of each constant of `consts`, a list in which every constant follows the ones it

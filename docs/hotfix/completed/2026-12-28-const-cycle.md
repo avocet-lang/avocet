@@ -1,6 +1,6 @@
 # Hotfix: 상수의 순환 참조를 진단하지 않음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S3` | 진단 항목: `CST-2` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/const_cycle.avo`](../../testset/defects/const_cycle.avo)
+케이스: [`testset/defects/const_cycle.avo`](../../../testset/defects/const_cycle.avo)
 
 ```avocet
 const WIDTH: i64 = HEIGHT * 2
@@ -61,23 +61,23 @@ error: Cranelift JIT failed: unknown constant 'HEIGHT' in const expression
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/const_cycle.avo`](../../testset/defects/const_cycle.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/const_cycle.avo`](../../../testset/defects/const_cycle.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] HIR에서 상수의 의존 그래프를 만들어 순환을 찾는다. 명세에 전용 코드가 없어 기대값은 `E4007`(상수가 아닌 식)로 두었다. 다른 코드로 정하면 JSON을 고친다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] HIR에서 상수의 의존 그래프를 만들어 순환을 찾는다. 명세에 전용 코드가 없어 기대값은 `E4007`(상수가 아닌 식)로 두었다. 다른 코드로 정하면 JSON을 고친다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | `E4007`로 컴파일을 거부 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `const_cycle` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+[의존 순서](2026-12-28-const-forward-reference.md)를 정하는 그래프에서 순환을 찾는다. 순환마다 처음 선언된 상수에 `E4007`을 한 번 낸다. 순환을 쓰기만 하는 상수에는 진단을 반복하지 않는다. 전용 코드를 새로 만들지 않은 이유는 값을 정할 수 없는 초기화 식이라는 `E4007`의 뜻과 같기 때문이다. [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 자기 참조, 두 개와 세 개의 순환, 순환을 쓰는 상수를 확인한다.

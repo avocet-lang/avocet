@@ -34,7 +34,7 @@ Avocet is a statically typed, natively compiled, heterogeneous language (CPU, WA
 | :--- | :--- | :--- |
 | Immutable / Mutable | `let x = 10` / `let mut y = 0` | Immutable by default |
 | Destructuring | `let (a, b) = pair` / `let (x, (y, _)) = f()` | Tuple, name and `_` patterns, nested freely. A pattern that may not match (`Some(v)`, a variant, a literal) is `E4012`: use `match` |
-| Constant | `const MAX: u32 = 100` | Explicit type required. The order of declaration does not matter: `const A: i64 = B * 2` can come before `B` |
+| Constant | `const MAX: u32 = 100` | Explicit type required. The order of declaration does not matter: `const A: i64 = B * 2` can come before `B`. A constant that depends on itself is `E4007` |
 | Primitives | `i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `str` | UTF-8 strings. An integer literal must fit its type (`E4001`); `-` directly before a literal is part of it, so `-9223372036854775808` is `i64`'s minimum. Integer arithmetic and integer conversions (including 64-bit signed/unsigned and float-to-`u64`) are range checked as specified below |
 | Collections | `[T]` (list), `{K: V}` (map), `(A, B)` (tuple) | `[1, 2]`, `{"a": 1}`, empty map `{:}`. A one-element tuple is `(T,)`; `(T)` is `T` in parentheses, as `(x)` is `x` |
 | Interpolation | `"val={x}, fmt={y:.2}"` | Native in string literals (`{{`/`}}` escapes); `{...}` may hold string literals (`"{xs.join(",")}"`) |

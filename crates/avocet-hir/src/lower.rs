@@ -967,6 +967,7 @@ impl<'a> Lowerer<'a> {
         for &at in &order.sorted {
             BodyChecker::new(self, Ty::Unit).evaluate_const(const_names[at], &consts[at].value);
         }
+        self.report_const_cycles(&order.cycles, &consts, &const_names);
         let consts: Vec<HirConst> = order
             .sorted
             .iter()
@@ -1127,6 +1128,32 @@ impl<'a> Lowerer<'a> {
             }
         }
         (structs, enums)
+    }
+
+    /// A cycle of constants gives none of them a value.
+    fn report_const_cycles(
+        &mut self,
+        cycles: &[Vec<usize>],
+        consts: &[HirConst],
+        names: &[ByteSpan],
+    ) {
+        for cycle in cycles {
+            let first = &consts[cycle[0]].name;
+            let path: Vec<&str> = cycle
+                .iter()
+                .chain(&cycle[..1])
+                .map(|&at| consts[at].name.as_str())
+                .collect();
+            self.emit_error(
+                ErrorCode::E4007,
+                format!(
+                    "The value of constant '{first}' depends on itself: {}.",
+                    path.join(" -> ")
+                ),
+                names[cycle[0]],
+                "a constant cannot read itself",
+            );
+        }
     }
 
     /// The public constants of the modules this program imports, under the names
