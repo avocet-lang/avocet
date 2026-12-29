@@ -310,11 +310,7 @@ fn render_module(
         let public_members: Vec<_> = symbol
             .members
             .iter()
-            .filter(|member| {
-                member.signature.starts_with("pub ")
-                    || (symbol.kind == avocet_hir::SymbolKind::Enum && member.kind == "variant")
-                    || (symbol.kind == avocet_hir::SymbolKind::Trait && member.kind == "method")
-            })
+            .filter(|member| member.is_pub)
             .collect();
         if !public_members.is_empty() {
             body.push_str("<h3>Members</h3><ul>");
@@ -392,11 +388,7 @@ fn render_llms_module(
         for invariant in &symbol.invariants {
             out.push_str(&format!("\nInvariant: `{invariant}`\n"));
         }
-        for member in symbol.members.iter().filter(|member| {
-            member.signature.starts_with("pub ")
-                || (symbol.kind == avocet_hir::SymbolKind::Enum && member.kind == "variant")
-                || (symbol.kind == avocet_hir::SymbolKind::Trait && member.kind == "method")
-        }) {
+        for member in symbol.members.iter().filter(|member| member.is_pub) {
             out.push_str(&format!("\n- `{}`\n", member.signature));
             for (label, detail) in api_status_lines(symbol.member_api_status.get(&member.name)) {
                 out.push_str(&format!("  {label}{detail}\n"));

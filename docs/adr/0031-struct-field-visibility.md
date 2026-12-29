@@ -3,8 +3,8 @@ title: 구조체의 비공개 필드는 정의 모듈에서만 접근한다
 id: ADR-0031
 type: adr
 status: active
-implementation: not-started
-since: pending
+implementation: verified
+since: v0.1.8
 last-reviewed: 2026-12-30
 related: [RFC-0028, DESIGN-FE-004]
 ---
@@ -13,7 +13,7 @@ related: [RFC-0028, DESIGN-FE-004]
 
 ## Context
 
-구조체 필드에 `pub`을 쓸 수 있지만 컴파일러는 다른 모듈의 접근을 막지 않는다. 다른 모듈이 비공개 필드를 읽고, 바꾸고, 리터럴이나 JSON으로 위조할 수 있어 구조체로 내부 상태를 보호하지 못한다.
+구조체 필드에 `pub`을 쓸 수 있지만, 이 결정 전의 컴파일러는 다른 모듈의 접근을 막지 않았다. 다른 모듈이 비공개 필드를 읽고, 바꾸고, 리터럴이나 JSON으로 위조할 수 있어 구조체로 내부 상태를 보호하지 못했다.
 
 ## Decision
 

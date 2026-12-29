@@ -144,7 +144,7 @@ error[E4011]: Field 'count' of 'app.h.Counter' is private; mark it 'pub' to acce
 
 - **이관:** 공개하려던 필드에는 `pub`을 붙인다. 내부 필드였다면 정의 모듈에 접근 함수나 생성 함수를 추가한다. 의존 패키지의 필드라면 그 패키지를 고쳐야 한다. variant 필드의 `pub`은 진단의 삭제 패치를 적용하거나 직접 지운다. WIT로 내보내는 구조체는 모든 필드에 `pub`을 붙이거나, 내보내지 않도록 구조체의 `pub`을 뺀다.
 - **저장소 영향:** 여러 모듈로 된 `.avo` 예제와 테스트(`examples/packages`, `examples/elm`, `tests/ui/modules`, `tests/workspaces`, `tests/enum`, `tests/aot_error_msg`)를 텍스트로 검색한 결과, 비공개 필드가 있는 `pub struct`는 없었다. Rust 테스트에 포함된 소스와 외부 패키지에 미치는 영향은 구현할 때 전체 테스트로 확인해야 한다.
-  - variant 필드의 `pub`은 `.avo` 파일에는 없고, Rust 테스트에 포함된 소스 두 곳(`packages_docs_registry_and_build_cache_e2e.rs`, `wasm_wit_tests.rs`)에 있다.
+  - variant 필드의 `pub`은 `.avo` 파일에는 없고, Rust 테스트에 포함된 소스 한 곳(`packages_docs_registry_and_build_cache_e2e.rs`)에 있다.
   - WIT 거부로 [`solar`](../../examples/wasm/solar/src/main.avo)와 [`words`](../../examples/wasm/words/src/main.avo) 예제, `tests/wasm`의 `list_push_cow.avo`와 `narrow_boundary.avo`를 고쳐야 한다. `cli_check_target_e2e.rs`처럼 WASM을 검사하는 Rust 테스트의 소스도 고쳐야 한다.
 - **적용 방식:** 경고 기간 없이 한 릴리스에서 바로 오류로 바꾸고 `CHANGELOG`에 이관 방법을 적는다.
 - **이후의 호환성:** 비공개 필드의 이름과 타입은 공개 계약이 아니다. 다만 기본값 없는 비공개 필드를 처음 추가하면 외부 리터럴이 깨지고, 비공개 필드를 처음 추가하면 외부의 JSON 변환과 WIT 내보내기가 깨진다. 필드 타입은 `==` 지원 여부에도 영향을 준다.

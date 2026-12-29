@@ -2,15 +2,15 @@
 // length the other binding still has and the length after the push.
 
 pub struct Bag {
-    items: [i64]
+    pub items: [i64]
 }
 
 pub struct Outer {
-    names: Names
+    pub names: Names
 }
 
 pub struct Names {
-    items: [str]
+    pub items: [str]
 }
 
 pub fn scalar_list() -> i64 {

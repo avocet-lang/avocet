@@ -14,6 +14,9 @@ Release 0.1.8 allows function calls in contract clauses, checks the contracts of
 
 ### Changed
 
+- **Private struct fields ([RFC-0028](docs/rfcs/0028-struct-field-visibility.md)).** This breaks existing code. A struct field without `pub` can be named only in the module that defines the struct. Reading, assigning or initializing it in another module, or converting its struct to or from JSON there, is `E4011`. Mark the field `pub`, or add a function to the defining module.
+- **Private fields in WASM components.** `check` and `build` for `wasm32-wasip2` report `E4017` for an exported struct with a private field, also in a program of one module. Mark every field `pub`, or remove `pub` from a struct that the host does not use.
+- **No `pub` on enum variant fields.** It had no effect and is now `E1020`. Apply the suggested patch or delete it; `avocet fmt` reports the error and does not remove it.
 - **MLIR analysis on request.** `avocet build --release` no longer runs the MLIR analysis behind the `MLIR->LLVM` summary line. `--verbose` runs it and prints the line; `--emit-llvm-ir` still runs it when Cranelift compiles the program. The backend, exit code, and output never depended on it.
 - **Faster Debug builds of long functions.** The Cranelift backend keeps a value that is written once as an SSA value instead of a tracked variable, so the time for a function with many intermediate results no longer grows with the square of its length.
 - **Faster checks of programs with many methods.** The compiler no longer searches every function for each method call, so the time grows with the size of the program instead of its square. `avocet check` of a 40,000-line program with many small types takes a third less time.

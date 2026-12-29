@@ -43,7 +43,8 @@ InvariantClause= "invariant" Expr ;
 
 EnumDecl       = [ "pub" ] "enum" IDENT [ GenericParams ]
                  "{" { Attributes EnumVariant } "}" ;
-EnumVariant    = IDENT [ "(" TypeList ")" | "{" { StructField } "}" ] ;
+EnumVariant    = IDENT [ "(" TypeList ")" | "{" { VariantField } "}" ] ;
+VariantField   = IDENT ":" Type [ "=" Expr ] ;          (* 공개 범위는 enum을 따른다 *)
 
 TraitDecl      = [ "pub" ] "trait" IDENT [ GenericParams ]
                  "{" { Attributes FnSignature } "}" ;

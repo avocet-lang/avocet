@@ -125,6 +125,21 @@ pub fn first(rows: [Row]) -> i64 {   // E4028: `Row` is private
 }
 ```
 
+A struct field without `pub` can be named only in the module that defines the struct (`E4011`). The rule covers reads, assignments, method receivers, `mut` arguments and struct literals. Access depends on the module where the code is written, so an `impl` in another module has no access to private fields. Whole values can be passed, stored and compared with `==` anywhere.
+
+```avocet
+pub struct Counter {
+    count: i64          // named only in this module
+    pub tag: i64 = 0
+}
+```
+
+A struct literal in another module must omit private fields, which take their defaults. If a private field has no default, other modules cannot build the value with a literal (`E4011`), and the defining module provides a function that creates it.
+
+The fields of an enum variant are as visible as the enum and take no `pub` (`E1020`).
+
+A struct that a WASM component exports cannot have private fields (`E4017`), because the host can read and set every field of a WIT record. This applies to each non-generic `pub struct` of the entry module and to the structs of other modules that its public declarations use.
+
 Native builds support calls across package modules. WebAssembly builds currently report a lowering error for those calls.
 
 A function of an `impl` without `self` belongs to the type and is called on it: `Point.origin()`, `lib.Counter.new()`. A call on a value (`p.origin()`), a call of a method with `self` on the type (`Point.moved()`), and a call through a type parameter are `E4008`. The type arguments of a generic type are inferred from the arguments and the expected type, or written after the function name (`Box.empty<i64>()`), those of the type first. A local variable, constant or function with the name of the type hides the type. A function cannot have the name of a variant of its enum (`E4004`). Visibility, default arguments, `await` and contract rules are those of other functions.
@@ -271,7 +286,7 @@ Both limits must be positive. The timeout is in milliseconds and covers the chil
 
 ### JSON (`std.json`)
 
-`encode<T: Serialize>(value: T) -> str` and `decode<T: Deserialize>(text: str) -> Result<T, JsonError>` use type layouts resolved at compile time. `encode` infers `T`, and `decode<T>` takes an explicit type. The compiler derives both marker traits from the type's structure. Generic functions can use these markers as bounds, for example `fn to_json<T: json.Serialize>(value: T) -> str` after `use std.json`.
+`encode<T: Serialize>(value: T) -> str` and `decode<T: Deserialize>(text: str) -> Result<T, JsonError>` use type layouts resolved at compile time. `encode` infers `T`, and `decode<T>` takes an explicit type. The compiler derives both marker traits from the type's structure. Generic functions can use these markers as bounds, for example `fn to_json<T: json.Serialize>(value: T) -> str` after `use std.json`. The call that chooses the converted type must be in a module that can access all of its fields, including those of nested structs (`E4011`). `std.http.get_json<T>` follows the same rule.
 
 The native codec supports unit as `null`, booleans, strings, integers through `i64` and `u32`, floats, lists of scalar values or strings, and tuples of those scalar, string, or list types. String-keyed maps support scalar, string, list, and nested map values, with map integers limited to `i64`. Records support `()`, `bool`, `i64`, `f32`, `f64`, `str`, lists of those scalar types or strings except `()`, and nested records. Records must be concrete and acyclic, with at most eight levels of record nesting. Scalar and scalar-list optionals can be encoded as `null` or their contents. Optional decoding, optional record fields, enums, generic records, callables, and WebAssembly are currently unsupported.
 

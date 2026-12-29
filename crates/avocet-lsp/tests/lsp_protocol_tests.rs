@@ -784,4 +784,9 @@ fn completion_lists_functions_on_the_type_and_methods_on_a_value() {
     assert_eq!(complete("value", &value), ["x", "moved"]);
     let other = "use shapes as sh\nfn f() {\n    let a = sh.Point.@\n}\n";
     assert_eq!(complete("other", other), ["origin"]);
+    // Another module is not offered a private field (RFC-0028).
+    let mixed = "pub struct Mixed { x: i64, pub y: i64 }\nimpl Mixed { pub fn sum(self) -> i64 { return self.x + self.y } }\n";
+    complete("mixed", mixed);
+    let user = "use mixed\nfn f(m: mixed.Mixed) {\n    let a = m.@\n}\n";
+    assert_eq!(complete("user", user), ["y", "sum"]);
 }

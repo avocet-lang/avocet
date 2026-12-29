@@ -786,7 +786,7 @@ fn wasm_enum_constructors_dup_payloads_and_equality_functions_only_borrow() {
 #[test]
 fn wit_private_collisions_do_not_change_export_bytes() {
     let public =
-        "pub struct Row { value: i64 }\npub fn read_row(x: Row) -> i64 { return x.value }\n";
+        "pub struct Row { pub value: i64 }\npub fn read_row(x: Row) -> i64 { return x.value }\n";
     let private = "struct Hidden { ab_c: i64, abC: i64 }\nfn readRow() {}\n";
     let a = compile_mir("same.avo", public);
     let b = compile_mir("same.avo", &format!("{public}{private}"));
@@ -803,7 +803,7 @@ fn wit_private_collisions_do_not_change_export_bytes() {
 #[test]
 fn a_public_trait_method_is_exported_under_its_source_name() {
     let source = "trait Named { fn label(self) -> str }\n\
-                  pub struct Own { id: i64 }\n\
+                  pub struct Own { pub id: i64 }\n\
                   impl Named for Own { pub fn label(self) -> str { return \"own\" } }\n";
     let mir = compile_mir("trait_method.avo", source);
     let report = generate_wit(&mir, &WitOptions::for_module("trait_method")).unwrap();
@@ -818,7 +818,7 @@ fn a_public_trait_method_is_exported_under_its_source_name() {
 
 #[test]
 fn a_public_function_of_a_type_is_exported_with_its_type() {
-    let source = "pub struct Own_er { id: i64 }\n\
+    let source = "pub struct Own_er { pub id: i64 }\n\
                   struct Hidden { id: i64 }\n\
                   impl Own_er {\n\
                       pub fn make(id: i64) -> Own_er { return Own_er { id: id } }\n\
@@ -833,4 +833,37 @@ fn a_public_function_of_a_type_is_exported_with_its_type() {
         .filter(|l| l.contains("func("))
         .collect();
     assert_eq!(functions, ["    own-er-make: func(id: s64) -> own-er;"]);
+}
+
+/// RFC-0028: a WIT record has no private fields.
+#[test]
+fn a_struct_with_a_private_field_is_not_exported() {
+    let errors = |source: &str| -> Vec<(String, bool, String)> {
+        let mir = compile_mir("private_field.avo", source);
+        let found = avocet_codegen_mlir::wit_export_errors(&mir);
+        let generated = generate_wit(&mir, &WitOptions::for_module("private_field"));
+        assert_eq!(generated.is_err(), !found.is_empty(), "{source}");
+        found
+            .into_iter()
+            .map(|e| (e.declaration, e.private_field, e.message))
+            .collect()
+    };
+    // One error for the struct, and none for the functions and structs that use it.
+    let found = errors(
+        "pub struct Row { pub id: i64, key: str }\n\
+         pub struct Page { pub rows: [Row] }\n\
+         pub fn first(p: Page) -> Row? { return none }\n",
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].0.as_str(), found[0].1), ("Row", true));
+    assert!(
+        found[0].2.contains("private field 'key' of 'Row'"),
+        "{found:?}"
+    );
+
+    // The interface holds neither struct, and variant fields are public.
+    let open = "struct Row { id: i64, key: str }\n\
+                pub enum Shape { Rect { w: i64, h: i64 } }\n\
+                pub fn count(n: i64) -> i64 { return [Row { id: n, key: \"\" }].len }\n";
+    assert_eq!(errors(open), []);
 }

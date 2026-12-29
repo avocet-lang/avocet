@@ -1,7 +1,7 @@
 // Word frequency for a terminal (`main`) and for a WebAssembly host (`top_words`).
 pub struct WordCount {
-    word: str
-    count: i64
+    pub word: str
+    pub count: i64
 }
 
 fn words(text: str) -> [str] {

@@ -3031,6 +3031,19 @@ fn wit_export_diagnostics(
     avocet_codegen_mlir::wit::wit_export_errors(mir)
         .into_iter()
         .map(|err| {
+            let (label, title, hint) = if err.private_field {
+                (
+                    "exposes a private field to the host",
+                    "Mark every field 'pub' or keep the struct out of the WIT interface",
+                    "The host can read and set every field of a WIT record. To pass a value that keeps its private fields, convert it to a struct whose fields are all public.",
+                )
+            } else {
+                (
+                    "not supported by target 'wasm32-wasip2'",
+                    "Use a native target or supported WASM constructs",
+                    "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
+                )
+            };
             Diagnostic::builder(
                 avocet_diag::ErrorCode::E4017,
                 format!(
@@ -3041,13 +3054,10 @@ fn wit_export_diagnostics(
             .with_span(source.diagnostic_span(
                 err.span,
                 SpanRole::Primary,
-                Some("not supported by target 'wasm32-wasip2'".to_string()),
+                Some(label.to_string()),
                 true,
             ))
-            .with_patch(Patch::review_unsupported_operation(
-                "Use a native target or supported WASM constructs",
-                "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
-            ))
+            .with_patch(Patch::review_unsupported_operation(title, hint))
             .build()
         })
         .collect()

@@ -1,11 +1,11 @@
 // Values narrower than a word cross the component boundary, and fields that share a name lie at
 // different offsets. The WIT layout and the Avocet layout of each type differ.
 
-pub struct Part { a: i32, b: i32, c: i8, d: i64 }
+pub struct Part { pub a: i32, pub b: i32, pub c: i8, pub d: i64 }
 
-pub struct Head { x: i64, flag: bool }
+pub struct Head { pub x: i64, pub flag: bool }
 
-pub struct Tail { flag: bool, y: i16, x: i64 }
+pub struct Tail { pub flag: bool, pub y: i16, pub x: i64 }
 
 pub enum Step {
     Stop

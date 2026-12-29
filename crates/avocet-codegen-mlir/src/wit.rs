@@ -208,7 +208,41 @@ pub struct WitExportError {
     pub declaration: String,
     pub span: avocet_diag::ByteSpan,
     pub message: String,
+    /// The declaration exposes a private field, which is a choice to make and not a missing
+    /// feature of the target.
+    pub private_field: bool,
 }
+
+impl WitExportError {
+    /// The declaration `name` uses `reason`, a type or a field that [`WitInterface`] rejects.
+    fn uses(name: &str, span: avocet_diag::ByteSpan, reason: &str) -> Self {
+        let private_field = reason.contains(PRIVATE_FIELD);
+        let why = if private_field {
+            "a WIT record cannot hide from the host"
+        } else {
+            "is unsupported by the WebAssembly component ABI"
+        };
+        Self {
+            declaration: name.to_string(),
+            span,
+            message: format!("WIT export '{name}' uses {reason}, which {why}"),
+            private_field,
+        }
+    }
+
+    fn empty(name: &str, span: avocet_diag::ByteSpan, what: &str) -> Self {
+        Self {
+            declaration: name.to_string(),
+            span,
+            message: format!(
+                "WIT export '{name}' is an empty {what}, which is unsupported by the WebAssembly component ABI"
+            ),
+            private_field: false,
+        }
+    }
+}
+
+const PRIVATE_FIELD: &str = "private field '";
 
 /// A name emitted into one WIT namespace and its originating source declaration.
 #[derive(Clone, Debug)]
@@ -244,6 +278,13 @@ fn is_exportable_foreign_struct(s: &HirStruct) -> bool {
             "std.json.JsonError" | "std.process.ProcessOutput"
         )
         && (s.is_pub || builtin_name(&s.name).is_some())
+}
+
+/// Why `s` cannot be a WIT record: a record has no private fields, so a host could read and
+/// forge them (RFC-0028).
+fn private_field_reason(s: &HirStruct) -> Option<String> {
+    let field = s.fields.iter().find(|f| !f.is_pub)?;
+    Some(format!("{PRIVATE_FIELD}{}' of '{}'", field.name, s.name))
 }
 
 fn is_exportable_foreign_enum(e: &HirEnum) -> bool {
@@ -507,58 +548,31 @@ impl<'a> WitInterface<'a> {
 
         for s in &self.local_structs {
             if s.fields.is_empty() {
-                errors.push(WitExportError {
-                    declaration: s.name.clone(),
-                    span: s.span,
-                    message: format!(
-                        "WIT export '{}' is an empty record, which is unsupported by the WebAssembly component ABI",
-                        s.name
-                    ),
-                });
+                errors.push(WitExportError::empty(&s.name, s.span, "record"));
                 invalid_local.insert(s.name.as_str());
                 continue;
             }
             let mut stack = vec![s.name.as_str()];
-            if let Err(reason) = s
-                .fields
-                .iter()
-                .try_for_each(|f| self.validate_ty(&f.ty, &mut stack, &invalid_local, true))
-            {
-                errors.push(WitExportError {
-                    declaration: s.name.clone(),
-                    span: s.span,
-                    message: format!(
-                        "WIT export '{}' uses {reason}, which is unsupported by the WebAssembly component ABI",
-                        s.name
-                    ),
-                });
+            let checked = private_field_reason(s).map_or(Ok(()), Err).and_then(|()| {
+                s.fields
+                    .iter()
+                    .try_for_each(|f| self.validate_ty(&f.ty, &mut stack, &invalid_local, true))
+            });
+            if let Err(reason) = checked {
+                errors.push(WitExportError::uses(&s.name, s.span, &reason));
                 invalid_local.insert(s.name.as_str());
             }
         }
 
         for e in &self.local_enums {
             if e.variants.is_empty() {
-                errors.push(WitExportError {
-                    declaration: e.name.clone(),
-                    span: e.span,
-                    message: format!(
-                        "WIT export '{}' is an empty enum, which is unsupported by the WebAssembly component ABI",
-                        e.name
-                    ),
-                });
+                errors.push(WitExportError::empty(&e.name, e.span, "enum"));
                 invalid_local.insert(e.name.as_str());
                 continue;
             }
             let mut stack = vec![e.name.as_str()];
             if let Err(reason) = self.validate_enum_variants(e, &mut stack, &invalid_local, true) {
-                errors.push(WitExportError {
-                    declaration: e.name.clone(),
-                    span: e.span,
-                    message: format!(
-                        "WIT export '{}' uses {reason}, which is unsupported by the WebAssembly component ABI",
-                        e.name
-                    ),
-                });
+                errors.push(WitExportError::uses(&e.name, e.span, &reason));
                 invalid_local.insert(e.name.as_str());
             }
         }
@@ -576,14 +590,7 @@ impl<'a> WitInterface<'a> {
                 .into_iter()
                 .try_for_each(|ty| self.validate_ty(ty, &mut stack, &invalid_local, false))
             {
-                errors.push(WitExportError {
-                    declaration: f.sig.name.clone(),
-                    span: f.sig.span,
-                    message: format!(
-                        "WIT export '{}' uses {reason}, which is unsupported by the WebAssembly component ABI",
-                        f.sig.name
-                    ),
-                });
+                errors.push(WitExportError::uses(&f.sig.name, f.sig.span, &reason));
             }
         }
 
@@ -602,13 +609,7 @@ impl<'a> WitInterface<'a> {
                 .try_for_each(|ty| self.validate_ty(ty, &mut stack, &invalid_local, false))
             {
                 let decl = format!("{target}.{}", source_method_name(&m.sig.name));
-                errors.push(WitExportError {
-                    declaration: decl.clone(),
-                    span: m.sig.span,
-                    message: format!(
-                        "WIT export '{decl}' uses {reason}, which is unsupported by the WebAssembly component ABI"
-                    ),
-                });
+                errors.push(WitExportError::uses(&decl, m.sig.span, &reason));
             }
         }
 
@@ -768,6 +769,9 @@ impl<'a> WitInterface<'a> {
             }
             if s.fields.is_empty() {
                 return Err(format!("empty record '{name}'"));
+            }
+            if let Some(reason) = private_field_reason(s) {
+                return Err(reason);
             }
             stack.push(key);
             let res = s.fields.iter().try_for_each(|f| {

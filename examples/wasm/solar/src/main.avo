@@ -20,24 +20,24 @@ const SEED: i64 = 20260101
 // `web/wasm-engine.js` reads this record in linear memory: add a field only at the end, and
 // change the offsets there too.
 pub struct World {
-    count: i64
-    steps: i64
+    pub count: i64
+    pub steps: i64
     // What `measure` found: the energy and the z angular momentum of the Sun and the planets,
     // the mean energy of the asteroids per unit mass, and the greatest distance from the origin.
-    energy: f64
-    angular_momentum: f64
-    asteroid_energy: f64
-    max_radius: f64
+    pub energy: f64
+    pub angular_momentum: f64
+    pub asteroid_energy: f64
+    pub max_radius: f64
     // The masses of the Sun and the planets. An asteroid pulls nothing.
-    mass: [f64]
-    x: [f64]
-    y: [f64]
-    z: [f64]
-    vx: [f64]
-    vy: [f64]
-    vz: [f64]
+    pub mass: [f64]
+    pub x: [f64]
+    pub y: [f64]
+    pub z: [f64]
+    pub vx: [f64]
+    pub vy: [f64]
+    pub vz: [f64]
     // x, y and z of each body for the renderer. Only `write_positions` changes them.
-    positions: [f32]
+    pub positions: [f32]
 }
 
 struct Vec3 {

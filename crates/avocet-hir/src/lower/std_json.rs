@@ -93,6 +93,43 @@ impl BodyChecker<'_, '_> {
         }
     }
 
+    /// The path of the first field that a conversion of `ty` reads or writes and this module
+    /// cannot access (`inner.count`). `ty` is a type that [`Self::supports_json`] accepts.
+    pub(super) fn private_json_field(&self, ty: &Ty, active: &mut Vec<String>) -> Option<String> {
+        match ty {
+            Ty::List(elem) | Ty::Optional(elem) => self.private_json_field(elem, active),
+            Ty::Map { value, .. } => self.private_json_field(value, active),
+            Ty::Tuple(elems) => elems
+                .iter()
+                .find_map(|elem| self.private_json_field(elem, active)),
+            Ty::Named { name, .. } if !active.contains(name) => {
+                let (_, fields) = self.lowerer.lookup_struct_info(name)?;
+                active.push(name.clone());
+                let found = fields.iter().find_map(|field| {
+                    if !field.is_accessible(name) {
+                        return Some(field.name.clone());
+                    }
+                    let inner = self.private_json_field(&field.ty, active)?;
+                    Some(format!("{}.{inner}", field.name))
+                });
+                active.pop();
+                found
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn report_private_json_field(&mut self, ty: &Ty, path: &str, span: ByteSpan) {
+        self.lowerer.emit_error(
+            ErrorCode::E4011,
+            format!(
+                "Type '{ty}' cannot be converted to or from JSON here because its field '{path}' is private; convert it in the module that defines the field."
+            ),
+            span,
+            format!("the conversion would access private field '{path}'"),
+        );
+    }
+
     pub(super) fn check_json_call(
         &mut self,
         module: &str,
@@ -158,6 +195,9 @@ impl BodyChecker<'_, '_> {
                 ty: Ty::Error,
                 span,
             };
+        }
+        if let Some(path) = self.private_json_field(value_ty, &mut Vec::new()) {
+            self.report_private_json_field(value_ty, &path, span);
         }
         let ty = if decode {
             let err = if module == "std.json" {

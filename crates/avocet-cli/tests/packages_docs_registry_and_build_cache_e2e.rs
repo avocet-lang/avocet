@@ -120,7 +120,7 @@ pub enum State {
     Ready
     Details {
         /// Result code details.
-        pub code: i64
+        code: i64
     }
 }
 

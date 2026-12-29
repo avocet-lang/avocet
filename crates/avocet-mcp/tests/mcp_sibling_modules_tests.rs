@@ -119,6 +119,28 @@ fn jit_tests_check_invariants_of_imported_structs() {
     }
 }
 
+/// Only the field's `pub` changes, so the exports must differ for the importer to be checked again.
+#[test]
+fn a_changed_field_visibility_is_checked_again() {
+    let mut server = McpServer::new();
+    let mut check = |visibility: &str| {
+        server
+            .tool_check(json!({"files":[
+                {"path":"main.avo","content":
+                    "use helper\npub fn main() { println(helper.make().n) }"},
+                {"path":"helper.avo","content":format!(
+                    "pub struct Counter {{ {visibility}n: i64 }}\npub fn make() -> Counter {{ return Counter {{ n: 1 }} }}"
+                )}
+            ], "include_patches": false}))
+            .unwrap()
+    };
+    assert_eq!(check("pub ")["status"], "ok");
+    let private = check("");
+    assert_eq!(private["diagnostics"][0]["code"], "E4011", "{private}");
+    assert_eq!(private["diagnostics"][0]["spans"][0]["file"], "main.avo");
+    assert_eq!(check("pub ")["status"], "ok");
+}
+
 /// The importer's exports are compared without spans, so a changed value alone must reach it.
 #[test]
 fn a_changed_imported_constant_is_checked_again() {
