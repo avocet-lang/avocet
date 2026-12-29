@@ -1643,6 +1643,16 @@ impl<'a> CfgFnBuilder<'a> {
         }
     }
 
+    /// The operand a branch tests. A bare `none` has no type of its own, so the test reads it
+    /// from a temporary of the type of `expr`.
+    fn tested_operand(&mut self, operand: MirOperand, expr: &MirExpr) -> MirOperand {
+        if matches!(operand, MirOperand::ConstNone) && !self.terminated {
+            self.assign_temp(expr.ty.clone(), MirRvalue::Use(operand), expr.span)
+        } else {
+            operand
+        }
+    }
+
     /// Lowers operands that are all evaluated, left to right, before any of them is used.
     fn lower_operands(&mut self, exprs: &[&MirExpr]) -> Vec<MirOperand> {
         exprs
@@ -2149,6 +2159,7 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return MirOperand::ConstUnit;
                 }
+                let scrutinee = self.tested_operand(scrutinee, left);
                 let some_bb = self.new_block("coalesce.some");
                 let none_bb = self.new_block("coalesce.none");
                 let merge_bb = self.new_block("coalesce.merge");
@@ -2854,6 +2865,7 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return MirOperand::ConstUnit;
                 }
+                let scrutinee = self.tested_operand(scrutinee, inner);
                 let ok_bb = self.new_block("try.ok");
                 let err_bb = self.new_block("try.err");
                 self.set_terminator(MirTerminator::SwitchTry {
@@ -2962,6 +2974,7 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return MirOperand::ConstUnit;
                 }
+                let scr_op = self.tested_operand(scr_op, scrutinee);
                 let scr_op = if matches!(scrutinee.ty, Ty::Tuple(_))
                     && !matches!(scr_op, MirOperand::Place(_))
                 {
@@ -3034,6 +3047,7 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return MirOperand::ConstUnit;
                 }
+                let scr_op = self.tested_operand(scr_op, scrutinee);
                 let result_tmp = if expr.ty != Ty::Unit {
                     Some(self.new_temp(expr.ty.clone()))
                 } else {

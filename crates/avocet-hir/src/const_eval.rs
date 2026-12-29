@@ -17,6 +17,8 @@ pub enum ConstVal {
     F32(f32),
     F64(f64),
     Str(String),
+    /// A value of type `T?`: `none` or `Some(value)`.
+    Optional(Option<Box<ConstVal>>),
 }
 
 fn const_value_text(value: &ConstVal, ty: &Ty) -> String {
@@ -26,6 +28,11 @@ fn const_value_text(value: &ConstVal, ty: &Ty) -> String {
         ConstVal::F32(value) => value.to_string(),
         ConstVal::F64(value) => value.to_string(),
         ConstVal::Str(value) => value.clone(),
+        ConstVal::Optional(None) => "none".into(),
+        ConstVal::Optional(Some(value)) => match ty {
+            Ty::Optional(inner) => const_value_text(value, inner),
+            _ => const_value_text(value, ty),
+        },
     }
 }
 
@@ -217,6 +224,23 @@ pub fn eval_const_expr(
         }
         HirExprKind::BoolLit(b) => Ok(ConstVal::Int(i64::from(*b))),
         HirExprKind::StringLit(s) => Ok(ConstVal::Str(s.clone())),
+        HirExprKind::NoneLit => Ok(ConstVal::Optional(None)),
+        HirExprKind::Call {
+            callee: HirCallee::BuiltinSome,
+            args,
+        } if args.len() == 1 => {
+            let value = eval_const_expr(&args[0], resolve)?;
+            Ok(ConstVal::Optional(Some(Box::new(value))))
+        }
+        HirExprKind::Binary {
+            op: BinaryOp::Coalesce,
+            left,
+            right,
+        } => match eval_const_expr(left, resolve)? {
+            ConstVal::Optional(Some(value)) => Ok(*value),
+            ConstVal::Optional(None) => eval_const_expr(right, resolve),
+            _ => Err("'??' requires an optional constant".to_string().into()),
+        },
         HirExprKind::ConstRef { name, decl_span } => resolve(name, *decl_span)
             .ok_or_else(|| format!("unknown constant '{name}' in const expression").into()),
         HirExprKind::Unary { op, operand } => {
@@ -306,8 +330,9 @@ pub fn eval_const_expr(
                         }
                         BinaryOp::And => i64::from(a != 0 && b != 0),
                         BinaryOp::Or => i64::from(a != 0 || b != 0),
+                        // Evaluated above, before the right operand.
                         BinaryOp::Coalesce => {
-                            return Err("'??' not valid in const".to_string().into());
+                            return Err("'??' requires an optional constant".to_string().into());
                         }
                     }))
                 }
@@ -359,7 +384,7 @@ pub fn eval_const_expr(
                     ConstVal::F64(f) if (0.0..18446744073709551616.0_f64).contains(&f) => {
                         Some(i128::from(f as u64))
                     }
-                    ConstVal::F32(_) | ConstVal::F64(_) | ConstVal::Str(_) => None,
+                    _ => None,
                 };
                 return Ok(ConstVal::Int(checked_const_word(value, expr)?));
             }
@@ -374,7 +399,7 @@ pub fn eval_const_expr(
                     ConstVal::Int(n) => Some(const_integer_value(n, &arg.ty)),
                     ConstVal::F32(f) => Some(i128::from(f as i64)),
                     ConstVal::F64(f) => Some(i128::from(f as i64)),
-                    ConstVal::Str(_) => None,
+                    ConstVal::Str(_) | ConstVal::Optional(_) => None,
                 };
                 return Ok(ConstVal::Int(checked_const_word(value, expr)?));
             }
@@ -615,7 +640,7 @@ pub(crate) fn const_order(consts: &[HirConst]) -> ConstOrder {
 }
 
 /// The value of each constant of `consts`, a list in which every constant follows the ones it
-/// uses. A constant with no scalar or `str` value is left out.
+/// uses. A constant without a value is left out.
 pub fn eval_consts<'a>(
     consts: impl IntoIterator<Item = &'a HirConst>,
 ) -> HashMap<String, ConstVal> {
@@ -675,6 +700,11 @@ pub(crate) fn const_literal(value: &ConstVal, ty: &Ty) -> Option<HirExpr> {
         (ConstVal::F32(n), Ty::F32) => HirExprKind::FloatLit(format!("{n:?}")),
         (ConstVal::F64(n), Ty::F64) => HirExprKind::FloatLit(format!("{n:?}")),
         (ConstVal::Str(s), Ty::Str) => HirExprKind::StringLit(s.clone()),
+        (ConstVal::Optional(None), Ty::Optional(_)) => HirExprKind::NoneLit,
+        (ConstVal::Optional(Some(value)), Ty::Optional(inner)) => HirExprKind::Call {
+            callee: HirCallee::BuiltinSome,
+            args: vec![const_literal(value, inner)?],
+        },
         _ => return None,
     };
     Some(HirExpr {

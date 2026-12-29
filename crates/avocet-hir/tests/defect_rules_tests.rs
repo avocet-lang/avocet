@@ -512,3 +512,16 @@ fn f() -> i64 { return USE }"#,
         rejects(source, code, text);
     }
 }
+
+/// Its value must be known when compiling.
+#[test]
+fn an_optional_constant_is_a_constant() {
+    for (source, code, text) in [(
+        r#"fn g() -> i64 { return 1 }
+const A: i64? = g()"#,
+        "E4007",
+        "",
+    )] {
+        rejects(source, code, text);
+    }
+}

@@ -2587,6 +2587,8 @@ struct BodyChecker<'a, 'b> {
     /// Whether the closure or `async` block being checked takes `return_type` from its own
     /// `return`s, because its context expects no complete type.
     return_open: bool,
+    /// The target of the assignment being checked.
+    assigned: Option<ByteSpan>,
     /// The right operand of the `==` being checked: a comparison does not box values, unlike
     /// the other uses of an expected type.
     compared: Option<ByteSpan>,
@@ -2624,6 +2626,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             lowerer,
             return_type,
             return_open: false,
+            assigned: None,
             compared: None,
             body_returns: false,
             ensures_result: None,
@@ -2778,7 +2781,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 self.validate_const_expr(right);
             }
             HirExprKind::Call {
-                callee: HirCallee::BuiltinCast(_),
+                callee: HirCallee::BuiltinCast(_) | HirCallee::BuiltinSome,
                 args,
             } => {
                 for a in args {
@@ -3004,6 +3007,25 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 args: lowered_args,
             },
             ty: Ty::Unit,
+            span,
+        }
+    }
+
+    /// A use of a constant. The backends keep constants as single words, so an optional one is
+    /// built from its value where it is used. The target of an assignment stays a constant,
+    /// which reports the assignment.
+    fn const_ref(&self, name: String, decl_span: ByteSpan, ty: Ty, span: ByteSpan) -> HirExpr {
+        if matches!(ty, Ty::Optional(_))
+            && self.assigned != Some(span)
+            && let Some(value) = self.lowerer.const_value(&name, decl_span)
+            && let Some(mut literal) = crate::const_eval::const_literal(&value, &ty)
+        {
+            set_literal_span(&mut literal, span);
+            return literal;
+        }
+        HirExpr {
+            kind: HirExprKind::ConstRef { name, decl_span },
+            ty,
             span,
         }
     }
@@ -3313,8 +3335,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::Stmt::Const(c) => {
                 let expected_ty = self.lowerer.resolve_type(&c.ty);
-                let value = self.check_expr(&c.value, Some(&expected_ty));
+                let mut value = self.check_expr(&c.value, Some(&expected_ty));
                 self.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
+                coerce_optional(&mut value, &expected_ty);
                 self.validate_const_initializer(c.name.span, &value);
                 if let Some(scope) = self.local_consts.last_mut() {
                     scope.insert(
@@ -3513,7 +3536,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 HirStmt::Defer { body, span: d.span }
             }
             ast::Stmt::Assign(a) => {
+                self.assigned = Some(a.target.span);
                 let target = self.check_expr(&a.target, None);
+                self.assigned = None;
                 let rhs_hint =
                     if matches!(a.op, ast::AssignOp::ShlAssign | ast::AssignOp::ShrAssign) {
                         None
@@ -4300,14 +4325,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
         if let Some(c) = self.lookup_local_const(&id.name).cloned() {
             self.lowerer.record_definition(id.span, None, c.decl_span);
-            return HirExpr {
-                kind: HirExprKind::ConstRef {
-                    name: id.name.clone(),
-                    decl_span: c.decl_span,
-                },
-                ty: c.ty,
-                span: id.span,
-            };
+            return self.const_ref(id.name.clone(), c.decl_span, c.ty, id.span);
         }
         if id.name == "result"
             && let Some(ty) = &self.ensures_result
@@ -4322,14 +4340,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             self.lowerer.record_definition(id.span, None, c.decl_span);
             self.lowerer
                 .record_api_use(id.span, None, &ApiKey::Const(id.name.clone()));
-            return HirExpr {
-                kind: HirExprKind::ConstRef {
-                    name: id.name.clone(),
-                    decl_span: c.decl_span,
-                },
-                ty: c.ty,
-                span: id.span,
-            };
+            return self.const_ref(id.name.clone(), c.decl_span, c.ty, id.span);
         }
         if let Some(&fn_id) = self.lowerer.fn_map.get(&id.name) {
             let sig = &self.lowerer.fn_sigs[fn_id.0];
@@ -4494,14 +4505,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             &ApiKey::Const(field.name.clone()),
                         );
                     }
-                    return HirExpr {
-                        kind: HirExprKind::ConstRef {
-                            name: format!("{mod_path}.{}", field.name),
-                            decl_span,
-                        },
+                    return self.const_ref(
+                        format!("{mod_path}.{}", field.name),
+                        decl_span,
                         ty,
                         span,
-                    };
+                    );
                 }
                 if let Some((is_pub, sig)) = export.functions.get(&field.name).cloned() {
                     if !is_pub {
@@ -5452,7 +5461,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
             ast::BinaryOp::Coalesce => {
-                let l = self.check_expr(left, None);
+                let mut l = self.check_expr(left, None);
                 let inner_expect = match &l.ty {
                     Ty::Optional(inner) if !inner.is_error() => Some(inner.as_ref()),
                     Ty::Result { ok, .. } if !ok.is_error() => Some(ok.as_ref()),
@@ -5483,6 +5492,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         r.ty.clone()
                     }
                 };
+                // `none ?? 3` takes the type of the optional from the fallback.
+                if matches!(l.kind, HirExprKind::NoneLit) {
+                    refine_branch_ty(&mut l, &Ty::Optional(Box::new(ty.clone())));
+                }
                 HirExpr {
                     kind: HirExprKind::Binary {
                         op,
@@ -8840,6 +8853,14 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
             };
         }
         _ => {}
+    }
+}
+
+/// Places the literal of a constant where the constant is used.
+fn set_literal_span(literal: &mut HirExpr, span: ByteSpan) {
+    literal.span = span;
+    if let HirExprKind::Call { args, .. } = &mut literal.kind {
+        args.iter_mut().for_each(|arg| set_literal_span(arg, span));
     }
 }
 

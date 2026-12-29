@@ -1,6 +1,6 @@
 # Hotfix: 옵션 타입 상수를 만들 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-6` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/const_optional.avo`](../../testset/defects/const_optional.avo)
+케이스: [`testset/defects/const_optional.avo`](../../../testset/defects/const_optional.avo)
 
 ```avocet
 const NO_LIMIT: i64? = none
@@ -84,23 +84,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/const_optional.avo`](../../testset/defects/const_optional.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/const_optional.avo`](../../../testset/defects/const_optional.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 상수 값에 옵션을 추가한다. 지원하지 않기로 하면 `none`도 `E4007`로 거부하고 명세에 상수의 타입을 적는다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 상수 값에 옵션을 추가한다. 지원하지 않기로 하면 `none`도 `E4007`로 거부하고 명세에 상수의 타입을 적는다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a constant holds none” 통과, “a constant wraps a plain value” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `const_optional` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::const_optionals` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+상수 평가에 옵션 값을 추가했다. 백엔드는 상수를 워드 하나로 다루므로 옵션 상수는 쓰는 자리에서 값으로 펼친다. 대입의 대상은 상수로 남겨 `E2042`를 그대로 낸다.
+
+`none` 상수를 `??`나 `match`로 검사하면 여전히 컴파일되지 않았다. 원인은 상수가 아니라 `none ?? 3` 자체였다. 검사 대상이 `none` 리터럴이면 MIR 피연산자에 타입이 없어 네이티브 선택이 거부했다. 이제 식의 타입을 가진 임시 값에서 읽는다. [`const_optionals.avo`](../../../crates/avocet-cli/tests/defect_edges/const_optionals.avo)가 네 백엔드에서 확인한다.
