@@ -117,6 +117,7 @@ Release 0.1.7 completes structural equality on every backend, compiles host Rele
 - **`Duration` arithmetic.** `+`, `-`, `mul`, `abs`, `Instant.plus` and `since` raise `E3021` when the result is outside 64-bit nanoseconds. They wrapped in the JIT and in Debug builds, and `mul` wrapped in Release too.
 - **`time.sec(n)` out of range.** A count that 64-bit nanoseconds cannot hold raises `E3021`. `time.sec(9223372036854775807)` was `-1s`.
 - **`impl<T: Score> Ranked<T>`.** Every method of the impl can use the bound, and calling one checks it. The bound was ignored, and using it was `E4008`.
+- **`T: Display`.** A value of such a type parameter can be printed and interpolated. It was `E4001`.
 
 ## [0.1.6] - 2026-12-25
 

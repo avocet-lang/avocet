@@ -1,0 +1,33 @@
+trait Display {
+    fn show(self) -> str
+}
+
+struct Tag {
+    name: str
+}
+
+impl Display for Tag {
+    fn show(self) -> str { return "#{self.name}" }
+}
+
+struct Shelf<T> {
+    items: [T]
+}
+
+impl<T: Display> Shelf<T> {
+    fn text(self) -> str {
+        let mut out = ""
+        for item in self.items {
+            out += "[{item}]"
+        }
+        return out
+    }
+}
+
+fn pair<T: Display>(first: T, second: T) -> str { return "{first} {second}" }
+
+test "a bound of the impl and of a function" {
+    let shelf = Shelf { items: [Tag { name: "a" }, Tag { name: "b" }] }
+    assert shelf.text() == "[#a][#b]"
+    assert pair(Tag { name: "x" }, Tag { name: "y" }) == "#x #y"
+}

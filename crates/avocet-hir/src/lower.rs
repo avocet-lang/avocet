@@ -2914,36 +2914,35 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
     fn display_show_call(&self, value: HirExpr) -> Option<HirExpr> {
         let type_name = value.ty.named_type_name()?;
-        let has_display = self.lowerer.trait_impls.iter().any(|(target, trait_name)| {
-            target == type_name
-                && trait_name.rsplit('.').next() == Some("Display")
-                && self
-                    .lowerer
-                    .lookup_trait_methods(trait_name)
-                    .is_some_and(|methods| {
-                        methods.iter().any(|method| {
-                            method.name == "show"
-                                && method.params.len() == 1
-                                && method.params[0].is_self
-                                && method.return_type == Ty::Str
-                        })
-                    })
-        });
-        if !has_display {
-            return None;
-        }
-        let method = self
-            .lowerer
-            .type_methods
-            .get(type_name)?
+        let is_show = |sig: &FnSig| {
+            sig.name == "show"
+                && sig.params.len() == 1
+                && sig.params[0].is_self
+                && sig.return_type == Ty::Str
+        };
+        let display_show = |trait_name: &str| {
+            let methods = (trait_name.rsplit('.').next() == Some("Display"))
+                .then(|| self.lowerer.lookup_trait_methods(trait_name))??;
+            methods.into_iter().find(|sig| is_show(sig))
+        };
+        // A type parameter prints when one of its bounds is `Display`.
+        let bound = self
+            .active_generic_bounds
             .iter()
-            .find(|method| {
-                method.sig.name == "show"
-                    && method.sig.params.len() == 1
-                    && method.sig.params[0].is_self
-                    && method.sig.return_type == Ty::Str
-            })?;
-        let is_mut_self = method.sig.params[0].is_mut;
+            .filter(|(param, _)| param == type_name)
+            .find_map(|(_, trait_name)| display_show(trait_name));
+        let is_mut_self = if let Some(sig) = bound {
+            sig.params[0].is_mut
+        } else {
+            let has_display = self.lowerer.trait_impls.iter().any(|(target, trait_name)| {
+                target == type_name && display_show(trait_name).is_some()
+            });
+            if !has_display {
+                return None;
+            }
+            let methods = self.lowerer.type_methods.get(type_name)?;
+            methods.iter().find(|m| is_show(&m.sig))?.sig.params[0].is_mut
+        };
         let span = value.span;
         Some(HirExpr {
             kind: HirExprKind::Call {

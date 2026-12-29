@@ -1,6 +1,6 @@
 # Hotfix: `T: Display` 값을 보간하거나 출력할 수 없음
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-28`
+상태: `completed` | 담당: `Claude` | 작성일: `2026-12-28` | 완료일: `2026-12-29`
 
 심각도: `S4` | 진단 항목: `IMP-2` | 대상: Avocet 0.1.7, Windows x86-64
 
@@ -16,7 +16,7 @@
 
 ### 재현
 
-케이스: [`testset/defects/display_generic_bound.avo`](../../testset/defects/display_generic_bound.avo)
+케이스: [`testset/defects/display_generic_bound.avo`](../../../testset/defects/display_generic_bound.avo)
 
 ```avocet
 trait Display {
@@ -109,23 +109,25 @@ test "workaround" {
 
 ## 관련 계약과 설계
 
-- 명세: [압축 명세](../spec/avocet-spec.md)
-- 기존 회귀 케이스: [`testset/defects/display_generic_bound.avo`](../../testset/defects/display_generic_bound.avo)
+- 명세: [압축 명세](../../spec/avocet-spec.md)
+- 기존 회귀 케이스: [`testset/defects/display_generic_bound.avo`](../../../testset/defects/display_generic_bound.avo)
 
 ## 수정 계획
 
-1. [ ] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
-2. [ ] 타입 매개변수이면 제한에 `Display`가 있는지 확인하고, 트레이트 메서드 호출로 낮춘다.
-3. [ ] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
-4. [ ] 관련 문서와 이 계획의 결과를 갱신한다.
+1. [x] 원인이 소스와 일치하는지 다시 확인하고 다른 백엔드의 영향을 조사한다.
+2. [x] 타입 매개변수이면 제한에 `Display`가 있는지 확인하고, 트레이트 메서드 호출로 낮춘다.
+3. [x] JIT, Debug, LLVM Release, WASM의 결과가 같은지 확인한다.
+4. [x] 관련 문서와 이 계획의 결과를 갱신한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 사례 | `avocet run --offline -- testset/defects` | 컴파일 성공, “a Display bound allows interpolation” 통과 | 미실행 |
-| 관련 회귀 | `avocet run --offline`과 컴파일러 저장소의 테스트 | 기존 케이스 모두 통과 | 미실행 |
+| 재현 사례 | `language_defect_cases_e2e`의 `display_generic_bound` | JIT, Debug, LLVM Release, WASM에서 기대 결과와 일치 | 통과 |
+| 관련 회귀 | `avocet-hir`의 `defect_rules_tests`, `language_defect_cases_e2e`의 `edges::display_bounds` | 모두 통과 | 통과 |
 
 ## 결과
 
-구현 전이다.
+`display_show_call`이 구체 타입의 구현만 찾던 것이 원인이었다. 타입 매개변수이면 그 제약에 `Display`가 있는지 본다. 호출은 단형화가 구체 타입의 `show`로 바꾼다.
+
+[`display_bounds.avo`](../../../crates/avocet-cli/tests/defect_edges/display_bounds.avo)가 `impl`의 제약과 함수의 제약을 네 백엔드에서, [`defect_rules_tests.rs`](../../../crates/avocet-hir/tests/defect_rules_tests.rs)가 다른 제약만 있는 경우의 `E4001`을 확인한다.

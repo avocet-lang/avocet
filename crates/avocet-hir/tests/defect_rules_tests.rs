@@ -586,3 +586,19 @@ fn main() { println("{Box { item: 1 }.rank()}") }"#,
         rejects(source, code, text);
     }
 }
+
+/// Hotfix 13c: another bound does not make a type parameter printable.
+#[test]
+fn only_a_display_bound_allows_interpolation() {
+    for (source, code, text) in [(
+        r#"trait Score {
+    fn score(self) -> i64
+}
+fn text<T: Score>(value: T) -> str { return "{value}" }
+fn main() {}"#,
+        "E4001",
+        "T",
+    )] {
+        rejects(source, code, text);
+    }
+}
