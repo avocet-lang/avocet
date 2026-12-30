@@ -177,7 +177,11 @@ for (const i of [-1n, 2n, 4294967296n, -(1n<<63n), (1n<<63n)-1n]) {
   assert.equal(field('col'), 18);
 }
 traps(() => f.require_positive(0n), 'E3012');
+const boundsLine = f['E3023.index_out_of_bounds.line'].value;
+const boundsCol = f['E3023.index_out_of_bounds.col'].value;
 traps(() => f.div_i32(1, 0), 'E3020');
+assert.equal(f['E3023.index_out_of_bounds.line'].value, boundsLine);
+assert.equal(f['E3023.index_out_of_bounds.col'].value, boundsCol);
 for (const [name, valid, expected, invalid] of [
   ['add_i8', [126, 1], 127, [127, 1]],
   ['sub_u8', [1, 1], 0, [0, 1]],
@@ -722,6 +726,104 @@ pub fn keep_wit_world_valid(value: i64) -> i64 {
             "WASM optional Id execution failed:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+}
+
+/// The trap message must not depend on a well-behaved host: one that takes a byte at a time gets
+/// all of it, and one that fails, writes nothing or claims too much still sees the trap. A pool
+/// whose identities have run out is reached by changing the initial value of their counter.
+#[test]
+fn wasm_trap_messages_do_not_depend_on_the_host() {
+    let src = r#"
+fn shift(n: u64) -> i32 { return i32(1) << n }
+fn main() {
+    let a = Pool.with_capacity<i64>(4)
+    let b = Pool.new<i64>()
+    println(a.len + b.len)
+    println(shift(18446744073709551615))
+}
+"#;
+    let mir = compile_mir("trap_messages.avo", src);
+    let options = MlirLowerOptions {
+        module_name: "trap_messages".into(),
+        include_tests: false,
+    };
+    let report = emit_wasm_component(&mir, &options).expect("WASM lowering");
+    let path =
+        std::env::temp_dir().join(format!("avocet_trap_messages_{}.wasm", std::process::id()));
+    fs::write(&path, &report.binary.core_wasm).unwrap();
+    let run = Command::new("node")
+        .args([
+            "-e",
+            r#"
+const assert = require('node:assert/strict');
+const wasm = require('node:fs').readFileSync(process.argv[1]);
+const run = (binary, take, errno) => {
+  let memory, calls = 0;
+  const text = { 1: '', 2: '' };
+  const fd_write = (fd, iov, count, written) => {
+    const view = new DataView(memory.buffer);
+    assert.equal(count, 1);
+    const [at, len] = [view.getUint32(iov, true), view.getUint32(iov + 4, true)];
+    assert.ok(len > 0 && ++calls < 1000);
+    const n = fd === 1 ? len : take(len);
+    text[fd] += Buffer.from(memory.buffer, at, Math.min(n, len)).toString();
+    view.setUint32(written, n, true);
+    return fd === 1 ? 0 : errno;
+  };
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(binary),
+    { wasi_snapshot_preview1: { fd_write } });
+  memory = instance.exports.memory;
+  let stack = '';
+  try { instance.exports._start(); } catch (error) {
+    assert.ok(error instanceof WebAssembly.RuntimeError, error);
+    stack = error.stack;
+  }
+  return { text, stack, code: instance.exports['avocet.trap.code'].value };
+};
+const shift = 'avocet runtime error: ' +
+  'E3024 invalid_shift_count at 2:41: 18446744073709551615 (u64) for i32 (32-bit operand)\n';
+for (const [take, errno, expected] of [
+  [len => len, 0, shift],
+  [() => 1, 0, shift],
+  [() => 0, 0, ''],
+  [() => 0, 8, ''],
+  [len => len + 1, 0, null],
+]) {
+  const { text, stack, code } = run(wasm, take, errno);
+  if (expected !== null) assert.equal(text[2], expected);
+  assert.equal(text[1], '0\n');
+  assert.ok(stack.includes('E3024: invalid_shift_count'), stack);
+  assert.equal(code, 0);
+}
+// global i64 mut, i64.const 1: the identity of the next pool. 0 means that none is left.
+const counter = Buffer.from([0x7e, 0x01, 0x42, 0x01, 0x0b]);
+const at = wasm.indexOf(counter);
+assert.ok(at > 0 && wasm.indexOf(counter, at + 1) < 0);
+for (const [first, operation] of [[0, 'Pool.with_capacity'], [0x7f, 'Pool.new']]) {
+  const changed = Buffer.from(wasm);
+  changed[at + 3] = first; // 0x7f is -1, the last identity
+  const { text, stack, code } = run(changed, len => len, 0);
+  assert.equal(text[2],
+    `avocet runtime error: E3026 pool_identity_exhausted: ${operation}\n`);
+  assert.ok(stack.includes('E3026: pool_identity_exhausted'), stack);
+  assert.equal(code, 3026);
+}
+"#,
+        ])
+        .arg(&path)
+        .output();
+    fs::remove_file(path).unwrap();
+    match run {
+        Ok(output) => assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        ),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
+        }
+        Err(error) => panic!("Node.js is required: {error}"),
     }
 }
 

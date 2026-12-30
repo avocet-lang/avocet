@@ -42,6 +42,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 - 값을 바꾸는 하강 코드를 추가하면 `cfg/slots.rs`의 `for_each_update`에도 추가한다. 빠뜨리면 `Value` 슬롯의 두 번째 쓰기에서 컴파일러가 중단되고, 지배하지 않는 읽기는 Cranelift 검증기가 거부한다.
 - JIT와 AOT의 관찰 가능한 결과가 같다.
 - JIT 트랩은 진단에 쓸 실행 시점의 값(호출 위치, 리스트 인덱스·길이·위치, 시프트 횟수, `clamp` 경계)을 `Trap` 하나에 담는다. 트랩이 난 스레드가 그 자리에서 담고, 태스크와 테스트의 경계에서는 `Trap` 전체를 넘긴다. 진단은 다른 스레드에서 다른 테스트가 끝난 뒤 만들므로 스레드 지역 상태를 읽지 않는다. [회귀 테스트](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)
+- 수치 트랩 `E3020`, `E3021`, `E3024`, `E3025`의 위치는 함수별 데이터 표에 둔다. 기계어는 트랩 번호로 표를 조회하므로 줄만 이동해도 함수 캐시를 재사용하면서 새 위치를 보고한다. [`trap_sites.rs`](../../../crates/avocet-codegen-cranelift/src/support/trap_sites.rs) · [회귀 테스트](../../../crates/avocet-cli/tests/packages_object_cache_e2e.rs)
 - 지문에는 코드에 영향을 주는 모든 입력이 들어간다. 소스 위치는 들어가지 않는다.
 - 호스트 대상의 `check`, `run`, `build`는 [공통 사전 검사](../../../crates/avocet-codegen-cranelift/src/support/project.rs)에서 모듈별 선택 결과가 안정될 때까지 분석한다. 지원되는 FBIP 경로를 포함해 사용할 수 있는 경로가 없는 본문은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)에 따라 `E4017`로 보고한다.
 

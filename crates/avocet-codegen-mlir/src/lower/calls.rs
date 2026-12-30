@@ -123,7 +123,8 @@ impl FnLowerer<'_> {
         )
     }
 
-    /// Dispatch step 16 (first part): WASM `str`, `Duration`, and `Instant` system methods.
+    /// Dispatch step 16 (first part): WASM number formatting, and `str`, `Duration`, and
+    /// `Instant` system methods.
     ///
     /// Returns `Some(value)` if handled, or `None` if this branch did not handle the call.
     /// `None` does not guarantee that `ops` or `next_ssa` are unchanged; callers must not
@@ -140,6 +141,28 @@ impl FnLowerer<'_> {
                 Self::wasm_method(&self.wasm_named_receivers, callee, args)
             && let Some(ty) = self.place_avo_ty(&receiver)
         {
+            // `u64.to_str()` is `__fmt` with an empty spec; other specs are not lowered yet.
+            let format = match (&ty, method, method_args) {
+                (Ty::F32 | Ty::F64, "__to_fixed", [_]) => Some("avocet.float_to_fixed"),
+                (Ty::U64, "__fmt", [spec]) if matches!(&spec.operand, MirOperand::ConstStr(spec) if spec.is_empty()) => {
+                    Some("avocet.u64_to_str")
+                }
+                _ => None,
+            };
+            if let Some(op_name) = format {
+                let mut operands = vec![self.lower_place_read(&receiver, ops)];
+                if op_name == "avocet.float_to_fixed" {
+                    operands.push(self.lower_operand(&method_args[0].operand, ops));
+                }
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: op_name.into(),
+                    result: Some((res.clone(), MlirType::AvocetStr)),
+                    operands,
+                    attrs: vec![],
+                });
+                return Some((res, MlirType::AvocetStr));
+            }
             let system = match (&ty, method) {
                 (Ty::Str, "starts_with" | "contains") => Some(format!("std.core.string.{method}")),
                 (Ty::Named { name, .. }, _)

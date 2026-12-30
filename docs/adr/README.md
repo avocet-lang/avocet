@@ -36,3 +36,4 @@
 | [0030](0030-trait-contract-inheritance.md) | 트레이트 메서드의 계약을 구현 메서드가 물려받는다 |
 | [0031](0031-struct-field-visibility.md) | 구조체의 비공개 필드는 정의 모듈에서만 접근한다 |
 | [0032](0032-sequential-collection-operations.md) | 리스트 연산은 즉시 평가하고 순차로 실행하며 LANG-2를 계속 보류한다 |
+| [0033](0033-numeric-semantics.md) | 수치 연산의 결과와 트랩을 모든 백엔드에서 같게 정한다 |

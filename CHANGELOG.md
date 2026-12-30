@@ -11,6 +11,8 @@ Release 0.1.8 allows function calls in contract clauses, checks the contracts of
 
 - **Function calls in contract clauses ([RFC-0030](docs/rfcs/0030-contract-clause-calls.md)).** `requires` and `ensures` can call built-in operations and functions without side effects, such as `requires s.starts_with("a")` or `requires positive(n)`, with the same result on every backend. Such clauses passed `check` and then failed to build. Indexing, bitwise operators, `??`, `if`, `match`, enum values with a payload and string interpolation also work. A call that is not allowed reports `E4030` at the call and at its cause.
 - **`return` in closures passed to built-in methods ([RFC-0017](docs/rfcs/0017-functional-iteration-and-early-termination.md)).** A `return` in a closure written inline in `map`, `filter`, `count`, `fold`, `find`, `any`, `all`, `sort_by` or `map_err` ends that call of the closure, as it does in a closure value. It was `E4015`; `?` still is.
+- **Text of every number type in WebAssembly.** `f32`, `f64` and `u64` values can be printed, interpolated and converted with `to_str`, and `to_fixed` works, with the same text as on native targets. These were build errors. A format spec such as `"{x:.2}"` is still `E4017`.
+- **Trap messages in WebAssembly.** A program writes the message of the native executable to standard error before it stops, with the count and types of `E3024`, the bounds of `E3025` and the location of `E3023`. Running out of memory or frame stack is reported too. Only the name of the trap function in the host's backtrace showed the cause before. A module without `main` that prints nothing still has no WASI import and writes no message.
 - **`old(...)` in WebAssembly.** Postconditions that read entry values now compile for `wasm32-wasip2`, and a violated `ensures` traps as `E3013`.
 
 ### Changed
@@ -26,6 +28,8 @@ Release 0.1.8 allows function calls in contract clauses, checks the contracts of
 - **WASM lowering diagnostics.** `build` reports source-located lowering failures like `check`, including AI-JSON and exit code 1 instead of the previous plain error and exit code 2. Internal and tool failures retain their existing handling.
 
 ### Fixed
+
+- **Numeric trap locations.** Runtime messages for `E3020`, `E3021`, `E3024` and `E3025` include the source line and column; shift errors point to the operator.
 
 - **Failed checks in tasks under `avocet test`.** A list index out of range, an invalid shift count, or invalid `clamp` bounds in a spawned task now reports its location and values as outside a task. `E3023` had neither, `E3024` showed the count as `unknown`, and `E3025` showed both bounds as 0.
 - **Iterative release of deep closure and container chains on native targets.** Dropping long chains of closures—directly or interleaved with lists, nested lists, maps, pools, tuples, records, enums, `Option`, or `Result`—no longer overflows the call stack in the JIT, Debug, or LLVM Release. `avocet_closure_drop`, managed-value `avocet_map_drop_v1`, managed-value `avocet_arena_drop`, `avocet_list_drop_closures`, and `avocet_list_drop_with_drop_at` now share the thread-local deferred-drop worklist, preserving FFI pinning, re-entrancy safety, shared ownership, cross-thread release, and a direct path for closures whose captures cannot form a chain.

@@ -379,7 +379,7 @@ fn llvm_traps_report_the_runtime_errors_cranelift_reports() {
     assert_trap_message(
         "overflow",
         "fn add(a: u8, b: u8) -> u8 {\n    return a + b\n}\npub fn main() {\n    println(add(200, 100))\n}\n",
-        "E3021: integer overflow",
+        "E3021: integer overflow at 2:12",
     );
 }
 
@@ -388,8 +388,149 @@ fn llvm_traps_report_the_runtime_errors_cranelift_reports_for_division_by_zero()
     assert_trap_message(
         "division",
         "fn rem(a: i64, b: i64) -> i64 {\n    return a % b\n}\npub fn main() {\n    println(rem(7, 0))\n}\n",
-        "E3020: integer division by zero",
+        "E3020: integer division by zero at 2:16",
     );
+}
+
+#[test]
+fn numeric_shift_location_matches_jit_diagnostic() {
+    let source = "fn shift(n: i64) -> u8 {\n    return u8(1) << n\n}\npub fn main() { println(shift(9)) }\ntest \"shift\" { println(shift(9)) }\n";
+    let dir = scratch("numeric_shift_location");
+    let path = dir.join("shift.avo");
+    fs::write(&path, source).unwrap();
+    let diagnostic = avocet().arg("test").arg(&path).output().unwrap();
+    assert!(!diagnostic.status.success());
+    assert!(text(&diagnostic).contains(":2:18"), "{}", text(&diagnostic));
+    let jit = avocet().arg("run").arg(&path).output().unwrap();
+    assert!(
+        text(&jit).contains("E3024 invalid_shift_count at 2:18"),
+        "{}",
+        text(&jit)
+    );
+    assert_trap_message(
+        "shift_location",
+        source,
+        "E3024 invalid_shift_count at 2:18",
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn numeric_parallel_shift_location_matches_jit_diagnostic() {
+    let source = "use std.par\nfn work() -> [i64] {\n    return par.map([64], |x| 1 << x)\n}\npub fn main() { println(work()[0]) }\ntest \"shift\" { println(work()[0]) }\n";
+    let dir = scratch("numeric_parallel_shift_location");
+    let path = dir.join("shift.avo");
+    fs::write(&path, source).unwrap();
+    let diagnostic = avocet().arg("test").arg(&path).output().unwrap();
+    assert!(!diagnostic.status.success());
+    assert!(text(&diagnostic).contains(":3:32"), "{}", text(&diagnostic));
+    assert_trap_message(
+        "parallel_shift_location",
+        source,
+        "E3024 invalid_shift_count at 3:32",
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn numeric_parallel_division_location_matches_jit_diagnostic() {
+    let source = "use std.par\nfn work() -> [i64] {\n    return par.map([0], |x| 10 / x)\n}\npub fn main() { println(work()[0]) }\ntest \"division\" { println(work()[0]) }\n";
+    let dir = scratch("numeric_parallel_division_location");
+    let path = dir.join("division.avo");
+    fs::write(&path, source).unwrap();
+    let diagnostic = avocet().arg("test").arg(&path).output().unwrap();
+    assert!(!diagnostic.status.success());
+    assert!(text(&diagnostic).contains(":3:34"), "{}", text(&diagnostic));
+    assert_trap_message(
+        "parallel_division_location",
+        source,
+        "E3020: integer division by zero at 3:34",
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn numeric_shift_column_counts_unicode_characters() {
+    let source = "fn shift(n: i64) -> i64 { return (\"한\".len + 1) << n }\npub fn main() { println(shift(64)) }\ntest \"shift\" { println(shift(64)) }\n";
+    let dir = scratch("numeric_unicode_shift_location");
+    let path = dir.join("shift.avo");
+    fs::write(&path, source).unwrap();
+    let diagnostic = avocet().arg("test").arg(&path).output().unwrap();
+    assert!(!diagnostic.status.success());
+    assert!(text(&diagnostic).contains(":1:48"), "{}", text(&diagnostic));
+    assert_trap_message(
+        "unicode_shift_location",
+        source,
+        "E3024 invalid_shift_count at 1:48",
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn numeric_locations_match_jit_for_operations_and_conversions() {
+    let cases = [
+        (
+            "divide",
+            "fn calc(a: i64) -> i64 { return 9 / a }",
+            "calc(0)",
+            "E3020",
+        ),
+        (
+            "overflow",
+            "fn calc(a: i8) -> i8 { return a + 1 }",
+            "calc(127)",
+            "E3021",
+        ),
+        (
+            "convert",
+            "fn calc(a: i64) -> u8 { return u8(a) }",
+            "calc(-1)",
+            "E3021",
+        ),
+        (
+            "negate",
+            "fn calc(a: i8) -> i8 { return -a }",
+            "calc(-128)",
+            "E3021",
+        ),
+        (
+            "compound",
+            "fn calc(a: i8) -> i8 {\n    let mut n: i8 = 127\n    n += a\n    return n\n}",
+            "calc(1)",
+            "E3021",
+        ),
+        (
+            "clamp",
+            "fn calc(a: i64) -> i64 { return a.clamp(9, 2) }",
+            "calc(1)",
+            "E3025",
+        ),
+    ];
+    for (name, function, call, code) in cases {
+        let source = format!(
+            "{function}\npub fn main() {{ println({call}) }}\ntest \"trap\" {{ println({call}) }}\n"
+        );
+        let dir = scratch(&format!("numeric_{name}"));
+        let path = dir.join("case.avo");
+        fs::write(&path, &source).unwrap();
+        let diagnostic = avocet().arg("test").arg(&path).output().unwrap();
+        let output = text(&diagnostic);
+        assert!(
+            !diagnostic.status.success() && output.contains(code),
+            "{output}"
+        );
+        let marker = format!("{}:", path.display());
+        let position = output
+            .lines()
+            .find_map(|line| line.split_once(&marker).map(|(_, pos)| pos.trim()))
+            .expect(&output);
+        assert_trap_message(
+            &format!("numeric_{name}"),
+            &source,
+            &format!(" at {position}"),
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
 }
 
 #[test]

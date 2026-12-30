@@ -590,6 +590,8 @@ pub enum MlirOp {
         cond: MlirValue,
         contract_kind: String,
         expr_text: String,
+        /// Where a numeric check is in the source, once it is known (`trap_site`).
+        site: Option<(u32, u32)>,
     },
     /// `avocet.bounds_check`: Explicit array/slice index bounds check (`0 <= idx < base.len`)
     /// emitted before `index_get`/`index_set` and eliminated when proven safe by `avocet.assume`
@@ -1514,17 +1516,23 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
             cond,
             contract_kind,
             expr_text,
+            site,
         } => match mode {
             MlirPrintMode::Generic => {
+                let mut attrs = vec![
+                    ("contract".to_string(), MlirAttr::Str(contract_kind.clone())),
+                    ("expr".to_string(), MlirAttr::Str(expr_text.clone())),
+                ];
+                if let Some((line, col)) = site {
+                    attrs.push(("line".into(), MlirAttr::Int((*line).into())));
+                    attrs.push(("col".into(), MlirAttr::Int((*col).into())));
+                }
                 print_generic_op(
                     out,
                     "avocet.assert",
                     None,
                     &[(cond.clone(), MlirType::I1)],
-                    &[
-                        ("contract".to_string(), MlirAttr::Str(contract_kind.clone())),
-                        ("expr".to_string(), MlirAttr::Str(expr_text.clone())),
-                    ],
+                    &attrs,
                 );
             }
             MlirPrintMode::Pretty => {

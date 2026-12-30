@@ -25,7 +25,7 @@
 | [RFC-0019](0019-structural-value-comparison.md) | 구조적 비교의 공통 설계 | Accepted | complete | 0.1.7 | [ADR-0021](../adr/0021-structural-value-equality.md) · [설계](../design/mir/value-equality-plan.md) |
 | [RFC-0020](0020-language-attributes.md) | 언어 Attribute | Accepted | complete | 0.1.4 | [ADR-0020](../adr/0020-language-attributes.md) · [설계](../design/frontend/language-attributes.md) |
 | [RFC-0021](0021-memory-exhaustion-optimization-policy.md) | 메모리 자원 고갈에 대한 공통 최적화 정책 | Draft | not-started | 미정 | 없음 |
-| [RFC-0022](0022-unified-numeric-operations-and-arithmetic-semantics.md) | 통합 수치 연산과 산술 의미론 | Accepted | partial | 0.1.4 | [수치 연산 명세](../spec/avocet-spec.ko.md#산술-비트-연산-및-수치-메서드) |
+| [RFC-0022](0022-unified-numeric-operations-and-arithmetic-semantics.md) | 통합 수치 연산과 산술 의미론 | Accepted | partial | 0.1.4 | [ADR-0033](../adr/0033-numeric-semantics.md) · [수치 연산 명세](../spec/avocet-spec.ko.md#산술-비트-연산-및-수치-메서드) |
 | [RFC-0023](0023-pool-id-identity-stability-and-generation-exhaustion.md) | Pool/Id identity 안정성과 generation 소진 정책 | Accepted | complete | 0.1.6 | [ADR-0004](../adr/0004-pool-identity.md) · [설계](../design/memory/pool-and-handle.md) |
 | [RFC-0024](0024-package-resolution-and-update.md) | 패키지 의존성 해석과 업데이트 정책 | Accepted | partial | 0.1.8 | [패키지 관리자 설계](../design/tooling/package-manager.md) |
 | [RFC-0025](0025-unified-value-storage-and-release.md) | 네이티브 값의 저장과 해제 분류 단일화 | Accepted | complete | 0.1.6 | [ADR-0025](../adr/0025-unified-value-storage-and-release.md) · [설계](../design/memory/release-plan.md) |
@@ -45,7 +45,7 @@
 | RFC-0003 | 호스트가 아닌 타깃과 `--emit-obj`의 LLVM 코드 생성 | [타깃 지원표](../reference/target-support.md#실행-방식) |
 | RFC-0005 | CUDA에서 PyTorch DLPack 왕복 검증 | [이기종 실행 구조](../architecture/heterogeneous-computing.md#현재-범위) |
 | RFC-0013 | WASM의 `sort_by` 지원, 취소되는 비교자의 메모리 검증, 전체 릴리스 비교 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
-| RFC-0022 | WASM의 `f32`, `f64`, `u64` 문자열 변환 | [기술 부채](../roadmap/technical-debt.md) |
+| RFC-0022 | `avocet run`과 네이티브·WASM 실행 파일의 수치 트랩 메시지에 소스 위치 표시 | [hotfix](../hotfix/2026-12-30-numeric-trap-source-location.md) |
 | RFC-0024 | SSH와 TLS 검증, LSP와 MCP의 잠금 원인 진단, Windows CI 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#status) |
 
 ## 작성

@@ -27,6 +27,7 @@ use crate::runtime::TrapTable;
 use crate::runtime_abi::RtFuncs;
 use crate::strings::StringSource;
 use crate::support::ownership::MapDescriptorCache;
+use crate::support::trap_sites::attach_trap_sites;
 use crate::support::{
     contracts as jit_contracts, ownership as jit_ownership, unused_loads as jit_unused_loads,
 };
@@ -265,6 +266,9 @@ pub(crate) fn compile_native_cfg_body<M: Module>(
     }
 
     jit_unused_loads::remove_unused_slot_loads(&mut ctx.func);
+    if config.is_aot {
+        attach_trap_sites(module, &mut ctx.func, rt_funcs, traps, &cfg.source, ptr_ty)?;
+    }
     module.define_function(func_id, ctx).map_err(|e| {
         format!(
             "failed to compile native CFG function '{}': {e:?}",

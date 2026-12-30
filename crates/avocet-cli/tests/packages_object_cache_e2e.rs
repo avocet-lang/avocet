@@ -181,6 +181,31 @@ impl Drop for Workspace {
     }
 }
 
+#[test]
+fn numeric_trap_positions_follow_line_edits_without_recompiling() {
+    let ws = Workspace::new("numeric-location");
+    ws.set_api("pub fn shift(n: i64) -> u8 {\n    return u8(1) << n\n}\n");
+    fs::write(
+        ws.root.join("app/src/main.avo"),
+        "use api\nfn main() { println(api.shift(9)) }\n",
+    )
+    .unwrap();
+    let (first, context) = ws.build(&[]);
+    assert!(
+        first.output.contains("E3024 invalid_shift_count at 2:18"),
+        "{context}\n{}",
+        first.output
+    );
+    ws.set_api("\npub fn shift(n: i64) -> u8 {\n    return u8(1) << n\n}\n");
+    let (second, context) = ws.build(&[]);
+    assert_eq!(second.reused, second.defined, "{context}");
+    assert!(
+        second.output.contains("E3024 invalid_shift_count at 3:18"),
+        "{context}\n{}",
+        second.output
+    );
+}
+
 fn assert_edit_steps(label: &str, steps: &[(&str, &str, usize, &str, &str)]) {
     let ws = Workspace::new(label);
     let (clean, context) = ws.build(&[]);

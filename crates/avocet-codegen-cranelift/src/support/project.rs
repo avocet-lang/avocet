@@ -95,6 +95,7 @@ impl NativeInterface {
                     blocks: Vec::new(),
                     elided_rc_pairs: 0,
                     control_flow: Default::default(),
+                    source: Default::default(),
                 },
                 async_sm: None,
             }

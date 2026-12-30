@@ -694,6 +694,7 @@ pub(super) fn emit_par_rvalue<'a>(
                 jit_par::emit_std_par_call(
                     builder,
                     meta,
+                    &cfg.source,
                     rt,
                     ptr_ty,
                     par_name,

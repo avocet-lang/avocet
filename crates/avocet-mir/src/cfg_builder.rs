@@ -4,6 +4,7 @@
 //! contract checks.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use avocet_diag::{ByteSpan, SourceFile};
 use avocet_hir::{
@@ -13,8 +14,8 @@ use avocet_hir::{
 use avocet_parser::{AssignOp, BinaryOp, ContractKind};
 
 use crate::cfg::{
-    BasicBlock, BlockId, ContractCheckKind, InvariantPhase, MirCfgArg, MirCfgBody, MirCfgLocal,
-    MirCfgParam, MirInst, MirOperand, MirPlace, MirRvalue, MirTempInfo, MirTerminator,
+    BasicBlock, BlockId, BodySource, ContractCheckKind, InvariantPhase, MirCfgArg, MirCfgBody,
+    MirCfgLocal, MirCfgParam, MirInst, MirOperand, MirPlace, MirRvalue, MirTempInfo, MirTerminator,
     ParamOwnership, TempId,
 };
 use crate::contracts::{ClauseFn, MirContract};
@@ -69,6 +70,8 @@ struct InlineCall {
 /// Shared program metadata needed while lowering each function/method/test into CFG MIR.
 pub(crate) struct CfgLoweringContext<'a> {
     pub(crate) source: &'a SourceFile,
+    /// `source`, for the bodies to keep.
+    shared_source: Arc<SourceFile>,
     pub(crate) fn_names: Vec<String>,
     pub(crate) structs: &'a [HirStruct],
     pub(crate) enums: &'a [HirEnum],
@@ -96,6 +99,7 @@ impl<'a> CfgLoweringContext<'a> {
         }
         Self {
             source,
+            shared_source: Arc::new(source.clone()),
             fn_names,
             structs,
             enums,
@@ -311,6 +315,7 @@ impl<'a> CfgFnBuilder<'a> {
             blocks: self.blocks,
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: BodySource::new(self.ctx.shared_source.clone()),
         };
         // Only the CFG that code generation gets needs the proof.
         if self.ctx.native_tasks {
@@ -902,10 +907,8 @@ impl<'a> CfgFnBuilder<'a> {
                         };
                         self.ctx
                             .source
-                            .content()
-                            .get(target.span.end..value.span.start)
-                            .and_then(|gap| gap.find(spelling).map(|at| target.span.end + at))
-                            .map_or(*span, |start| ByteSpan::new(start, start + 3))
+                            .operator_span(target.span, value.span, spelling)
+                            .unwrap_or(*span)
                     } else {
                         *span
                     };
@@ -2474,10 +2477,8 @@ impl<'a> CfgFnBuilder<'a> {
                     let spelling = if *op == BinaryOp::Shl { "<<" } else { ">>" };
                     self.ctx
                         .source
-                        .content()
-                        .get(left.span.end..right.span.start)
-                        .and_then(|gap| gap.find(spelling).map(|at| left.span.end + at))
-                        .map_or(expr.span, |start| ByteSpan::new(start, start + 2))
+                        .operator_span(left.span, right.span, spelling)
+                        .unwrap_or(expr.span)
                 } else {
                     expr.span
                 };

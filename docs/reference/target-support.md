@@ -32,7 +32,7 @@
 | `Pool<Id<T>>`, `Pool<Id<T>?>` 원소 | ● | — |
 | 튜플·enum·`Result`의 `Id<T>`, `Id<T>?` | ● | ● |
 | `Pool` generation 소진 slot 폐기와 `E3026` | ● (`E3026`, source span, `kind`/`operation` 포함) | ● (`u32::MAX` slot 폐기, monotonic `u64` pool ID, `avocet.trap.code = 3026`) |
-| 문자열 | ● | ○ 네이티브 `str` 메서드 전체(보간·연결·`split`·`lines`·`chars`·`trim` 계열·`replace`·검색·`slice`·`repeat`·`join`·비교·`to_upper`·`to_lower`·`pad_left`·`pad_right`·`parse_int`·`parse_float`) 지원. `f32`·`f64`·`u64` 형식화·보간과 `to_fixed`·실수 `to_str`는 미지원 |
+| 문자열 | ● | ○ 네이티브 `str` 메서드 전체(보간·연결·`split`·`lines`·`chars`·`trim` 계열·`replace`·검색·`slice`·`repeat`·`join`·비교·`to_upper`·`to_lower`·`pad_left`·`pad_right`·`parse_int`·`parse_float`) 지원. 명시적 형식 지정(`"{x:.2}"`)은 미지원 |
 | 제네릭 | ● | ○ 직접·제네릭 트레이트 메서드(`mut self`·다중 바운드 포함)와 제네릭 `impl` 지원. 제네릭 타입의 WIT 노출은 미지원 |
 | 계약 | ● | ○ 아래 설명 참고 |
 | 구조적 `==`/`!=` | ● | ● |
@@ -77,8 +77,8 @@ Map 밖의 값 저장도 같은 방식의 행렬로 검증한다([`memory_storag
 
 WASM 열은 0.1.1 이후 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 검증한 결과다. 소스 위치를 찾을 수 있는 미지원 하강과 WIT 컴포넌트 ABI가 실을 수 없는 공개 시그니처 타입은 `build --target=wasm32-wasip2`와 `check --target wasm32-wasip2` 모두 소스 위치와 함께 `E4017`(human·AI-JSON)로 보고한다. WIT 공개 이름 충돌은 두 명령에서 `E4027`로 진단한다([WASM 설계](../design/codegen/wasm.md#interfaces-and-contracts)). 소스 위치가 없는 내부 오류와 도구 실패는 별도 오류로 남는다. `--target`을 생략한 `check`는 호스트 네이티브 타깃을 검사한다.
 
-WASM의 트랩은 소스 위치와 진단 필드 없이 실행을 중단한다. `requires`·`assert` 위반(`E3012`), `ensures` 위반(`E3013`), 구조체 불변식 위반(`E3014`), 0으로 나누기(`E3020`), 정수 오버플로(`E3021`), 경계 초과(`E3023`), 잘못된 시프트 횟수(`E3024`), 잘못된 `clamp` 경계(`E3025`), 없는 Map 키(`E3099`)는 코드 이름을 가진 함수에서 종료하므로 호스트 backtrace로 코드를 확인할 수 있다. `E3014`와 `E3023`은 트랩 코드를 전역에 남기며, `E3023`은 실패한 값과 위치도 남긴다. 안전하게 하강하지 못하는 불변식 조건은 빌드 전에 거부한다. [기술 부채](../roadmap/technical-debt.md)
+WASM의 트랩은 네이티브 실행 파일과 같은 메시지를 표준 오류에 쓰고 실행을 중단한다. 예를 들어 잘못된 시프트는 `avocet runtime error: E3024 invalid_shift_count at 2:18: 9 (i64) for u8 (8-bit operand)`다. 네이티브 메시지 끝의 `(trap_id=…, call_site=…)`는 없다. 소스 위치는 수치 트랩(`E3020`, `E3021`, `E3024`, `E3025`)과 경계 초과(`E3023`)에 있다. `main`과 `print`가 없는 라이브러리 모듈은 WASI를 요구하지 않도록 메시지를 쓰지 않으며, 호스트 backtrace의 함수 이름과 코어 모듈의 전역으로 코드를 확인한다. 안전하게 하강하지 못하는 불변식 조건은 빌드 전에 거부한다. [WASM 트랩 진단](../design/codegen/wasm.md#wasm-트랩-진단)
 
-WASM의 RFC-0022 수치 연산은 모든 정수 폭의 검사 산술, `~`·`&`·`^`·`|`·`<<`·`>>`와 복합 대입, `abs`·`min`·`max`·`clamp`, 부동소수점 `sqrt`, 부동소수점 산술·비교와 특수값, `i64`·`u64`·`f32`·`f64`를 포함한 명시적 변환이 네이티브와 같은 결과와 트랩 코드를 낸다. `f32`·`f64`·`u64`의 출력과 보간, `to_fixed`, 실수 `to_str`는 빌드 오류로 거부한다.
+WASM의 RFC-0022 수치 연산은 모든 정수 폭의 검사 산술, `~`·`&`·`^`·`|`·`<<`·`>>`와 복합 대입, `abs`·`min`·`max`·`clamp`, 부동소수점 `sqrt`, 부동소수점 산술·비교와 특수값, `i64`·`u64`·`f32`·`f64`를 포함한 명시적 변환이 네이티브와 같은 결과와 트랩 코드를 낸다. 모든 수치 타입의 출력과 보간, `to_str`, `to_fixed`의 문자열도 네이티브와 같다. 보간의 명시적 형식 지정(`"{x:.2}"`, `"{n:5}"`)은 모든 타입에서 빌드 오류로 거부한다.
 
 백엔드별 이유는 [LLVM](../design/codegen/llvm.md), [WASM](../design/codegen/wasm.md) 설계에 있다.

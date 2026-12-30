@@ -9,11 +9,30 @@ use super::layout::int_signed;
 use super::slots::{EntryFrame, place_root_slot};
 use super::{Displaced, FnLowerer, ty_to_mlir};
 use crate::dialect::{MlirAttr, MlirOp, MlirType};
+use crate::trap_site::set_trap_sites;
 
 impl FnLowerer<'_> {
     /// Lowers one MIR instruction. `async_sleep_state` numbers the suspension points of the
     /// whole function.
     pub(super) fn lower_inst(
+        &mut self,
+        cfg: &MirCfgBody,
+        inst: &MirInst,
+        entry_frame: &EntryFrame,
+        async_sleep_state: &mut i64,
+        ops: &mut Vec<MlirOp>,
+    ) {
+        let first = ops.len();
+        self.lower_inst_ops(cfg, inst, entry_frame, async_sleep_state, ops);
+        if let MirInst::Assign { span, .. }
+        | MirInst::CompoundAssign { span, .. }
+        | MirInst::Eval { span, .. } = inst
+        {
+            set_trap_sites(&mut ops[first..], || cfg.source.site(*span));
+        }
+    }
+
+    fn lower_inst_ops(
         &mut self,
         cfg: &MirCfgBody,
         inst: &MirInst,

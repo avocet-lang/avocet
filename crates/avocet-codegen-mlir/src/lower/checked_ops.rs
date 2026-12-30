@@ -116,6 +116,7 @@ impl FnLowerer<'_> {
             cond: valid,
             contract_kind: "integer_overflow".into(),
             expr_text: format!("result fits {target}"),
+            site: None,
         });
     }
 
@@ -162,6 +163,7 @@ impl FnLowerer<'_> {
             cond: fits,
             contract_kind: "integer_overflow".into(),
             expr_text: format!("result fits {target}"),
+            site: None,
         });
     }
 

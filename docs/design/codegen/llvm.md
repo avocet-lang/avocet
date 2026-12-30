@@ -13,6 +13,9 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 ## Overview
 
+수치 트랩의 소스 위치는 MIR 본문의 원본 소스와 연산 범위에서 계산해 LLVM 트랩 호출에 전달한다. `std.par`의 중첩 식은 각 연산의 위치를 보존한다. [구현](../../../crates/avocet-codegen-mlir/src/trap_site.rs) · [회귀 테스트](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)
+
+
 호스트 네이티브 실행 파일의 Release 빌드는 [ADR-0026](../../adr/0026-strict-llvm-release-policy-and-async-lowering.md)에 따라 기본적으로 모든 구체 함수를 LLVM `-O3`로 컴파일한다(fail-closed). LLVM 도구가 없거나 LLVM으로 하강할 수 없는 함수가 있으면 종료 코드 `2`와 함께 원인·설치 안내를 보고하며 실패한다. 명시적으로 `--allow-cranelift-fallback`을 전달한 경우에만 함수 단위로 LLVM과 Cranelift를 섞어(또는 LLVM 부재 시 전체 Cranelift로) 링크한다.
 
 ## Invariants

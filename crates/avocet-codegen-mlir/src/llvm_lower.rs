@@ -35,6 +35,8 @@ use crate::hot_opt::func_has_bool_attr;
 use crate::noalias::{
     NoAliasStats, apply_mvs_noalias_attributes, param_has_bool_attr, param_ownership,
 };
+use crate::trap_site::{TrapSite, trap_site};
+use avocet_rt::aot::AotTrapKind;
 
 static LLVM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -63,7 +65,8 @@ pub(crate) fn word_stride(attrs: &[(String, MlirAttr)]) -> bool {
         && find_int_attr(attrs, "elem_size").is_none_or(|size| size == 8)
 }
 
-fn integer_type_code(ty: &str) -> i64 {
+/// The number of a numeric type in the trap messages of the native and the WASM runtime.
+pub(crate) fn numeric_type_code(ty: &str) -> i64 {
     match ty {
         "i8" => 1,
         "i16" => 2,
@@ -1278,6 +1281,8 @@ struct LlvmIrEmitter {
     c_abi: Option<avocet_ffi::avocet_abi::Target>,
     fn_sigs: HashMap<String, (Vec<String>, String)>,
     tmp_seq: usize,
+    /// The position of the operation being emitted, for a numeric trap.
+    trap_site: TrapSite,
     assume_count: usize,
     bounds_trap_count: usize,
     in_async_poll: bool,
@@ -1318,6 +1323,7 @@ impl LlvmIrEmitter {
             c_abi: None,
             fn_sigs,
             tmp_seq: 0,
+            trap_site: (0, 0),
             assume_count: 0,
             bounds_trap_count: 0,
             in_async_poll: false,
@@ -2369,6 +2375,7 @@ impl LlvmIrEmitter {
         remap: &mut HashMap<String, String>,
     ) {
         for op in ops {
+            self.trap_site = trap_site(op);
             match op {
                 MlirOp::ConstInt { result, value, ty } => {
                     let ity = mlir_ty_to_llvm_ir(ty);
@@ -7320,6 +7327,27 @@ entry:
         }
     }
 
+    /// The call that raises `trap`, an operand of `avocet_aot_trap`. A numeric trap also reports
+    /// the position of the current operation.
+    fn trap_call(&mut self, trap: i64) -> String {
+        const SHIFT: i64 = AotTrapKind::InvalidShiftCount.with_id(0);
+        const CLAMP: i64 = AotTrapKind::InvalidClampBounds.with_id(0);
+        if matches!(
+            trap,
+            DIVISION_BY_ZERO_TRAP | INTEGER_OVERFLOW_TRAP | SHIFT | CLAMP
+        ) {
+            self.decls
+                .insert("declare void @avocet_aot_trap_at(i32, i32, i32) noreturn".into());
+            let (line, col) = self.trap_site;
+            let code = trap >> 32;
+            format!("call void @avocet_aot_trap_at(i32 {code}, i32 {line}, i32 {col})")
+        } else {
+            self.decls
+                .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+            format!("call void @avocet_aot_trap(i64 {trap})")
+        }
+    }
+
     fn emit_trap_unless(
         &mut self,
         out: &mut String,
@@ -7327,15 +7355,14 @@ entry:
         code: i64,
         cur_label: &mut String,
     ) {
-        self.decls
-            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+        let trap = self.trap_call(code);
         let id = self.tmp_seq;
         self.tmp_seq += 1;
         let ok = format!("check_ok_{id}");
         let fail = format!("check_fail_{id}");
         let _ = writeln!(
             out,
-            "  br i1 {cond}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_aot_trap(i64 {code})\n  unreachable\n{ok}:"
+            "  br i1 {cond}, label %{ok}, label %{fail}\n{fail}:\n  {trap}\n  unreachable\n{ok}:"
         );
         *cur_label = ok;
     }
@@ -7431,9 +7458,7 @@ entry:
             let fail = format!("clamp_fail_{id}");
             self.decls
                 .insert("declare void @avocet_record_clamp_context(i64, i64, i64)".into());
-            self.decls
-                .insert("declare void @avocet_aot_trap(i64) noreturn".into());
-            let code = integer_type_code(value_type);
+            let code = numeric_type_code(value_type);
             let record_bits = |this: &mut Self, out: &mut String, item: &str, suffix: &str| {
                 if *mlir_ty == MlirType::F64 {
                     let bits = this.fresh(&format!("clamp_{suffix}_bits"));
@@ -7453,10 +7478,10 @@ entry:
             };
             let lo_bits = record_bits(self, out, lo, "lo");
             let hi_bits = record_bits(self, out, hi, "hi");
-            let trap = avocet_rt::aot::AotTrapKind::InvalidClampBounds.with_id(0);
+            let trap = self.trap_call(AotTrapKind::InvalidClampBounds.with_id(0));
             let _ = writeln!(
                 out,
-                "  br i1 {valid}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_clamp_context(i64 {lo_bits}, i64 {hi_bits}, i64 {code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:"
+                "  br i1 {valid}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_clamp_context(i64 {lo_bits}, i64 {hi_bits}, i64 {code})\n  {trap}\n  unreachable\n{ok}:"
             );
             *cur_label = ok;
         }
@@ -7518,14 +7543,12 @@ entry:
         let fail = format!("shift_fail_{id}");
         self.decls
             .insert("declare void @avocet_record_shift_context(i64, i64, i64, i64)".into());
-        self.decls
-            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
-        let count_code = integer_type_code(count_ty);
-        let value_code = integer_type_code(value_ty);
-        let trap = avocet_rt::aot::AotTrapKind::InvalidShiftCount.with_id(0);
+        let count_code = numeric_type_code(count_ty);
+        let value_code = numeric_type_code(value_ty);
+        let trap = self.trap_call(AotTrapKind::InvalidShiftCount.with_id(0));
         let _ = writeln!(
             out,
-            "  br i1 {valid}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_shift_context(i64 {rhs}, i64 {value_code}, i64 {count_code}, i64 {width})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:"
+            "  br i1 {valid}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_shift_context(i64 {rhs}, i64 {value_code}, i64 {count_code}, i64 {width})\n  {trap}\n  unreachable\n{ok}:"
         );
         *cur_label = ok;
         let shift = self.fresh("shift_value");
@@ -7680,8 +7703,7 @@ entry:
         cur_label: &mut String,
         remap: &HashMap<String, String>,
     ) {
-        self.decls
-            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+        let trap = self.trap_call(trap);
         let c = self.resolve_val(cond, remap);
         let id = self.tmp_seq;
         self.tmp_seq += 1;
@@ -7689,7 +7711,7 @@ entry:
         let fail = format!("assert_fail_{id}");
         let _ = writeln!(
             out,
-            "  br i1 {c}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:"
+            "  br i1 {c}, label %{ok}, label %{fail}\n{fail}:\n  {trap}\n  unreachable\n{ok}:"
         );
         *cur_label = ok;
     }
