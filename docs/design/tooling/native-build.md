@@ -248,7 +248,7 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 
 | 플랫폼 | 처음 빌드 | 적중 |
 | --- | --- | --- |
-| Windows 11, MSVC 14.44, SDK 10.0.26100 | 415 ms | 66 ms |
+| Windows 11, MSVC 14.52, SDK 10.0.26100 | 415 ms | 66 ms |
 | Linux(WSL), GCC 13.3 | 257 ms | 11 ms |
 
 ## Testing and Verification
