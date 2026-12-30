@@ -96,8 +96,8 @@
 - [ ] 개발 트리의 링커가 빌드 프로필로 런타임을 고른다(`TOOL-1`·`TOOL-2` 측정의 선행 작업).
 - [x] [RFC-0030](../rfcs/0030-contract-clause-calls.md)에 따라 계약식에서 순수한 내장 연산과 부작용 없는 함수의 호출을 [지원한다](../hotfix/completed/2026-12-26-contract-clause-calls.md).
 - [x] [RFC-0028](../rfcs/0028-struct-field-visibility.md)에 따라 다른 모듈의 비공개 구조체 필드 접근을 [거부한다](../design/frontend/struct-field-visibility.md).
-- [ ] [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md)에서 정한 리스트 연산의 평가 순서와 조기 종료 계약을 모든 백엔드의 회귀 테스트로 검증한다(`LANG-8`).
-- [ ] 같은 RFC에 따라 인라인 클로저의 `return`을 클로저 값과 같게 지원한다(`LANG-9`).
+- [x] [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md)에서 정한 리스트 연산의 평가 순서와 조기 종료 계약을 모든 백엔드의 [회귀 테스트](../../crates/avocet-cli/tests/language_list_evaluation_e2e.rs)로 검증한다(`LANG-8`).
+- [x] 같은 RFC에 따라 인라인 클로저의 `return`을 클로저 값과 같게 [지원한다](../../crates/avocet-cli/tests/language_closure_return_e2e.rs)(`LANG-9`).
 - 작업 순서: TOOL-5 → TOOL-1·TOOL-2 → TOOL-3 → 릴리스 검증. 체크섬 수정도 릴리스 검증보다 먼저 끝낸다.
 - 근거: [TOOL-1~3·TOOL-5·LANG-8·LANG-9](#작업-정의-및-완료-조건).
 - 구현 계획과 검증 기준: [0.1.8 일정](schedule-0.1.8.md) 및 [패키지 관리자 설계](../design/tooling/package-manager.md).

@@ -16,16 +16,16 @@ expression: report
       "code": "E4015",
       "severity": "error",
       "category": "closure_control_flow",
-      "message": "'return' and '?' cannot be used inside a closure passed to a collection method; the closure body is inlined into the enclosing function.",
+      "message": "'?' cannot be used inside a closure passed to a collection method.",
       "spans": [
         {
           "role": "primary",
           "file": "tests/ui/fail_hir/err_std_core_methods.avo",
-          "line": 10,
+          "line": 17,
           "col_start": 21,
           "col_end": 26,
           "snippet": "let ys = xs.map(|x| {",
-          "label": "compute the value without leaving the closure, or use a 'for' loop"
+          "label": "handle the error with 'match', or use a 'for' loop"
         }
       ]
     },
@@ -39,7 +39,7 @@ expression: report
         {
           "role": "primary",
           "file": "tests/ui/fail_hir/err_std_core_methods.avo",
-          "line": 21,
+          "line": 28,
           "col_start": 14,
           "col_end": 26,
           "snippet": "return s.to_uppercase()",
@@ -57,9 +57,9 @@ expression: report
           "edits": [
             {
               "file": "tests/ui/fail_hir/err_std_core_methods.avo",
-              "line_start": 21,
+              "line_start": 28,
               "col_start": 14,
-              "line_end": 21,
+              "line_end": 28,
               "col_end": 26,
               "replacement": "to_upper"
             }
@@ -77,7 +77,7 @@ expression: report
         {
           "role": "primary",
           "file": "tests/ui/fail_hir/err_std_core_methods.avo",
-          "line": 26,
+          "line": 33,
           "col_start": 15,
           "col_end": 21,
           "snippet": "return xs.length()",
@@ -95,9 +95,9 @@ expression: report
           "edits": [
             {
               "file": "tests/ui/fail_hir/err_std_core_methods.avo",
-              "line_start": 26,
+              "line_start": 33,
               "col_start": 15,
-              "line_end": 26,
+              "line_end": 33,
               "col_end": 21,
               "replacement": "len"
             }
@@ -115,7 +115,7 @@ expression: report
         {
           "role": "primary",
           "file": "tests/ui/fail_hir/err_std_core_methods.avo",
-          "line": 31,
+          "line": 38,
           "col_start": 15,
           "col_end": 21,
           "snippet": "return ps.sorted()",
@@ -133,7 +133,7 @@ expression: report
         {
           "role": "primary",
           "file": "tests/ui/fail_hir/err_std_core_methods.avo",
-          "line": 36,
+          "line": 43,
           "col_start": 13,
           "col_end": 22,
           "snippet": "return \"{name:+5} {n:q}\"",
@@ -151,7 +151,7 @@ expression: report
         {
           "role": "primary",
           "file": "tests/ui/fail_hir/err_std_core_methods.avo",
-          "line": 36,
+          "line": 43,
           "col_start": 23,
           "col_end": 28,
           "snippet": "return \"{name:+5} {n:q}\"",

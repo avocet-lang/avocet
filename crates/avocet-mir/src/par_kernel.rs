@@ -1249,6 +1249,7 @@ impl LoopBuilder<'_> {
             ty: tail.as_ref().map_or(Ty::Unit, |tail| tail.ty.clone()),
             tail_expr: tail.map(Box::new),
             span: self.span,
+            ends_return: false,
         }
     }
 
@@ -1828,6 +1829,7 @@ fn instantiate_template(
                 tail_expr: Some(Box::new(expanded)),
                 ty: ty.clone(),
                 span: call_span,
+                ends_return: false,
             }),
             ty,
             span: call_span,
@@ -1839,25 +1841,10 @@ fn instantiate_template(
 // Early `return` normalization for scalar kernel functions
 // ---------------------------------------------------------------------------------------------
 
-fn block_contains_return(block: &MirBlock) -> bool {
-    let mut found = false;
-    visit_block_stmts(block, &mut |stmt| {
-        found |= matches!(stmt, MirStmt::Return { .. });
-    });
-    found
-}
-
-fn expr_contains_return(expr: &MirExpr) -> bool {
-    let block = MirBlock {
-        stmts: Vec::new(),
-        tail_expr: Some(Box::new(expr.clone())),
-        ty: expr.ty.clone(),
-        span: expr.span,
-    };
-    block_contains_return(&block)
-}
-
 fn block_always_returns(block: &MirBlock) -> bool {
+    if block.ends_return {
+        return false;
+    }
     for stmt in &block.stmts {
         match stmt {
             MirStmt::Return { .. } => return true,
@@ -1896,6 +1883,7 @@ fn prepend_stmt(stmt: MirStmt, expr: MirExpr, ret_ty: &Ty, span: ByteSpan) -> Mi
                 tail_expr: Some(Box::new(expr)),
                 ty: ret_ty.clone(),
                 span,
+                ends_return: false,
             }),
             ty: ret_ty.clone(),
             span,
@@ -1911,6 +1899,7 @@ fn expr_as_block(expr: MirExpr, ret_ty: &Ty, span: ByteSpan) -> MirBlock {
             tail_expr: Some(Box::new(expr)),
             ty: ret_ty.clone(),
             span,
+            ends_return: false,
         },
     }
 }
@@ -1932,7 +1921,7 @@ fn normalize_block_with_cont(
 
     let Some((first, rest)) = stmts.split_first() else {
         if let Some(tail_expr) = tail {
-            if !expr_contains_return(tail_expr) {
+            if !tail_expr.leaves_function() {
                 return Ok(match cont {
                     None => tail_expr.clone(),
                     Some(next) => prepend_stmt(
@@ -1955,7 +1944,7 @@ fn normalize_block_with_cont(
             normalize_block_with_cont(rest, tail, cont, ret_ty, block_span, budget)
         }
         MirStmt::Return { value: Some(v), .. } => {
-            if expr_contains_return(v) {
+            if v.leaves_function() {
                 normalize_returning_expr(v, None, ret_ty, budget)
             } else {
                 Ok(v.clone())
@@ -1969,7 +1958,7 @@ fn normalize_block_with_cont(
             value,
             span,
         } => {
-            if !expr_contains_return(value) {
+            if !value.leaves_function() {
                 let next = normalize_block_with_cont(rest, tail, cont, ret_ty, block_span, budget)?;
                 return Ok(prepend_stmt(
                     MirStmt::Let {
@@ -1988,10 +1977,10 @@ fn normalize_block_with_cont(
                 then_branch,
                 else_branch: Some(else_expr),
             } = &value.kind
-                && !expr_contains_return(condition)
+                && !condition.leaves_function()
             {
                 let next = normalize_block_with_cont(rest, tail, cont, ret_ty, block_span, budget)?;
-                if block_always_returns(then_branch) && !expr_contains_return(else_expr) {
+                if block_always_returns(then_branch) && !else_expr.leaves_function() {
                     let then_v = normalize_block_with_cont(
                         &then_branch.stmts,
                         then_branch.tail_expr.as_deref(),
@@ -2020,7 +2009,7 @@ fn normalize_block_with_cont(
                         span: value.span,
                     });
                 }
-                if expr_always_returns(else_expr) && !block_contains_return(then_branch) {
+                if expr_always_returns(else_expr) && !then_branch.leaves_function() {
                     let then_val = MirExpr {
                         kind: MirExprKind::Block(then_branch.clone()),
                         ty: then_branch.ty.clone(),
@@ -2053,7 +2042,7 @@ fn normalize_block_with_cont(
             ))
         }
         MirStmt::Expr(expr) => {
-            if !expr_contains_return(expr) {
+            if !expr.leaves_function() {
                 let next = normalize_block_with_cont(rest, tail, cont, ret_ty, block_span, budget)?;
                 return Ok(prepend_stmt(
                     MirStmt::Expr(expr.clone()),
@@ -2110,7 +2099,7 @@ fn normalize_returning_expr(
             then_branch,
             else_branch,
         } => {
-            if expr_contains_return(condition) {
+            if condition.leaves_function() {
                 return Err(KernelFnRejection::Loop(
                     "'return' inside 'if' condition".to_string(),
                 ));
@@ -2125,7 +2114,7 @@ fn normalize_returning_expr(
             )?;
             let else_expr = match else_branch {
                 Some(eb) => {
-                    if expr_contains_return(eb) {
+                    if eb.leaves_function() {
                         normalize_returning_expr(eb, cont, ret_ty, budget)?
                     } else if let MirExprKind::Block(b) = &eb.kind {
                         normalize_block_with_cont(
@@ -2331,6 +2320,7 @@ fn remap_block(
             .map(|e| Box::new(remap_expr(e, map, span_override))),
         ty: block.ty.clone(),
         span: span_override.unwrap_or(block.span),
+        ends_return: block.ends_return,
     }
 }
 

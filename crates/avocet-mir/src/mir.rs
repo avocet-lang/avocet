@@ -158,6 +158,78 @@ pub struct MirBlock {
     pub tail_expr: Option<Box<MirExpr>>,
     pub ty: Ty,
     pub span: ByteSpan,
+    /// The body of a closure expanded in place that contains a `return`: a `return` in it, but
+    /// not one in a nested block of this kind, ends this block with the returned value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ends_return: bool,
+}
+
+impl MirBlock {
+    /// Whether a `return` in this block, at any depth, leaves the function. One in the body of a
+    /// closure expanded in place ends that body instead.
+    pub(crate) fn leaves_function(&self) -> bool {
+        !self.ends_return
+            && (self.stmts.iter().any(MirStmt::leaves_function)
+                || self
+                    .tail_expr
+                    .as_deref()
+                    .is_some_and(MirExpr::leaves_function))
+    }
+}
+
+impl MirStmt {
+    pub(crate) fn leaves_function(&self) -> bool {
+        match self {
+            Self::Return { .. } => true,
+            Self::Let { value, .. } | Self::Defer { body: value, .. } | Self::Expr(value) => {
+                value.leaves_function()
+            }
+            Self::Assign { target, value, .. } => {
+                target.leaves_function() || value.leaves_function()
+            }
+            Self::Assert {
+                condition, message, ..
+            } => {
+                condition.leaves_function()
+                    || message.as_ref().is_some_and(MirExpr::leaves_function)
+            }
+            Self::While {
+                condition, body, ..
+            } => condition.leaves_function() || body.leaves_function(),
+            Self::For { plan, body, .. } => {
+                let mut leaves = body.leaves_function();
+                plan.visit_exprs(|expr| leaves |= expr.leaves_function());
+                leaves
+            }
+            Self::Const(_) => false,
+        }
+    }
+}
+
+impl MirExpr {
+    pub(crate) fn leaves_function(&self) -> bool {
+        match &self.kind {
+            // Its `return` ends the async block.
+            MirExprKind::AsyncBlock(_) => false,
+            MirExprKind::Block(block) => block.leaves_function(),
+            MirExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                condition.leaves_function()
+                    || then_branch.leaves_function()
+                    || else_branch.as_deref().is_some_and(Self::leaves_function)
+            }
+            _ => {
+                let mut leaves = false;
+                crate::ffi_safety::visit_children(self, &mut |child| {
+                    leaves |= child.leaves_function();
+                });
+                leaves
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

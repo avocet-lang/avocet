@@ -11,9 +11,9 @@
 //!   rewritten into plain loops over the list, with the closure body inlined. They cost nothing
 //!   beyond a hand-written loop and run unchanged on every backend (Cranelift, MLIR, WASM).
 //!
-//! Closures passed to expanded methods must be closure literals or function names. Because the
-//! body is inlined into the caller, `return` and `?` inside it are rejected (`E4015`): they would
-//! leave the enclosing function instead of the closure.
+//! A `return` in an inlined closure body ends that call only, as in a closure value: the body
+//! becomes a block that `return` leaves ([`HirBlock::ends_return`]). `?` is rejected (`E4015`,
+//! RFC-0017).
 
 use ast::{AssignOp, BinaryOp, UnaryOp};
 use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, Patch, SpanRole};
@@ -409,6 +409,7 @@ impl B {
             tail_expr: tail.map(Box::new),
             ty,
             span: self.span,
+            ends_return: false,
         }
     }
     fn block_expr(self, stmts: Vec<HirStmt>, tail: HirExpr) -> HirExpr {
@@ -471,78 +472,108 @@ impl B {
     }
 }
 
-/// `true` if `e` contains `return` or `?` outside nested closures.
-fn escapes_closure(e: &HirExpr) -> bool {
-    fn block(b: &HirBlock) -> bool {
-        b.stmts.iter().any(stmt) || b.tail_expr.as_deref().is_some_and(escapes_closure)
+/// What can end a closure call before the end of its body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    Return,
+    Try,
+}
+
+impl Exit {
+    /// Whether `e`, the body of a closure or a part of it, contains such an exit of that closure.
+    /// One in a nested closure or `async` block ends that instead.
+    fn is_in(self, e: &HirExpr) -> bool {
+        match &e.kind {
+            HirExprKind::Try(inner) => self == Self::Try || self.is_in(inner),
+            HirExprKind::Block(b) => self.is_in_block(b),
+            HirExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.is_in(condition)
+                    || self.is_in_block(then_branch)
+                    || else_branch.as_deref().is_some_and(|e| self.is_in(e))
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                self.is_in(scrutinee)
+                    || arms.iter().any(|a| {
+                        self.is_in(&a.body) || a.guard.as_ref().is_some_and(|g| self.is_in(g))
+                    })
+            }
+            HirExprKind::Unary { operand, .. } => self.is_in(operand),
+            HirExprKind::Binary { left, right, .. } => self.is_in(left) || self.is_in(right),
+            HirExprKind::Call { callee, args } => {
+                let in_callee = match callee {
+                    HirCallee::Method { receiver, .. }
+                    | HirCallee::BuiltinClamp(receiver)
+                    | HirCallee::BuiltinFloatUnary(_, receiver)
+                    | HirCallee::BuiltinFloatMinMax { receiver, .. }
+                    | HirCallee::Dynamic(receiver) => self.is_in(receiver),
+                    _ => false,
+                };
+                in_callee || self.is_in_any(args)
+            }
+            HirExprKind::Field { base, .. } | HirExprKind::Old { inner: base, .. } => {
+                self.is_in(base)
+            }
+            HirExprKind::Index { base, index } => self.is_in(base) || self.is_in(index),
+            HirExprKind::ListLit(items) | HirExprKind::TupleLit(items) => self.is_in_any(items),
+            HirExprKind::MapLit(entries) => entries
+                .iter()
+                .any(|en| self.is_in(&en.key) || self.is_in(&en.value)),
+            HirExprKind::StructLit { fields, .. } => fields.iter().any(|f| self.is_in(&f.value)),
+            HirExprKind::StringInterp(parts) => parts.iter().any(|p| match p {
+                HirStringPart::Expr { expr, .. } => self.is_in(expr),
+                HirStringPart::Literal(_) => false,
+            }),
+            HirExprKind::Lambda { .. }
+            | HirExprKind::AsyncBlock(_)
+            | HirExprKind::IntLit(_)
+            | HirExprKind::FloatLit(_)
+            | HirExprKind::StringLit(_)
+            | HirExprKind::BoolLit(_)
+            | HirExprKind::NoneLit
+            | HirExprKind::Local(_)
+            | HirExprKind::ConstRef { .. }
+            | HirExprKind::FnRef(_)
+            | HirExprKind::ResultRef
+            | HirExprKind::EnumVariant { .. }
+            | HirExprKind::Error => false,
+        }
     }
-    fn stmt(s: &HirStmt) -> bool {
+
+    fn is_in_any(self, exprs: &[HirExpr]) -> bool {
+        exprs.iter().any(|e| self.is_in(e))
+    }
+
+    fn is_in_block(self, b: &HirBlock) -> bool {
+        // The `return`s of a closure expanded in the body end that closure.
+        !(self == Self::Return && b.ends_return)
+            && (b.stmts.iter().any(|s| self.is_in_stmt(s))
+                || b.tail_expr.as_deref().is_some_and(|e| self.is_in(e)))
+    }
+
+    fn is_in_stmt(self, s: &HirStmt) -> bool {
         match s {
-            HirStmt::Return { .. } => true,
-            HirStmt::Let { value, .. } => escapes_closure(value),
+            HirStmt::Return { value, .. } => {
+                self == Self::Return || value.as_ref().is_some_and(|e| self.is_in(e))
+            }
             HirStmt::Const(_) => false,
             HirStmt::Assert {
                 condition, message, ..
-            } => escapes_closure(condition) || message.as_ref().is_some_and(escapes_closure),
+            } => self.is_in(condition) || message.as_ref().is_some_and(|e| self.is_in(e)),
             HirStmt::While {
                 condition, body, ..
-            } => escapes_closure(condition) || block(body),
-            HirStmt::For { plan, body, .. } => plan.any_expr(escapes_closure) || block(body),
-            HirStmt::Defer { body, .. } => escapes_closure(body),
-            HirStmt::Assign { target, value, .. } => {
-                escapes_closure(target) || escapes_closure(value)
+            } => self.is_in(condition) || self.is_in_block(body),
+            HirStmt::For { plan, body, .. } => {
+                plan.any_expr(|e| self.is_in(e)) || self.is_in_block(body)
             }
-            HirStmt::Expr(e) => escapes_closure(e),
+            HirStmt::Assign { target, value, .. } => self.is_in(target) || self.is_in(value),
+            HirStmt::Let { value, .. }
+            | HirStmt::Defer { body: value, .. }
+            | HirStmt::Expr(value) => self.is_in(value),
         }
-    }
-    match &e.kind {
-        HirExprKind::Try(_) => true,
-        HirExprKind::Lambda { .. } => false,
-        HirExprKind::Block(b) | HirExprKind::AsyncBlock(b) => block(b),
-        HirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            escapes_closure(condition)
-                || block(then_branch)
-                || else_branch.as_deref().is_some_and(escapes_closure)
-        }
-        HirExprKind::Match { scrutinee, arms } => {
-            escapes_closure(scrutinee)
-                || arms.iter().any(|a| {
-                    escapes_closure(&a.body) || a.guard.as_ref().is_some_and(escapes_closure)
-                })
-        }
-        HirExprKind::Unary { operand, .. } => escapes_closure(operand),
-        HirExprKind::Binary { left, right, .. } => escapes_closure(left) || escapes_closure(right),
-        HirExprKind::Call { callee, args } => {
-            let callee_escapes = match callee {
-                HirCallee::Method { receiver, .. } => escapes_closure(receiver),
-                HirCallee::BuiltinClamp(receiver) => escapes_closure(receiver),
-                HirCallee::BuiltinFloatUnary(_, receiver) => escapes_closure(receiver),
-                HirCallee::BuiltinFloatMinMax { receiver, .. } => escapes_closure(receiver),
-                HirCallee::Dynamic(inner) => escapes_closure(inner),
-                _ => false,
-            };
-            callee_escapes || args.iter().any(escapes_closure)
-        }
-        HirExprKind::Field { base, .. } | HirExprKind::Old { inner: base, .. } => {
-            escapes_closure(base)
-        }
-        HirExprKind::Index { base, index } => escapes_closure(base) || escapes_closure(index),
-        HirExprKind::ListLit(items) | HirExprKind::TupleLit(items) => {
-            items.iter().any(escapes_closure)
-        }
-        HirExprKind::MapLit(entries) => entries
-            .iter()
-            .any(|en| escapes_closure(&en.key) || escapes_closure(&en.value)),
-        HirExprKind::StructLit { fields, .. } => fields.iter().any(|f| escapes_closure(&f.value)),
-        HirExprKind::StringInterp(parts) => parts.iter().any(|p| match p {
-            crate::hir::HirStringPart::Expr { expr, .. } => escapes_closure(expr),
-            crate::hir::HirStringPart::Literal(_) => false,
-        }),
-        _ => false,
     }
 }
 
@@ -1097,13 +1128,13 @@ impl BodyChecker<'_, '_> {
             }
         };
         if let HirExprKind::Lambda { body, .. } = &f.kind
-            && escapes_closure(body)
+            && Exit::Try.is_in(body)
         {
             self.lowerer.emit_error(
                 ErrorCode::E4015,
-                "'return' and '?' cannot be used inside a closure passed to a collection method; the closure body is inlined into the enclosing function.",
+                "'?' cannot be used inside a closure passed to a collection method.",
                 f.span,
-                "compute the value without leaving the closure, or use a 'for' loop",
+                "handle the error with 'match', or use a 'for' loop",
             );
         }
         (f, ret)
@@ -1139,7 +1170,11 @@ impl BodyChecker<'_, '_> {
                     .zip(args)
                     .map(|(p, a)| b.let_(p.local_id, a))
                     .collect();
-                b.block_expr(stmts, body.as_ref().clone())
+                let mut call = b.block_expr(stmts, body.as_ref().clone());
+                if let HirExprKind::Block(block) = &mut call.kind {
+                    block.ends_return = Exit::Return.is_in(body);
+                }
+                call
             }
             HirExprKind::FnRef(id) => b.e(
                 HirExprKind::Call {
@@ -1172,15 +1207,13 @@ impl BodyChecker<'_, '_> {
     ) -> HirExpr {
         let b = B { span };
         if let HirExprKind::Lambda { body, .. } = &f.kind
-            && escapes_closure(body)
+            && Exit::Try.is_in(body)
         {
             self.lowerer.emit_error(
                 ErrorCode::E4015,
-                format!(
-                    "'return' and '?' cannot be used inside a closure passed to '{method}'; the closure body is inlined into the enclosing function."
-                ),
+                format!("'?' cannot be used inside a closure passed to '{method}'."),
                 f.span,
-                "compute the value without leaving the closure, or use 'match'",
+                "handle the error with 'match'",
             );
         }
         let call = |x: HirExpr, ret: &Ty| Self::apply(b, &f, vec![x], ret);

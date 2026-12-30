@@ -461,6 +461,7 @@ impl BodyChecker<'_, '_> {
                 tail_expr: None,
                 ty: ty.clone(),
                 span,
+                ends_return: false,
             }),
             ty,
             span,

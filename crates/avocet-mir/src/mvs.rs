@@ -263,6 +263,7 @@ impl<'a> MirBuilder<'a> {
             tail_expr,
             ty: block.ty.clone(),
             span: block.span,
+            ends_return: block.ends_return,
         }
     }
 

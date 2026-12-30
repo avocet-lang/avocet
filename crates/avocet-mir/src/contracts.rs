@@ -336,6 +336,7 @@ impl ClauseBuilder<'_> {
                 ty: ty.clone(),
                 span: value.span,
                 tail_expr: Some(Box::new(value)),
+                ends_return: false,
             },
         });
         ClauseFn {

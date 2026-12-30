@@ -2468,6 +2468,7 @@ impl<'a> Lowerer<'a> {
                 tail_expr: Some(Box::new(value)),
                 ty: request.ty,
                 span: request.expr.span,
+                ends_return: false,
             },
             sig,
         }
@@ -3958,6 +3959,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 tail_expr: Some(Box::new(value)),
                 ty: ty.clone(),
                 span,
+                ends_return: false,
             }),
             ty,
             span,
@@ -4109,6 +4111,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             tail_expr,
             ty,
             span: block.span,
+            ends_return: false,
         }
     }
 
@@ -9704,6 +9707,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 }
 
 fn block_always_returns(block: &HirBlock) -> bool {
+    // Its `return` ends the block, and the enclosing body goes on.
+    if block.ends_return {
+        return false;
+    }
     for stmt in &block.stmts {
         match stmt {
             HirStmt::Return { .. } => return true,
@@ -9800,7 +9807,8 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
     let diverges = expr_always_returns(expr);
     expr.ty = ty.clone();
     match &mut expr.kind {
-        HirExprKind::Block(block) => refine_block_ty(block, ty),
+        // The values its `return`s give have the type of the block too, so it is boxed whole.
+        HirExprKind::Block(block) if !block.ends_return => refine_block_ty(block, ty),
         HirExprKind::If {
             then_branch,
             else_branch: Some(else_branch),

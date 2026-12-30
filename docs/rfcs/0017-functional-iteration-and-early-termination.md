@@ -17,7 +17,7 @@ source 평가, snapshot/COW, 원소 빌림과 정리는 [RFC-0018](0018-common-i
 
 `break`와 `continue`는 반복문에서 흔하고 읽기 쉬운 제어 흐름을 제공하지만, 추가 CFG 경로와 각 경로의 `defer` 및 소유권 정리를 요구한다. 반대로 `find`, `any`, `all` 같은 목적형 연산은 일부 탐색과 조건 검사를 더 직접적으로 표현할 수 있다.
 
-기존 리스트 API는 `map`, `filter`, `any`, `all`, `find`, `count`, `fold`를 제공한다. 기존 구현은 인라인 클로저의 `return`과 `?`를 제한하지만 클로저 값에서는 허용한다. 이 RFC는 두 종류의 클로저에 동일한 지역 종료 의미론을 적용한다. 다만 인라인 클로저의 `?` 지원은 [보류한다](#첫-오류에서-반복-종료-보류).
+기존 리스트 API는 `map`, `filter`, `any`, `all`, `find`, `count`, `fold`를 제공한다. 이 RFC 이전의 구현은 인라인 클로저의 `return`과 `?`를 제한하지만 클로저 값에서는 허용한다. 이 RFC는 두 종류의 클로저에 동일한 지역 종료 의미론을 적용한다. 다만 인라인 클로저의 `?` 지원은 [보류한다](#첫-오류에서-반복-종료-보류).
 
 `std.par`는 별도의 데이터 병렬 API다. 제안된 연산이 이 API들을 중복하지 않고 어떤 사용 사례를 보완할지 정해야 한다. 특히 함수형 연산이 중첩 루프, 임의의 상태 변경, 자원 정리와 함께 쓰이는 모든 `break`·`continue`를 대체한다고 가정해서는 안 된다.
 
@@ -75,7 +75,7 @@ let signs = xs.map(|x| {
 })
 ```
 
-같은 규칙을 클로저를 받는 다른 내장 메서드(`sort_by`, `Result`와 옵션의 `map`, `Result`의 `map_err`)에도 적용한다. 현재 이 메서드들의 인라인 클로저는 `return`을 `E4015`로 거부하므로 구현을 바꿔야 한다. 구현할 때까지 `E4015`를 유지하고, 명세는 구현과 같은 커밋에서 고친다.
+같은 규칙을 클로저를 받는 다른 내장 메서드(`sort_by`, `Result`와 옵션의 `map`, `Result`의 `map_err`)에도 적용한다. 하강 방식은 [IterationPlan 설계](../design/mir/iteration-plan.md#exit-cleanup)에 있다.
 
 ### 첫 오류에서 반복 종료 보류
 
@@ -156,4 +156,8 @@ enum FoldStep<T> {
 - 힙 원소와 힙 상태를 쓰는 정상·조기 종료 경로를 엄격 할당 감사로 검사한다.
 - JIT, Cranelift Debug, 실제 LLVM Release와 WASM의 출력이 같아야 한다. WASM에서는 지원하는 연산만 비교한다.
 
-2026-12-30에 Linux x86-64에서 임시 프로그램으로 네 실행 경로를 비교했다. 구현하지 않은 `return`을 빼면 계약과 다른 결과는 없었다. 이 비교는 저장소의 회귀 테스트가 아니므로 완료 근거로 쓰지 않는다. `await`는 회귀 테스트([`async_inline_closure_await_e2e.rs`](../../crates/avocet-cli/tests/async_inline_closure_await_e2e.rs))로 검증했다. 나머지 항목에서 지금 있는 테스트는 결과 값([`std_core_collections.avo`](../../tests/ui/pass/std_core_collections.avo))과 `any`·`all`의 원본 변경([`predicate_receivers.avo`](../../crates/avocet-cli/tests/defect_edges/predicate_receivers.avo))을 다룬다.
+다음 회귀 테스트가 Linux x86-64의 JIT, Cranelift Debug, 실제 LLVM Release와 Wasmtime에서 위 항목을 검사한다. 네이티브 실행은 엄격 할당 감사를 켠다. `sort_by`와 `task.sleep_ms`는 WASM이 지원하지 않아 네이티브에서만 비교한다.
+
+- [`language_list_evaluation_e2e.rs`](../../crates/avocet-cli/tests/language_list_evaluation_e2e.rs): 호출 순서와 횟수, 조기 종료, 원본 변경, 중첩, `mut` 변수, `fold` 상태, `Result` 원소, 트랩
+- [`language_closure_return_e2e.rs`](../../crates/avocet-cli/tests/language_closure_return_e2e.rs): 인라인 클로저와 클로저 값의 `return` 비교, `defer`, 비동기 코드와 취소, 계약식, 인라인 `?`의 `E4015`
+- [`async_inline_closure_await_e2e.rs`](../../crates/avocet-cli/tests/async_inline_closure_await_e2e.rs): 인라인 클로저의 `await`, `E4018`과 `E4017`. JIT, Debug를 쓰는 `avocet test`, LLVM Release와 WASM에서 검사한다.

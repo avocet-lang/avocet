@@ -396,6 +396,20 @@ fn with_loop(xs: [Rec]) -> [Rec] {
     })
 }
 
+fn with_returns(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| {
+        if a.key != b.key {
+            return a.key < b.key
+        }
+        for tag in a.tags {
+            if tag == b.name {
+                return true
+            }
+        }
+        return false
+    })
+}
+
 fn nested(xs: [Rec]) -> [Rec] {
     return xs.sort_by(|a, b| {
         let p = a.tags.sort_by(|x, y| x < y)
@@ -435,6 +449,7 @@ fn never(xs: [str]) -> [str] {
         ("by_function", 1),
         ("by_two_keys", 1),
         ("with_loop", 1),
+        ("with_returns", 1),
         ("nested", 3),
         ("with_effects", 1),
         ("repeated", 2),

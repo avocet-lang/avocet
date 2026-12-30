@@ -1386,6 +1386,7 @@ mod direct_verification_tests {
             tail_expr: None,
             ty: cfg.return_type.clone(),
             span: ByteSpan::default(),
+            ends_return: false,
         };
         MirProgram {
             imports: Vec::new(),
@@ -1657,6 +1658,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
                 tail_expr: None,
                 ty: Ty::I64,
                 span: ByteSpan::default(),
+                ends_return: false,
             },
             cfg: callee_cfg,
             async_sm: None,

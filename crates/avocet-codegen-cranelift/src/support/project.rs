@@ -84,6 +84,7 @@ impl NativeInterface {
                     tail_expr: None,
                     ty: Ty::Unit,
                     span: ByteSpan::default(),
+                    ends_return: false,
                 },
                 cfg: MirCfgBody {
                     name: f.cfg.name.clone(),

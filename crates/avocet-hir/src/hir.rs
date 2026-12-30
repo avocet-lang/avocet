@@ -529,6 +529,10 @@ pub struct HirBlock {
     pub tail_expr: Option<Box<HirExpr>>,
     pub ty: Ty,
     pub span: ByteSpan,
+    /// The body of a closure expanded in place that contains a `return`: a `return` in it, but
+    /// not one in a nested block of this kind, ends this block with the returned value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ends_return: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

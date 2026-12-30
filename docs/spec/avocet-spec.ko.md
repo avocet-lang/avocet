@@ -222,7 +222,7 @@ while n > 0 { n -= 1 }
 
 ### 기본 라이브러리 (`std.core`, `std.collections`, `std.arena`, `std.fs`, `std.path`, `std.time`, `std.env`, `std.io`, `std.process`)
 
-내장 메서드는 `use` 없이 쓴다. `value.clone()`은 모든 값 타입에서 독립된 값을 반환하며, 타입이 직접 선언한 `clone`이 있으면 그 메서드를 호출한다. 리스트 `push`, `pop`, `insert`, `remove`, `clear`는 copy-on-write로 수신자를 변경한다. 요소를 제거한 `pop()`과 `remove(index)`는 `Some(value)`를 반환하고, 빈 리스트이거나 범위 밖 index면 `none`을 반환한다. `insert(index, value)`는 `0..=len`를 허용하며 범위 밖에서는 트랩을 발생시킨다. `clear()`는 unit을 반환한다. 이 메서드는 Cranelift JIT, Cranelift Debug/AOT, LLVM Release와 WASM에서 지원한다. 다른 리스트 메서드는 새 값을 반환한다. `map`, `filter`, `count`, `fold`는 트랩이나 관찰된 태스크 취소로 실행이 끝나지 않는 한 모든 원소를 방문하고, `find`, `any`, `all`은 결과가 정해지는 첫 원소에서 멈춘다. 이 메서드들은 즉시 리스트 순서대로 실행하며 방문한 원소마다 클로저를 정확히 한 번 호출한다. 빈 리스트에서 `map`과 `filter`는 `[]`, `count`는 `0`, `find`는 `none`, `any`는 `false`, `all`은 `true`, `fold`는 초깃값을 반환한다. `fold`는 각 호출의 결과를 다음 호출의 누적 상태로 넘기고 마지막 상태를 반환한다. 클로저가 원본 변수를 바꿔도 순회하는 원소, 순서와 길이는 달라지지 않는다. 호출 안에 직접 쓴 클로저는 감싼 함수의 지역 변수를 읽고 `mut` 변수를 바꿀 수 있으며, 바꾼 값은 다음 호출과 메서드 이후의 코드에서 보인다. 감싼 코드가 `await`를 쓸 수 있는 곳에서는 클로저도 쓸 수 있고, 한 호출이 끝난 뒤에 다음 원소를 처리한다. `return`이나 `?`는 쓸 수 없다(`E4015`). 없는 메서드를 호출하면 `E4008`이 나며, 다른 언어에서 흔히 쓰는 이름(`length` → `len`, `to_uppercase` → `to_upper`)에는 안전한 이름 변경 패치가 붙습니다.
+내장 메서드는 `use` 없이 쓴다. `value.clone()`은 모든 값 타입에서 독립된 값을 반환하며, 타입이 직접 선언한 `clone`이 있으면 그 메서드를 호출한다. 리스트 `push`, `pop`, `insert`, `remove`, `clear`는 copy-on-write로 수신자를 변경한다. 요소를 제거한 `pop()`과 `remove(index)`는 `Some(value)`를 반환하고, 빈 리스트이거나 범위 밖 index면 `none`을 반환한다. `insert(index, value)`는 `0..=len`를 허용하며 범위 밖에서는 트랩을 발생시킨다. `clear()`는 unit을 반환한다. 이 메서드는 Cranelift JIT, Cranelift Debug/AOT, LLVM Release와 WASM에서 지원한다. 다른 리스트 메서드는 새 값을 반환한다. `map`, `filter`, `count`, `fold`는 트랩이나 관찰된 태스크 취소로 실행이 끝나지 않는 한 모든 원소를 방문하고, `find`, `any`, `all`은 결과가 정해지는 첫 원소에서 멈춘다. 이 메서드들은 즉시 리스트 순서대로 실행하며 방문한 원소마다 클로저를 정확히 한 번 호출한다. 빈 리스트에서 `map`과 `filter`는 `[]`, `count`는 `0`, `find`는 `none`, `any`는 `false`, `all`은 `true`, `fold`는 초깃값을 반환한다. `fold`는 각 호출의 결과를 다음 호출의 누적 상태로 넘기고 마지막 상태를 반환한다. 클로저가 원본 변수를 바꿔도 순회하는 원소, 순서와 길이는 달라지지 않는다. 호출 안에 직접 쓴 클로저는 감싼 함수의 지역 변수를 읽고 `mut` 변수를 바꿀 수 있으며, 바꾼 값은 다음 호출과 메서드 이후의 코드에서 보인다. 감싼 코드가 `await`를 쓸 수 있는 곳에서는 클로저도 쓸 수 있고, 한 호출이 끝난 뒤에 다음 원소를 처리한다. 클로저의 `return`은 호출 안에 직접 쓴 클로저와 클로저 값에서 모두 그 클로저의 현재 호출만 끝낸다. 호출 안에 직접 쓴 클로저에는 `?`를 쓸 수 없다(`E4015`). 없는 메서드를 호출하면 `E4008`이 나며, 다른 언어에서 흔히 쓰는 이름(`length` → `len`, `to_uppercase` → `to_upper`)에는 안전한 이름 변경 패치가 붙습니다.
 
 | 수신자 | 메서드 |
 | :--- | :--- |
@@ -583,7 +583,7 @@ pub fn torch_gelu(data: [f32]) -> Result<py.Object, PyError> {
 | `T?` 또는 `Result<T, E>`를 `T`로 사용 | 요구사항에 맞는 기본값을 `??`로 지정하거나 반환 타입이 허용할 때 `?`로 전파 | `E4001`. 패치에 제시된 기본값은 검토가 필요한 예시 |
 | `std.par.map(xs, \|x\| "{x}")` | 순수 스칼라 연산만 유지 | `E5010` 커널 내 동적 RC 금지 |
 | `", ".join(xs)` / `xs.sort()` / `s.length()` | `xs.join(", ")` / `xs.sorted()` / `s.len` | `E4008` (안전한 경우 이름 변경 패치) |
-| `map`/`filter` 클로저 안의 `return` / `?` | `for` 루프 사용 | `E4015` 클로저 제어 흐름 |
+| `map`/`filter` 호출에 직접 쓴 클로저 안의 `?` | `match`나 `for` 루프 사용 | `E4015` 클로저 제어 흐름 |
 | 에러 회피용 `requires`/`invariant` 삭제 | 호출부에 가드 추가 또는 로직 수정 | `W9001` 계약 약화 금지 |
 | `#[inline]` / `#[cfg(...)]` / `@cfg(...)` | `@inline`. 플랫폼 차이는 `std`, HAL, 패키지에 둔다 | `#`는 `E1001`, 알 수 없는 Attribute는 `E4020`. 조건부 컴파일 없음 |
 

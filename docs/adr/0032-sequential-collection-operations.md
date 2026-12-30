@@ -3,7 +3,7 @@ title: 리스트 연산은 즉시 평가하고 순차로 실행하며 LANG-2를 
 id: ADR-0032
 type: adr
 status: active
-implementation: partial
+implementation: complete
 since: v0.1.8
 last-reviewed: 2026-12-30
 related: [RFC-0017, RFC-0018, ADR-0017, ADR-0019, DESIGN-MIR-003]
@@ -37,7 +37,7 @@ related: [RFC-0017, RFC-0018, ADR-0017, ADR-0019, DESIGN-MIR-003]
 ## Consequences
 
 - 프로그램은 클로저 호출의 순서와 횟수에 따른 부작용에 의존할 수 있다. 최적화는 호출 자체가 아니라 관찰 가능한 결과, 부작용, 오류, 트랩과 소유권 의미를 보존해야 한다.
-- 인라인 클로저를 변수로 옮겨도 `return`의 뜻이 같다. 이를 위해 지금 `E4015`로 거부하는 인라인 하강을 바꿔야 한다.
+- 인라인 클로저를 변수로 옮겨도 `return`의 뜻이 같다.
 - 첫 오류에서 반복을 멈추려면 `for`와 `?`를 써야 한다.
 - 누적하다가 멈추거나 중첩 루프의 바깥을 끝내는 코드는 함수를 나누거나 상태를 더해야 한다.
 - 실제 코드에서 이 불편이 반복되거나 우선순위가 바뀌면 LANG-2와 보류한 API를 다시 검토한다.

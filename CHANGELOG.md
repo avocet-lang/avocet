@@ -10,6 +10,7 @@ Release 0.1.8 allows function calls in contract clauses, checks the contracts of
 ### Added
 
 - **Function calls in contract clauses ([RFC-0030](docs/rfcs/0030-contract-clause-calls.md)).** `requires` and `ensures` can call built-in operations and functions without side effects, such as `requires s.starts_with("a")` or `requires positive(n)`, with the same result on every backend. Such clauses passed `check` and then failed to build. Indexing, bitwise operators, `??`, `if`, `match`, enum values with a payload and string interpolation also work. A call that is not allowed reports `E4030` at the call and at its cause.
+- **`return` in closures passed to built-in methods ([RFC-0017](docs/rfcs/0017-functional-iteration-and-early-termination.md)).** A `return` in a closure written inline in `map`, `filter`, `count`, `fold`, `find`, `any`, `all`, `sort_by` or `map_err` ends that call of the closure, as it does in a closure value. It was `E4015`; `?` still is.
 - **`old(...)` in WebAssembly.** Postconditions that read entry values now compile for `wasm32-wasip2`, and a violated `ensures` traps as `E3013`.
 
 ### Changed
@@ -57,6 +58,8 @@ Release 0.1.8 allows function calls in contract clauses, checks the contracts of
 - **`old(...)` outside `ensures`.** It is now `E1027`. In a function body it returned the changed value, and in `requires` the build failed without a location.
 - **Scope handles in function types.** `fn(i64) -> [TaskHandle<i64>]` is `E2044` (`E6010` for FFI types) on every target; it was `E4017` for the native ABI.
 - **`mut` in trait implementations.** An implementation whose `self` or parameter differs from the trait in `mut` is `E4001`. A call through a bound could crash or change the caller's value.
+- **`defer` inside a `defer` body.** It runs when the body ends; it was dropped without an error. After a `return` in a `defer` body, the `defer`s that are left still run.
+- **Block values and `defer`.** A block that ends in a variable, such as `{ defer { n += 1 }  n }`, has the value from before the `defer` runs.
 - **Closures that change the list they visit.** `any`, `all`, `find`, and `sort_by` visit the list as it was at the call. Clearing it gave a wrong answer, and pushing to it never ended.
 - **Signature of `main`.** `check` reports `E4001` for a `main` with parameters or a return type other than `()` and `i32`. `-> str` was ignored, and parameters failed in the linker step without a location. Change `-> i64` to `-> i32`.
 - **Duplicate methods in separate `impl` blocks.** The second definition, or a second implementation of a trait for one type, is `E4004` instead of `E4017` from the backend.
