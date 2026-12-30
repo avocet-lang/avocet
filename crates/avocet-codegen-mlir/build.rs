@@ -105,7 +105,8 @@ fn main() {
 }
 
 /// Assembles `source` into `static name: &[RuntimeFn]`, in the order of the functions, and
-/// `const FN_<NAME>: u32` for each function that `base` does not name already.
+/// `const FN_<NAME>: u32` for each function that `base` does not name already. Without a `base`,
+/// `static <name>_TEXTS: &[u8]` holds the static data.
 fn assemble_runtime(name: &str, source: &str, base: Option<&str>) -> String {
     use std::fmt::Write;
     use wasmparser::{Name, NameSectionReader, Operator, Parser, Payload, ValType};
@@ -124,7 +125,7 @@ fn assemble_runtime(name: &str, source: &str, base: Option<&str>) -> String {
         format!("&[{}]", types.join(", "))
     };
     let (mut signatures, mut functions, mut bodies) = (Vec::new(), Vec::new(), Vec::new());
-    let mut names = Vec::new();
+    let (mut names, mut texts) = (Vec::new(), Vec::<u8>::new());
     for payload in Parser::new(0).parse_all(&wasm) {
         match payload.expect("valid WASM runtime") {
             Payload::TypeSection(section) => {
@@ -152,6 +153,13 @@ fn assemble_runtime(name: &str, source: &str, base: Option<&str>) -> String {
                 }
                 bodies.push((bytes.to_vec(), calls));
             }
+            Payload::DataSection(section) => {
+                texts = section
+                    .into_iter()
+                    .flat_map(|segment| segment.expect("data segment").data)
+                    .copied()
+                    .collect();
+            }
             Payload::CustomSection(section) if section.name() == "name" => {
                 let reader = wasmparser::BinaryReader::new(section.data(), 0);
                 for subsection in NameSectionReader::new(reader) {
@@ -173,9 +181,16 @@ fn assemble_runtime(name: &str, source: &str, base: Option<&str>) -> String {
         .unwrap();
     }
     out += "];\n";
+    if base.is_none() {
+        writeln!(out, "pub(crate) static {name}_TEXTS: &[u8] = &{texts:?};").unwrap();
+    }
     // The first name is the import.
     for (index, function) in names[1..].iter().enumerate() {
-        if base.is_none_or(|base| !base.contains(&format!("(func ${function} "))) {
+        if base.is_none_or(|base| {
+            ![' ', '\n']
+                .iter()
+                .any(|end| base.contains(&format!("(func ${function}{end}")))
+        }) {
             let function = function.to_uppercase();
             writeln!(out, "pub(crate) const FN_{function}: u32 = {index};").unwrap();
         }

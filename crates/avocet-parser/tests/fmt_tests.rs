@@ -771,6 +771,70 @@ fn f(a: P) -> i64
     assert_eq!(format_source(&file).unwrap(), source);
 }
 
+/// A brace at the start of the expression would be read as the block.
+#[test]
+fn fmt_keeps_parentheses_around_a_leading_brace_before_a_block() {
+    let source = "fn f(m: {str: i64}) {
+    for (k, v) in ({\"a\": 1}) {
+        println(\"{k}{v}\")
+    }
+    for (i, _) in ({\"a\": 1}).enumerate() {
+        println(i)
+    }
+    for x in ({
+        [1]
+    }) {
+        println(x)
+    }
+    for i in ({
+        1
+    })..{
+        3
+    } {
+        println(i)
+    }
+    if ({\"a\": 1}).len == {\"a\": 1}.len {
+        println(1)
+    }
+    while ({
+        false
+    }) {
+        println(2)
+    }
+    match ({
+        1
+    }) {
+        _ => {
+            println(3)
+        }
+    }
+}
+";
+    let file = SourceFile::new("leading.avo", source.to_string());
+    assert!(parse(&file).diagnostics.is_empty());
+    assert_eq!(format_source(&file).unwrap(), source);
+}
+
+/// `..` binds more tightly than these operators.
+#[test]
+fn fmt_keeps_parentheses_around_range_bounds() {
+    let source = "fn f(n: i64?, k: i64) {
+    for i in (n ?? 9)..(n ?? 5) by (n ?? 1) {
+        println(i)
+    }
+    for i in (k | 1)..(k & 3) by (k << 1) {
+        println(i)
+    }
+    for i in k + 1..k * 2 by -k {
+        println(i)
+    }
+}
+";
+    let file = SourceFile::new("bounds.avo", source.to_string());
+    assert!(parse(&file).diagnostics.is_empty());
+    assert_eq!(format_source(&file).unwrap(), source);
+}
+
 /// Hotfix 12u: `mut` before a parameter of a function type.
 #[test]
 fn a_function_type_keeps_mut_on_its_parameters() {

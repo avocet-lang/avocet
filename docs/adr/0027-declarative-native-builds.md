@@ -3,13 +3,15 @@ title: 패키지의 C 소스는 선언형으로 소스 밖에서 빌드한다
 id: ADR-0027
 type: adr
 status: active
-implementation: not-started
-since: v0.1.10
-last-reviewed: 2026-12-26
+implementation: partial
+since: v0.1.8
+last-reviewed: 2026-12-31
 related: [RFC-0024, RFC-0029, DESIGN-TOOL-001, DESIGN-TOOL-005, DESIGN-TOOL-006]
 ---
 
 # ADR-0027: 패키지의 C 소스는 선언형으로 소스 밖에서 빌드한다
+
+> **일부 변경됨 (2026-12-31):** 결정 7의 캐시 정리와 "path 패키지를 자주 고치면 캐시가 쌓인다"는 더 이상 맞지 않는다. 라이브러리마다 마지막 결과 하나만 남긴다. 이유는 [네이티브 빌드 설계](../design/tooling/native-build.md#디스크-배치)에 있다. 나머지 결정은 그대로 유효하다.
 
 ## Context
 

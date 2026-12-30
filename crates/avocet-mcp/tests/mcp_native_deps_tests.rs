@@ -28,6 +28,7 @@ fn init_git_dependency(repo: &Path) {
         &["config", "user.name", "Avocet CI"][..],
         &["add", "."][..],
         &["commit", "--quiet", "-m", "initial"][..],
+        &["tag", "v0.1.0"][..],
     ] {
         let output = Command::new("git")
             .args(args)
@@ -141,10 +142,10 @@ fn package_import_cache_notices_module_file_added_to_disk() {
 
 #[test]
 fn unresolved_git_dependencies_remain_limited_and_read_only() {
-    for (case, manifest_branch, lock_branch) in [
-        ("missing", "main", None),
-        ("stale", "renamed", Some("main")),
-        ("cache_miss", "main", Some("main")),
+    for (case, manifest_tag, lock_tag) in [
+        ("missing", "v0.1.0", None),
+        ("stale", "v0.2.0", Some("v0.1.0")),
+        ("cache_miss", "v0.1.0", Some("v0.1.0")),
     ] {
         let dir =
             std::env::temp_dir().join(format!("avocet_mcp_pkg_{case}_{}", std::process::id()));
@@ -156,17 +157,17 @@ fn unresolved_git_dependencies_remain_limited_and_read_only() {
         write(
             &app.join("Avocet.toml"),
             &format!(
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{git_url}\", branch = \"{manifest_branch}\" }}\n"
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{git_url}\", tag = \"{manifest_tag}\" }}\n"
             ),
         );
         let source = "use shared\nfn main() { println(shared.value()) }\n";
         let main = app.join("src/main.avo");
         write(&main, source);
-        if let Some(branch) = lock_branch {
+        if let Some(tag) = lock_tag {
             write(
                 &app.join("Avocet.lock"),
                 &format!(
-                    "lockfile_version = 2\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"path:.\"\nchecksum = \"sha256:root\"\ndeclaration_fingerprint = \"sha256:root\"\ndependencies = [\"shared\"]\n\n[[package]]\nname = \"shared\"\nversion = \"0.1.0\"\nsource = \"git:{git_url}#{branch}\"\nrev = \"{}\"\nchecksum = \"sha256:shared\"\ndeclaration_fingerprint = \"sha256:shared\"\ndependencies = []\n",
+                    "lockfile_version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"path:.\"\nchecksum = \"sha256:root\"\ndeclaration_fingerprint = \"sha256:root\"\ndependencies = [\"shared\"]\n\n[[package]]\nname = \"shared\"\nversion = \"0.1.0\"\nsource = \"git:{git_url}\"\ntag = \"{tag}\"\nrev = \"{}\"\nchecksum = \"sha256:shared\"\ndeclaration_fingerprint = \"sha256:shared\"\ndependencies = []\n",
                     "0".repeat(40)
                 ),
             );
@@ -212,7 +213,7 @@ fn mcp_refreshes_git_snapshot_on_the_next_request_after_lock_update() {
     write(
         &manifest_path,
         &format!(
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{}\", branch = \"main\" }}\n",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{}\" }}\n",
             repo.to_string_lossy().replace('\\', "/")
         ),
     );
@@ -236,18 +237,17 @@ fn mcp_refreshes_git_snapshot_on_the_next_request_after_lock_update() {
         &repo.join("src/lib.avo"),
         "pub fn replacement() -> i64 { return 99 }\n",
     );
-    let output = Command::new("git")
-        .args(["add", "."])
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let output = Command::new("git")
-        .args(["commit", "--quiet", "-m", "update API"])
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
+    let run_git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    run_git(&["add", "."]);
+    run_git(&["commit", "--quiet", "-m", "update API"]);
+    run_git(&["tag", "v0.2.0"]);
     avocet_pkg::update_dependencies(&manifest_path, &["shared".to_owned()], false).unwrap();
     let lock_after_update = fs::read(app.join("Avocet.lock")).unwrap();
 
@@ -267,6 +267,32 @@ fn mcp_refreshes_git_snapshot_on_the_next_request_after_lock_update() {
         old_entry.is_file(),
         "the old snapshot was removed while cached"
     );
+
+    // Accepting a moved tag replaces files that the server has loaded, at the same path. The
+    // request must not leave the snapshot locked.
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "avocet_check",
+            "arguments": {"files": [{"path": "src/main.avo", "content": source}]},
+        },
+    });
+    let response = server.handle_request(&request).unwrap().to_string();
+    assert!(response.contains("value"), "{response}");
+    write(
+        &repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 7 }\n",
+    );
+    run_git(&["add", "."]);
+    run_git(&["commit", "--quiet", "-m", "restore API"]);
+    run_git(&["tag", "--force", "v0.2.0"]);
+    avocet_pkg::update_dependencies(&manifest_path, &["shared".to_owned()], false).unwrap();
+    let moved_check = server
+        .tool_check(json!({"files": [{"path": "src/main.avo", "content": source}]}))
+        .unwrap();
+    assert_eq!(moved_check["status"], "ok", "{moved_check}");
 }
 
 #[test]

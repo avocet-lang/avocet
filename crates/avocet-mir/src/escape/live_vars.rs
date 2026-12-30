@@ -140,6 +140,7 @@ mod tests {
             }],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let live = LiveVars::new(&body);
         let keys = |ids: &[usize]| ids.iter().map(|&id| VarKey::Local(id)).collect();

@@ -80,12 +80,11 @@ impl ConstEvalError {
                 count,
             } => {
                 let op_span = source
-                    .content()
-                    .get(*left_end..*right_start)
-                    .and_then(|gap| {
-                        gap.find(op)
-                            .map(|at| ByteSpan::new(*left_end + at, *left_end + at + op.len()))
-                    })
+                    .operator_span(
+                        ByteSpan::point(*left_end),
+                        ByteSpan::point(*right_start),
+                        op,
+                    )
                     .unwrap_or(*span);
                 Some(build_invalid_shift_count(
                     source,

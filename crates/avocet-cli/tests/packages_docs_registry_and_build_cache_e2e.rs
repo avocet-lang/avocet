@@ -363,6 +363,192 @@ fn repeated_manifest_build_reuses_cached_output_and_source_edits_invalidate_it()
     let _ = fs::remove_dir_all(root);
 }
 
+/// A package that calls Python module `demo`, built in different Python environments.
+struct PythonApp {
+    root: PathBuf,
+}
+
+impl PythonApp {
+    fn new(label: &str) -> Self {
+        let app = Self {
+            root: temp_dir(label),
+        };
+        app.write(
+            "app/Avocet.toml",
+            "[package]\nname = \"app\"\nentry = \"src/main.avo\"\n",
+        );
+        app.write(
+            "app/src/main.avo",
+            "use py \"demo\" as demo\n\n\
+             fn call() -> Result<i64, PyError> {\n    let n: i64 = demo.f(1)?\n    return Ok(n)\n}\n\n\
+             fn main() {\n    match call() {\n        Ok(n) => println(n)\n        Err(e) => println(e.type_name())\n    }\n}\n",
+        );
+        app
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let path = self.root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn remove(&self, path: &str) {
+        fs::remove_file(self.root.join(path)).unwrap();
+    }
+
+    /// Builds with the variables of `env`, whose values are comma-separated paths of the test.
+    fn build(&self, env: &[(&str, &str)]) -> Output {
+        let mut command = cli();
+        command
+            .env_remove("AVOCET_PY_STUB_PATH")
+            .args(["build", "--manifest-path"])
+            .arg(self.root.join("app/Avocet.toml"));
+        for (name, paths) in env {
+            let paths = paths.split(',').map(|path| self.root.join(path));
+            command.env(name, std::env::join_paths(paths).unwrap());
+        }
+        command.output().unwrap()
+    }
+
+    /// The build compiles again and succeeds, and the next one reuses it.
+    fn assert_rebuilt_once(&self, env: &[(&str, &str)], change: &str) {
+        self.assert_builds(env, "Built [debug]", change);
+        self.assert_reused(env, change);
+    }
+
+    fn assert_reused(&self, env: &[(&str, &str)], change: &str) {
+        self.assert_builds(env, "Reused cached [debug]", change);
+    }
+
+    fn assert_builds(&self, env: &[(&str, &str)], expected: &str, change: &str) {
+        let output = self.build(env);
+        assert_success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(expected), "{change}: {stdout}");
+    }
+
+    /// The build compiles again and reports that `demo.f` takes other arguments.
+    fn assert_rejected(&self, env: &[(&str, &str)], change: &str) {
+        let output = self.build(env);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{change}: {stdout}");
+        assert!(
+            stdout.contains("'demo.f' takes 2 positional argument(s), found 1"),
+            "{change}: {stdout}"
+        );
+    }
+}
+
+impl Drop for PythonApp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+const TAKES_ONE: &str = "def f(a: int) -> int: ...\n";
+const TAKES_TWO: &str = "def f(a: int, b: int) -> int: ...\n";
+
+/// A build that imports Python is reused while every stub search of the build finds the same
+/// file with the same contents, or still nothing, and those of re-exported modules too. The
+/// stubs are outside the package, whose checksum covers its own files.
+#[test]
+fn python_builds_are_reused_until_a_stub_search_changes() {
+    let app = PythonApp::new("python-stubs");
+    fs::create_dir_all(app.root.join("early")).unwrap();
+    let env = [("AVOCET_PY_STUB_PATH", "early,late")];
+    app.assert_rebuilt_once(&env, "no stub");
+
+    app.write("late/demo.pyi", TAKES_TWO);
+    app.assert_rejected(&env, "a stub where there was none");
+    app.write("late/demo.pyi", TAKES_ONE);
+    app.assert_rebuilt_once(&env, "an accepted stub");
+
+    // The same length and a failed build in between: only the contents tell the two apart, and
+    // the output of the last successful build is still that of the restored stub.
+    app.write("late/demo.pyi", "def f(a: str) -> int: ...\n");
+    let output = app.build(&env);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    app.write("late/demo.pyi", TAKES_ONE);
+    app.assert_reused(&env, "the stub restored");
+
+    app.write("early/demo.pyi", TAKES_TWO);
+    app.assert_rejected(&env, "a stub in an earlier place");
+    app.write("early/demo.pyi", "from impl import f as f\n");
+    app.write("late/impl.pyi", TAKES_ONE);
+    app.assert_rebuilt_once(&env, "a re-export");
+    app.write("late/impl.pyi", TAKES_TWO);
+    app.assert_rejected(&env, "an edit of the re-exported module");
+    app.remove("early/demo.pyi");
+    app.assert_rebuilt_once(&env, "the earlier stub removed");
+
+    app.write("other/demo.pyi", TAKES_TWO);
+    app.assert_rejected(&[("AVOCET_PY_STUB_PATH", "other")], "another stub path");
+    app.assert_rebuilt_once(&[], "no stub path");
+}
+
+/// Stubs found through the host interpreter follow its `sys.path`, and a build made with an
+/// interpreter is not reused when none runs.
+#[test]
+fn python_stubs_of_the_host_interpreter_are_checked() {
+    let runs = |python: &str| {
+        Command::new(python)
+            .args(["-c", "import sys"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    };
+    let configured = std::env::var("AVOCET_PYTHON").ok();
+    if ![
+        configured.as_deref().unwrap_or("python3"),
+        "python3",
+        "python",
+    ]
+    .into_iter()
+    .any(runs)
+    {
+        eprintln!("skipping: no Python interpreter");
+        return;
+    }
+    let app = PythonApp::new("python-host-stubs");
+    app.write("one/demo.pyi", TAKES_ONE);
+    app.write("two/demo.pyi", TAKES_TWO);
+    let one = [("PYTHONPATH", "one")];
+    app.assert_rebuilt_once(&one, "a stub on sys.path");
+    app.assert_rejected(&[("PYTHONPATH", "two")], "another sys.path");
+    app.write("one/demo.pyi", TAKES_TWO);
+    app.assert_rejected(&one, "an edit of the stub on sys.path");
+    app.write("one/demo.pyi", TAKES_ONE);
+    app.assert_reused(&one, "the stub restored");
+
+    // No interpreter: `PATH` holds none and `AVOCET_PYTHON` names a file that is none. The
+    // linker may be missing as well, so only the reuse is checked.
+    let output = app.build(&[
+        ("PYTHONPATH", "one"),
+        ("PATH", "one"),
+        ("AVOCET_PYTHON", "one/demo.pyi"),
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("Reused cached"), "{stdout}");
+}
+
+/// `use py` in a string, a comment, or a file that the build does not compile is no input.
+#[test]
+fn python_imports_outside_the_build_do_not_matter() {
+    let app = PythonApp::new("python-outside");
+    app.write(
+        "app/src/main.avo",
+        "// use py \"demo\" is a foreign import.\nfn main() { println(\"use py \\\"demo\\\" as demo\") }\n",
+    );
+    app.write(
+        "app/examples/demo.avo",
+        "use py \"demo\" as demo\nfn main() { println(1) }\n",
+    );
+    app.write("stubs/demo.pyi", TAKES_ONE);
+    let env = [("AVOCET_PY_STUB_PATH", "stubs")];
+    app.assert_rebuilt_once(&env, "no Python import in the build");
+    app.write("stubs/demo.pyi", TAKES_TWO);
+    app.assert_reused(&env, "a stub the build does not read");
+}
+
 /// Offline resolution leaves verified package checksums empty (keeping any carried-over Git
 /// lock checksum separate), so the build cache hashes the files on disk: edits to the entry
 /// package, a path dependency, or a cached Git snapshot are misses, unchanged sources are hits,
@@ -390,6 +576,7 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
         &["config", "user.name", "Avocet CI"],
         &["add", "."],
         &["commit", "--quiet", "-m", "first"],
+        &["tag", "v0.1.0"],
     ] {
         let git = Command::new("git")
             .args(args)
@@ -408,7 +595,7 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
     write(
         manifest.clone(),
         &format!(
-            "[package]\nname = \"app\"\nentry = \"src/main.avo\"\n\n[dependencies]\npathdep = {{ path = \"../pathdep\" }}\ngitdep = {{ git = \"{}\", branch = \"main\" }}\n",
+            "[package]\nname = \"app\"\nentry = \"src/main.avo\"\n\n[dependencies]\npathdep = {{ path = \"../pathdep\" }}\ngitdep = {{ git = \"{}\" }}\n",
             git_dep.to_string_lossy().replace('\\', "/")
         ),
     );
@@ -458,14 +645,8 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
     write(path_source.clone(), "pub fn value() -> i64 { return 20 }\n");
     assert_rebuilt("122");
 
-    let snapshots = app.join(".avocet/deps/snapshots/gitdep");
-    let snapshot = fs::read_dir(&snapshots)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let snapshot_source = snapshot.join("src/lib.avo");
+    // A changed snapshot is an error, not a new input.
+    let snapshot_source = app.join(".avocet/deps/snapshots/gitdep@v0.1.0/src/lib.avo");
     // Snapshots are read-only. On Unix that includes the directory that holds the file.
     for path in [snapshot_source.parent().unwrap(), &snapshot_source] {
         let mut permissions = fs::metadata(path).unwrap().permissions();
@@ -473,12 +654,26 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
         permissions.set_readonly(false);
         fs::set_permissions(path, permissions).unwrap();
     }
-    write(snapshot_source, "pub fn value() -> i64 { return 200 }\n");
-    assert_rebuilt("222");
+    write(
+        snapshot_source.clone(),
+        "pub fn value() -> i64 { return 200 }\n",
+    );
+    let changed = cli()
+        .args(["build", "--offline", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(!changed.status.success());
+    let stderr = String::from_utf8_lossy(&changed.stderr);
+    assert!(stderr.contains("SOURCE_INTEGRITY"), "{stderr}");
+    assert!(stderr.contains("src/lib.avo"), "{stderr}");
+    write(snapshot_source, "pub fn value() -> i64 { return 100 }\n");
+    let restored = offline("build");
+    assert!(restored.contains("Reused cached [debug]"), "{restored}");
 
     // `run` alone also notices an edit.
     write(path_source, "pub fn value() -> i64 { return 30 }\n");
-    assert_eq!(offline("run").trim(), "232");
+    assert_eq!(offline("run").trim(), "132");
 
     assert_eq!(fs::read(app.join("Avocet.lock")).unwrap(), lock_before);
     let _ = fs::remove_dir_all(root);

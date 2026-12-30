@@ -1,6 +1,6 @@
 # Avocet 설치 가이드
 
-이 문서는 `v0.1.7`의 소스 빌드와 배포 아카이브 설치 방법을 설명합니다. Windows에서는 빌드한 폴더에서 바로 사용하거나, 관리자 권한으로 Program Files 아래의 `Avocet` 폴더에 설치할 수 있습니다.
+이 문서는 `v0.1.8`의 소스 빌드와 배포 아카이브 설치 방법을 설명합니다. Windows에서는 빌드한 폴더에서 바로 사용하거나, 관리자 권한으로 Program Files 아래의 `Avocet` 폴더에 설치할 수 있습니다.
 
 ## Windows에서 소스 빌드
 
@@ -57,6 +57,8 @@ Copy-Item -LiteralPath @('.\avocet.exe', '.\avocet-runtime') -Destination $avoce
 
 Windows에서 Avocet 소스를 네이티브 실행 파일로 만드는 계정에는 PATH에서 접근할 수 있는 `rustc`와 MSVC 링커 및 SDK가 필요합니다. `avocet-runtime\rustc-version.txt`의 Rust 컴파일러와 일치하는 툴체인을 사용하세요. 런타임을 별도 위치에 보관하려면 `AVOCET_RT_DIR`에 해당 디렉터리의 절대 경로를 지정합니다. 설치를 업데이트할 때는 같은 빌드에서 나온 CLI와 런타임을 함께 교체합니다.
 
+C 소스가 있는 패키지를 쓰려면 Visual Studio 2019 16.8 이상의 C++ 도구와 Windows SDK도 필요합니다. 만든 프로그램을 다른 PC에 배포하는 방법은 [C 소스 빌드](avocet-build.md#c-소스-빌드)에 있습니다.
+
 ## Linux 및 macOS에서 소스 빌드
 
 안정판 Rust와 Cargo, 호스트의 C 컴파일러와 링커를 준비합니다. macOS에서는 Xcode Command Line Tools가 해당 도구를 제공합니다. 저장소 루트에서 실행하세요.
@@ -71,7 +73,7 @@ avocet --version
 
 ## 배포 아카이브 사용
 
-호스트 타깃에 맞는 아카이브와 SHA-256 체크섬을 내려받습니다. Windows x64 파일명은 `avocet-v0.1.7-x86_64-pc-windows-msvc.zip`입니다. 압축을 풀고 실행 파일이 있는 디렉터리를 PATH에 추가합니다. `avocet-runtime` 폴더를 실행 파일 옆에 두면 `build`와 `run`에서 패키지에 포함된 런타임과 의존성을 사용합니다. [릴리스 패키징 설정](../../.github/workflows/release.yml)
+호스트 타깃에 맞는 아카이브와 SHA-256 체크섬을 내려받습니다. Windows x64 파일명은 `avocet-v0.1.8-x86_64-pc-windows-msvc.zip`입니다. 압축을 풀고 실행 파일이 있는 디렉터리를 PATH에 추가합니다. `avocet-runtime` 폴더를 실행 파일 옆에 두면 `build`와 `run`에서 패키지에 포함된 런타임과 의존성을 사용합니다. [릴리스 패키징 설정](../../.github/workflows/release.yml)
 
 ## VS Code 및 Cursor 확장 설치
 
@@ -79,7 +81,7 @@ avocet --version
 
 ### VSIX 파일 준비
 
-릴리스에 `avocet-language-support-v0.1.7.vsix`가 첨부되어 있으면 내려받아 사용하세요. 직접 패키징할 때는 Node.js를 준비하고 저장소 루트에서 다음 명령을 실행합니다. 아래 예시는 `dist/avocet-language-support.vsix`를 생성합니다.
+릴리스에 `avocet-language-support-v0.1.8.vsix`가 첨부되어 있으면 내려받아 사용하세요. 직접 패키징할 때는 Node.js를 준비하고 저장소 루트에서 다음 명령을 실행합니다. 아래 예시는 `dist/avocet-language-support.vsix`를 생성합니다.
 
 ```sh
 node tools/vscode-avocet/package-vsix.mjs dist/avocet-language-support.vsix

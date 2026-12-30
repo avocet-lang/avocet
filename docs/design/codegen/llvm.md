@@ -13,6 +13,9 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 ## Overview
 
+수치 트랩의 소스 위치는 MIR 본문의 원본 소스와 연산 범위에서 계산해 LLVM 트랩 호출에 전달한다. `std.par`의 중첩 식은 각 연산의 위치를 보존한다. [구현](../../../crates/avocet-codegen-mlir/src/trap_site.rs) · [회귀 테스트](../../../crates/avocet-cli/tests/llvm_values_and_traps_e2e.rs)
+
+
 호스트 네이티브 실행 파일의 Release 빌드는 [ADR-0026](../../adr/0026-strict-llvm-release-policy-and-async-lowering.md)에 따라 기본적으로 모든 구체 함수를 LLVM `-O3`로 컴파일한다(fail-closed). LLVM 도구가 없거나 LLVM으로 하강할 수 없는 함수가 있으면 종료 코드 `2`와 함께 원인·설치 안내를 보고하며 실패한다. 명시적으로 `--allow-cranelift-fallback`을 전달한 경우에만 함수 단위로 LLVM과 Cranelift를 섞어(또는 LLVM 부재 시 전체 Cranelift로) 링크한다.
 
 ## Invariants
@@ -32,7 +35,7 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 4. `clang -O3` 또는 `llc -O3`로 오브젝트를 만든다.
 5. Cranelift 오브젝트와 링크한다. 프로그램 진입점은 Cranelift 오브젝트에 있다.
 
-작업 공간은 모듈마다 LLVM 오브젝트를 하나씩 만들고, 모듈들의 `clang`을 CPU 수만큼 병렬로 실행한다. 각 오브젝트는 `target/release/llvm-objects`에 키(컴파일러와 버전, `avocet` 실행 파일, LLVM IR 전문)와 함께 한 파일로 저장하고, 키가 같으면 다음 빌드가 재사용한다. 파일은 임시 파일을 이름 바꾸기로 교체하므로 동시에 빌드해도 키와 다른 오브젝트가 짝지어지지 않는다. [LLVM 오브젝트 캐시](../../guides/avocet-build.md#llvm-오브젝트-캐시) 모듈 간 호출에 쓸 수 있는 함수(native exports)는 빌드 전 네이티브 검사([`native_codegen_selection`](../../../crates/avocet-codegen-cranelift/src/support/project.rs))의 결과를 그대로 쓰며, Cranelift 오브젝트를 미리 만들어 구하지 않는다. 다른 모듈의 함수는 [모듈 ABI](abi-lowering.md#모듈-심볼)로 호출한다. 각 모듈은 직접 가져온 모듈뿐 아니라 작업 공간 모든 모듈의 레코드와 enum을 정규화된 이름으로 본다. Cranelift 작업 공간 빌드와 같은 [`avocet_mir::project_types`](../../../crates/avocet-mir/src/project_types.rs)를 사용하므로, 가져온 레코드 안에 가져오지 않은 모듈의 레코드가 들어 있어도 두 백엔드가 같은 배치로 해제한다. [실행 검증](../../../tests/workspaces/llvm_transitive_records)
+작업 공간은 모듈마다 LLVM 오브젝트를 하나씩 만들고, 모듈들의 `clang`을 CPU 수만큼 병렬로 실행한다. 각 오브젝트는 `target/release/llvm-objects`에 키(컴파일러와 버전, `avocet` 실행 파일, LLVM IR 전문)와 함께 한 파일로 저장하고, 키가 같으면 다음 빌드가 재사용한다. 그래서 모듈의 IR은 그 모듈의 입력으로만 정해져야 한다. 임시 이름의 번호는 모듈 출력기마다 0부터 센다. 파일은 임시 파일을 이름 바꾸기로 교체하므로 동시에 빌드해도 키와 다른 오브젝트가 짝지어지지 않는다. [LLVM 오브젝트 캐시](../../guides/avocet-build.md#llvm-오브젝트-캐시) 모듈 간 호출에 쓸 수 있는 함수(native exports)는 빌드 전 네이티브 검사([`native_codegen_selection`](../../../crates/avocet-codegen-cranelift/src/support/project.rs))의 결과를 그대로 쓰며, Cranelift 오브젝트를 미리 만들어 구하지 않는다. 다른 모듈의 함수는 [모듈 ABI](abi-lowering.md#모듈-심볼)로 호출한다. 각 모듈은 직접 가져온 모듈뿐 아니라 작업 공간 모든 모듈의 레코드와 enum을 정규화된 이름으로 본다. Cranelift 작업 공간 빌드와 같은 [`avocet_mir::project_types`](../../../crates/avocet-mir/src/project_types.rs)를 사용하므로, 가져온 레코드 안에 가져오지 않은 모듈의 레코드가 들어 있어도 두 백엔드가 같은 배치로 해제한다. [실행 검증](../../../tests/workspaces/llvm_transitive_records)
 
 ## Interfaces and Contracts
 

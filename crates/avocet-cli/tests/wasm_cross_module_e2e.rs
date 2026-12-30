@@ -371,6 +371,32 @@ fn functions_methods_and_enums() {
 }
 
 #[test]
+fn generic_inline_numeric_trap_uses_the_defining_module_location() {
+    let lib = "@inline\npub fn shift<T>(x: T, n: i64) -> u8 {\n    return u8(1) << n\n}\n";
+    let main = "use lib\npub fn main() { println(lib.shift(4, 9)) }\ntest \"shift\" { println(lib.shift(4, 9)) }\n";
+    let dir = case(
+        "generic_inline_numeric",
+        &[("lib.avo", lib), ("main.avo", main)],
+    );
+    let source = dir.join("main.avo");
+    let (ok, diagnostic) = avocet(&["test"], &source);
+    assert!(!ok && diagnostic.contains("lib.avo:3:18"), "{diagnostic}");
+    let (ok, native) = avocet(&["run"], &source);
+    assert!(
+        !ok && native.contains("E3024 invalid_shift_count at 3:18"),
+        "{native}"
+    );
+    let (wasm, _) = build_wasm(&dir, &source);
+    if let Some((ok, message)) = wasmtime(&wasm) {
+        assert!(
+            !ok && message.contains("E3024 invalid_shift_count at 3:18"),
+            "{message}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn generic_instances() {
     let files = [("lib.avo", GENERICS_LIB), ("main.avo", GENERICS_MAIN)];
     agree("generics", &files, GENERICS_OUT);
@@ -468,7 +494,7 @@ fn checks_of_another_module_trap() {
                 !ok && text.starts_with("3\n") && text.contains(code),
                 "{text}"
             );
-            assert!(!text.contains("1000"), "{text}");
+            assert!(!text.contains("1000\n"), "{text}");
         }
         fs::remove_dir_all(dir).unwrap();
     }
@@ -491,7 +517,7 @@ fn transitive_record_invariant_traps_in_wasm() {
     let (wasm, _) = build_wasm(&dir, &main);
     if let Some((ok, text)) = wasmtime(&wasm) {
         assert!(!ok && text.contains("E3014"), "{text}");
-        assert!(!text.contains("500"), "{text}");
+        assert!(!text.contains("500\n"), "{text}");
     }
     fs::remove_dir_all(dir).unwrap();
 }

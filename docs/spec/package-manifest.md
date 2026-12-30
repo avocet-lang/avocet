@@ -7,12 +7,13 @@ This document defines every table and key of `Avocet.toml`, the manifest of an A
 `Avocet.toml` is a subset of TOML 1.0:
 
 - Tables `[name]` and dotted tables such as `[native.windows]` and `[dependencies.json]`.
+- `[[native.build]]`, the only array of tables. Each header starts another item.
 - `key = value`. The value is a basic string in double quotes (`"text"`, with `\"`, `\\`, `\n`, `\r`, `\t` escapes), an array of strings (`["a", "b"]`, which may span lines and end with a comma), or an inline table (`{ path = "../ui" }`, dependencies only).
 - `#` starts a comment outside a string.
 
-Integers, booleans, literal strings (`'...'`), arrays of tables and top-level keys outside a table are not part of the standard and are rejected.
+Integers, booleans, literal strings (`'...'`), other arrays of tables and top-level keys outside a table are not part of the standard and are rejected.
 
-A manifest defines `[package]`, `[workspace]` or both. It may also contain `[dependencies]` and `[native]`. Any other table is an error.
+A manifest defines `[package]`, `[workspace]` or both. It may also contain `[dependencies]`, `[native]` and `[[native.build]]`. Any other table is an error.
 
 ## 2. `[package]`
 
@@ -54,11 +55,15 @@ Each key is a dependency's package name. The value is a version string or an inl
 | Key | Type | Meaning |
 | :--- | :--- | :--- |
 | `path` | string | Package directory, relative to the declaring manifest's directory. |
-| `git` | string | Git repository URL. The checkout goes to `.avocet/deps/<name>` under the workspace root. |
-| `branch`, `tag`, `rev` | string | Git reference. `rev` takes precedence over `tag`, and `tag` over `branch`. |
+| `git` | string | Git repository URL. The package is the commit of a release tag. Its location in the cache is not part of this standard. |
+| `tag` | string | Release tag of the `git` repository. Without it, the highest stable release tag is selected when the dependency is first locked. |
 | `version` | string | Version requirement. A dependency with only a version is reserved for the central registry and is rejected until the registry is enabled. |
 
 A dependency needs `path` or `git`. The dependency's own manifest must declare the same package name as the key.
+
+A release tag is `MAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH-PRERELEASE`, optionally preceded by `v`: `v1.2.0`, `0.1.4`, `v0.1.5-rc.1`. The pre-release part uses lowercase ASCII letters, digits, `-` and `.`. Versions are ordered by [Semantic Versioning 2.0.0](https://semver.org/). Any other `tag` is an error. A pre-release is selected only by a `tag` that names it. If the highest version has both a `v1.2.0` and a `1.2.0` tag, `tag` must name one of them.
+
+`Avocet.lock` records the selected tag and its commit, and later builds use that commit even if the tag moves. A tag whose version differs from `[package].version` of its commit is a warning. The keys `branch` and `rev` are errors.
 
 ```toml
 [package]
@@ -74,7 +79,7 @@ path = "vendor/geo"
 
 ## 5. `[native]`
 
-`[native]` describes the native libraries that a package's `use c` imports need. A build gathers the `[native]` settings of every package in the resolved graph, so an application does not repeat the settings of its dependencies, direct or transitive.
+`[native]` describes the native libraries that a package's `use c` imports need. A build gathers the `[native]` settings of every package in the resolved graph, so an application does not repeat the settings of its dependencies, direct or transitive. These settings refer to libraries that already exist; [`[[native.build]]`](#6-nativebuild) builds one from C sources.
 
 ### 5.1 Keys
 
@@ -183,9 +188,82 @@ name = "calc"
 mathx = { path = "../mathx" }
 ```
 
-## 6. Errors
+## 6. `[[native.build]]`
 
-A manifest error stops `check`, `test`, `run` and `build` with a message naming the manifest and the key:
+Each `[[native.build]]` item is one shared library that Avocet builds from the package's C sources. `build`, `run` and `test` build the items of every package in the resolved graph and link or load the result. A package cannot name a command, a compiler or a compiler option. The item needs `[package]` in the same manifest.
+
+### 6.1 Keys
+
+| Key | Type | Default | Meaning |
+| :--- | :--- | :--- | :--- |
+| `name` | string | required | Library name. It starts with an ASCII letter or `_` and continues with ASCII letters, digits, `_` or `-`. The file is `<name>.dll` on Windows and `lib<name>.so` on Linux. |
+| `language` | string | required | `"c"`. `"cpp"` is not supported yet. |
+| `kind` | string | required | `"shared"`. `"static"` is not supported yet. |
+| `sources` | array of strings | required | The `.c` files to compile, at least one. Patterns such as `*.c` are not supported, and a file may be listed once. |
+| `include-dirs` | array of strings | `[]` | Directories searched for headers while the sources compile. |
+| `defines` | array of strings | `[]` | Macros, as `"NAME"` or `"NAME=VALUE"`. |
+| `standard` | string | `"c11"` | `"c11"` or `"c17"`. |
+| `libs` | array of strings | `[]` | System libraries that this shared library links. A name is not empty, does not start with `-` or `@`, and contains no `/`, `\` or `:`. |
+| `platforms` | array of strings | every platform | The target platforms the item applies to: `"windows"`, `"linux"`, `"macos"`. The list may not be empty or repeat a platform. |
+
+Two items may share a name only if no platform gets both. That is how a library is declared with different settings per platform.
+
+Paths follow [5.4](#54-paths). For the target platform, every `sources` entry must be an existing file and every `include-dirs` entry an existing directory. A package that is not a workspace member may include only headers of its own directory, the compiler and the system.
+
+### 6.2 Relation to `[native]`
+
+| Setting | Purpose |
+| :--- | :--- |
+| `[native] include-dirs` | where `use c` finds headers |
+| `[[native.build]] include-dirs` | where the C sources find headers |
+| `[native] libs` | libraries the program links |
+| `[[native.build]] libs` | libraries the built shared library links |
+
+The two `include-dirs` do not affect each other. The built library is not repeated in `lib-dirs`, `runtime-files` or `[native] libs`: the program links it and `build` copies it next to the executable. When a `use c` header implies a library with the name of an item of the same package, it means the built library. `-l` does not replace a built library.
+
+The file names of the built libraries of a graph must differ from each other and from the names in `runtime-files`. Windows compares them without case.
+
+### 6.3 Building
+
+- C sources are built on Windows with MSVC and on Linux with a GNU toolchain, for the host only. When an item applies to another target or host, `build`, `run` and `test` fail with `NATIVE_TARGET_UNSUPPORTED`. `wasm32-wasip2` ignores the items, as it ignores `[native]`.
+- `build --release` optimizes the library. `test` builds it unoptimized with debug information, like `build` without `--release`. `NDEBUG` is not defined in either profile.
+- Sources are read as UTF-8 by MSVC.
+- On Windows a library exports the functions marked `__declspec(dllexport)`. A library without exports is an error. It uses the dynamic C runtime (`/MD`) in both profiles, so a program needs the [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) on the computer that runs it.
+- On Linux an undefined symbol in the library is a link error.
+- `check`, `doc`, `pkg`, `build --emit-obj`, the language server and the MCP server never run a compiler. `check` reports errors in the items of the target platform and in their paths.
+- The package's directory is not changed. The location of the results is not part of this standard.
+
+### 6.4 Example
+
+A package with C sources that need `user32` on Windows:
+
+```toml
+[package]
+name = "terminal"
+entry = "src/lib.avo"
+
+[native]
+include-dirs = ["native"]
+
+[[native.build]]
+name = "terminal_native"
+language = "c"
+kind = "shared"
+platforms = ["windows"]
+sources = ["native/terminal_native.c"]
+libs = ["user32"]
+
+[[native.build]]
+name = "terminal_native"
+language = "c"
+kind = "shared"
+platforms = ["linux"]
+sources = ["native/terminal_native.c"]
+```
+
+## 7. Errors
+
+A manifest error stops `check`, `test`, `run` and `build` with a message naming the manifest and the key. The codes of a failed native build are in the [CLI reference](../reference/cli.md#네이티브-빌드) (Korean).
 
 | Error | Example |
 | :--- | :--- |
@@ -193,8 +271,11 @@ A manifest error stops `check`, `test`, `run` and `build` with a message naming 
 | Wrong value type | `libs = "z"` (not an array), `name = 1` |
 | Missing `name` | `[package]` without `name` |
 | Neither `[package]` nor `[workspace]` | a file with only `[dependencies]` |
-| `[native]` without `[package]` | a `[workspace]`-only manifest with a `[native]` table |
+| `[native]` or `[[native.build]]` without `[package]` | a `[workspace]`-only manifest with a `[native]` table |
+| Incomplete or repeated `[[native.build]]` item | an item without `sources`; two items named `"z"` for `linux` |
+| Unsupported `[[native.build]]` value | `language = "cpp"`, `kind = "static"`, `sources = ["src/*.c"]` |
 | Invalid library name | `libs = ["lib/z"]`, `libs = [""]` |
-| Path outside a dependency | `lib-dirs = ["../shared"]` in a `path` or `git` dependency |
-| Missing path | a `lib-dirs` entry for the target that does not exist |
+| Path outside a dependency | `lib-dirs = ["../shared"]` or `sources = ["../z.c"]` in a `path` or `git` dependency |
+| Missing path | a `lib-dirs` or `sources` entry for the target that does not exist |
 | Conflicting runtime file | two packages ship different `mathx.dll` files |
+| Conflicting library file name (`NATIVE_NAME_CONFLICT`) | two packages build `mathx`, or one builds it and another ships `mathx.dll` |

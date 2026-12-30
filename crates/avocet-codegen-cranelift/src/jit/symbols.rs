@@ -277,6 +277,18 @@ pub(super) fn load_foreign_symbols(
     if !has_foreign_calls(mir) {
         return Ok(LoadedLibraries { _libs: libs });
     }
+    // Built libraries come first and only from their own path: a library of the same name
+    // elsewhere is not a substitute.
+    for built in &opts.built {
+        let lib = open_library(&built.runtime_path).map_err(|err| {
+            format!(
+                "cannot load native library '{}' built from C sources ('{}'): {err}",
+                built.name,
+                built.runtime_path.display()
+            )
+        })?;
+        libs.push(lib);
+    }
     let mut dirs: Vec<&PathBuf> = Vec::new();
     for dir in opts.lib_dirs.iter().chain(&opts.runtime_dirs) {
         if !dirs.contains(&dir) {
@@ -293,7 +305,7 @@ pub(super) fn load_foreign_symbols(
             candidates.extend(dirs.iter().map(|d| d.join(&prefixed)));
             candidates.push(PathBuf::from(prefixed));
         }
-        let loaded = candidates.iter().find_map(|c| load_library(c));
+        let loaded = candidates.iter().find_map(|c| open_library(c).ok());
         match loaded {
             Some(lib) => libs.push(lib),
             None => {
@@ -330,18 +342,17 @@ pub(super) fn load_foreign_symbols(
 /// Loads one native library. On Windows a library given by path also has the libraries it
 /// depends on searched in its own directory, as for an executable beside its DLLs.
 #[allow(unsafe_code)]
-fn load_library(path: &std::path::Path) -> Option<libloading::Library> {
+fn open_library(path: &std::path::Path) -> Result<libloading::Library, libloading::Error> {
     #[cfg(windows)]
     if path.is_absolute() {
         use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
         // SAFETY: loading a user-requested native library runs its initializers, exactly as
         // linking it into an executable would.
         return unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }
-            .ok()
             .map(Into::into);
     }
     // SAFETY: as above.
-    unsafe { libloading::Library::new(path) }.ok()
+    unsafe { libloading::Library::new(path) }
 }
 
 #[cfg(test)]

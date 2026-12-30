@@ -1995,8 +1995,8 @@ early:err:boom
 }
 
 /// RFC-0022 on `wasm32-wasip2` (0.1.4-w10): the WASM output of the numeric matrix equals
-/// the JIT output, each trap has the native code, and what WASM cannot format yet is a
-/// build error rather than a different result.
+/// the JIT output, each trap has the native message, and an explicit format spec, which WASM
+/// cannot format yet, is a build error rather than a different result.
 #[test]
 fn numeric_contract_matches_native_on_wasm32_wasip2() {
     let temp = TestTempDir::new("numeric_contract");
@@ -2020,31 +2020,60 @@ fn numeric_contract_matches_native_on_wasm32_wasip2() {
     }
 }
 
-fn numeric_trap_case(test_name: &str, body: &str, code: &str, name: &str) {
+/// Runs a program that traps on both targets. WASM writes the native message to standard error,
+/// without the IDs that only name native trap sites, and the trap function `name` stops it.
+fn trap_case(test_name: &str, source: &str, code: &str, name: &str) {
     let temp = TestTempDir::new(test_name);
     let case = temp.join("trap.avo");
     let case_wasm = temp.join("trap.wasm");
-    let available = wasmtime_cli_available("the RFC-0022 WASM gate");
-    fs::write(&case, format!("fn main() {{\n    {body}\n}}\n")).unwrap();
+    fs::write(&case, source).unwrap();
     let native = Command::new(avocet_bin())
         .arg("run")
         .arg(&case)
         .output()
         .unwrap();
-    assert!(!native.status.success(), "{body}");
-    assert!(
-        String::from_utf8_lossy(&native.stderr).contains(code),
-        "{body}: {native:?}"
-    );
+    assert!(!native.status.success(), "{source}");
+    let native = String::from_utf8_lossy(&native.stderr).into_owned();
+    let message = native.lines().next().unwrap_or_default();
+    let message = message.split(" (trap_id=").next().unwrap();
+    assert!(message.contains(code), "{source}: {native}");
     build_wasip2(&case, &case_wasm);
-    if available {
+    if wasmtime_cli_available("the WASM trap messages") {
         let run = run_core_wasm(&case_wasm);
-        assert!(!run.status.success(), "{body}");
-        assert!(
-            String::from_utf8_lossy(&run.stderr).contains(&format!("{code}: {name}")),
-            "{body}: {run:?}"
-        );
+        assert!(!run.status.success(), "{source}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(stderr.lines().next(), Some(message), "{source}: {stderr}");
+        assert!(stderr.contains(&format!("!{name}\n")), "{source}: {stderr}");
     }
+}
+
+fn numeric_trap_case(test_name: &str, body: &str, code: &str, name: &str) {
+    let source = format!("fn main() {{\n    {body}\n}}\n");
+    trap_case(test_name, &source, code, &format!("{code}: {name}"));
+}
+
+#[test]
+fn numeric_shift_location_matches_the_operator_on_wasm() {
+    let source =
+        "fn shift(n: i64) -> u8 {\n    return u8(1) << n\n}\nfn main() { println(shift(9)) }\n";
+    let temp = TestTempDir::new("numeric_shift_location");
+    let path = temp.join("location.avo");
+    fs::write(&path, source).unwrap();
+    let native = Command::new(avocet_bin())
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&native.stderr).contains("E3024 invalid_shift_count at 2:18"),
+        "{native:?}"
+    );
+    trap_case(
+        "numeric_shift_location_wasm",
+        source,
+        "E3024",
+        "E3024: invalid_shift_count",
+    );
 }
 
 macro_rules! numeric_trap_tests {
@@ -2070,6 +2099,15 @@ numeric_trap_tests! {
     numeric_clamp_unsigned_reversed: ("let lo: u32 = 4000000000\n    println(u32(5).clamp(lo, u32(1)))", "E3025", "invalid_clamp_bounds"),
     numeric_clamp_f64_nan_lower: ("let nan: f64 = 0.0 / 0.0\n    println(1.0.clamp(nan, 2.0) > 0.0)", "E3025", "invalid_clamp_bounds"),
     numeric_clamp_f32_nan_upper: ("let nan: f32 = f32(0.0) / f32(0.0)\n    println(f32(1.0).clamp(f32(0.0), nan) > f32(0.0))", "E3025", "invalid_clamp_bounds"),
+    numeric_shift_u32_count: ("let n: u32 = 4294967295\n    println(i8(1) >> n)", "E3024", "invalid_shift_count"),
+    numeric_shift_i8_count: ("let n: i8 = -128\n    println(u64(1) << n == u64(0))", "E3024", "invalid_shift_count"),
+    numeric_shift_u16_and_i16: ("let n: u16 = 65535\n    println(i16(1) << n)", "E3024", "invalid_shift_count"),
+    numeric_shift_u32_value: ("let n: i16 = 32\n    println(u32(1) << n)", "E3024", "invalid_shift_count"),
+    numeric_clamp_i8_reversed: ("let lo: i8 = -1\n    println(i8(0).clamp(lo, i8(-128)))", "E3025", "invalid_clamp_bounds"),
+    numeric_clamp_u64_reversed: ("let lo: u64 = 18446744073709551615\n    println(u64(0).clamp(lo, u64(9223372036854775808)))", "E3025", "invalid_clamp_bounds"),
+    numeric_clamp_f32_shortest_text: ("let lo: f32 = f32(0.1)\n    println(f32(1.0).clamp(lo, f32(-16777216.0)) > f32(0.0))", "E3025", "invalid_clamp_bounds"),
+    numeric_clamp_f64_shortest_text: ("let lo: f64 = 0.1 + 0.2\n    println(1.0.clamp(lo, -0.0) > 0.0)", "E3025", "invalid_clamp_bounds"),
+    numeric_clamp_f64_infinite: ("let lo: f64 = 1.0 / 0.0\n    println(1.0.clamp(lo, -1.0 / 0.0) > 0.0)", "E3025", "invalid_clamp_bounds"),
     numeric_overflow_i8_add: ("let a: i8 = 127\n    println(a + i8(1))", "E3021", "integer_overflow"),
     numeric_overflow_u32_subtract: ("let a: u32 = 0\n    println(a - u32(1))", "E3021", "integer_overflow"),
     numeric_overflow_i8_abs: ("let a: i8 = -128\n    println(a.abs())", "E3021", "integer_overflow"),
@@ -2113,10 +2151,108 @@ macro_rules! unsupported_numeric_operation_tests {
 }
 
 unsupported_numeric_operation_tests! {
-    numeric_unsupported_f64_print: ("let x: f64 = 1.5\n    println(x)", "formatting f64 as a string"),
-    numeric_unsupported_f32_interpolation: ("let x: f32 = f32(1.5)\n    println(\"{x}\")", "f32"),
-    numeric_unsupported_to_fixed: ("println((1.25).to_fixed(1))", "__to_fixed"),
-    numeric_unsupported_u64_print: ("let x: u64 = 1\n    println(x)", "__fmt"),
+    numeric_unsupported_f64_format_spec: ("let x: f64 = 1.5\n    println(\"{x:.2}\")", "__fmt"),
+    numeric_unsupported_f32_format_spec: ("let x: f32 = f32(1.5)\n    println(\"{x:8}\")", "__fmt"),
+    numeric_unsupported_i64_format_spec: ("let x = 1\n    println(\"{x:5}\")", "__fmt"),
+    numeric_unsupported_u64_format_spec: ("let x: u64 = 1\n    println(\"{x:x}\")", "__fmt"),
+}
+
+macro_rules! trap_tests {
+    ($( $test:ident: ($source:expr, $message:expr, $name:expr) ),+ $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                trap_case(stringify!($test), $source, $message, $name);
+            }
+        )+
+    };
+}
+
+trap_tests! {
+    trap_message_requires: (
+        "fn f(a: i64) -> i64\n    requires a > 0\n{ return a }\nfn main() { println(f(0)) }\n",
+        "E3012: contract precondition failed", "E3012: contract_unmet"
+    ),
+    trap_message_ensures: (
+        "fn f(a: i64) -> i64\n    ensures result > 0\n{ return a }\nfn main() { println(f(0)) }\n",
+        "E3013: contract postcondition failed", "E3013: postcondition_failed"
+    ),
+    trap_message_invariant: (
+        "struct P { x: i64\n    invariant x > 0\n}\nfn main() {\n    let mut p = P { x: 1 }\n    p.x = 0\n    println(p.x)\n}\n",
+        "E3014: struct invariant failed", "E3014: invariant_failed"
+    ),
+    trap_message_assert: (
+        "fn f(a: i64) { assert a == 1 }\nfn main() { f(0) }\n",
+        "contract or assertion failed", "assertion_failed"
+    ),
+    trap_message_index: (
+        "fn f(xs: [i64], i: i64) -> i64 {\n    return xs[i]\n}\nfn main() { println(f([1, 2], -5)) }\n",
+        "E3023 index_out_of_bounds at 2:14 (index=-5, len=2)", "E3023: index_out_of_bounds"
+    ),
+    trap_message_insert: (
+        "fn main() {\n    let mut xs = [1]\n    xs.insert(5, 3)\n}\n",
+        "E3023 index_out_of_bounds (index=5, len=1)", "E3023: index_out_of_bounds"
+    ),
+    trap_message_map_key: (
+        "fn f(m: {str: i64}) -> i64 { return m[\"zz\"] }\nfn main() { println(f({\"a\": 1})) }\n",
+        "E3099: map key not found", "E3099: map key not found"
+    ),
+}
+
+/// The limits of the WASM memory have no native counterpart. They leave a message too, and the
+/// output written before the trap is kept.
+#[test]
+fn trap_messages_of_memory_limits() {
+    if !wasmtime_cli_available("the WASM trap messages") {
+        return;
+    }
+    let temp = TestTempDir::new("trap_memory");
+    // A record of 1,600 bytes on the frame stack.
+    let fields = |value: &str| -> String { (0..200).map(|i| format!("a{i}: {value}, ")).collect() };
+    let recursive = format!(
+        "struct P {{ {} }}\nfn f(n: i64) -> i64 {{\n    if n == 0 {{ return 0 }}\n    let p = P {{ {} }}\n    return f(n - 1) + p.a7\n}}\n",
+        fields("i64"),
+        fields("n")
+    );
+    for (name, body, message, frame) in [
+        (
+            "grow",
+            "    let mut xs: [i64] = []\n    while true { xs.push(1) }\n".to_string(),
+            "avocet runtime error: out of memory",
+            "!out_of_memory\n",
+        ),
+        (
+            "text",
+            "    println(\"0123456789\".repeat(300000000).len)\n".to_string(),
+            "avocet runtime error: out of memory",
+            "!out_of_memory\n",
+        ),
+        (
+            "frames",
+            "    println(f(1000000))\n".to_string(),
+            "avocet runtime error: stack overflow",
+            "!stack_overflow\n",
+        ),
+    ] {
+        let source = temp.join(format!("{name}.avo"));
+        let wasm = temp.join(format!("{name}.wasm"));
+        fs::write(
+            &source,
+            format!("{recursive}fn main() {{\n    println(\"before\")\n{body}}}\n"),
+        )
+        .unwrap();
+        build_wasip2(&source, &wasm);
+        let run = Command::new("wasmtime")
+            .args(["run", "-C", "cache=n", "-W", "max-memory-size=16777216"])
+            .arg(&wasm)
+            .output()
+            .unwrap();
+        assert!(!run.status.success(), "{name}: {run:?}");
+        assert_eq!(run.stdout, b"before\n", "{name}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(stderr.lines().next(), Some(message), "{name}: {stderr}");
+        assert!(stderr.contains(frame), "{name}: {stderr}");
+    }
 }
 
 /// Both target checking and building accept each list mutation.

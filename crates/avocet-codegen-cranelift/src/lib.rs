@@ -9,6 +9,7 @@ mod jit;
 mod linker;
 mod map_ops;
 mod meta;
+pub mod msvc;
 pub mod object_cache;
 mod prepare;
 mod runtime;
@@ -30,12 +31,13 @@ pub fn prepare_native_mir(raw: &avocet_mir::MirProgram) -> avocet_mir::MirProgra
 }
 pub use linker::{
     BuildArtifactKind, BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host,
+    host_cc,
 };
-pub use support::ffi::FfiLinkOptions;
+pub use support::ffi::{FfiLinkOptions, NativeLibraryFiles};
 pub use support::project::native_codegen_diagnostics as memory_coverage_diagnostics;
 pub use support::project::{
-    NativeSelection, native_codegen_diagnostics, native_codegen_diagnostics_prepared,
-    native_codegen_selection, native_module_selection,
+    NativeInterface, NativeSelection, native_codegen_diagnostics, native_codegen_selection,
+    native_module_selection, native_prepared_diagnostics,
 };
 
 use std::fmt::Write;

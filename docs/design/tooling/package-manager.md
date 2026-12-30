@@ -5,8 +5,8 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-28
-related: [DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOOL-005]
+last-reviewed: 2026-12-30
+related: [RFC-0024, RFC-0032, ADR-0034, DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOOL-005]
 ---
 
 # 패키지 관리자
@@ -18,13 +18,14 @@ related: [DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOOL-005]
 ## Invariants
 
 - 같은 매니페스트와 의존 소스는 같은 잠금 파일을 만든다.
-- lock v2와 기존 SHA 재사용, Git tree/blob 원본 바이트 snapshot, 실제 snapshot 내용·파일 집합 검증을 구현했다. Workspace transaction lock은 CLI resolve/update/add/remove의 그래프 처리와 lock 게시를 보호한다. RFC-0024의 전체 CLI 모드 및 다중 프로세스 복구 검증은 진행 중이다.
-- lock v1의 Git SHA를 복구할 수 있으면 해당 SHA를 유지해 v2로 이행한다. SHA를 복구할 수 없으면 `LOCK_V1_RECOVERY_REQUIRED`를 낸다. 가변 branch/default ref는 명시적 `pkg update`를 안내하고, 고정 tag/rev는 정확한 commit 복구나 매니페스트의 명시적 ref 변경을 안내한다. 이동 tag나 다른 SHA를 자동 수용하지 않는다.
-- `--offline`과 `--frozen`은 lock v2에서 출처(`source`), 커밋 SHA(`rev`), 버전과 매니페스트 지문(`declaration_fingerprint`)이 일치하고 유효한 `sha256:`(64자 소문자 16진수) 체크섬이 있는 Git 의존성에 한해 기존 lockfile의 체크섬을 `Avocet.lock` 보존용으로 이어 쓴다.
-- 오프라인에서 이어 쓴 체크섬은 검증된 내용 체크섬(`ResolvedPackage.checksum`)으로 취급하지 않고 별도 필드(`locked_checksum`)에 보관해 `to_lockfile()`에서만 사용한다. 따라서 [작업 공간 빌드 캐시](workspace-build-cache.md)는 오프라인에서 디스크의 패키지·snapshot 파일을 직접 해시한다.
-- 기존 lockfile의 Git 체크섬이 비어 있거나 유효하지 않거나, lock v1의 Git 의존성을 오프라인으로 해석하려 하면 빈 값이나 v1 체크섬을 조용히 쓰지 않고 `LOCK_OUT_OF_DATE`로 실패하며 lockfile을 수정하지 않는다(복구할 SHA가 없는 v1 항목은 `LOCK_V1_RECOVERY_REQUIRED`를 유지한다).
-- `--frozen`은 lockfile이 없거나 매니페스트·출처·SHA·선언 지문이 기존 lockfile과 다르면 체크섬을 이어 쓰지 않고 `LOCK_OUT_OF_DATE`로 실패하며 lockfile을 쓰지 않는다.
-- LSP/MCP는 공통 offline resolver로 lock/cache만 읽고, lock 누락·오래됨·snapshot cache miss에서 Git 의존성을 임의 선택하지 않는다. `use`가 unresolved 상태로 남아 일반 import 진단에 나타나며, lock/cache 원인을 별도 진단 코드로 표시하는 기능은 남아 있다.
+- 온라인, 오프라인, 편집기 해석은 모두 `Avocet.lock`의 커밋만 쓴다. 커밋을 고르는 것은 잠금 항목이 없거나 선언과 다를 때, 그리고 `pkg update`뿐이다. 캐시의 메타데이터는 커밋을 고르는 근거가 아니다.
+- `Avocet.lock`에서 읽은 커밋, 태그, 체크섬은 형식을 확인한 뒤에만 Git 인자나 경로로 쓴다.
+- `ResolvedPackage.checksum`은 이번 해석에서 실제 파일로 계산한 값만 담는다. 계산하지 않았으면 비워 두며, 잠금 파일의 값을 옮겨 적지 않는다.
+- 스냅샷의 파일이 잠긴 체크섬과 다르면 온라인과 오프라인에서 모두 `SOURCE_INTEGRITY`로 실패한다. 스냅샷을 자동으로 고치거나 지우지 않는다.
+- 사용 중인 스냅샷은 교체하지 않는다. 해석 결과(`ResolvedWorkspace`)가 살아 있는 동안 공유 잠금을 유지한다.
+- 실패한 해석은 잠금 파일과 게시된 스냅샷을 바꾸지 않는다.
+- 작업 공간 잠금은 CLI의 해석, `add`, `remove`, `update`에서 그래프 처리와 잠금 파일 게시를 보호한다.
+- LSP와 MCP는 같은 해석기로 잠금 파일과 캐시만 읽는다. 파일을 쓰거나 네트워크에 접근하지 않으며, 잠금 항목이나 스냅샷이 없을 때 Git 의존성을 임의로 고르지 않는다. `use`가 unresolved 상태로 남아 일반 import 진단에 나타나며, lock/cache 원인을 별도 진단 코드로 표시하는 기능은 남아 있다.
 - Git 실행은 system/global 설정, `GIT_*` 설정 주입, credential helper, hook 및 미지원 transport를 제한한다. Git LFS와 symlink를 거부한다. Git 실행의 모든 플랫폼 보안 회귀 검증은 진행 중이다.
 - Git tree 경로는 package root 밖을 가리킬 수 없으며 Windows에서는 대체 데이터 스트림을 가리키는 콜론 경로도 거부한다. Windows의 대소문자를 구분하지 않는 환경 변수 이름을 고려해 `GIT_*` 주입을 제거한다.
 - 의존 패키지의 `[native]` 경로는 자기 디렉터리 밖을 가리킬 수 없다.
@@ -34,20 +35,49 @@ related: [DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOOL-005]
 
 ### 의존성 원본
 
-경로, Git(브랜치·태그·커밋), [로컬 디렉터리 레지스트리](../../reference/local-package-registry.md)를 지원한다. 레지스트리는 인덱스의 이름, 버전, 체크섬을 확인한 뒤 경로 의존성으로 추가한다.
+경로, Git(버전 태그), [로컬 디렉터리 레지스트리](../../reference/local-package-registry.md)를 지원한다. 레지스트리는 인덱스의 이름, 버전, 체크섬을 확인한 뒤 경로 의존성으로 추가한다.
 
-로컬 경로의 Git 저장소도 파일을 복사하지 않고 `git fetch`로 가져온다. 다른 Git 프로세스가 원본의 `.git`에서 파일을 만들거나 지우는 중일 수 있기 때문이다. 잠긴 전체 SHA가 캐시에 있으면 원본을 읽지 않는다. 그 밖에는 캐시 저장소를 새로 만들어 원본의 모든 ref와 `HEAD`를 한 번에 받고, `pkg update`도 그 ref에서 커밋을 고른다. 요청한 커밋을 가리키는 ref가 없으면 원본에서 그 커밋을 찾아 따로 받는다. 그래서 브랜치를 강제로 옮긴 뒤에도 커밋이 원본에 남아 있으면 잠긴 SHA를 쓸 수 있다.
+### Git 의존성
 
-### 오프라인 잠금 체크섬
+선언, 태그 형식, 명령별 동작과 그 이유는 [RFC-0032](../../rfcs/0032-tag-based-git-dependencies.md)와 [매니페스트 표준](../../spec/package-manifest.ko.md#4-dependencies)이 정한다. 여기서는 구현 구조를 설명한다.
 
-`--offline`과 `--frozen`은 네트워크와 로컬 Git 저장소 실행 없이 `.avocet/deps/snapshots/`만 읽는다. 이때 Git 의존성의 `Avocet.lock` 체크섬은 다음 규칙으로 다룬다.
+| 모듈 | 역할 |
+| --- | --- |
+| [`version_tag.rs`](../../../crates/avocet-pkg/src/version_tag.rs) | 태그 형식 검사, 버전 순서, 가장 높은 정식 버전 선택 |
+| [`git_dependency.rs`](../../../crates/avocet-pkg/src/git_dependency.rs) | 선언과 잠금 항목으로 태그와 커밋을 고르고 소스를 제공 |
+| [`git.rs`](../../../crates/avocet-pkg/src/git.rs) | 제한된 환경에서 Git 실행, 태그 목록과 커밋 하나 받기, Git 객체에서 파일 꺼내기 |
+| [`snapshot.rs`](../../../crates/avocet-pkg/src/snapshot.rs) | 스냅샷의 준비, 검증, 게시, 교체와 메타데이터 |
+| [`file_lock.rs`](../../../crates/avocet-pkg/src/file_lock.rs) | 운영체제의 공유·배타 파일 잠금 |
 
-1. 기존 `Avocet.lock`이 `lockfile_version = 2`이고, 해당 Git 패키지의 `source`, `rev`, `version`, `declaration_fingerprint`가 모두 현재 해석 결과와 같으며 기존 `checksum`이 유효한 `sha256:`(소문자 16진수 64자)이면, 그 값을 `ResolvedPackage.locked_checksum`에 이어 써 `to_lockfile()`의 비교와 기록에 사용한다.
-2. `ResolvedPackage.checksum`은 실제 소스나 Git blob으로 검증한 값만 담는다. 오프라인에서는 비워 두므로 빌드 캐시가 이어 쓴 체크섬을 검증된 내용 해시로 오인하지 않고 디스크 파일을 직접 해시한다.
-3. 기존 `Avocet.lock`의 Git 체크섬이 비어 있거나 형식이 잘못되었거나, 출처·SHA·매니페스트 지문이 달라졌거나, lock v1 파일에 Git 의존성이 있으면 이어 쓰지 않는다. `--offline`과 `--frozen` 모두 빈 체크섬이나 v1 체크섬을 조용히 만들지 않고 `LOCK_OUT_OF_DATE`로 실패해 온라인 `avocet pkg lock`을 안내하며 lockfile을 수정하지 않는다. 단, `--offline`(잠금 미고정)에서 매니페스트의 Git 출처가 lock에 없는 경우에는 기존처럼 `SOURCE_UNAVAILABLE`을 내고, `--frozen`에서는 `LOCK_OUT_OF_DATE`를 낸다. lockfile에 일치하는 출처와 SHA가 있는데 snapshot 디렉터리만 없으면 `--offline`과 `--frozen` 모두 `SOURCE_UNAVAILABLE`을 낸다.
-4. 온라인 `avocet pkg lock`이나 일반 `avocet check`는 체크섬이 비어 있는 기존 lock v2 파일에서도 잠긴 SHA를 유지한 채 Git tree/blob 체크섬을 다시 계산해 복구한다.
+**선택.** 잠금 항목의 출처와 태그가 선언과 맞으면 그 커밋을 쓰고 원격에 묻지 않는다. 맞지 않으면 원격 태그를 읽는다. 한 번의 해석에서 저장소마다 태그를 한 번만 읽으므로, 해석하는 동안 원격이 바뀌어도 같은 저장소를 쓰는 모든 선언이 같은 상태를 본다. 여러 선언이 같은 커밋을 고르면 소스를 한 번만 준비한다.
 
-LSP와 MCP가 호출하는 `resolve_workspace_offline`은 lockfile을 쓰지 않으므로 해시나 이어 쓰기를 수행하지 않는다. `pkg lock --check`와 `--verify-sources`의 기존 계약도 유지한다.
+**해석 모드.** `Resolve`가 네트워크 사용, 파일 쓰기, 소스 검증 여부를 정한다.
+
+| 모드 | 네트워크 | 스냅샷 검증 | 잠금 항목이 없거나 다를 때 |
+| --- | --- | --- | --- |
+| 일반 명령, `pkg lock` | 필요할 때 | 예 | 태그를 골라 잠금 파일을 갱신 |
+| `--locked` | 필요할 때 | 예 | `LOCK_OUT_OF_DATE` |
+| `--offline` | 없음 | 예 | `SOURCE_UNAVAILABLE` |
+| `--frozen` | 없음 | 예 | `LOCK_OUT_OF_DATE` |
+| `pkg lock --check` | 없음 | `--verify-sources`일 때 | 오류 또는 종료 코드 1 |
+| LSP, MCP | 없음 | 아니요 | 의존성을 해석하지 않은 상태로 둠 |
+
+**받기.** `staging/`의 임시 저장소에 커밋 ID로 그 커밋 하나를 받는다. 서버가 거부하면 그 커밋을 가리키는 것으로 확인된 태그를, 그래도 없으면 모든 ref를 받는다. 파일은 체크아웃하지 않고 `git cat-file --batch`로 꺼내므로 필터와 hook이 실행되지 않는다. 로컬 경로의 저장소도 파일을 복사하지 않고 `git fetch`로 받는다. 다른 Git 프로세스가 원본의 `.git`을 바꾸는 중일 수 있기 때문이다.
+
+**게시.** 새 소스는 `staging/`에 있는 상태로 전체 그래프를 해석한다. 해석이 끝나면 다음 순서로 확정한다.
+
+1. 교체할 스냅샷의 배타 잠금을 얻는다. 제한 시간 안에 얻지 못하면 `SNAPSHOT_IN_USE`로 끝낸다.
+2. `Avocet.lock`을 원자적으로 교체한다. 이 시점에 변경이 확정된다.
+3. 메타데이터를 지우고, 이전 스냅샷을 `staging/`으로 옮기고, 새 스냅샷을 옮긴 뒤 메타데이터를 쓴다.
+4. 배타 잠금을 놓고 공유 잠금을 얻는다. `staging/`에 있던 경로를 게시된 경로로 바꾼다.
+
+메타데이터를 마지막에 쓰므로, 중간에 끝난 게시는 메타데이터가 없는 상태로 남고 다음 온라인 명령이 잠긴 커밋을 다시 받는다. `staging/`에 남은 폴더는 작업 공간 잠금을 얻은 다음 명령이 지운다.
+
+**스냅샷 잠금의 수명.** CLI는 `ResolvedWorkspace`를 명령이 끝날 때까지, `run`과 `test`에서는 프로그램이 끝날 때까지 유지한다. LSP와 MCP는 분석하는 동안만 잠금을 유지한다. 다시 분석할 때 메타데이터의 변경을 확인하고, 바뀌었으면 의존성을 다시 읽는다.
+
+**체크섬.** 파일의 상대 경로, 실행 권한, 원본 바이트로 계산한다. Windows의 파일 시스템에는 실행 권한이 없으므로 Git에서 읽은 권한을 메타데이터의 `executables`에 기록해 쓴다. 그래서 같은 커밋의 체크섬은 모든 플랫폼에서 같다.
+
+**이전 잠금 파일.** v2와 v1은 온라인에서만 v3로 바꾼다. 잠긴 커밋은 유지하고, 매니페스트에 태그가 없으면 그 커밋을 가리키는 가장 높은 태그를 기록한다. 그런 태그가 없으면 실패하고 잠금 파일을 바꾸지 않는다.
 
 ### 공개 모듈
 
@@ -60,11 +90,20 @@ LSP와 MCP가 호출하는 `resolve_workspace_offline`은 lockfile을 쓰지 않
 3. 의존하는 패키지를 의존 대상보다 앞에 두고, 중복은 처음 위치만 남긴다.
 4. CLI의 `-I`, `-l`, `-L`을 뒤에 붙인다. 같은 이름은 CLI가 우선한다.
 
-`run`과 `test`는 모은 라이브러리 경로를 실행할 때의 탐색 경로에 추가한다. `build`는 `runtime-files`를 산출물 옆에 복사하고, 이름이 같고 내용이 다른 파일이 있으면 오류로 끝낸다.
+`run`과 `test`는 모은 라이브러리 경로를 실행할 때의 탐색 경로에 추가한다. `build`는 `runtime-files`를 산출물 옆에 복사하고, 이름이 같고 내용이 다른 파일이 있으면 오류로 끝낸다. `[[native.build]]`의 파싱과 경로 검증도 이 크레이트가 맡지만 컴파일러는 실행하지 않는다. C 소스의 빌드는 [네이티브 빌드](native-build.md)에 있다.
 
 ## Testing and Verification
 
-[`packages_workspace_e2e.rs`](../../../crates/avocet-cli/tests/packages_workspace_e2e.rs)의 온라인·오프라인·잠금 회귀(`offline_and_frozen_preserve_git_lock_checksum_across_commands` 등), `avocet-pkg`의 `lock_v1_*`, `offline_git_lock_checksum_*`, `transaction_failure_injection_covers_replace_and_recovery_boundaries` 회귀, [`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs)의 `offline_builds_reuse_the_cache_until_a_package_source_changes`, [`ffi_native_dependencies_e2e.rs`](../../../crates/avocet-cli/tests/ffi_native_dependencies_e2e.rs)가 검사한다. 매니페스트 표준의 예제는 `avocet-pkg` 단위 테스트가 파싱한다.
+| 검사하는 내용 | 테스트 |
+| --- | --- |
+| 태그 선택, 태그 이동, 잠금 파일 이행, 변조 탐지, 교체 중 강제 종료, 동시 실행 | [`git_dependency/tests.rs`](../../../crates/avocet-pkg/src/git_dependency/tests.rs) |
+| Git 실행 제한, 커밋 ID를 거부하는 저장소, 경로와 파일 형식 거부 | [`git/tests.rs`](../../../crates/avocet-pkg/src/git/tests.rs) |
+| CLI의 온라인·오프라인·잠금 모드, 갱신 결과 표시, 실행 중인 프로그램의 스냅샷 잠금 | [`packages_workspace_e2e.rs`](../../../crates/avocet-cli/tests/packages_workspace_e2e.rs) |
+| 빌드 캐시와 스냅샷 변조 | [`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs) |
+| LSP와 MCP의 읽기 전용 해석과 갱신된 의존성 반영 | [`lsp_package_dependency_tests.rs`](../../../crates/avocet-lsp/tests/lsp_package_dependency_tests.rs), [`mcp_native_deps_tests.rs`](../../../crates/avocet-mcp/tests/mcp_native_deps_tests.rs) |
+| `[native]` 전파 | [`ffi_native_dependencies_e2e.rs`](../../../crates/avocet-cli/tests/ffi_native_dependencies_e2e.rs) |
+
+매니페스트 표준의 예제는 `avocet-pkg` 단위 테스트가 파싱한다.
 
 ## Implementation Status
 
@@ -72,8 +111,8 @@ LSP와 MCP가 호출하는 `resolve_workspace_offline`은 lockfile을 쓰지 않
 
 ## Known Limitations
 
-원격 레지스트리, 인증, 버전 범위 해석, 동시 게시를 지원하지 않는다. 소유자가 현재 사용자와 다른 로컬 Git 저장소는 Git이 거부하며, 사용자의 `safe.directory` 설정은 적용되지 않는다. `--offline`과 `--frozen`은 기존 lock v2의 Git 체크섬을 이어 쓰므로 snapshot 파일의 변조를 Git 객체와 대조하지 않는다(무결성 검증은 온라인 해석이나 `avocet pkg lock --check --verify-sources`로 수행한다; 작업 공간 빌드 캐시는 디스크 파일을 직접 해시하므로 오프라인에서 수정된 snapshot을 놓치지 않는다).
+원격 레지스트리, 인증, 버전 범위 해석, 동시 게시를 지원하지 않는다. 소유자가 현재 사용자와 다른 로컬 Git 저장소는 Git이 거부하며, 사용자의 `safe.directory` 설정은 적용되지 않는다. 사용하지 않는 스냅샷은 자동으로 지우지 않는다. 작업 공간마다 캐시가 따로 있어 같은 패키지를 여러 번 저장한다. LSP와 MCP는 스냅샷 파일의 변조를 검사하지 않는다.
 
 ## Related Documents
 
-[네이티브 빌드(미구현)](native-build.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md) · [다중 파일 모듈의 설계 비교](../../archive/historical-plans/multi-file-package-modules-plan.md)
+[네이티브 빌드](native-build.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md) · [다중 파일 모듈의 설계 비교](../../archive/historical-plans/multi-file-package-modules-plan.md)

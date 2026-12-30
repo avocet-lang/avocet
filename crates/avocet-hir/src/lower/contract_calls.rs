@@ -149,6 +149,30 @@ const LOCAL_MUTATION_INTERNAL: &[&str] = &[
     "[T].__remove",
 ];
 
+/// The name of the type that `ty` has in the lists above, for built-in types.
+fn builtin_owner(ty: &Ty) -> &str {
+    match ty {
+        Ty::Str => "str",
+        Ty::List(_) => "[T]",
+        Ty::Map { .. } => "{K: V}",
+        Ty::Named { name, .. } => name,
+        _ => "number",
+    }
+}
+
+/// Whether the result of the built-in `method` of `receiver` depends only on its arguments.
+pub(crate) fn is_pure_builtin(receiver: &Ty, method: &str) -> bool {
+    let api = format!("{}.{method}", builtin_owner(receiver));
+    PURE_BUILTINS.contains(&api.as_str()) || PURE_INTERNAL.contains(&api.as_str())
+}
+
+/// Whether the built-in `method` of `receiver` changes the receiver and nothing else.
+pub(crate) fn changes_only_receiver(receiver: &Ty, method: &str) -> bool {
+    let api = format!("{}.{method}", builtin_owner(receiver));
+    LOCAL_MUTATION_BUILTINS.contains(&api.as_str())
+        || LOCAL_MUTATION_INTERNAL.contains(&api.as_str())
+}
+
 const DEFAULT_VALUE: &str = "A default value used here cannot be evaluated in a contract clause.";
 const PURE_ONLY: &str = "contract clauses can only call functions without side effects";
 
@@ -315,6 +339,9 @@ struct Walk<'a, 'b> {
     site: ByteSpan,
     /// The outermost `old(...)` around the current expression of a clause.
     old: Option<ByteSpan>,
+    /// Whether the current expression is in the body of a closure, which its `return` ends (see
+    /// [`HirBlock::ends_return`]).
+    in_call: bool,
     found: Vec<Violation>,
 }
 
@@ -327,6 +354,7 @@ impl<'a, 'b> Walk<'a, 'b> {
             clause: None,
             site: ByteSpan::default(),
             old: None,
+            in_call: false,
             found: Vec::new(),
         }
     }
@@ -347,12 +375,15 @@ impl<'a, 'b> Walk<'a, 'b> {
     }
 
     fn block(&mut self, block: &HirBlock) {
+        let around = self.in_call;
+        self.in_call |= block.ends_return;
         for stmt in &block.stmts {
             self.stmt(stmt);
         }
         if let Some(tail) = &block.tail_expr {
             self.expr(tail);
         }
+        self.in_call = around;
     }
 
     fn stmt(&mut self, stmt: &HirStmt) {
@@ -463,7 +494,11 @@ impl<'a, 'b> Walk<'a, 'b> {
             HirExprKind::StructLit { fields, .. } => {
                 fields.iter().for_each(|field| self.expr(&field.value));
             }
-            HirExprKind::Lambda { body, .. } => self.expr(body),
+            HirExprKind::Lambda { body, .. } => {
+                let around = std::mem::replace(&mut self.in_call, true);
+                self.expr(body);
+                self.in_call = around;
+            }
             HirExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in arms {
@@ -560,7 +595,7 @@ impl<'a, 'b> Walk<'a, 'b> {
 
     /// `return` and `?` leave the function they are written in, and a clause has none to leave.
     fn leaves_clause(&mut self, what: &str, span: ByteSpan) {
-        if self.clause.is_some() {
+        if self.clause.is_some() && !self.in_call {
             self.report(
                 span,
                 format!("'{what}' cannot be used in a contract clause."),
@@ -686,10 +721,7 @@ impl<'a, 'b> Walk<'a, 'b> {
         trait_name: Option<&String>,
         span: ByteSpan,
     ) {
-        let owner = match &receiver.ty {
-            Ty::Str => "str",
-            Ty::List(_) => "[T]",
-            Ty::Map { .. } => "{K: V}",
+        match &receiver.ty {
             Ty::Named { name, .. } => {
                 let generic = |params: &[String]| params.contains(name);
                 if generic(&self.f.sig.generic_params) || generic(self.impl_generics) {
@@ -717,11 +749,11 @@ impl<'a, 'b> Walk<'a, 'b> {
                     };
                     return self.user_call(&format!("{name}.{method}"), blocker, span);
                 }
-                name
             }
             Ty::Error => return,
-            _ => "number",
-        };
+            _ => {}
+        }
+        let owner = builtin_owner(&receiver.ty);
         self.builtin(&format!("{owner}.{method}"), Some(receiver), span);
     }
 

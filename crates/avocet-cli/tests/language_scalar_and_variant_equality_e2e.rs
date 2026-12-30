@@ -334,6 +334,8 @@ fn borrows_only(symbol: &str) -> bool {
                 | "avocet_map_iter_end_v1"
                 | "avocet_map_lookup_borrowed_v1"
                 | "avocet_aot_trap"
+                | "avocet_aot_trap_at"
+                | "avocet_aot_trap_in"
                 | "avocet_trap_list_bounds"
         )
 }

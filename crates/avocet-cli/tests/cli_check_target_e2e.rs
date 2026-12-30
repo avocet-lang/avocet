@@ -335,7 +335,8 @@ pub fn main() {
 #[test]
 fn wasm_checks_concrete_generic_instances_only() {
     let dir = TestTempDir::new("generic_template_target");
-    let template = "fn shows_float<T>(value: T) -> i64 {\n    println(1.5)\n    return 1\n}\n";
+    let template =
+        "fn shows_float<T>(value: T) -> i64 {\n    println(\"{1.5:.2}\")\n    return 1\n}\n";
     let unused = dir.write(
         "unused.avo",
         &format!("{template}pub fn main() {{ println(1) }}\n"),
@@ -455,10 +456,10 @@ pub fn main() {
             expected_substr: "std.json.encode",
         },
         Case {
-            name: "f64_print",
+            name: "f64_format_spec",
             src: r#"fn show_float() {
     let x: f64 = 1.5
-    println("{x}")
+    println("{x:.2}")
 }
 
 pub fn main() {

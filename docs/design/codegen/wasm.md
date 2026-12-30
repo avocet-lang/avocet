@@ -5,13 +5,16 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-27
+last-reviewed: 2026-12-30
 related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 ---
 
 # WebAssembly 백엔드
 
 ## Overview
+
+수치 트랩의 원본 줄과 열은 검사 실패 경로에서 런타임에 전달하고 프로그램의 표준 오류 메시지에 표시한다. 출력이 없는 라이브러리는 기존처럼 WASI 출력을 가져오지 않는다. [구현](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs) · [회귀 테스트](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)
+
 
 `--target wasm32-wasip2`는 LLVM 없이 자체 인코더로 세 파일을 만든다.
 
@@ -52,6 +55,10 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - 구조체 `invariant`는 MIR이 [불변식 함수](../mir/contract-clauses.md)를 호출해 검사한다. 위반 시 `E3014`로 트랩하고 `avocet.trap.code`에 3014를 남긴다. export의 레코드 매개변수는 진입에서 검사한다. [`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs), [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
 - 리스트 변경은 공통 [COW 소유권 규약](../memory/copy-on-write.md#list-mutation-ownership)을 따른다. 삽입은 원소를 좁은 배치에 맞춰 저장하고, 제거는 값을 옵션 결과로 이동한 뒤 겹치는 버퍼를 옮긴다. `clear`는 관리 원소를 타입별로 해제한다. [`list_mutation_matrix.avo`](../../../tests/wasm/list_mutation_matrix.avo)와 [`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)가 네이티브 출력, 경계 트랩과 WASM 힙 회수를 확인한다.
 - `f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 부동소수점 단항 MIR을 거쳐 각각 WASM `f32.sqrt`·`f64.sqrt`로 하강한다. IEEE 특수값과 호출 형태의 일치는 [`std_math_sqrt.avo`](../../../tests/wasm/std_math_sqrt.avo) 및 [`stdlib_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_math_sqrt_e2e.rs)에서 검사한다.
+- 수의 문자열 변환은 런타임의 `$format_int`(부호 있는 정수), `$format_digits`(`u64`), `$format_float`(실수), `$to_fixed`가 맡는다. 결과는 네이티브가 쓰는 Rust `Display`와 바이트까지 같아야 한다.
+  - 실수는 임의 정밀도 정수로 자릿수를 구한다(Dragon4). 원래 값으로 되읽히는 가장 짧은 숫자열을 지수 없이 쓰고, `to_fixed`는 정확한 값을 최근접 짝수로 반올림한다. 표를 쓰는 빠른 알고리즘(Ryu 등)은 모듈마다 약 10 KB의 표가 필요해 쓰지 않는다.
+  - `f32`의 `print`·보간·`to_fixed`는 네이티브처럼 `f64`로 넓힌 값을 쓴다. `clamp` 진단의 `f32` 경계만 `f32`로 되읽히는 가장 짧은 숫자열을 쓴다.
+  - 보간과 `print`가 만든 임시 문자열은 쓴 뒤 해제한다. [`number_text.avo`](../../../tests/wasm/number_text.avo)
 - `async fn`은 동기 함수처럼 하강한다. 컴포넌트에는 태스크가 없으므로 `await` 뒤의 취소 검사와 `task.is_cancelled()`는 상수 `false`다. [실행 검증](../../../crates/avocet-cli/tests/async_call_await_e2e.rs)
 - `defer` 정리 본문과 LIFO 순서는 MIR 제어 흐름에서 생성한다. WASM은 실행 효과가 없는 정리 표시자를 생략하며 옵션 `?`의 실패 경로에서 반환 타입의 `none`을 만든다. 정수·문자열·레코드·`()` 옵션의 정상 반환·연쇄 전파·조기 전파와 반복문·중첩 블록의 정리 순서는 [`defer_try.avo`](../../../tests/wasm/defer_try.avo)·[`defer_try_control_flow.avo`](../../../tests/wasm/defer_try_control_flow.avo)로 검증한다.
 - `Result`의 `?`는 성공 payload를 꺼내고 오류는 반환 `Result` 상자로 전달한다. 원본과 반환 상자의 크기가 다르면 [`ValueLayouts`](../memory/value-layout.md)의 크기로 오류 payload를 재상자화한다. payload를 옮긴 원본 상자는 자식 없이 해제한다. 상자가 공유된 경우 heap payload를 retain하고 단독 상자에서는 소유권을 옮긴다. 레이아웃을 알 수 없으면 빌드를 거부한다. [`result_try.avo`](../../../tests/wasm/result_try.avo)의 두 상자 크기·공유 payload·COW를 네이티브와 비교한다.
@@ -101,6 +108,17 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - 생성 시 관리 캡처의 참조를 추가하고 간접 호출은 클로저와 인자를 빌린다. 어댑터는 대상 함수가 소유하는 관리 인자에만 참조를 추가한다. 마지막 참조를 해제할 때 객체의 설명자에서 환경 필드들을 찾아 일반 해제 작업 목록에 넣는다. 리스트·레코드·태그 값·맵·풀의 함수 값도 이 동적 설명자에 도달한다. 이 규칙은 [네이티브 함수 값 설계](function-values.md)의 소유권과 같다.
 - 테이블 어댑터는 실제 WASM 타입으로 전달하므로 모든 인자를 공통 워드 배열로 상자화하는 방식보다 변환과 임시 저장을 줄인다. WASM 선형 메모리의 슬롯과 정적 설명자 주소를 사용해 네이티브 함수 주소나 런타임 descriptor ABI에 의존하지 않는다. 공개 WIT 시그니처의 함수 값은 기존 `E4017` 계약을 따른다.
 
+### WASM 트랩 진단
+
+검사마다 런타임에 트랩 함수가 있다. 이 함수는 전역을 갱신하고, 표준 오류에 메시지 한 줄을 쓴 뒤 `unreachable`로 끝난다.
+
+- **메시지:** 네이티브 실행 파일([`avocet_aot_trap`, `avocet_trap_list_bounds`](../../../runtime/avocet-rt/src/aot.rs))과 같은 문구와 필드를 쓴다. 네이티브 트랩 표의 번호인 `(trap_id=…, call_site=…)`는 WASM에 대응하는 표가 없어 뺀다. `E3024`는 횟수의 값·타입, 왼쪽 타입과 폭을, `E3025`는 두 경계의 값과 타입을, `E3023`은 위치, 인덱스와 길이를 담는다. 문구는 [`wasm_runtime.wat`](../../../crates/avocet-codegen-mlir/src/wasm_runtime.wat)의 데이터에 있고, 타입 번호는 네이티브 하강의 `numeric_type_code`와 같다.
+- **WASM 전용:** 할당 한도와 `memory.grow` 실패는 `out of memory`, 프레임 스택의 넘침은 `stack overflow`를 쓴다. 두 메시지는 힙과 프레임 스택을 쓰지 않고 출력한다. 호스트의 호출 스택 넘침은 엔진이 직접 중단하므로 메시지가 없다.
+- **호스트 의존성:** `main`이 있는 프로그램과 `print`를 쓰는 모듈만 `fd_write`를 가져와 메시지를 쓴다. 출력하지 않는 라이브러리 모듈은 WASI 없이 쓸 수 있도록 가져오기를 추가하지 않고, 함수 이름과 전역만 남긴다. 이때 메시지 함수의 본문은 비어 있다.
+- **함수 이름과 전역:** 함수 이름(`E3024: invalid_shift_count` 등)은 호스트 backtrace에 표시된다. `avocet.trap.code`에는 `E3014`, `E3023`, `E3026`의 코드가 남고 다른 트랩은 0으로 지운다. `E3023.index_out_of_bounds.` 뒤에 `index`, `len`(i64), `line`, `col`(i32)을 붙인 전역에는 마지막 값이 남는다. 이 전역들은 코어 인스턴스의 정보이며 WIT에는 없다.
+- **호스트 오류:** 표준 오류에 쓰지 못하면 메시지를 포기하고 원래 트랩을 낸다.
+- **비용:** 인자 계산과 호출은 실패 경로에만 있다. 메시지와 형식화 코드는 도달하는 모듈에만 들어간다.
+
 ### WASM 공통 메모리 관리
 
 문자열, List, Record, Tuple, Enum, Optional/Result, Pool, Map은 할당·RC·해제를 하나의 런타임에서 공유한다. 런타임은 [`wasm_runtime.wat`](../../../crates/avocet-codegen-mlir/src/wasm_runtime.wat)이고 [`build.rs`](../../../crates/avocet-codegen-mlir/build.rs)가 컴파일러를 빌드할 때 조립한다. 모듈에는 실제로 호출하는 함수만 들어간다. 블록·객체·디스크립터·Map의 바이트 배치는 그 파일의 머리 주석이 정한다.
@@ -148,9 +166,12 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 | 함수 값 | [함수 값 명세](../../spec/avocet-spec.ko.md#2-기본-문법-및-타입-치트시트), [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs), [`wasm_function_values_e2e.rs`](../../../crates/avocet-cli/tests/wasm_function_values_e2e.rs) |
 | Map 동등 비교 | [`language_scalar_and_variant_equality_e2e.rs`](../../../crates/avocet-cli/tests/language_scalar_and_variant_equality_e2e.rs), [`language_generated_equality_functions_e2e.rs`](../../../crates/avocet-cli/tests/language_generated_equality_functions_e2e.rs), 비교 함수의 무할당·무RC는 [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs) |
 | 컴포넌트 경계의 해제 | [`host_component.py`](../../../tests/wasm/host_component.py)의 `memory` 모드(8 MiB 제한에서 1,000회 왕복) |
+| 수의 문자열 변환 | [`number_text.avo`](../../../tests/wasm/number_text.avo)(특수값, 경계, 반올림, 자릿수), 미지원 형식 지정은 `wasm_cli_e2e.rs`의 `numeric_unsupported_*` |
+| 트랩 메시지의 네이티브 일치와 함수 이름 | `wasm_cli_e2e.rs`의 `numeric_*`·`trap_message_*`, 메모리 한도는 `trap_messages_of_memory_limits` |
+| 표준 오류를 일부만 쓰거나 실패하는 호스트, `E3026` | [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)의 `wasm_trap_messages_do_not_depend_on_the_host` |
 | 다른 모듈 타입의 WIT 방출·canonical ABI·충돌(`E4027`)·미지원(`E4017`) | [`wasm_wit_foreign_types_e2e.rs`](../../../crates/avocet-cli/tests/wasm_wit_foreign_types_e2e.rs) |
 
-[`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)가 Wasmtime에서 실행하고, 공개 예제의 결과를 네이티브와 비교한다. [`cli_check_target_e2e.rs`](../../../crates/avocet-cli/tests/cli_check_target_e2e.rs)는 단일 파일·다중 패키지 워크스페이스에서 `avocet check --target wasm32-wasip2`의 사전 진단(`E4017` human·AI-JSON, span 일치, 산출물 미생성)과 네이티브 교차 타깃 선택을 검사한다. RFC-0022 수치 행렬 [`numeric_contract.avo`](../../../tests/wasm/numeric_contract.avo)의 출력과 `E3020`·`E3021`·`E3024`·`E3025` 트랩 코드는 JIT와 같아야 하며, WASM이 형식화하지 못하는 값은 빌드 오류여야 한다. CI는 `AVOCET_REQUIRE_WASMTIME=1`로 건너뛰지 못하게 한다. 슬롯을 로컬로 둘지 정하는 규칙과 오프셋 속성이 없는 필드 접근의 거부는 `wasm_emit.rs`의 단위 테스트가 검사한다. 한 워드보다 좁은 필드가 컴포넌트 경계를 넘는 값은 [`memory_multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/memory_multiword_boxes_closures_e2e.rs)가 Node.js에서 검사한다. Enum 생성자의 retain은 [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)가, 반환된 좁은 정수·generic Record field·`()` 인자는 [`language_scalar_and_variant_equality_e2e.rs`](../../../crates/avocet-cli/tests/language_scalar_and_variant_equality_e2e.rs)가 검사한다.
+[`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)가 Wasmtime에서 실행하고, 공개 예제의 결과를 네이티브와 비교한다. [`cli_check_target_e2e.rs`](../../../crates/avocet-cli/tests/cli_check_target_e2e.rs)는 단일 파일·다중 패키지 워크스페이스에서 `avocet check --target wasm32-wasip2`의 사전 진단(`E4017` human·AI-JSON, span 일치, 산출물 미생성)과 네이티브 교차 타깃 선택을 검사한다. RFC-0022 수치 행렬 [`numeric_contract.avo`](../../../tests/wasm/numeric_contract.avo)의 출력과 `E3020`·`E3021`·`E3024`·`E3025` 트랩 메시지는 JIT와 같아야 하며, WASM이 지원하지 않는 형식 지정은 빌드 오류여야 한다. CI는 `AVOCET_REQUIRE_WASMTIME=1`로 건너뛰지 못하게 한다. 슬롯을 로컬로 둘지 정하는 규칙과 오프셋 속성이 없는 필드 접근의 거부는 `wasm_emit.rs`의 단위 테스트가 검사한다. 한 워드보다 좁은 필드가 컴포넌트 경계를 넘는 값은 [`memory_multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/memory_multiword_boxes_closures_e2e.rs)가 Node.js에서 검사한다. Enum 생성자의 retain은 [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)가, 반환된 좁은 정수·generic Record field·`()` 인자는 [`language_scalar_and_variant_equality_e2e.rs`](../../../crates/avocet-cli/tests/language_scalar_and_variant_equality_e2e.rs)가 검사한다.
 
 ## Implementation Status
 
@@ -158,12 +179,11 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 ## Known Limitations
 
-- [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)의 리스트 읽기·쓰기 실패는 코어 모듈 내부의 `E3023: index_out_of_bounds` 함수에서 종료한다. 호스트는 트랩 직후 `avocet.trap.code` 전역의 3023과 `E3023.index_out_of_bounds.` 뒤에 `index`, `len`, `line`, `col`을 붙인 전역을 읽을 수 있다. 앞의 두 값은 i64, 뒤의 두 값은 i32다. 이는 코어 인스턴스의 마지막 진단 정보로 WIT 공개 API에는 포함하지 않는다. [실행 테스트](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
-- COR-1에서는 `requires`의 가정 앞에 실제 검사 연산을 추가하고, 좁은 정수 산술의 확장된 결과를 저장 전에 검사한다. 트랩은 호스트 입출력 의존성을 추가하지 않는 `E3012`, `E3013`, `E3021`, 정수 나눗셈 `E3020` 이름의 함수로 하강한다. RFC-0022의 `E3024`(`invalid_shift_count`)와 `E3025`(`invalid_clamp_bounds`)도 같은 방식이며, 네이티브 진단의 타입·폭·횟수·경계 필드는 전달하지 않는다. 호스트가 함수 이름을 표시하는 backtrace에서 코드를 확인할 수 있다. 소스 위치 및 AI-JSON 전달과 다른 트랩의 진단 통일은 별도 과제다. Wasmtime CLI와 네이티브의 필수 비교 테스트 전에는 COR-1을 완료로 판정하지 않는다.
-- `f32`·`f64`·`u64` 값의 출력과 보간, `to_fixed`, 실수 `to_str`는 런타임 형식화 함수가 없어 빌드에서 거부한다.
+- 계약·불변식·assert·맵·풀 트랩 메시지에는 소스 위치가 없다. AI-JSON 진단은 만들지 않는다.
+- 출력하지 않는 라이브러리 모듈은 트랩 메시지를 쓰지 않는다([WASM 트랩 진단](#wasm-트랩-진단)).
+- 보간의 명시적 형식 지정(`"{x:.2}"`, `"{n:5}"`)은 모든 타입에서 빌드 오류(`E4017`)다.
 - 트랩한 호출이 할당한 메모리는 해제하지 않는다. canonical 래퍼는 프레임 스택을 처음으로 되돌리지만, 코어 모듈의 `main`을 트랩 뒤 다시 부르는 호스트는 새 인스턴스를 써야 한다.
 - 코어 모듈의 export를 직접 부르는 호스트는 결과를 읽은 뒤 `cabi_post_<이름>`을 불러야 메모리가 회수된다.
-- Map 키 부재(`E3099`)와 스택 넘침은 `avocet.trap.code`에 코드를 남기지 않는다. 함수 이름으로만 구별한다.
 
 COR-1의 필수 비교 테스트 결과는 [Wasmtime 검증 보고서](../../reports/release-validation/0.1.2-w3-wasmtime-verification.md)에 기록한다. 나머지 네이티브 동작 차이는 [기술 부채](../../roadmap/technical-debt.md)로 관리한다.
 

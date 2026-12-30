@@ -1,6 +1,7 @@
 //! Executable host lowering for inline std.par kernels. The inspection and GPU dialect
 //! pipelines still use ParKernelRegion, which does not model checked scalar control flow.
 
+use crate::trap_site::set_trap_sites;
 use avocet_hir::LocalId;
 use avocet_mir::MirCfgArg;
 use avocet_mir::par_kernel::{
@@ -592,6 +593,21 @@ impl FnLowerer<'_> {
     }
 
     fn lower_native_kernel(
+        &mut self,
+        expr: &MirExpr,
+        locals: &Locals,
+        ops: &mut Vec<MlirOp>,
+    ) -> Result<Value, &'static str> {
+        let first = ops.len();
+        let value = self.lower_native_kernel_ops(expr, locals, ops)?;
+        let source = self.source;
+        set_trap_sites(&mut ops[first..], || {
+            source.site(source.numeric_trap_span(expr))
+        });
+        Ok(value)
+    }
+
+    fn lower_native_kernel_ops(
         &mut self,
         expr: &MirExpr,
         locals: &Locals,

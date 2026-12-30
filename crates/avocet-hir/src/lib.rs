@@ -7,6 +7,7 @@ pub mod hir;
 pub mod incremental;
 pub mod index;
 pub mod infer;
+mod iteration_effects;
 mod lower;
 pub mod modules;
 pub mod stdlib;
@@ -74,6 +75,8 @@ pub fn resolve_definitions(
 pub struct HirResult {
     pub program: HirProgram,
     pub diagnostics: Vec<Diagnostic>,
+    /// The `.pyi` stubs the `use py` imports searched for: inputs besides the source.
+    pub py_stubs: Vec<avocet_ffi::PyStubSearch>,
 }
 
 impl HirResult {
@@ -90,12 +93,8 @@ impl HirResult {
 
 /// Builds the module symbol table, checks function-boundary types, and infers local variable types.
 pub fn lower_and_check(source: &SourceFile, ast: &Program) -> HirResult {
-    let mut lowerer = lower::Lowerer::new(source, None);
-    let program = lowerer.lower_program(ast);
-    HirResult {
-        program,
-        diagnostics: lowerer.diagnostics,
-    }
+    let lowerer = lower::Lowerer::new(source, None);
+    lowerer.into_result(ast)
 }
 
 /// Like [`lower_and_check`], but resolves `use c "header.h"` imports against extra C include
@@ -119,11 +118,7 @@ pub fn lower_and_check_with_c_target(
     let mut lowerer = lower::Lowerer::new(source, None);
     lowerer.set_c_include_dirs(c_include_dirs.to_vec());
     lowerer.set_c_target(c_target.map(str::to_string));
-    let program = lowerer.lower_program(ast);
-    HirResult {
-        program,
-        diagnostics: lowerer.diagnostics,
-    }
+    lowerer.into_result(ast)
 }
 
 /// Lowers and checks a single module against a registry of imported modules.
@@ -135,11 +130,7 @@ pub fn lower_with_registry(
     let mut lowerer = lower::Lowerer::new(source, Some(registry));
     lowerer.set_c_include_dirs(registry.c_include_dirs.clone());
     lowerer.set_c_target(registry.c_target.clone());
-    let program = lowerer.lower_program(ast);
-    HirResult {
-        program,
-        diagnostics: lowerer.diagnostics,
-    }
+    lowerer.into_result(ast)
 }
 
 /// Reports a `main` that cannot start the program: it takes no parameters or type parameters

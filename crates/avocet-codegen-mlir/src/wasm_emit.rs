@@ -43,6 +43,8 @@ const SEC_DATA: u8 = 11;
 /// never says it is unique and an update that needs a unique object copies it.
 const STATIC_HEADER: i64 = i64::MIN;
 pub(super) const GLOBAL_STACK_POINTER: u32 = 8;
+const GLOBAL_TRAP_LINE: u32 = 11;
+const GLOBAL_TRAP_COL: u32 = 12;
 pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
 /// Where the payload of a list ends and, on the frame stack, its elements start.
@@ -312,11 +314,16 @@ pub(crate) fn emit_wasm_module(
                 .any(|block| uses_builtin(&block.ops, is_builtin))
         })
     };
-    let has_stdout = heap_stats || uses(|name| matches!(name, "$print" | "$println"));
+    // A program reports its traps on standard error. A library that prints nothing has no such
+    // import, so a host can use it without WASI; there the trap function's name and the exported
+    // globals carry the diagnostic.
+    let has_stdio = heap_stats
+        || module.functions.iter().any(is_program_entry)
+        || uses(|name| matches!(name, "$print" | "$println"));
     let has_system = uses(|name| wasm_system::operation(name).is_some());
-    let sys_index = has_system.then_some(u32::from(has_stdout));
-    let imports = u32::from(has_stdout) + u32::from(has_system);
-    let fd_write_sig = has_stdout.then(|| {
+    let sys_index = has_system.then_some(u32::from(has_stdio));
+    let imports = u32::from(has_stdio) + u32::from(has_system);
+    let fd_write_sig = has_stdio.then(|| {
         intern_sig(WasmFuncSig {
             params: vec![WasmValType::I32; 4],
             results: vec![WasmValType::I32],
@@ -329,6 +336,11 @@ pub(crate) fn emit_wasm_module(
         })
     });
     let mut data = vec![b'\n'];
+    let mut trap_texts = 0;
+    if has_stdio {
+        trap_texts = DATA_START + data.len() as i32;
+        data.extend_from_slice(RUNTIME_TEXTS);
+    }
     let uses_method = |method| {
         module.functions.iter().any(|f| {
             f.blocks
@@ -458,7 +470,7 @@ pub(crate) fn emit_wasm_module(
         }));
         code_bodies.push(finalize_wasm_body(&[], &code));
     }
-    let runtime_bodies = runtime_bodies(runtime, imports, &code_bodies)?;
+    let runtime_bodies = runtime_bodies(runtime, imports, has_stdio, &code_bodies)?;
 
     // Assemble Core WebAssembly 1.0 binary sections.
     let mut wasm = Vec::with_capacity(4096);
@@ -538,6 +550,9 @@ pub(crate) fn emit_wasm_module(
         (I64, true, 1),
         (I32, true, i64::from(DATA_START)),
         (I32, true, 0),
+        (I32, false, i64::from(trap_texts)),
+        (I32, true, 0),
+        (I32, true, 0),
     ];
     if heap_stats {
         globals.extend([(I64, true, 0); 5]);
@@ -575,11 +590,7 @@ pub(crate) fn emit_wasm_module(
             continue;
         }
         let fn_idx = user_function_start + i as u32;
-        if f.name == "main"
-            && f.params.is_empty()
-            && f.return_ty.is_none()
-            && seen_export_names.insert("_start".to_string())
-        {
+        if is_program_entry(f) && seen_export_names.insert("_start".to_string()) {
             exports.push((
                 "_start".to_string(),
                 EXPORT_FUNC,
@@ -647,7 +658,7 @@ pub(crate) fn emit_wasm_module(
     write_section(&mut wasm, SEC_CUSTOM, &wit_sec);
 
     // The frame of a trap function names the diagnostic in a backtrace.
-    let trap_names = [
+    let mut trap_names = [
         (FN_TRAP_CONTRACT, "E3012: contract_unmet"),
         (FN_TRAP_ENSURES, "E3013: postcondition_failed"),
         (FN_TRAP_INVARIANT, "E3014: invariant_failed"),
@@ -658,9 +669,12 @@ pub(crate) fn emit_wasm_module(
         (FN_TRAP_BOUNDS, "E3023: index_out_of_bounds"),
         (FN_TRAP_POOL_ID, "E3026: pool_identity_exhausted"),
         (FN_TRAP_POOL_SLOT, "E3026: pool_slot_identity_exhausted"),
-        (FN_TRAP_STACK, "stack_overflow"),
         (FN_TRAP_MAP_KEY, "E3099: map key not found"),
+        (FN_TRAP_ASSERT, "assertion_failed"),
+        (FN_TRAP_STACK, "stack_overflow"),
+        (FN_TRAP_MEMORY, "out_of_memory"),
     ];
+    trap_names.sort_unstable(); // a name map is in the order of the indices
     let mut names = Vec::new();
     write_u32_leb(&mut names, trap_names.len() as u32);
     for (index, name) in trap_names {
@@ -784,13 +798,40 @@ pub fn wrap_as_wasm_component(core_wasm: &[u8], wit_text: &str) -> Result<Vec<u8
     }
 }
 
+/// The number of a type in the runtime's trap messages, where 0 is not a type.
+fn type_code(attrs: &[(String, MlirAttr)], key: &str) -> i32 {
+    attr_str(attrs, key).map_or(0, |ty| crate::llvm_lower::numeric_type_code(ty) as i32)
+}
+
+/// Whether `function` is the `main` that a command exports as `_start`.
+fn is_program_entry(function: &MlirFunc) -> bool {
+    function.name == "main"
+        && !function.is_private
+        && function.params.is_empty()
+        && function.return_ty.is_none()
+}
+
 /// The bodies of the runtime functions. One that no code in `bodies` reaches only traps, so a
-/// module holds the code of the runtime it uses and every function keeps its index.
+/// module holds the code of the runtime it uses and every function keeps its index. Without
+/// `has_stdio` there is no `fd_write` to call and the functions that report a trap do nothing.
 fn runtime_bodies(
     runtime: &[RuntimeFn],
     imports: u32,
+    has_stdio: bool,
     bodies: &[Vec<u8>],
 ) -> Result<Vec<Vec<u8>>, String> {
+    let silent = |index: u32| {
+        !has_stdio
+            && matches!(
+                index,
+                FN_REPORT
+                    | FN_REPORT_SHIFT
+                    | FN_REPORT_CLAMP
+                    | FN_REPORT_BOUNDS
+                    | FN_REPORT_SITE
+                    | FN_PRINT_TEXT
+            )
+    };
     let mut pending = vec![FN_CABI_REALLOC]; // an export
     for body in bodies {
         let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(body, 0));
@@ -806,6 +847,7 @@ fn runtime_bodies(
     while let Some(index) = pending.pop() {
         if let Some(used) = used.get_mut(index as usize)
             && !std::mem::replace(used, true)
+            && !silent(index)
         {
             pending.extend(runtime[index as usize].callees());
         }
@@ -813,8 +855,11 @@ fn runtime_bodies(
     Ok(runtime
         .iter()
         .zip(used)
-        .map(|(function, used)| {
-            if used {
+        .zip(0..)
+        .map(|((function, used), index)| {
+            if silent(index) {
+                vec![0, 0x0B] // no locals; end
+            } else if used {
                 function.encode(imports)
             } else {
                 vec![0, 0x00, 0x0B] // no locals; unreachable; end
@@ -828,6 +873,7 @@ fn runtime_bodies(
 // ============================================================================
 
 struct WasmFnCompiler<'a> {
+    trap_site: (u32, u32),
     fn_index_map: &'a HashMap<String, (u32, WasmFuncSig)>,
     enum_tags: &'a HashMap<String, i32>,
     imports: u32,
@@ -880,6 +926,7 @@ impl<'a> WasmFnCompiler<'a> {
         }
         let register_slots = register_scalar_slots(func);
         let mut compiler = Self {
+            trap_site: (0, 0),
             fn_index_map,
             enum_tags,
             imports,
@@ -958,7 +1005,7 @@ impl<'a> WasmFnCompiler<'a> {
         wasm_indexed(&mut self.code, 0x22, self.frame);
         wasm_i32(&mut self.code, STACK_LIMIT);
         self.code.push(0x48); // i32.lt_s: a large frame gives a negative address
-        self.emit_integer_trap_if(FN_TRAP_STACK);
+        self.emit_trap_if(FN_TRAP_STACK);
         wasm_indexed(&mut self.code, 0x20, self.frame);
         wasm_indexed(&mut self.code, 0x24, GLOBAL_STACK_POINTER);
     }
@@ -1409,8 +1456,26 @@ impl<'a> WasmFnCompiler<'a> {
     }
 
     // The condition on the stack denotes failure, not success.
-    fn emit_integer_trap_if(&mut self, trap: u32) {
+    fn emit_trap_if(&mut self, trap: u32) {
+        self.emit_trap_with(trap, |_| {});
+    }
+
+    /// As [`Self::emit_trap_if`], for a trap function that takes what `operands` pushes.
+    fn emit_trap_with(&mut self, trap: u32, operands: impl FnOnce(&mut Self)) {
         self.code.extend([0x04, 0x40]); // if void
+        if matches!(
+            trap,
+            FN_TRAP_DIV_ZERO | FN_TRAP_OVERFLOW | FN_TRAP_SHIFT | FN_TRAP_CLAMP
+        ) {
+            for (global, value) in [
+                (GLOBAL_TRAP_LINE, self.trap_site.0),
+                (GLOBAL_TRAP_COL, self.trap_site.1),
+            ] {
+                wasm_i32(&mut self.code, value as i32);
+                wasm_indexed(&mut self.code, 0x24, global);
+            }
+        }
+        operands(self);
         self.call_runtime(trap);
         self.code.extend([0x00, 0x0B]); // unreachable; end
     }
@@ -1429,15 +1494,22 @@ impl<'a> WasmFnCompiler<'a> {
         result: &MlirValue,
         lhs: &MlirValue,
         rhs: &MlirValue,
-        width: i64,
-        signed: bool,
-        shl: bool,
+        attrs: &[(String, MlirAttr)],
     ) {
         const WORD: WasmValType = WasmValType::I64;
+        let width = attr_int(attrs, "width").unwrap_or(64);
+        let signed = attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('i'));
+        let shl = attr_str(attrs, "operation") == Some("shl");
         self.emit_get(rhs, WORD);
         self.emit_i64_const(width);
         self.code.push(0x5A); // i64.ge_u
-        self.emit_integer_trap_if(FN_TRAP_SHIFT);
+        self.emit_trap_with(FN_TRAP_SHIFT, |this| {
+            this.emit_get(rhs, WORD);
+            for ty in ["count_type", "value_type"] {
+                wasm_i32(&mut this.code, type_code(attrs, ty));
+            }
+            wasm_i32(&mut this.code, width as i32);
+        });
         self.emit_get(lhs, WORD);
         self.emit_get(rhs, WORD);
         self.code.push(match (shl, signed) {
@@ -1466,9 +1538,9 @@ impl<'a> WasmFnCompiler<'a> {
         result: &MlirValue,
         ty: &MlirType,
         [value, lo, hi]: [&MlirValue; 3],
-        unsigned: bool,
-        bounds_proven_valid: bool,
+        attrs: &[(String, MlirAttr)],
     ) {
+        let unsigned = attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('u'));
         let wt = mlir_ty_to_wasm(ty);
         let (lt, gt, le) = match wt {
             WasmValType::F32 => (0x5D, 0x5E, 0x5F),
@@ -1476,11 +1548,21 @@ impl<'a> WasmFnCompiler<'a> {
             _ if unsigned => (0x54, 0x56, 0x58),
             _ => (0x53, 0x55, 0x57),
         };
-        if !bounds_proven_valid {
+        if !attr_true(attrs, "bounds_proven_valid") {
             self.emit_get(lo, wt);
             self.emit_get(hi, wt);
             self.code.extend([le, 0x45]); // le; i32.eqz
-            self.emit_integer_trap_if(FN_TRAP_CLAMP);
+            self.emit_trap_with(FN_TRAP_CLAMP, |this| {
+                for bound in [lo, hi] {
+                    this.emit_get(bound, wt);
+                    match wt {
+                        WasmValType::F32 => this.code.extend([0xBB, 0xBD]), // promote; bits
+                        WasmValType::F64 => this.code.push(0xBD),           // i64.reinterpret_f64
+                        _ => {}
+                    }
+                }
+                wasm_i32(&mut this.code, type_code(attrs, "value_type"));
+            });
         }
         self.emit_get(lo, wt);
         self.emit_get(hi, wt);
@@ -1508,7 +1590,7 @@ impl<'a> WasmFnCompiler<'a> {
         if matches!(op, "div" | "rem") {
             self.emit_get(rhs, WORD);
             self.code.push(0x50); // i64.eqz
-            self.emit_integer_trap_if(FN_TRAP_DIV_ZERO);
+            self.emit_trap_if(FN_TRAP_DIV_ZERO);
             if signed && op == "div" {
                 self.emit_get(lhs, WORD);
                 self.emit_i64_const(i64::MIN);
@@ -1516,7 +1598,7 @@ impl<'a> WasmFnCompiler<'a> {
                 self.emit_get(rhs, WORD);
                 self.emit_i64_const(-1);
                 self.code.extend([0x51, 0x71]); // eq; i32.and
-                self.emit_integer_trap_if(FN_TRAP_OVERFLOW);
+                self.emit_trap_if(FN_TRAP_OVERFLOW);
             }
             self.emit_get(lhs, WORD);
             self.emit_get(rhs, WORD);
@@ -1551,13 +1633,13 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.extend([0x85, 0x83]);
                 self.emit_i64_const(0);
                 self.code.push(0x53); // i64.lt_s
-                self.emit_integer_trap_if(FN_TRAP_OVERFLOW);
+                self.emit_trap_if(FN_TRAP_OVERFLOW);
             }
             ("add", false) | ("sub", false) => {
                 self.emit_get(if op == "add" { result } else { lhs }, WORD);
                 self.emit_get(if op == "add" { lhs } else { rhs }, WORD);
                 self.code.push(0x54); // i64.lt_u
-                self.emit_integer_trap_if(FN_TRAP_OVERFLOW);
+                self.emit_trap_if(FN_TRAP_OVERFLOW);
             }
             ("mul", _) => {
                 // The overflow flag is computed in the current block and one `if` traps, so
@@ -1601,7 +1683,7 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(if signed { 0x7F } else { 0x80 }); // i64.div_s / div_u
                 self.emit_get(lhs, WORD);
                 self.code.extend([0x52, 0x71, 0x72]); // i64.ne; i32.and; i32.or
-                self.emit_integer_trap_if(FN_TRAP_OVERFLOW);
+                self.emit_trap_if(FN_TRAP_OVERFLOW);
             }
             _ => unreachable!(),
         }
@@ -1614,6 +1696,7 @@ impl<'a> WasmFnCompiler<'a> {
     }
 
     fn emit_op(&mut self, op: &MlirOp) {
+        self.trap_site = crate::trap_site::trap_site(op);
         match op {
             MlirOp::ConstInt { result, value, ty } => {
                 if *ty == MlirType::I128 {
@@ -2061,18 +2144,14 @@ impl<'a> WasmFnCompiler<'a> {
                 // An assumption is valid only after checking the precondition at runtime.
                 self.emit_get(cond, WasmValType::I32);
                 self.code.push(0x45); // i32.eqz
-                self.code.push(0x04); // if void
-                self.code.push(0x40);
-                match contract_kind.as_str() {
-                    "requires" => self.call_runtime(FN_TRAP_CONTRACT),
-                    "ensures" => self.call_runtime(FN_TRAP_ENSURES),
-                    kind if kind.starts_with("invariant:") => self.call_runtime(FN_TRAP_INVARIANT),
-                    "integer_overflow" => self.call_runtime(FN_TRAP_OVERFLOW),
-                    "division_by_zero" => self.call_runtime(FN_TRAP_DIV_ZERO),
-                    _ => {}
-                }
-                self.code.push(0x00); // unreachable
-                self.code.push(0x0B); // end
+                self.emit_trap_if(match contract_kind.as_str() {
+                    "requires" => FN_TRAP_CONTRACT,
+                    "ensures" => FN_TRAP_ENSURES,
+                    kind if kind.starts_with("invariant:") => FN_TRAP_INVARIANT,
+                    "integer_overflow" => FN_TRAP_OVERFLOW,
+                    "division_by_zero" => FN_TRAP_DIV_ZERO,
+                    _ => FN_TRAP_ASSERT,
+                });
             }
             MlirOp::AvocetAssume { .. } => {
                 // The WASM lowerer emits a checked assertion before the optimization fact.
@@ -2146,11 +2225,7 @@ impl<'a> WasmFnCompiler<'a> {
                 }
                 "avocet.checked_shift" => {
                     if let (Some((res, _)), [(lhs, _), (rhs, _)]) = (result, operands.as_slice()) {
-                        let width = attr_int(attrs, "width").unwrap_or(64);
-                        let signed =
-                            attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('i'));
-                        let shl = attr_str(attrs, "operation") == Some("shl");
-                        self.emit_checked_shift(res, lhs, rhs, width, signed, shl);
+                        self.emit_checked_shift(res, lhs, rhs, attrs);
                     } else {
                         self.unsupported
                             .push("invalid checked shift operation".into());
@@ -2160,12 +2235,7 @@ impl<'a> WasmFnCompiler<'a> {
                     if let (Some((res, _)), [(value, ty), (lo, _), (hi, _)]) =
                         (result, operands.as_slice())
                     {
-                        let unsigned =
-                            attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('u'));
-                        let proven = attrs.iter().any(|(key, value)| {
-                            key == "bounds_proven_valid" && *value == MlirAttr::Bool(true)
-                        });
-                        self.emit_checked_clamp(res, ty, [value, lo, hi], unsigned, proven);
+                        self.emit_checked_clamp(res, ty, [value, lo, hi], attrs);
                     } else {
                         self.unsupported
                             .push("invalid checked clamp operation".into());
@@ -2504,7 +2574,10 @@ impl<'a> WasmFnCompiler<'a> {
                     if let [(dst, _), (dst_index, _), (src, _), (src_index, _)] =
                         operands.as_slice()
                     {
-                        for (list, index) in [(dst, dst_index), (src, src_index)] {
+                        let checked = [(dst, dst_index), (src, src_index)]
+                            .into_iter()
+                            .filter(|_| !crate::llvm_lower::bool_attr(attrs, "in_bounds"));
+                        for (list, index) in checked {
                             self.emit_get(index, WasmValType::I64);
                             self.emit_get(list, WasmValType::I32);
                             self.emit_wasm_load(WasmValType::I64, 0);
@@ -2956,6 +3029,25 @@ impl<'a> WasmFnCompiler<'a> {
                         }
                     }
                 }
+                "avocet.u64_to_str" => {
+                    if let (Some((res, _)), [(value, _)]) = (result, operands.as_slice()) {
+                        self.emit_get(value, WasmValType::I64);
+                        wasm_i32(&mut self.code, 0); // no sign
+                        self.call_runtime(FN_FORMAT_DIGITS);
+                        self.emit_set(res, WasmValType::I32);
+                    }
+                }
+                "avocet.float_to_fixed" => {
+                    if let (Some((res, _)), [(value, _), (digits, _)]) =
+                        (result, operands.as_slice())
+                    {
+                        self.emit_get(value, WasmValType::F64);
+                        self.code.push(0xBD); // i64.reinterpret_f64
+                        self.emit_get(digits, WasmValType::I64);
+                        self.call_runtime(FN_TO_FIXED);
+                        self.emit_set(res, WasmValType::I32);
+                    }
+                }
                 "avocet.str_join" => {
                     if let (
                         Some((res, _)),
@@ -3205,6 +3297,8 @@ impl<'a> WasmFnCompiler<'a> {
                         } else {
                             self.code.extend([0x42, 0]);
                         }
+                        let with_capacity = callee == "std.arena.Pool.with_capacity";
+                        wasm_i32(&mut self.code, if with_capacity { 21 } else { 20 });
                         self.call_runtime(FN_POOL_NEW);
                         self.emit_set(res, WasmValType::I32);
                     } else if let Some((res, _)) = result
@@ -3297,7 +3391,7 @@ impl<'a> WasmFnCompiler<'a> {
                 self.emit_set(&found, I32);
                 self.emit_get(&found, I32);
                 self.code.push(0x45);
-                self.emit_integer_trap_if(FN_TRAP_MAP_KEY);
+                self.emit_trap_if(FN_TRAP_MAP_KEY);
                 if self.layout_attr(op, attrs, "value_size") == 0 {
                     wasm_i32(&mut self.code, 0); // the only value of the type
                     self.emit_coerce(I32, mlir_ty_to_wasm(ty));
@@ -3984,6 +4078,13 @@ impl<'a> WasmFnCompiler<'a> {
                 self.emit_get(value, WasmValType::I64);
                 self.call_runtime(FN_FORMAT_INT);
             }
+            // An `f32` prints as the `f64` of the same value, as on native targets.
+            MlirType::F32 | MlirType::F64 => {
+                self.emit_get(value, WasmValType::F64);
+                self.code.push(0xBD); // i64.reinterpret_f64
+                wasm_i32(&mut self.code, -1); // the shortest digits
+                self.call_runtime(FN_FORMAT_FLOAT);
+            }
             _ => self
                 .unsupported
                 .push(format!("formatting {ty} as a string")),
@@ -4483,7 +4584,8 @@ impl<'a> WasmFnCompiler<'a> {
             self.emit_wasm_load(WasmValType::I64, 0);
             self.code.push(0x42);
             write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
-            self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+            self.code.push(0x56); // i64.gt_u
+            self.emit_trap_if(FN_TRAP_MEMORY);
             self.emit_get(value, WasmValType::I32);
             self.emit_wasm_load(WasmValType::I64, 0);
             self.code.push(0xA7);
@@ -4500,7 +4602,8 @@ impl<'a> WasmFnCompiler<'a> {
                 wasm_indexed(&mut self.code, 0x20, total);
                 self.code.push(0x42);
                 write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
-                self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+                self.code.push(0x56); // i64.gt_u
+                self.emit_trap_if(FN_TRAP_MEMORY);
                 wasm_indexed(&mut self.code, 0x20, total);
                 self.code.push(0xA7);
                 wasm_i32(&mut self.code, 8);
@@ -4746,7 +4849,8 @@ impl<'a> WasmFnCompiler<'a> {
                 wasm_indexed(&mut self.code, 0x20, total);
                 self.code.push(0x42);
                 write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
-                self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+                self.code.push(0x56); // i64.gt_u
+                self.emit_trap_if(FN_TRAP_MEMORY);
                 wasm_indexed(&mut self.code, 0x20, total);
                 self.code.push(0xA7);
                 wasm_i32(&mut self.code, 8);
@@ -5181,7 +5285,9 @@ impl<'a> WasmFnCompiler<'a> {
         self.code.push(0x42);
         write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
         wasm_indexed(&mut self.code, 0x20, len);
-        self.code.extend([0x80, 0x56, 0x04, 0x40, 0x00, 0x0B, 0x0B]);
+        self.code.extend([0x80, 0x56]); // i64.div_u; i64.gt_u
+        self.emit_trap_if(FN_TRAP_MEMORY);
+        self.code.push(0x0B);
         wasm_indexed(&mut self.code, 0x20, len);
         wasm_indexed(&mut self.code, 0x20, times);
         self.code.push(0x7E);
@@ -5336,7 +5442,8 @@ impl<'a> WasmFnCompiler<'a> {
         wasm_indexed(&mut self.code, 0x20, len);
         self.code.extend([0xAD, 0x7D]);
         wasm_indexed(&mut self.code, 0x20, unit_bytes);
-        self.code.extend([0xAD, 0x80, 0x56, 0x04, 0x40, 0x00, 0x0B]);
+        self.code.extend([0xAD, 0x80, 0x56]);
+        self.emit_trap_if(FN_TRAP_MEMORY);
 
         wasm_indexed(&mut self.code, 0x20, pad_chars);
         wasm_indexed(&mut self.code, 0x20, unit_bytes);
@@ -6200,7 +6307,8 @@ impl<'a> WasmFnCompiler<'a> {
         self.emit_wasm_load(WasmValType::I64, 0);
         self.code.push(0x42);
         write_i64_leb(&mut self.code, i64::from(i32::MAX / 16));
-        self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+        self.code.push(0x56); // i64.gt_u
+        self.emit_trap_if(FN_TRAP_MEMORY);
         self.emit_get(list, WasmValType::I32);
         self.emit_wasm_load(WasmValType::I64, 0);
         self.code.push(0xA7);
@@ -6216,7 +6324,8 @@ impl<'a> WasmFnCompiler<'a> {
         wasm_indexed(&mut self.code, 0x22, separator_len);
         self.code.push(0x42);
         write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
-        self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+        self.code.push(0x56); // i64.gt_u
+        self.emit_trap_if(FN_TRAP_MEMORY);
         self.code.extend([0x42, 0]);
         wasm_indexed(&mut self.code, 0x21, total);
         for copy in [false, true] {
@@ -6263,7 +6372,8 @@ impl<'a> WasmFnCompiler<'a> {
                 self.emit_wasm_load(WasmValType::I64, 0);
                 self.code.push(0x42);
                 write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
-                self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+                self.code.push(0x56); // i64.gt_u
+                self.emit_trap_if(FN_TRAP_MEMORY);
                 wasm_indexed(&mut self.code, 0x20, total);
                 wasm_indexed(&mut self.code, 0x20, part);
                 self.emit_wasm_load(WasmValType::I64, 0);
@@ -6271,7 +6381,8 @@ impl<'a> WasmFnCompiler<'a> {
                 wasm_indexed(&mut self.code, 0x22, total);
                 self.code.push(0x42);
                 write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
-                self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+                self.code.push(0x56); // i64.gt_u
+                self.emit_trap_if(FN_TRAP_MEMORY);
             }
             wasm_indexed(&mut self.code, 0x20, cursor);
             wasm_i32(&mut self.code, 1);
@@ -6300,7 +6411,8 @@ impl<'a> WasmFnCompiler<'a> {
         wasm_indexed(&mut self.code, 0x20, length);
         self.code.push(0x42);
         write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
-        self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+        self.code.push(0x56); // i64.gt_u
+        self.emit_trap_if(FN_TRAP_MEMORY);
         wasm_indexed(&mut self.code, 0x20, length);
         self.code.push(0xA7);
         wasm_i32(&mut self.code, 8);
@@ -6518,7 +6630,12 @@ fn attr_type<'a>(attrs: &'a [(String, MlirAttr)], name: &str) -> Option<&'a Mlir
 fn is_formatted(ty: &MlirType) -> bool {
     matches!(
         ty,
-        MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I64
+        MlirType::I8
+            | MlirType::I16
+            | MlirType::I32
+            | MlirType::I64
+            | MlirType::F32
+            | MlirType::F64
     )
 }
 

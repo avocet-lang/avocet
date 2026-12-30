@@ -50,7 +50,7 @@
 - [ ] LANG-1, LANG-3~6: 맵 조작과 순회, 리스트 조작, 수학 함수, 범위 반복과 컴파일 타임 Attribute의 범위 및 규칙을 확정하고 구현한다. LANG-6 중 구조적 동등 비교는 0.1.7로 옮겼다.
 - [ ] LANG-7의 공통 값 계약, 런타임과 Cranelift 연결(w2~w3)을 마친다. 공통 Map 구현과 LLVM 통합은 0.1.5에서 진행한다.
 - [ ] 0.1.4는 v0.1.3 대비 Map 삽입·조회 성능이 저하된 상태(정수 키 +70~74%, 문자열 키 +24~42%)를 알려진 문제로 명시하고, 해소는 0.1.5에서 한다.
-- [ ] LANG-2 (`break`·`continue`)는 [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)에 따라 보류한다. 함수형 반복 연산 대안은 [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) 검토 후 범위와 버전을 정한다.
+- LANG-2 (`break`·`continue`)는 이 버전에서 구현하지 않았고 [ADR-0032](../adr/0032-sequential-collection-operations.md)에 따라 계속 보류한다.
 - 근거: [주간 일정](schedule-0.1.4.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [ADR-0018](../adr/0018-generic-map-value-storage.md), [Map 값 저장 설계](../design/memory/generic-map-value-storage.md), [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md).
 
 ### 0.1.5 — 공통 Map 구현
@@ -93,12 +93,17 @@
 - [ ] resolver, CLI, compiler, test runner, doc, LSP, MCP가 같은 잠금 그래프와 immutable source snapshot 계약을 사용하며 변경·실패 경계 회귀를 통과한다.
 - [x] Git 의존성이 있는 패키지에서 [오프라인 잠금 체크섬 결함](../hotfix/completed/2026-12-27-offline-git-lock-checksum.md)을 고친다(`PKG-1`).
 - [ ] LSP/MCP가 lock 누락·오래됨·cache miss의 원인을 구분해 진단한다(`PKG-4`).
+- [ ] [RFC-0032](../rfcs/0032-tag-based-git-dependencies.md)에 따라 Git 의존성을 버전 태그로 고르고, 패키지 캐시를 스냅샷 하나로 줄인다(`PKG-11`).
+- [ ] [RFC-0029](../rfcs/0029-native-build-support.md)의 1단계를 구현해 패키지의 C 소스를 공유 라이브러리로 빌드한다(`PKG-6`~`PKG-10`). Windows MSVC와 Linux GNU 호스트가 범위이며, 정적 라이브러리, C++, macOS와 크로스 컴파일은 포함하지 않는다.
 - [ ] 개발 트리의 링커가 빌드 프로필로 런타임을 고른다(`TOOL-1`·`TOOL-2` 측정의 선행 작업).
 - [x] [RFC-0030](../rfcs/0030-contract-clause-calls.md)에 따라 계약식에서 순수한 내장 연산과 부작용 없는 함수의 호출을 [지원한다](../hotfix/completed/2026-12-26-contract-clause-calls.md).
 - [x] [RFC-0028](../rfcs/0028-struct-field-visibility.md)에 따라 다른 모듈의 비공개 구조체 필드 접근을 [거부한다](../design/frontend/struct-field-visibility.md).
-- 작업 순서: TOOL-5 → TOOL-1·TOOL-2 → TOOL-3 → 릴리스 검증. 체크섬 수정도 릴리스 검증보다 먼저 끝낸다.
-- 근거: [TOOL-1~3·TOOL-5](#작업-정의-및-완료-조건).
-- 구현 계획과 검증 기준: [0.1.8 일정](schedule-0.1.8.md) 및 [패키지 관리자 설계](../design/tooling/package-manager.md).
+- [x] [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md)에서 정한 리스트 연산의 평가 순서와 조기 종료 계약을 모든 백엔드의 [회귀 테스트](../../crates/avocet-cli/tests/language_list_evaluation_e2e.rs)로 검증한다(`LANG-8`).
+- [x] 같은 RFC에 따라 인라인 클로저의 `return`을 클로저 값과 같게 [지원한다](../../crates/avocet-cli/tests/language_closure_return_e2e.rs)(`LANG-9`).
+- 작업 순서: TOOL-5 → TOOL-1·TOOL-2 → TOOL-3 → 릴리스 검증. PKG-11과 PKG-6은 TOOL-5를 기다리지 않는다. PKG-7은 TOOL-5의 도구 탐색 모듈을 확장한다.
+- PKG-6~9와 PKG-11은 함께 배포한다. PKG-11만 배포하면 스냅샷 안에서 C 라이브러리를 만들던 패키지를 쓸 수 없고, 캐시 검증과 원자적 게시 없이 네이티브 빌드를 먼저 활성화하지 않는다.
+- 근거: [TOOL-1~3·TOOL-5·PKG-1~11·LANG-8·LANG-9](#작업-정의-및-완료-조건), [ADR-0027](../adr/0027-declarative-native-builds.md), [ADR-0034](../adr/0034-tag-based-git-dependencies.md).
+- 구현 계획과 검증 기준: [0.1.8 일정](schedule-0.1.8.md), [패키지 관리자 설계](../design/tooling/package-manager.md), [네이티브 빌드 설계](../design/tooling/native-build.md).
 
 ### 0.1.9 — 패키지 C 커널의 텐서 접근
 
@@ -118,19 +123,6 @@
   - FFI-13의 헤더 배포: [헤더 조건부 컴파일 결함](../hotfix/completed/2026-12-28-c-header-conditionals.md)의 수정과 0.1.8의 TOOL-3.
   - FFI-15의 Windows 배포 패키지 검증: 0.1.8의 TOOL-5.
 - 근거: [FFI-10~15](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.9.md), [FFI 설계](../design/runtime/ffi.md).
-
-### 0.1.10 — 패키지의 C 소스 빌드
-
-[RFC-0029](../rfcs/0029-native-build-support.md)의 1단계를 구현한다. Windows MSVC와 Linux GNU 호스트의 C 공유 라이브러리가 범위이며, 정적 라이브러리, C++, macOS와 크로스 컴파일은 포함하지 않는다.
-
-- [ ] PKG-6: `[[native.build]]` 선언의 파싱·검증·직렬화를 구현하고 매니페스트 표준의 영문·한국어판을 갱신한다.
-- [ ] PKG-7: Windows와 Linux의 C 도구 체인 탐색과 공유 라이브러리 빌드를 구현한다.
-- [ ] PKG-8: 의존 헤더 추적, 네이티브 캐시, 원자적 게시와 동시 실행 잠금을 구현한다.
-- [ ] PKG-9: `build`·`run`·`test`의 링크와 로딩, 작업 공간 빌드 캐시에 통합하고 CLI 레퍼런스와 안내서를 갱신한다.
-- [ ] PKG-10: `terminal` 패키지를 새 선언으로 옮기고 이를 Git 의존성으로 쓰는 앱을 Windows와 Linux에서 검증한다.
-- PKG-6~9는 함께 배포한다. 캐시 검증과 원자적 게시 없이 네이티브 빌드를 먼저 활성화하지 않는다.
-- 선행 조건: 0.1.8의 PKG-1, PKG-2, TOOL-5. PKG-8의 툴체인 헤더 처리는 0.1.9의 FFI-13.
-- 근거: [PKG-6~10](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.10.md), [ADR-0027](../adr/0027-declarative-native-builds.md), [네이티브 빌드 설계](../design/tooling/native-build.md).
 
 ## 공통 완료 조건
 
@@ -152,17 +144,19 @@
 | PERF-6 | 0.1.3 | `sort_bench`가 C의 90% 이상, `record_sort`가 Rust의 2배 이내다. 미달은 기술 부채에 남긴다. |
 | PERF-7 | 0.1.3 | 릴리스 간 언어 기능 벤치마크를 같은 절차로 비교한다. |
 | LANG-1 | 0.1.4 | 맵 포함 확인·안전 조회·삭제·키 목록·순회를 추가한다. 순서, 순회 중 변경, 없는 키의 결과를 정한다. |
-| LANG-2 | 보류 | `break`·`continue` 도입을 보류한다. 대안은 RFC-0017 검토 후 결정한다. |
+| LANG-2 | 보류 | `break`·`continue` 도입을 보류한다. 이유는 우선순위와 구현·검증 비용이며, 다시 검토할 조건은 [ADR-0032](../adr/0032-sequential-collection-operations.md)에 있다. |
 | LANG-3 | 0.1.4 | 리스트 `pop`, `insert`, `remove`, `clear`를 추가하고 빈 리스트와 범위 초과 결과를 정한다. |
 | LANG-4 | 0.1.4 | 수학 연산자와 메서드를 추가하고 우선순위, 결합 방향, 지원 타입과 시프트 범위를 정한다. |
 | LANG-5 | 0.1.4 | 정수 범위 반복과 `enumerate`의 범위 및 동작을 정한다. |
 | LANG-6 | 0.1.4, 0.1.7 | 선언 Attribute(`@inline`, `@deprecated`, `@experimental`)는 0.1.4, 구조적 동등 비교는 0.1.7에 추가한다. Attribute의 적용 대상·인자·진단은 [RFC-0020](../rfcs/0020-language-attributes.md)이 정하며 조건부 컴파일은 제외한다. 구조적 동등 비교는 [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 Verification, 실제 LLVM 선택과 WASM 지원 범위를 검증한다. |
 | LANG-7 | 0.1.5 | 범용 맵 저장을 구현한다. RFC-0008 검증 행렬, 실제 LLVM 혼합 실행과 엄격 할당 감사를 통과한다. |
+| LANG-8 | 0.1.8 | 리스트 연산이 [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md#verification)의 평가 계약을 지키는지 JIT·Debug·LLVM Release·WASM 회귀 테스트로 검증한다. 인라인 클로저의 `mut` 변수 변경과 [`await`](../../crates/avocet-cli/tests/async_inline_closure_await_e2e.rs)(검증 완료)를 포함한다. |
+| LANG-9 | 0.1.8 | 인라인 클로저의 `return`이 [클로저의 현재 호출만 끝낸다](../rfcs/0017-functional-iteration-and-early-termination.md#클로저의-return). 인라인 클로저의 `?`는 `E4015`를 유지한다. 클로저 값과 결과가 같고 모든 백엔드에서 `defer`와 소유권 정리를 검증한다. 영문·한국어 명세의 `E4015` 규칙을 함께 고친다. |
 | TOOL-1 | 0.1.8 | `println`만 사용하는 실행 파일이 1 MB 이하가 되도록 미사용 런타임을 제외한다. |
 | TOOL-2 | 0.1.8 | 작은 파일의 Debug 빌드 링크 시간이 150 ms 이하가 되도록 개선한다. |
 | TOOL-3 | 0.1.8 | 일반 CI에서 배포 패키지 스모크 검사를 수행한다. |
 | TOOL-5 | 0.1.8 | Rust가 없거나 다른 `rustc` 버전이어도 Windows 패키지로 네이티브 빌드가 된다. |
-| PKG-1 | 0.1.8 | RFC-0024의 lock v2·공통 resolver·일반 CLI lock 조정 계약을 구현한다. 유효한 잠금 SHA를 빌드 중 최신화하지 않고 `--locked`, `--offline`, `--frozen`의 조합과 실패를 회귀 검증한다. Git 의존성이 있어도 `--frozen`이 유효한 lockfile을 받아들이고 `--offline`이 체크섬을 바꾸지 않는다. |
+| PKG-1 | 0.1.8 | RFC-0024의 잠금 파일 기반 공통 resolver와 일반 CLI lock 조정 계약을 구현한다. 잠금 파일 형식과 Git 참조는 `PKG-11`을 따른다. 유효한 잠금 SHA를 빌드 중 최신화하지 않고 `--locked`, `--offline`, `--frozen`의 조합과 실패를 회귀 검증한다. Git 의존성이 있어도 `--frozen`이 유효한 lockfile을 받아들이고 `--offline`이 체크섬을 바꾸지 않는다. |
 | PKG-2 | 0.1.8 | Git source digest와 실제 immutable snapshot을 각각 검증한다. 프로세스 간 workspace lock, journal 영속성, 원자 교체 및 강제 종료 복구가 기존 또는 새 lock pair를 보존하고, 사용 중 snapshot은 변경·삭제되지 않는다. |
 | PKG-3 | 0.1.8 | 전체·선택 업데이트가 최소 변경 규칙, 동일 저장소/ref 후보 SHA 고정, dry-run 불변 및 명확한 업데이트 결과 보고를 만족한다. `pkg add/remove/tree`의 정상 오류와 중단 복구를 검증한다. |
 | PKG-4 | 0.1.8 | LSP/MCP는 lock/cache만 읽으며 lock 누락·오래됨·cache miss에서 미확정 외부 의존성을 선택하지 않고 제한 분석 및 진단을 제공한다. 진단은 세 원인을 구분하고 해결 명령을 안내한다. |
@@ -173,11 +167,12 @@
 | FFI-13 | 0.1.9 | `check`가 올바른 텐서 인자를 받고 잘못된 배치와 `mut` 인자를 진단한다. 헤더의 조건부 컴파일을 평가해 `dlpack.h`를 C와 같게 읽는다. 배포 패키지에서 헤더를 추가 옵션 없이 찾는다. |
 | FFI-14 | 0.1.9 | JIT, Debug, LLVM Release가 같은 결과를 내고, 넘길 수 없는 텐서는 C를 호출하기 전에 `E3027`로 트랩한다. |
 | FFI-15 | 0.1.9 | RFC-0031의 1단계 검증 표를 두 플랫폼에서 통과하고, 실제 커널의 결과와 시간을 보고서에 남긴다. 배포 패키지로도 빌드하고 실행한다. |
-| PKG-6 | 0.1.10 | 유효한 선언은 직렬화 왕복에서 유지되고, 잘못된 키·경로·이름과 미지원 `cpp`·`static`은 오류가 된다. 선언이 없는 기존 매니페스트의 fingerprint는 바뀌지 않는다. `check`, `doc`, LSP, MCP는 컴파일러를 실행하지 않는다. |
-| PKG-7 | 0.1.10 | 일반 PowerShell, `cmd`, Git Bash와 Linux 셸에서 추가 환경 설정 없이 C 공유 라이브러리를 만든다. 불완전한 SDK를 건너뛰고, Windows DLL은 Debug와 Release 모두 `/MD`를 쓰며, 도구 누락과 미지원 대상은 정해진 오류를 낸다. |
-| PKG-8 | 0.1.10 | 입력이 같으면 컴파일러를 실행하지 않고, 소스·헤더·옵션·도구가 바뀌면 다시 빌드한다. 동시 빌드, 강제 종료, 산출물 손상 회귀를 통과하고 Git 스냅샷은 변하지 않는다. |
-| PKG-9 | 0.1.10 | Git·path 패키지의 `build`·`run`·`test`가 Cranelift와 LLVM에서 같은 결과를 낸다. 라이브러리 패키지의 `build`도 C 오류를 보고하고, C 변경이 작업 공간 캐시에 반영되며, 기존 `[native]` 회귀를 통과한다. |
-| PKG-10 | 0.1.10 | `terminal` 자체의 `build`·`test`와 `todo` 앱의 `build`·`run`·`test`가 두 플랫폼에서 수동 빌드 단계 없이 성공하고, 결과와 빌드 시간을 보고서에 남긴다. |
+| PKG-6 | 0.1.8 | 유효한 선언은 직렬화 왕복에서 유지되고, 잘못된 키·경로·이름과 미지원 `cpp`·`static`은 오류가 된다. 선언이 없는 기존 매니페스트의 fingerprint는 바뀌지 않는다. `check`, `doc`, LSP, MCP는 컴파일러를 실행하지 않는다. |
+| PKG-7 | 0.1.8 | 일반 PowerShell, `cmd`, Git Bash와 Linux 셸에서 추가 환경 설정 없이 C 공유 라이브러리를 만든다. 불완전한 SDK를 건너뛰고, Windows DLL은 Debug와 Release 모두 `/MD`를 쓰며, 도구 누락과 미지원 대상은 정해진 오류를 낸다. |
+| PKG-8 | 0.1.8 | 입력이 같으면 컴파일러를 실행하지 않고, 소스·헤더·옵션·도구가 바뀌면 다시 빌드한다. 동시 빌드, 강제 종료, 산출물 손상 회귀를 통과하고 Git 스냅샷은 변하지 않는다. |
+| PKG-9 | 0.1.8 | Git·path 패키지의 `build`·`run`·`test`가 Cranelift와 LLVM에서 같은 결과를 낸다. 라이브러리 패키지의 `build`도 C 오류를 보고하고, C 변경이 작업 공간 캐시에 반영되며, 기존 `[native]` 회귀를 통과한다. |
+| PKG-10 | 0.1.8 | `terminal` 자체의 `build`·`test`와 `todo` 앱의 `build`·`run`·`test`가 두 플랫폼에서 수동 빌드 단계 없이 성공하고, 결과와 빌드 시간을 보고서에 남긴다. |
+| PKG-11 | 0.1.8 | Git 의존성은 버전 태그만 허용하고 lock v3에 태그와 커밋을 기록한다. 빌드는 잠긴 커밋만 쓰고, 옮겨진 태그는 이름을 지정한 update로만 받아들인다. 스냅샷 변조를 온라인과 오프라인에서 모두 찾고, 사용 중인 스냅샷은 교체하지 않는다. [RFC-0032의 Verification](../rfcs/0032-tag-based-git-dependencies.md#verification)을 통과한다. |
 | WASM-1 | 0.1.7 | 외부 시스템을 사용하지 않는 지원 픽스처가 WASM에서도 네이티브와 같은 결과를 낸다. |
 | TOOL-4 | 0.1.7 | `check`가 WASI 미지원 기능을 빌드 전에 진단한다. |
 | LLVM-1 | 0.1.7 | 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강과 정책을 검증한다. |

@@ -23,6 +23,7 @@
 | [v0.1.5-release-gate.md](release-validation/v0.1.5-release-gate.md) | 0.1.5 LANG-7 공통 Map 통합 검증(Windows·Linux), v0.1.3 대비 언어 기능 성능 회복, Windows 배포 아카이브 스모크와 릴리스 게이트 |
 | [v0.1.4-release-gate.md](release-validation/v0.1.4-release-gate.md) | 0.1.4 LANG-1·3~6 통합 검증, RFC-0022 WASM 검증, v0.1.3 대비 성능과 Map 회귀 원인, 릴리스 보류 판정 |
 | [0.1.4-w8-language-attributes.md](release-validation/0.1.4-w8-language-attributes.md) | LANG-6 Attribute의 RFC-0020 검증 항목별 결과, 백엔드별 인라인 적용 범위, WASM 성능 원인과 수정, 경고 보고와 캐시 재출력 |
+| [rfc-0015-incremental-native-selection.md](release-validation/rfc-0015-incremental-native-selection.md) | MCP·LSP 증분 검사와 전체 계산의 차등 비교, 도구 사이의 진단 일치, 10k 편집 지연, ASAN·LSAN |
 | [rfc-0009-list-index-out-of-bounds.md](release-validation/rfc-0009-list-index-out-of-bounds.md) | 리스트 읽기의 정적 검사, 백엔드 진단과 PERF-3 재측정 |
 | [v0.1.2-release-gate.md](release-validation/v0.1.2-release-gate.md) | 0.1.2 후보 검증과 배포 판정 |
 | [0.1.3-w7-release-candidate.md](release-validation/0.1.3-w7-release-candidate.md) | 0.1.3 W7 통합 후보 검증과 미충족 릴리스 게이트 |
@@ -68,6 +69,7 @@
 | [0.1.4-w9-map-scalar-performance.md](benchmarks/0.1.4-w9-map-scalar-performance.md) | 동일 Linux 호스트의 scalar Map insert/lookup 30회 비교와 미완료 PERF-5 범위 |
 | [0.1.4-w9-map-lookup-performance.md](benchmarks/0.1.4-w9-map-lookup-performance.md) | LLVM v1 경로가 확인된 순수 scalar Map lookup 30회 비교와 프로세스 peak RSS |
 | [rfc-0012-llvm-list-alias-metadata.md](benchmarks/rfc-0012-llvm-list-alias-metadata.md) | LLVM 리스트 TBAA 메타데이터의 `sort_bench` 개선과 언어 기능 회귀 비교 |
+| [rfc-0013-sort-move-bounds-checks.md](benchmarks/rfc-0013-sort-move-bounds-checks.md) | 증명된 `list_move` 범위 검사 제거의 실행 시간, 컴파일 비용과 메모리 검증 (Linux) |
 | [rfc-0013-sort-list-move.md](benchmarks/rfc-0013-sort-list-move.md) | `sort_by` 원소 워드 이동의 네이티브 검증과 Rust 대비 성능 측정 |
 | [rfc-0011-borrowed-sort-comparator-elements.md](benchmarks/rfc-0011-borrowed-sort-comparator-elements.md) | `sort_by` 비교자 매개변수 빌림의 소유권 명령, 실행 일치와 정렬 성능 |
 | [0.1.3-w7-sort-two-buffers.md](benchmarks/0.1.3-w7-sort-two-buffers.md) | `sort_by` 두 작업 버퍼의 COW 검사 제거와 paired 성능 비교 |

@@ -673,6 +673,18 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Lowers and checks `program`, with what the lowering reported and read.
+    pub(crate) fn into_result(mut self, program: &ast::Program) -> crate::HirResult {
+        let program = self.lower_program(program);
+        crate::HirResult {
+            program,
+            diagnostics: self.diagnostics,
+            py_stubs: self
+                .py_stubs
+                .map_or_else(Vec::new, |stubs| stubs.searches().to_vec()),
+        }
+    }
+
     pub(crate) fn lower_program(&mut self, program: &ast::Program) -> HirProgram {
         self.collect_generic_scopes(program);
         self.collect_attributes(program);
@@ -2468,6 +2480,7 @@ impl<'a> Lowerer<'a> {
                 tail_expr: Some(Box::new(value)),
                 ty: request.ty,
                 span: request.expr.span,
+                ends_return: false,
             },
             sig,
         }
@@ -3346,13 +3359,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         id
     }
 
+    /// The range `start..end by step`, or `None` if its start is not an integer, which is reported.
     fn check_range(
         &mut self,
         start: &ast::Expr,
         end: &ast::Expr,
         step: Option<&ast::Expr>,
         span: ByteSpan,
-    ) -> HirRange {
+    ) -> Option<HirRange> {
         let start = self.check_expr(start, None);
         let end = self.check_expr(end, Some(&start.ty));
         self.expect_assignable(&start.ty, &end.ty, end.span, "range endpoint");
@@ -3370,24 +3384,27 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             checked
         });
         if !start.ty.is_int() {
-            self.lowerer.emit_error(
-                ErrorCode::E4001,
-                format!(
-                    "Range endpoints must have an integer type, found '{}'.",
-                    start.ty
-                ),
-                start.span,
-                "use an integer range",
-            );
+            if !start.ty.contains_error() {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!(
+                        "Range endpoints must have an integer type, found '{}'.",
+                        start.ty
+                    ),
+                    start.span,
+                    "use an integer range",
+                );
+            }
+            return None;
         }
         let ty = start.ty.clone();
-        HirRange {
+        Some(HirRange {
             start,
             end,
             step,
             ty,
             span,
-        }
+        })
     }
 
     fn lookup_local(&self, name: &str) -> Option<&LocalInfo> {
@@ -3958,6 +3975,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 tail_expr: Some(Box::new(value)),
                 ty: ty.clone(),
                 span,
+                ends_return: false,
             }),
             ty,
             span,
@@ -4109,6 +4127,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             tail_expr,
             ty,
             span: block.span,
+            ends_return: false,
         }
     }
 
@@ -4379,66 +4398,33 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
             ast::Stmt::For(f) => {
-                let (plan, elem_ty) = if let ast::ExprKind::Range { start, end, step } =
-                    &f.iterable.kind
-                {
-                    let start = self.check_expr(start, None);
-                    let end = self.check_expr(end, Some(&start.ty));
-                    self.expect_assignable(&start.ty, &end.ty, end.span, "range endpoint");
-                    let step = step.as_ref().map(|step| {
-                        let checked = self.check_expr(step, Some(&start.ty));
-                        self.expect_assignable(&start.ty, &checked.ty, checked.span, "range step");
-                        if !start.ty.is_int() {
-                            self.lowerer.emit_error(
-                                ErrorCode::E4001,
-                                format!(
-                                    "Range endpoints must have an integer type, found '{}'.",
-                                    start.ty
-                                ),
-                                start.span,
-                                "use an integer range",
-                            );
+                let (plan, elem_ty) =
+                    if let ast::ExprKind::Range { start, end, step } = &f.iterable.kind {
+                        match self.check_range(start, end, step.as_deref(), f.iterable.span) {
+                            Some(range) => {
+                                let ty = range.ty.clone();
+                                (HirIterationPlan::range(range), ty)
+                            }
+                            None => {
+                                let source = HirExpr {
+                                    kind: HirExprKind::Error,
+                                    ty: Ty::Error,
+                                    span: f.iterable.span,
+                                };
+                                (HirIterationPlan::expression(source, Ty::Error), Ty::Error)
+                            }
                         }
-                        if self.known_integer(&checked) == Some(0) {
-                            self.lowerer.emit_error(
-                                ErrorCode::E4001,
-                                "Range step cannot be zero.",
-                                checked.span,
-                                "use a nonzero step",
-                            );
-                        }
-                        checked
-                    });
-                    if !start.ty.is_int() {
-                        self.lowerer.emit_error(
-                            ErrorCode::E4001,
-                            format!(
-                                "Range endpoints must have an integer type, found '{}'.",
-                                start.ty
-                            ),
-                            start.span,
-                            "use an integer range",
-                        );
-                    }
-                    let range = HirRange {
-                        start: start.clone(),
-                        end: end.clone(),
-                        step,
-                        ty: start.ty.clone(),
-                        span: f.iterable.span,
-                    };
-                    (HirIterationPlan::range(range), start.ty)
-                } else {
-                    let iterable = self.check_expr(&f.iterable, None);
-                    let elem_ty = match &iterable.ty {
-                        Ty::List(inner) => inner.as_ref().clone(),
-                        Ty::Map { key, value } => {
-                            Ty::Tuple(vec![key.as_ref().clone(), value.as_ref().clone()])
-                        }
-                        Ty::Str => Ty::Str,
-                        Ty::Error => Ty::Error,
-                        other => {
-                            self.lowerer.emit_error(
+                    } else {
+                        let iterable = self.check_expr(&f.iterable, None);
+                        let elem_ty = match &iterable.ty {
+                            Ty::List(inner) => inner.as_ref().clone(),
+                            Ty::Map { key, value } => {
+                                Ty::Tuple(vec![key.as_ref().clone(), value.as_ref().clone()])
+                            }
+                            Ty::Str => Ty::Str,
+                            Ty::Error => Ty::Error,
+                            other => {
+                                self.lowerer.emit_error(
                                 ErrorCode::E4001,
                                 format!(
                                     "Cannot iterate over non-iterable type '{other}' in 'for' loop."
@@ -4446,14 +4432,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 iterable.span,
                                 format!("expected list, map, or string, found '{other}'"),
                             );
-                            Ty::Error
-                        }
+                                Ty::Error
+                            }
+                        };
+                        (
+                            HirIterationPlan::expression(iterable, elem_ty.clone()),
+                            elem_ty,
+                        )
                     };
-                    (
-                        HirIterationPlan::expression(iterable, elem_ty.clone()),
-                        elem_ty,
-                    )
-                };
                 self.push_scope();
                 let pattern = self.check_pattern(&f.pattern, &elem_ty);
                 let body = self.check_block(&f.body, None);
@@ -7386,7 +7372,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     for arg in args {
                         let _ = self.check_expr(arg, None);
                     }
-                    return self.check_range_enumerate(range, span);
+                    return match range {
+                        Some(range) => self.check_range_enumerate(range, span),
+                        None => HirExpr {
+                            kind: HirExprKind::Error,
+                            ty: Ty::Error,
+                            span,
+                        },
+                    };
                 }
                 let checked_base = self.check_expr(base, None);
                 if field.name == "clone" && !self.declares_method(&checked_base.ty, "clone") {
@@ -9704,6 +9697,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 }
 
 fn block_always_returns(block: &HirBlock) -> bool {
+    // Its `return` ends the block, and the enclosing body goes on.
+    if block.ends_return {
+        return false;
+    }
     for stmt in &block.stmts {
         match stmt {
             HirStmt::Return { .. } => return true,
@@ -9800,7 +9797,8 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
     let diverges = expr_always_returns(expr);
     expr.ty = ty.clone();
     match &mut expr.kind {
-        HirExprKind::Block(block) => refine_block_ty(block, ty),
+        // The values its `return`s give have the type of the block too, so it is boxed whole.
+        HirExprKind::Block(block) if !block.ends_return => refine_block_ty(block, ty),
         HirExprKind::If {
             then_branch,
             else_branch: Some(else_branch),

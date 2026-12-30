@@ -337,3 +337,29 @@ fn managed_fields(plan: &ReleasePlan, fields: &[(usize, usize)]) -> Vec<(usize, 
         .filter_map(|&(offset, child)| Some((offset, managed(plan, child)?)))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RUNTIME_TEXTS;
+    use crate::llvm_lower::numeric_type_code;
+
+    #[test]
+    fn trap_texts_follow_the_type_codes() {
+        let texts: Vec<_> = RUNTIME_TEXTS.split(|byte| *byte == 0).collect();
+        assert_eq!(texts.len(), 39 + 1, "every text ends with a zero byte");
+        assert!(texts[..39].iter().all(|text| !text.is_empty()));
+        assert_eq!(texts[36], b"\n");
+        assert_eq!(texts[37], b": ");
+        assert_eq!(texts[38], b": lo=");
+        for ty in [
+            "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+        ] {
+            assert_eq!(texts[numeric_type_code(ty) as usize], ty.as_bytes());
+        }
+        // The slot of a pool runs out after 2^32 insertions, too many for a test to run.
+        assert_eq!(
+            texts[22],
+            b"E3026 pool_slot_identity_exhausted: Pool.insert\n"
+        );
+    }
+}

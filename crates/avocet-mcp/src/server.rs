@@ -1,6 +1,6 @@
 //! Built-in MCP (Model Context Protocol) JSON-RPC 2.0 server (stdio & Streamable HTTP).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::io::{self, BufRead, Write};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use avocet_diag::{AiJsonReport, Diagnostic, Patch, ReportStatus, SourceFile};
+use avocet_diag::{AiJsonReport, Diagnostic, Patch, ReportStatus, SourceFile, TextEdit};
 use avocet_hir::{ModuleIndex, ProjectSymbolIndex, module_name_from_path};
 use avocet_pkg::{ResolvedPackage, ResolvedWorkspace};
 use salsa::Setter;
@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 
 use crate::COMPACT_SPEC;
 use crate::db::{
-    PreparedPackageDeps, VirtualDeps, VirtualFile, VirtualImport, check_virtual_file,
-    index_virtual_file, parse_virtual_file, prepare_package_deps_all, update_virtual_deps,
+    PreparedPackageDeps, VirtualDeps, VirtualFile, VirtualImport, check_front_end,
+    check_virtual_file, index_virtual_file, parse_virtual_file, prepare_package_deps_all,
+    run_file_tests, update_virtual_deps,
 };
 use crate::guardrails::{FileContractBaseline, RepeatErrorTracker, detect_contract_weakening};
 use crate::http::{self, HttpServerHandle};
@@ -169,6 +170,8 @@ pub struct McpServer {
     workspaces: HashMap<PathBuf, CachedWorkspace>,
     manifest_discoveries: HashMap<PathBuf, (u64, Option<PathBuf>)>,
     request_epoch: u64,
+    /// Keeps the Git dependencies in use from being replaced until the request ends.
+    snapshot_guards: avocet_pkg::SnapshotGuards,
     workspace_scan_generation: u64,
     next_workspace_generation: u64,
     graph_generation: u64,
@@ -203,6 +206,7 @@ impl McpServer {
             workspaces: HashMap::new(),
             manifest_discoveries: HashMap::new(),
             request_epoch: 0,
+            snapshot_guards: avocet_pkg::SnapshotGuards::default(),
             workspace_scan_generation: 0,
             next_workspace_generation: 1,
             graph_generation: 0,
@@ -351,7 +355,7 @@ impl McpServer {
                 cached.clone()
             } else if let Some(&vfile) = self.files.get(key) {
                 let vdeps = self.deps_for(key, vfile);
-                let checked = self.check_native_file(vfile, vdeps);
+                let checked = check_virtual_file(&self.db, vfile, vdeps);
                 let rep = AiJsonReport::from_diagnostics(checked.diagnostics);
                 self.last_reports.insert(key.clone(), rep.clone());
                 rep
@@ -372,6 +376,7 @@ impl McpServer {
         if aggregated.diagnostics.iter().any(|d| d.code == "W9001") {
             aggregated.escalation_recommended = Some(true);
         }
+        self.release_snapshots();
 
         json!({
             "uri": LIVE_DIAGNOSTICS_URI,
@@ -454,6 +459,12 @@ impl McpServer {
 
     fn begin_workspace_request(&mut self) {
         self.request_epoch = self.request_epoch.wrapping_add(1);
+        self.release_snapshots();
+    }
+
+    /// Lets other processes replace snapshots again. An idle server must not block them.
+    fn release_snapshots(&mut self) {
+        self.snapshot_guards = avocet_pkg::SnapshotGuards::default();
     }
 
     fn discover_manifest_cached(&mut self, path: &Path) -> Option<PathBuf> {
@@ -484,16 +495,21 @@ impl McpServer {
                 if cached.validation_epoch == self.request_epoch {
                     return Ok((Arc::clone(&cached.workspace), cached.generation));
                 }
-                if workspace_fingerprint(&cached.workspace)
-                    .is_ok_and(|fingerprint| fingerprint == cached.fingerprint)
-                {
+                // Locked before the check, so that a snapshot found current stays so.
+                let guards = cached.workspace.snapshots.lock();
+                if workspace_is_current(cached) {
                     cached.validation_epoch = self.request_epoch;
+                    self.snapshot_guards.extend(guards);
                     return Ok((Arc::clone(&cached.workspace), cached.generation));
                 }
             }
         }
 
-        let workspace = Arc::new(avocet_pkg::resolve_workspace_offline(&manifest_path)?);
+        let mut workspace = avocet_pkg::resolve_workspace_offline(&manifest_path)?;
+        self.snapshot_guards
+            .extend(workspace.snapshots.take_guards());
+        self.reload_snapshot_files(&workspace);
+        let workspace = Arc::new(workspace);
         let generation = self.next_workspace_generation;
         self.next_workspace_generation = self.next_workspace_generation.wrapping_add(1);
         if let Ok(fingerprint) = workspace_fingerprint(&workspace) {
@@ -509,6 +525,34 @@ impl McpServer {
             );
         }
         Ok((workspace, generation))
+    }
+
+    /// Reads the loaded files of Git dependencies again. A snapshot keeps its path when its tag
+    /// is accepted at another commit.
+    fn reload_snapshot_files(&mut self, workspace: &ResolvedWorkspace) {
+        let root = self.workspace_root.clone().unwrap_or_default();
+        let snapshots: Vec<PathBuf> = workspace
+            .packages
+            .iter()
+            .filter(|package| matches!(package.source, avocet_pkg::PackageSource::Git { .. }))
+            .filter_map(|package| fs::canonicalize(package.manifest_path.parent()?).ok())
+            .collect();
+        let loaded: Vec<(String, PathBuf)> = self
+            .resolver_loaded_files
+            .iter()
+            .filter_map(|key| Some((key.clone(), fs::canonicalize(root.join(key)).ok()?)))
+            .filter(|(_, path)| snapshots.iter().any(|dir| path.starts_with(dir)))
+            .collect();
+        for (key, path) in loaded {
+            if let Ok(text) = fs::read_to_string(&path)
+                && let Some(&file) = self.files.get(&key)
+                && file.text(&self.db) != &text
+            {
+                file.set_text(&mut self.db).to(text);
+                self.dirty_imports.insert(key);
+                self.index_dirty = true;
+            }
+        }
     }
 
     fn cache_prepared_package_deps(
@@ -568,11 +612,12 @@ impl McpServer {
             if cached.validation_epoch == self.request_epoch {
                 continue;
             }
-            match workspace_fingerprint(&cached.workspace) {
-                Ok(fingerprint) if fingerprint == cached.fingerprint => {
-                    cached.validation_epoch = self.request_epoch;
-                }
-                _ => workspace_changed = true,
+            let guards = cached.workspace.snapshots.lock();
+            if workspace_is_current(cached) {
+                cached.validation_epoch = self.request_epoch;
+                self.snapshot_guards.extend(guards);
+            } else {
+                workspace_changed = true;
             }
         }
         let module_deps_changed = self.package_deps_cache.iter().any(|(key, cached)| {
@@ -749,7 +794,7 @@ impl McpServer {
                         resolved_imports.push(VirtualImport {
                             written,
                             file: dep_file,
-                            deps: Some(dep_deps),
+                            deps: dep_deps,
                         });
                     } else {
                         let reason = format!("Cyclic import of module '{written}'.");
@@ -973,46 +1018,6 @@ impl McpServer {
         }
     }
 
-    fn check_native_file(
-        &mut self,
-        file: VirtualFile,
-        deps: VirtualDeps,
-    ) -> crate::db::CheckedFile {
-        let modules = self.module_closure(file, deps);
-        crate::db::check_native_modules(&self.db, &modules)
-    }
-
-    /// `file` and the files it reaches through `use`, dependencies first.
-    fn module_closure(
-        &mut self,
-        file: VirtualFile,
-        deps: VirtualDeps,
-    ) -> Vec<(VirtualFile, VirtualDeps)> {
-        fn visit(
-            server: &mut McpServer,
-            file: VirtualFile,
-            deps: Option<VirtualDeps>,
-            seen: &mut HashSet<VirtualFile>,
-            out: &mut Vec<(VirtualFile, VirtualDeps)>,
-        ) {
-            if !seen.insert(file) {
-                return;
-            }
-            let deps = deps.unwrap_or_else(|| {
-                let key = file.path(&server.db).clone();
-                server.deps_for(&key, file)
-            });
-            let imports = deps.imports(&server.db).clone();
-            for dep in imports {
-                visit(server, dep.file, dep.deps, seen, out);
-            }
-            out.push((file, deps));
-        }
-        let mut out = Vec::new();
-        visit(self, file, Some(deps), &mut HashSet::new(), &mut out);
-        out
-    }
-
     fn prune_unreferenced_resolver_files(&mut self) {
         let mut pending: Vec<String> = self
             .files
@@ -1157,6 +1162,12 @@ impl McpServer {
 
     /// Processes a parsed JSON-RPC 2.0 request/notification.
     pub fn handle_request(&mut self, req: &Value) -> Option<Value> {
+        let response = self.dispatch(req);
+        self.release_snapshots();
+        response
+    }
+
+    fn dispatch(&mut self, req: &Value) -> Option<Value> {
         let id = req.get("id").cloned();
         let Some(method) = req.get("method").and_then(Value::as_str) else {
             return id.map(|req_id| json_rpc_error(req_id, -32600, "Missing 'method' field"));
@@ -1332,7 +1343,7 @@ impl McpServer {
 
         for (key, vfile) in batch {
             let vdeps = self.deps_for(&key, vfile);
-            let checked = self.check_native_file(vfile, vdeps);
+            let checked = check_virtual_file(&self.db, vfile, vdeps);
             let mut diags = checked.diagnostics;
 
             // Enforce RFC-0002 `W9001: contract_weakened` guardrail against established baseline.
@@ -1388,20 +1399,45 @@ impl McpServer {
         let vfile = *self.files.get(&key).ok_or_else(|| {
             format!("Virtual buffer not found for '{key}'; run avocet_check first.")
         })?;
-        let before = vfile.text(&self.db).clone();
 
+        // A diagnostic that the file causes in a module it uses has edits for that module.
         let patch = self.find_patch(&key, &args.patch_id)?;
-        let after = apply_text_edits(&before, &patch.edits)?;
-        let diff = format_diff(&key, &before, &after);
+        let mut edits: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
+        for edit in patch.edits {
+            let target = normalize_path(&edit.file);
+            edits.entry(target).or_default().push(edit);
+        }
+        if edits.is_empty() {
+            return Err("patch contains no machine-applicable edits".to_string());
+        }
+        let mut changed = Vec::with_capacity(edits.len());
+        for (target, edits) in edits {
+            let file = *self
+                .files
+                .get(&target)
+                .ok_or_else(|| format!("Virtual buffer not found for '{target}'."))?;
+            let before = file.text(&self.db).clone();
+            let after = apply_text_edits(&before, &edits)?;
+            changed.push((target, file, before, after));
+        }
 
-        // Update salsa input in memory (no disk write)
-        vfile.set_text(&mut self.db).to(after.clone());
-        self.dirty_imports.insert(key.clone());
+        // Update salsa inputs in memory (no disk write) once every edit is known to apply.
+        let mut diff = String::new();
+        let mut other_files = Vec::new();
+        for (target, file, before, after) in changed {
+            diff.push_str(&format_diff(&target, &before, &after));
+            file.set_text(&mut self.db).to(after.clone());
+            self.dirty_imports.insert(target.clone());
+            if target != key {
+                self.last_reports.remove(&target);
+                other_files.push(json!({ "file": target, "content": after }));
+            }
+        }
         self.index_dirty = true;
 
         // Re-validate immediately (including W9001 contract-weakening guardrail)
         let vdeps = self.deps_for(&key, vfile);
-        let checked = self.check_native_file(vfile, vdeps);
+        let checked = check_virtual_file(&self.db, vfile, vdeps);
         let mut recheck_diags = checked.diagnostics;
         let contract_warnings = self.check_contract_guardrail(&key, vfile, false);
         recheck_diags.extend(contract_warnings);
@@ -1419,38 +1455,37 @@ impl McpServer {
 
         // Optionally run inline tests via Cranelift JIT if compilation succeeded
         let test_summary = if args.run_tests && recheck_report.status == ReportStatus::Ok {
-            if let Some(mir) = checked.mir_program {
-                let source = SourceFile::new(&key, after.clone());
-                let run = avocet_codegen_cranelift::run_tests(&source, &mir, None)?;
-                let diag_report = run.to_ai_json_report();
-                Some(FileTestSummary {
-                    file: key.clone(),
-                    status: diag_report.status,
-                    passed: run.passed_count(),
-                    failed: run.failed_count(),
-                    compile_ms: round2(run.compile_ms),
-                    total_ms: round2(run.total_ms),
-                    outcomes: run.outcomes,
-                    diagnostics: diag_report,
-                })
-            } else {
-                None
-            }
+            let run = run_file_tests(&self.db, vfile, vdeps, None)?;
+            let diag_report = run.to_ai_json_report();
+            Some(FileTestSummary {
+                file: key.clone(),
+                status: diag_report.status,
+                passed: run.passed_count(),
+                failed: run.failed_count(),
+                compile_ms: round2(run.compile_ms),
+                total_ms: round2(run.total_ms),
+                outcomes: run.outcomes,
+                diagnostics: diag_report,
+            })
         } else {
             None
         };
 
         let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
-        Ok(json!({
+        let mut response = json!({
             "file": key,
             "patch_id": args.patch_id,
             "applied": true,
             "diff": diff,
-            "content": after,
+            "content": vfile.text(&self.db),
             "check": recheck_report,
             "tests": test_summary,
             "latency_ms": round2(latency_ms)
-        }))
+        });
+        if !other_files.is_empty() {
+            response["other_files"] = json!(other_files);
+        }
+        Ok(response)
     }
 
     /// Executes `avocet_run_tests` natively via Cranelift JIT using virtual buffers (falling back to disk).
@@ -1474,10 +1509,8 @@ impl McpServer {
             };
 
             let vdeps = self.deps_for(&key, vfile);
-            let closure = self.module_closure(vfile, vdeps);
-            let vdeps = closure.last().map_or(vdeps, |&(_, deps)| deps);
-            let checked = check_virtual_file(&self.db, vfile, vdeps);
-            if !checked.diagnostics.is_empty() {
+            let checked = check_front_end(&self.db, vfile, vdeps);
+            if checked.has_errors() {
                 let report = AiJsonReport::from_diagnostics(checked.diagnostics);
                 let err_count = report.summary.errors;
                 total_failed += err_count;
@@ -1493,40 +1526,7 @@ impl McpServer {
                 });
                 continue;
             }
-
-            let mir = checked
-                .mir_program
-                .ok_or_else(|| format!("MIR unavailable for '{key}'"))?;
-            let source = SourceFile::new(&key, vfile.text(&self.db).clone());
-            let run = if closure.len() > 1 {
-                // Only the target file's tests run, even when it imports other modules.
-                let mut programs = Vec::with_capacity(closure.len());
-                for (dep, dep_deps) in closure {
-                    if dep == vfile {
-                        programs.push((
-                            vfile.module(&self.db).clone(),
-                            source.clone(),
-                            mir.clone(),
-                        ));
-                        continue;
-                    }
-                    let dep_key = dep.path(&self.db);
-                    let checked_dep = check_virtual_file(&self.db, dep, dep_deps);
-                    let mut dep_mir = checked_dep.mir_program.ok_or_else(|| {
-                        format!("module '{dep_key}' imported by '{key}' does not compile")
-                    })?;
-                    dep_mir.tests.clear();
-                    let dep_source = SourceFile::new(dep_key, dep.text(&self.db).clone());
-                    programs.push((dep.module(&self.db).clone(), dep_source, dep_mir));
-                }
-                let inputs: Vec<(String, &SourceFile, &avocet_mir::MirProgram)> = programs
-                    .iter()
-                    .map(|(name, src, m)| (name.clone(), src, m))
-                    .collect();
-                avocet_codegen_cranelift::run_project_tests(&inputs, args.filter.as_deref())?
-            } else {
-                avocet_codegen_cranelift::run_tests(&source, &mir, args.filter.as_deref())?
-            };
+            let run = run_file_tests(&self.db, vfile, vdeps, args.filter.as_deref())?;
             let diag_report = run.to_ai_json_report();
             total_passed += run.passed_count();
             total_failed += run.failed_count();
@@ -1845,6 +1845,12 @@ fn map_path_to_workspace_root(
     path.to_path_buf()
 }
 
+fn workspace_is_current(cached: &CachedWorkspace) -> bool {
+    cached.workspace.snapshots.are_current()
+        && workspace_fingerprint(&cached.workspace)
+            .is_ok_and(|fingerprint| fingerprint == cached.fingerprint)
+}
+
 fn workspace_fingerprint(
     workspace: &ResolvedWorkspace,
 ) -> io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
@@ -2043,6 +2049,40 @@ mod tests {
         format!("{revision:?}")[1..].parse().unwrap()
     }
 
+    /// A diagnostic that a file causes in a module it uses names that module in its edits.
+    #[test]
+    fn a_patch_changes_the_files_that_its_edits_name() {
+        let mut server = McpServer::new();
+        let lib = "pub fn one() -> i64 { return 2 }\n";
+        let main = "use patched\npub fn main() { println(patched.one()) }\n";
+        check(&mut server, &[("patched.avo", lib), ("main.avo", main)]);
+
+        let source = SourceFile::new("patched.avo", lib);
+        let two = lib.find('2').unwrap();
+        let edit = source.text_edit(avocet_diag::ByteSpan::new(two, two + 1), "1");
+        let mut patch = Patch::review_unsupported_operation("Return one", "");
+        patch.patch_id = "p1".to_string();
+        patch.edits = vec![edit];
+        let diagnostic = Diagnostic::builder(avocet_diag::ErrorCode::E4001, "caused by 'main'")
+            .with_patch(patch)
+            .build();
+        let report = AiJsonReport::from_diagnostics(vec![diagnostic]);
+        server.last_reports.insert("main.avo".to_string(), report);
+
+        let applied = server
+            .tool_apply_patch(json!({ "file": "main.avo", "patch_id": "p1" }))
+            .unwrap();
+        let fixed = lib.replace('2', "1");
+        assert_eq!(applied["content"], main);
+        assert_eq!(
+            applied["other_files"],
+            json!([{ "file": "patched.avo", "content": fixed }])
+        );
+        assert_eq!(applied["check"]["status"], "ok", "{applied:#}");
+        let text = server.files["patched.avo"].text(&server.db);
+        assert_eq!(*text, fixed);
+    }
+
     #[test]
     fn an_edit_changes_only_the_edited_text_input() {
         let mut server = McpServer::new();
@@ -2108,17 +2148,9 @@ mod tests {
             "unexpected E4017: {report:#}"
         );
 
-        // Every stored VirtualImport carries a complete dependency input and cyclic edges live in
-        // `errors` only; repeated checks in any order cause zero Salsa revisions.
+        // Cyclic edges live in `errors` only; repeated checks in any order cause zero Salsa
+        // revisions.
         let before = revision(&server);
-        for (key, deps) in &server.file_deps {
-            assert!(
-                deps.imports(&server.db)
-                    .iter()
-                    .all(|imp| imp.deps.is_some()),
-                "{key} stored an incomplete VirtualImport"
-            );
-        }
         check(&mut server, &[("b.avo", b_cyclic), ("a.avo", a_cyclic)]);
         check(&mut server, &[("unrelated.avo", unrelated)]);
         assert_eq!(revision(&server), before);

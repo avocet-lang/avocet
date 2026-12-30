@@ -426,6 +426,7 @@ enum SlotKey {
 pub(crate) const MAP_CURSOR_BYTES: usize = avocet_rt::AVOCET_MAP_ITER_STATE_BYTES + 5 * 8;
 
 struct FnLowerer<'a> {
+    source: &'a avocet_mir::BodySource,
     wasm: bool,
     const_literals: &'a [(String, ByteSpan, MirOperand)],
     wasm_named_receivers: HashMap<String, avocet_hir::LocalId>,
@@ -541,6 +542,7 @@ impl<'a> FnLowerer<'a> {
             native_par::NativePar::default()
         };
         let mut lowerer = Self {
+            source: &cfg.source,
             wasm,
             const_literals,
             wasm_named_receivers,

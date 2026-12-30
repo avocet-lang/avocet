@@ -386,6 +386,7 @@ impl Outliner {
             tail_expr: Some(Box::new(call)),
             ty: ret.as_ref().clone(),
             span,
+            ends_return: false,
         };
         keep_used_locals(&body, &mut function_locals, &function_params);
         let id = self.first + self.outlined.len();
@@ -462,6 +463,7 @@ impl Outliner {
                 tail_expr: Some(Box::new(expr.clone())),
                 ty: expr.ty.clone(),
                 span: expr.span,
+                ends_return: false,
             },
         };
         self.block(&mut body, locals, cfg);

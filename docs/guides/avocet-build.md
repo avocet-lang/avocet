@@ -61,6 +61,7 @@ profile (wall clock):
 ## 준비 사항
 
 - 네이티브 실행 파일을 링크하려면 Avocet 런타임과 시스템 링커가 필요합니다. Windows는 MSVC 빌드 도구, Linux와 macOS는 C 컴파일러(`cc`)를 씁니다. 설치는 [설치 가이드](installation.md)를 봅니다.
+- 패키지에 C 소스가 있으면 Windows는 Visual Studio 2019 16.8 이상과 Windows SDK, Linux는 GCC나 Clang이 필요합니다. [C 소스 빌드](#c-소스-빌드)를 봅니다.
 - `--release`에는 LLVM의 `clang` 또는 `llc`가 필요합니다. `PATH`에 없으면 `AVOCET_LLVM_CLANG`로 경로를 지정합니다. CLI가 `mlir` 기능 없이 빌드되었다면 Release 최적화를 쓸 수 없습니다.
 - 다른 OS나 아키텍처용 실행 파일을 링크하려면 그 타깃의 교차 링커가 필요합니다.
 
@@ -212,6 +213,41 @@ avocet build db.avo -I vendor/sqlite/include -L vendor/sqlite/lib -l sqlite3
 - `runtime-files`에 적은 파일(DLL 등)은 실행 파일 옆에 복사합니다. Linux와 macOS 실행 파일은 자신의 디렉터리에서도 공유 라이브러리를 찾습니다.
 - 링크에 실패하면 `note: native libraries: ...; library directories: ...`로 사용한 라이브러리와 출처를 알려 줍니다.
 
+## C 소스 빌드
+
+패키지에 C 소스를 넣고 매니페스트의 [`[[native.build]]`](../spec/package-manifest.ko.md#6-nativebuild)에 선언하면 `build`, `run`, `test`가 공유 라이브러리로 만들어 연결합니다. 별도의 빌드 스크립트나 미리 만든 라이브러리는 필요 없습니다.
+
+```toml
+[native]
+include-dirs = ["native"]       # `use c "counter.h"`가 헤더를 찾는 위치
+
+[[native.build]]
+name = "counter"
+language = "c"
+kind = "shared"
+sources = ["native/counter.c"]
+```
+
+Windows에서는 Avocet이 호출할 함수에 `__declspec(dllexport)`를 붙입니다.
+
+- 실행 패키지는 라이브러리를 링크하고 실행 파일 옆에 복사합니다. 두 파일을 같은 폴더에 두면 다른 위치로 옮겨도 실행됩니다.
+- 라이브러리 패키지는 C 소스를 빌드하고 만든 라이브러리의 경로를 출력합니다.
+- 결과는 작업 공간 루트의 `.avocet/build/native/<패키지>/<대상>-<프로필>/`에 저장합니다. 예: `.avocet/build/native/counter-sys/x86_64-pc-windows-msvc-debug/counter.dll`. 패키지의 폴더에는 파일을 만들지 않습니다.
+- 소스, 헤더, 설정, 컴파일러가 그대로이면 다시 쓰고, 바뀌면 새 결과로 교체합니다. `avocet test`가 라이브러리를 쓰는 동안 C 소스를 고치고 다른 명령을 실행하면, 테스트가 끝날 때까지 기다린다는 안내가 나옵니다.
+- `.avocet/build/native/`는 지워도 됩니다. Avocet이 실행 중이 아닐 때 이 폴더를 지우면 다음 명령이 다시 빌드합니다.
+- 다른 플랫폼용으로는 빌드할 수 없고, macOS는 아직 지원하지 않습니다.
+
+### 필요한 도구
+
+- **Windows:** Visual Studio 또는 Build Tools에서 "C++를 사용한 데스크톱 개발" 워크로드를 설치합니다. 일반 PowerShell, `cmd`, Git Bash에서 실행해도 MSVC와 Windows SDK를 자동으로 찾습니다. 개발자 명령 프롬프트에서는 그 환경을 그대로 씁니다. `PATH`의 `cl.exe`와 `AVOCET_CC`는 쓰지 않습니다.
+- **Linux:** `cc`를 씁니다. 다른 컴파일러는 `AVOCET_CC`로 지정합니다. Debian과 Ubuntu에서는 `sudo apt install build-essential`로 설치합니다.
+
+사용한 도구는 `avocet build --verbose`가 `native: using ...`으로 보여 줍니다.
+
+### Windows에서 배포
+
+만든 DLL은 Debug와 Release 모두 동적 C 런타임을 씁니다. 실행할 컴퓨터에 [Microsoft Visual C++ 재배포 가능 패키지](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)를 설치해야 합니다. 빌드에 쓴 MSVC와 같거나 새 버전을 씁니다. `avocet build`는 C 런타임 DLL을 복사하지 않습니다.
+
 ## GPU 커널 포함
 
 ```sh
@@ -236,8 +272,10 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 
 - 모든 패키지의 체크섬, 진입 패키지, 출력 경로, 타깃, 프로필, GPU 옵션, `avocet` 실행 파일이 같고, 출력 파일이 마지막 빌드 이후 바뀌지 않았을 때 재사용합니다.
 - `[native]` 설정과 `-I`·`-l`·`-L` 옵션, 환경 변수 `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`도 같아야 합니다. 헤더와 라이브러리는 체크섬에 들어가지 않으므로, 다음 파일의 크기와 수정 시각을 함께 비교합니다. 헤더 검색 위치(`use c`를 쓰는 소스의 디렉터리, `include-dirs`, `-I`, `AVOCET_C_INCLUDE_PATH`)의 하위 파일 전체, 라이브러리 디렉터리(`lib-dirs`, `-L`)의 파일, `runtime-files`입니다. 시스템 기본 경로의 라이브러리는 비교하지 않습니다.
+- C 소스에서 만든 라이브러리도 같아야 합니다. C 소스나 헤더가 바뀌면 라이브러리를 다시 만들고 프로그램도 다시 빌드합니다.
 - `avocet run`도 작업 공간이면 같은 출력 위치와 캐시를 씁니다. 바뀐 것이 없으면 컴파일 없이 바로 실행하고, `run`이 만든 실행 파일은 다음 `build`가 재사용합니다.
-- 단일 파일 빌드, WASM, `--emit-llvm-ir`, `use py`를 쓰는 패키지가 있는 작업 공간은 캐시를 쓰지 않습니다.
+- `use py`를 쓰면 빌드가 찾은 `.pyi` 스텁의 위치와 내용도 비교합니다. 스텁을 고치거나 추가·삭제했을 때, 또는 `AVOCET_PY_STUB_PATH`나 Python 환경이 바뀌어 다른 스텁을 찾게 되면 다시 빌드합니다.
+- 단일 파일 빌드, WASM, `--emit-llvm-ir`는 캐시를 쓰지 않습니다.
 - 재사용할 때도 처음 빌드가 보고한 경고를 같은 형식으로 다시 출력합니다. 경고는 `<출력>.avocet-cache`에 저장되며, 소스를 다시 검사하지 않습니다. `@deprecated` 같은 API 상태만 바꿔도 소스가 바뀐 것이므로 다시 빌드해 새 경고를 보고합니다. 이때 코드 생성 결과는 아래 함수 캐시와 LLVM 오브젝트 캐시에서 재사용합니다.
 - 강제로 다시 빌드하려면 출력 파일이나 `<출력>.avocet-cache`를 지웁니다.
 
@@ -267,7 +305,7 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 | --- | --- |
 | 0 | 빌드 성공(캐시 재사용 포함) |
 | 1 | 소스나 타깃 진단에 오류가 있음 |
-| 2 | 파일·매니페스트 오류, 진입 패키지를 정할 수 없음, 지원하지 않는 타깃, 코드 생성·링크 실패, 런타임 파일 복사 실패 |
+| 2 | 파일·매니페스트 오류, 진입 패키지를 정할 수 없음, 지원하지 않는 타깃, C 소스 빌드 실패, 코드 생성·링크 실패, 런타임 파일 복사 실패 |
 
 ## 문제 해결
 
@@ -279,6 +317,7 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 | `cross-linker '...' is not installed on PATH` | 교차 링커를 설치하거나 `--emit-obj`를 쓴다. |
 | `LLVM Release unavailable` 경고 | `clang`이나 `llc`를 설치하거나 `AVOCET_LLVM_CLANG`을 설정한다. |
 | `GPU fat builds require a native target` | WASM 타깃에서는 `--fat`, `--strict-gpu`를 뺀다. |
+| `NATIVE_`로 시작하는 오류 | [CLI 레퍼런스의 오류표](../reference/cli.md#네이티브-빌드)에서 원인을 확인한다. |
 | 링크 실패와 `note: native libraries: ...` | `[native]`나 `-l`, `-L` 값을 확인한다. |
 
 ## 함께 보기

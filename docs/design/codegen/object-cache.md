@@ -150,7 +150,7 @@ Cranelift 함수 키는 Cranelift `incremental-cache` 기능의 `compute_cache_k
 | 줄 이동이 위치를 담는 함수만 다시 컴파일하고 보고 위치가 새 줄 | `a_line_shift_recompiles_only_the_functions_that_report_a_position` |
 | 캐시 빌드와 처음 빌드의 실행 결과·진단이 같고 모듈 객체가 바이트 단위로 같음 | `a_cached_build_matches_a_clean_build` |
 | 바이트 뒤집힘·잘림·다른 형식·빈 팩은 그 모듈만 다시 컴파일하고 다시 쓰며, 쓸 수 없는 팩 경로에서도 빌드 성공 | `a_flipped_byte_pack_only_costs_a_recompile`, `a_truncated_pack_only_costs_a_recompile`, `a_foreign_format_pack_only_costs_a_recompile`, `an_empty_pack_only_costs_a_recompile`, `an_unwritable_pack_only_costs_a_recompile` |
-| LLVM 객체 캐시 재사용 | `release_object_cache_reuses_objects_after_status_edit`, `release_object_cache_recompiles_module_when_inline_changes` ([`cli_attributes_e2e.rs`](../../../crates/avocet-cli/tests/cli_attributes_e2e.rs)) |
+| LLVM 객체 캐시 재사용 | `release_object_cache_reuses_objects_after_status_edit`, `release_object_cache_recompiles_module_when_inline_changes`, `release_object_cache_is_independent_of_other_modules_and_verbose` ([`cli_attributes_e2e.rs`](../../../crates/avocet-cli/tests/cli_attributes_e2e.rs)) |
 | 라이브러리 패키지 Debug/Release 객체 캐시 갱신·재사용 | `single_library_package_debug_build_archives_all_modules_and_updates_cache`, `single_library_package_release_build_uses_llvm_and_caches_objects`, `single_module_library_package_debug_and_release` ([`packages_library_build_e2e.rs`](../../../crates/avocet-cli/tests/packages_library_build_e2e.rs)) |
 
 ## Implementation Status

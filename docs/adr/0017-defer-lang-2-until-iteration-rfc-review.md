@@ -2,14 +2,16 @@
 title: RFC-0017 검토까지 LANG-2를 보류한다
 id: ADR-0017
 type: adr
-status: review
-implementation: not-started
+status: superseded
+implementation: not-applicable
 since: pending
-last-reviewed: 2026-12-21
-related: [RFC-0017]
+last-reviewed: 2026-12-30
+related: [RFC-0017, ADR-0032]
 ---
 
 # ADR-0017 — RFC-0017 검토까지 LANG-2를 보류한다
+
+> RFC-0017의 검토가 끝나 [ADR-0032](0032-sequential-collection-operations.md)가 이 기록을 대체한다. LANG-2는 우선순위와 비용 때문에 계속 보류한다.
 
 ## Context
 

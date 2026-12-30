@@ -514,3 +514,81 @@ pub fn build_all() -> i64 {
         }
     }
 }
+
+/// RFC-0013: an element move of `sort_by` has no bounds check when MIR proved its indices, and
+/// both checks otherwise.
+#[test]
+fn sort_moves_are_checked_unless_proven_in_bounds() {
+    let source = SourceFile::new(
+        "sort_moves.avo",
+        "struct Rec {
+    key: i64
+}
+
+pub fn sort(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| a.key < b.key)
+}
+",
+    );
+    let parsed = avocet_parser::parse(&source);
+    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+    let mut mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program).program;
+    let opts = MlirLowerOptions {
+        module_name: "sort_moves".to_string(),
+        include_tests: false,
+    };
+    for (proven, checks) in [(true, 0), (false, 4)] {
+        let blocks = mir.functions.iter_mut().flat_map(|f| &mut f.cfg.blocks);
+        for inst in blocks.flat_map(|block| &mut block.insts) {
+            if let avocet_mir::MirInst::ListMove { in_bounds, .. } = inst {
+                assert!(*in_bounds, "MIR proves the moves");
+                *in_bounds = proven;
+            }
+        }
+        let release = prepare_native_release(&mir, &opts).unwrap();
+        let ir = native_release_ir(&release).unwrap();
+        verify_llvm_ir(&ir).unwrap();
+        assert_eq!(count_lines(&ir, "%move_dst_data", "= load ptr"), 2, "{ir}");
+        assert_eq!(
+            count_lines(&ir, "%move_bounds", "= icmp ult i64"),
+            checks,
+            "{ir}"
+        );
+    }
+}
+
+/// The lines of `ir` that define a value whose name starts with `name` by `operation`.
+fn count_lines(ir: &str, name: &str, operation: &str) -> usize {
+    ir.lines()
+        .filter(|line| line.trim_start().starts_with(name) && line.contains(operation))
+        .count()
+}
+
+/// A record of more than 64 words has no word mask: both LLVM outputs pass the byte offsets of
+/// its heap fields in a constant table, which records of the same layout share.
+#[test]
+fn wide_records_are_copied_by_their_heap_field_offsets() {
+    let record = |name: &str, words: usize| {
+        let fields: String = (1..words).map(|i| format!("    f{i}: i64\n")).collect();
+        format!(
+            "struct {name} {{\n    items: [i64]\n{fields}}}\n\
+             fn change_{name}(state: mut {name}) {{\n    state.items.push(2)\n}}\n"
+        )
+    };
+    let code = [record("A", 64), record("B", 65), record("C", 65)].concat();
+    let report = compile_release("wide_record.avo", &code);
+
+    let ir = &report.llvm.llvm_ir;
+    assert!(ir.contains("i64 64, i64 1)"), "64 words use the mask: {ir}");
+    let call = "i64 520, i64 8, ptr @avocet.cow.offsets.0, i64 1)";
+    assert_eq!(ir.matches(call).count(), 2, "{ir}");
+    let table = "@avocet.cow.offsets.0 = private unnamed_addr constant [1 x i64] [i64 0], align 8";
+    assert_eq!(ir.matches(table).count(), 1, "{ir}");
+
+    let dialect = &report.llvm.llvm_dialect_mlir;
+    let calls = dialect.matches("= llvm.call @avocet_cow_layout(").count();
+    assert_eq!(calls, 2, "{dialect}");
+    let table = "llvm.mlir.global private constant @avocet.cow.offsets.0(dense<[0]> : \
+                 tensor<1xi64>) : !llvm.array<1 x i64>";
+    assert_eq!(dialect.matches(table).count(), 1, "{dialect}");
+}

@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use serde::{Deserialize, Serialize};
+
 /// Avocet type a Python annotation projects to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PyType {
@@ -285,12 +287,56 @@ pub enum PySymbol {
     Module(String),
 }
 
+/// One search for the stub of a module and what it found: a Python input of the compilation. A
+/// later search that finds the same makes the module compile the same.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PyStubSearch {
+    /// The absolute directories searched before the environment and the host interpreter.
+    dirs: Vec<PathBuf>,
+    module: String,
+    /// The absolute path of the stub file; `None` when there is none.
+    path: Option<PathBuf>,
+    /// The hash of the file's text; `None` when it cannot be read.
+    text: Option<u64>,
+}
+
+impl PyStubSearch {
+    fn new(dirs: &[PathBuf], module: &str, path: Option<&Path>, text: Option<&str>) -> Self {
+        Self {
+            dirs: dirs.iter().map(|dir| absolute(dir)).collect(),
+            module: module.to_string(),
+            path: path.map(absolute),
+            text: text.map(text_hash),
+        }
+    }
+
+    /// Whether the search, repeated in the current environment, finds the same file with the
+    /// same contents.
+    pub fn is_current(&self) -> bool {
+        let path = PyStubSet::new(self.dirs.clone()).locate(&self.module);
+        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+        *self == Self::new(&self.dirs, &self.module, path.as_deref(), text.as_deref())
+    }
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Lazily loaded stub files of one compilation, keyed by module name.
 #[derive(Debug, Default)]
 pub struct PyStubSet {
     dirs: Vec<PathBuf>,
     probe_host: bool,
     cache: HashMap<String, Option<PyStubFile>>,
+    searches: Vec<PyStubSearch>,
 }
 
 impl PyStubSet {
@@ -301,6 +347,7 @@ impl PyStubSet {
             dirs,
             probe_host: true,
             cache: HashMap::new(),
+            searches: Vec::new(),
         }
     }
 
@@ -329,16 +376,28 @@ impl PyStubSet {
     /// Loads (and caches) the stub file of `module`.
     pub fn file(&mut self, module: &str) -> Option<&PyStubFile> {
         if !self.cache.contains_key(module) {
-            let parsed = self.locate(module).and_then(|path| {
-                let text = std::fs::read_to_string(&path).ok()?;
+            let path = self.locate(module);
+            let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+            self.searches.push(PyStubSearch::new(
+                &self.dirs,
+                module,
+                path.as_deref(),
+                text.as_deref(),
+            ));
+            let parsed = path.zip(text).map(|(path, text)| {
                 let is_pkg = path
                     .file_name()
                     .is_some_and(|n| n.to_string_lossy() == "__init__.pyi");
-                Some(parse_py_stub(module, &text, is_pkg, path))
+                parse_py_stub(module, &text, is_pkg, path)
             });
             self.cache.insert(module.to_string(), parsed);
         }
         self.cache.get(module).and_then(Option::as_ref)
+    }
+
+    /// The stub searches made so far, those that found nothing included.
+    pub fn searches(&self) -> &[PyStubSearch] {
+        &self.searches
     }
 
     /// Resolves `name` (possibly dotted: `linalg.norm`) inside `module`, following re-exports,

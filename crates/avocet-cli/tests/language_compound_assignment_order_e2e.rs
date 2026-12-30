@@ -56,6 +56,41 @@ fn replaced(xs: mut [[i64]]) -> i64 {
     return 1
 }
 
+fn extend(xs: mut [i64]) -> i64 {
+    for k in 0..1000 {
+        xs.push(k)
+    }
+    return 1
+}
+
+fn exchange(xs: mut [i64]) -> i64 {
+    xs = [100, 200, 300]
+    return 1
+}
+
+fn relabel(xs: mut [str]) -> str {
+    xs = ["x{xs.len}", "y{xs.len}", "z{xs.len}"]
+    return "!"
+}
+
+// The target is a logical position: its storage may move or be replaced while the right side runs.
+fn moved_storage() {
+    let mut xs = [1, 2, 3]
+    let shared = xs
+    xs[1] += extend(xs)
+    assert xs.len == 1003 and xs[0] == 1 and xs[1] == 3 and xs[2] == 3 and xs[1002] == 999
+    assert shared.len == 3 and shared[1] == 2
+    let mut ys = [1, 2, 3]
+    let kept = ys
+    ys[1] += exchange(ys)
+    assert ys[0] == 100 and ys[1] == 3 and ys[2] == 300 and kept[0] == 1 and kept[1] == 2
+    let mut names = ["a{ys[1]}", "b{ys[1]}"]
+    let before = names
+    names[1] += relabel(names)
+    assert names.len == 3 and names[0] == "x2" and names[1] == "b3!" and names[2] == "z2"
+    assert before.len == 2 and before[0] == "a3" and before[1] == "b3"
+}
+
 // Nested targets of list literals, whose root would otherwise live on the stack.
 fn literal_roots() {
     let mut rs = [R { n: 1, k: u8(1) }, R { n: 2, k: u8(2) }]
@@ -75,6 +110,7 @@ fn next(log: mut [i64]) -> i64 {
 
 fn cases() {
     literal_roots()
+    moved_storage()
     let mut n = 1
     n += bump(n)
     let mut plain = 1
@@ -138,6 +174,20 @@ pub fn main() {
     println("start")
     xs[far(xs)] += loud()
     println("{xs[0]}")
+}
+"#;
+
+const SHRINK: &str = r#"
+fn shrink(xs: mut [i64]) -> i64 {
+    xs = [7]
+    println("rhs ran")
+    return 1
+}
+
+pub fn main() {
+    let mut xs = [1, 2, 3]
+    xs[2] += shrink(xs)
+    println("stored")
 }
 "#;
 
@@ -225,6 +275,16 @@ fn trapping_target_read_skips_the_right_side() {
     for (backend, ok, out, err) in on_every_backend("traps", TRAPS) {
         assert!(!ok, "{backend}");
         assert_eq!(out, "start\n", "{backend}");
+        assert!(err.contains("E3023"), "{backend}: {err}");
+    }
+}
+
+/// The bound is checked again when the result is stored.
+#[test]
+fn a_list_shrunk_by_the_right_side_traps_on_store() {
+    for (backend, ok, out, err) in on_every_backend("shrink", SHRINK) {
+        assert!(!ok, "{backend}");
+        assert_eq!(out, "rhs ran\n", "{backend}");
         assert!(err.contains("E3023"), "{backend}: {err}");
     }
 }

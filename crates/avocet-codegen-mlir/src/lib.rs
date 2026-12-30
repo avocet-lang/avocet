@@ -23,6 +23,7 @@ mod native_release;
 pub mod noalias;
 pub mod scf_memref_lower;
 pub mod target;
+mod trap_site;
 pub mod verifier;
 mod wasm_canonical;
 pub mod wasm_emit;

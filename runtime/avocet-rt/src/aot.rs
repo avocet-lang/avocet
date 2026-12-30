@@ -122,11 +122,7 @@ impl AotTrapKind {
 /// A failed list read must not return a fabricated element.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_trap_list_bounds(index: i64, len: i64, line: u32, col: u32) -> ! {
-    let site = if line == 0 {
-        String::new()
-    } else {
-        format!(" at {line}:{col}")
-    };
+    let site = TrapSite { line, col };
     eprintln!("E3023 index_out_of_bounds{site} (index={index}, len={len})");
     process::exit(101);
 }
@@ -134,6 +130,43 @@ pub extern "C" fn avocet_trap_list_bounds(index: i64, len: i64, line: u32, col: 
 /// Reports a failed runtime check and terminates the AOT process.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_aot_trap(trap: i64) {
+    report_trap(trap, TrapSite::default())
+}
+
+/// [`avocet_aot_trap`] for a numeric check (`E3020`, `E3021`, `E3024`, `E3025`) at a known place.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_aot_trap_at(code: u32, line: u32, col: u32) -> ! {
+    report_trap(i64::from(code) << 32, TrapSite { line, col })
+}
+
+/// [`avocet_aot_trap`] for a numeric check whose place is the entry of `sites` that the number
+/// in the low bits of `trap` selects. The code of a function then holds no line numbers.
+///
+/// # Safety
+/// `sites` must point to an array with an entry for every trap number of the function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_aot_trap_in(trap: i64, sites: *const TrapSite) {
+    report_trap(trap, unsafe { *sites.add(trap as u32 as usize) })
+}
+
+/// Where a trap is in the source: 1-based, and `0:0` when it is not known.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TrapSite {
+    pub line: u32,
+    pub col: u32,
+}
+
+impl std::fmt::Display for TrapSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.line == 0 {
+            return Ok(());
+        }
+        write!(f, " at {}:{}", self.line, self.col)
+    }
+}
+
+fn report_trap(trap: i64, site: TrapSite) -> ! {
     let cs = LAST_CALL_SITE.with(Cell::get);
     let trap_id = trap as u32;
     let cause = match (trap >> 32) as u32 {
@@ -175,7 +208,7 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
                 _ => "integer",
             };
             eprintln!(
-                "avocet runtime error: E3024 invalid_shift_count: {count} ({count_ty}) for {ty} ({width}-bit operand) (trap_id={trap_id}, call_site={cs})"
+                "avocet runtime error: E3024 invalid_shift_count{site}: {count} ({count_ty}) for {ty} ({width}-bit operand) (trap_id={trap_id}, call_site={cs})"
             );
             process::exit(101);
         }
@@ -196,7 +229,7 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
                 _ => "number",
             };
             eprintln!(
-                "avocet runtime error: E3025 invalid_clamp_bounds: lo={lo}, hi={hi} ({ty}); expected non-NaN lo <= hi (trap_id={trap_id}, call_site={cs})"
+                "avocet runtime error: E3025 invalid_clamp_bounds{site}: lo={lo}, hi={hi} ({ty}); expected non-NaN lo <= hi (trap_id={trap_id}, call_site={cs})"
             );
             process::exit(101);
         }
@@ -224,7 +257,7 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
         code if code == AotTrapKind::MapKeyNotFound as u32 => "E3099: map key not found",
         _ => "contract or assertion failed",
     };
-    eprintln!("avocet runtime error: {cause} (trap_id={trap_id}, call_site={cs})");
+    eprintln!("avocet runtime error: {cause}{site} (trap_id={trap_id}, call_site={cs})");
     process::exit(101);
 }
 
@@ -455,9 +488,11 @@ pub fn force_link() {
         avocet_drop_deferred as *const u8,
         avocet_enqueue_deferred_child as *const u8,
     ];
-    let aot_syms: [*const u8; 15] = [
+    let aot_syms: [*const u8; 17] = [
         avocet_aot_set_call_site as *const u8,
         avocet_aot_trap as *const u8,
+        avocet_aot_trap_at as *const u8,
+        avocet_aot_trap_in as *const u8,
         avocet_record_pool_exhaustion_context as *const u8,
         avocet_trap_list_bounds as *const u8,
         avocet_aot_has_trap as *const u8,

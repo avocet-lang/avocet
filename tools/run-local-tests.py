@@ -196,6 +196,9 @@ def asan():
         ["cargo", "+nightly", "test", *SANITIZED, "-p", "avocet-codegen-cranelift", "--lib",
          "--test", "ffi_c_tests", "--test", "ffi_py_tests", "--test", "incremental_10k_bench",
          "--test", "ui_jit_tests"],
+        # The incremental check keeps MIR and selection results over many edits (RFC-0015).
+        ["cargo", "+nightly", "test", *SANITIZED, "-p", "avocet-mcp", "--lib",
+         "--test", "mcp_sibling_modules_tests", "--test", "mcp_self_healing_tests"],
         env={
             "RUSTFLAGS": "-Z sanitizer=address",
             "ASAN_OPTIONS": "detect_leaks=1:strict_string_checks=1:detect_stack_use_after_return=1",

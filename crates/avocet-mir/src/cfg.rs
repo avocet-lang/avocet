@@ -11,13 +11,14 @@
 use std::fmt::{self, Write};
 use std::sync::Arc;
 
-use avocet_diag::ByteSpan;
+use avocet_diag::{ByteSpan, SourceFile};
 use avocet_hir::{EnumId, FloatUnaryOp, FnId, LocalId, StructId, Ty};
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 
 pub use crate::cfg_locals::MirCfgLocals;
 use crate::control_flow::{ControlFlow, ControlFlowCache};
+use crate::mir::{MirExpr, MirExprKind};
 
 /// Identifier of a basic block within a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -499,6 +500,10 @@ pub enum MirInst {
         /// Source location of the `sort_by` call used if either index is out of bounds.
         #[serde(default)]
         site: (u32, u32),
+        /// Whether both indices are proven to be inside their lists (`merge_bounds.rs`). Code
+        /// generation checks them otherwise.
+        #[serde(default)]
+        in_bounds: bool,
         span: ByteSpan,
     },
     ContractCheck {
@@ -593,9 +598,14 @@ impl fmt::Display for MirInst {
                 dst_index,
                 src,
                 src_index,
+                in_bounds,
                 ..
             } => {
-                write!(f, "list_move({dst}[{dst_index}], {src}[{src_index}])")
+                write!(f, "list_move({dst}[{dst_index}], {src}[{src_index}])")?;
+                if *in_bounds {
+                    write!(f, " in bounds")?;
+                }
+                Ok(())
             }
             MirInst::ContractCheck {
                 kind,
@@ -856,6 +866,67 @@ pub struct MirCfgBody {
     /// Read through [`MirCfgBody::control_flow`].
     #[serde(skip)]
     pub control_flow: ControlFlowCache,
+    #[serde(skip)]
+    pub source: BodySource,
+}
+
+/// The source file that the spans of a body index, for the positions in trap messages. The
+/// bodies of one component can come from several modules.
+///
+/// It is no part of the body's value: it takes no part in equality and is not serialized. A
+/// body without it reports no positions.
+#[derive(Clone, Default)]
+pub struct BodySource(Option<Arc<SourceFile>>);
+
+impl BodySource {
+    pub fn new(source: Arc<SourceFile>) -> Self {
+        Self(Some(source))
+    }
+
+    /// The 1-based line and column where `span` starts, or `(0, 0)` when they are not known.
+    pub fn site(&self, span: ByteSpan) -> (u32, u32) {
+        self.0.as_ref().map_or((0, 0), |source| {
+            let pos = source.line_col(span.start);
+            (pos.line as u32, pos.col as u32)
+        })
+    }
+
+    /// What a numeric trap of `expr`, a scalar expression that stays a tree in a `std.par`
+    /// kernel, points at: the shift operator, the divisor, or else the expression. The
+    /// instructions of a body have the same spans.
+    pub fn numeric_trap_span(&self, expr: &MirExpr) -> ByteSpan {
+        let MirExprKind::Binary {
+            op, left, right, ..
+        } = &expr.kind
+        else {
+            return expr.span;
+        };
+        let operator = match op {
+            BinaryOp::Div | BinaryOp::Mod => return right.span,
+            BinaryOp::Shl => "<<",
+            BinaryOp::Shr => ">>",
+            _ => return expr.span,
+        };
+        self.0
+            .as_ref()
+            .and_then(|source| source.operator_span(left.span, right.span, operator))
+            .unwrap_or(expr.span)
+    }
+}
+
+impl PartialEq for BodySource {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for BodySource {}
+
+impl std::fmt::Debug for BodySource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.0.as_ref().map(|source| source.name());
+        f.debug_tuple("BodySource").field(&name).finish()
+    }
 }
 
 impl MirCfgBody {

@@ -219,7 +219,7 @@ pub fn hash_mir_fn(f: &MirFn) -> u64 {
 }
 
 fn hash_mir_block(block: &MirBlock, h: &mut u64) {
-    fnv1a_bytes(h, b"BLK");
+    fnv1a_bytes(h, if block.ends_return { b"BLR" } else { b"BLK" });
     fnv1a_str(h, &block.ty.to_string());
     for stmt in &block.stmts {
         match stmt {

@@ -108,7 +108,7 @@ avocet mcp (Streamable HTTP) listening on http://127.0.0.1:8765/mcp
 | `include_patches` | `true` | `false`이면 진단에서 수정 패치를 뺀다. |
 | `approve_contract_changes` | `false` | 사용자가 계약 삭제·약화를 승인했을 때만 `true`로 보낸다. |
 
-결과는 [`avocet check --error-format ai-json`](avocet-check.md#ai-json-출력)과 같은 보고서에 `latency_ms`가 더해진 것입니다. 같은 오류가 반복되면 `escalation_recommended: true`가 붙습니다.
+결과는 [`avocet check --error-format ai-json`](avocet-check.md#ai-json-출력)과 같은 보고서에 `latency_ms`가 더해진 것입니다. 보낸 파일의 진단만 들어 있으므로, 가져온 모듈의 오류까지 보려면 그 파일도 `files`에 넣습니다. 다만 보낸 파일이 다른 모듈의 제네릭 함수에 넘긴 타입 때문에 그 모듈에서 생긴 오류는 함께 보고합니다. 같은 오류가 반복되면 `escalation_recommended: true`가 붙습니다.
 
 ### `avocet_apply_patch`
 
@@ -119,6 +119,7 @@ avocet mcp (Streamable HTTP) listening on http://127.0.0.1:8765/mcp
 - `patch_id`는 직전 `avocet_check` 결과의 패치 ID입니다. 진단마다 `p1`이 있을 수 있으므로 `diag_01:p1`처럼 진단 ID를 붙여 씁니다. `p1`만 쓰면 그 파일에서 `p1`을 가진 첫 진단의 패치를 적용합니다.
 - 그 파일을 먼저 `avocet_check`로 검사해야 합니다. 그렇지 않으면 `Virtual buffer not found` 또는 `No cached diagnostics` 오류를 돌려줍니다.
 - 응답(아래는 일부)에는 `diff`, 적용 후 전체 `content`, 재검사 보고서 `check`, 그리고 `run_tests`가 `true`이고 오류가 없을 때 테스트 결과 `tests`가 들어 있습니다.
+- 패치가 다른 모듈의 파일을 고치면 응답의 `other_files`에 그 파일의 경로(`file`)와 적용 후 전체 내용(`content`)이 들어 있습니다. 이 파일들도 디스크에 써야 합니다.
 
 ```json
 {

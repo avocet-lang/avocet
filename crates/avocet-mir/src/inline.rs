@@ -18,7 +18,6 @@ use avocet_hir::{BindingOrigin, FnId, FnSig, LocalId, LocalInfo, Ty};
 use serde::{Deserialize, Serialize};
 
 use crate::cfg_builder::CfgLoweringContext;
-use crate::ffi_safety::visit_block_stmts;
 use crate::mir::{
     MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationPlan,
     MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt, MirStringPart,
@@ -227,18 +226,18 @@ fn build_inline_template(fn_id: FnId, f: &MirFn) -> Option<InlineTemplate> {
     //  (1) `stmts` ending in `Return { value: Some(e) }` with `tail_expr == None`
     //  (2) `stmts` with no `Return` and `tail_expr == Some(e)`
     let (prefix_stmts, result_expr) = if let Some(tail) = &f.body.tail_expr {
-        if f.body.stmts.iter().any(stmt_contains_return) {
+        if f.body.stmts.iter().any(MirStmt::leaves_function) {
             return None;
         }
         // A tail `if` whose branches `return` is the same shape as the statement form below.
-        let result = if expr_contains_return(tail) {
+        let result = if tail.leaves_function() {
             normalize_returning_if_expr(tail)?
         } else {
             (**tail).clone()
         };
         (f.body.stmts.clone(), result)
     } else if let Some((last, prefix)) = f.body.stmts.split_last() {
-        if prefix.iter().any(stmt_contains_return) {
+        if prefix.iter().any(MirStmt::leaves_function) {
             return None;
         }
         match last {
@@ -256,7 +255,7 @@ fn build_inline_template(fn_id: FnId, f: &MirFn) -> Option<InlineTemplate> {
 
     // Every `return` must have become the template's result: one left in the inlined code
     // would return from the caller.
-    if prefix_stmts.iter().any(stmt_contains_return) || expr_contains_return(&result_expr) {
+    if prefix_stmts.iter().any(MirStmt::leaves_function) || result_expr.leaves_function() {
         return None;
     }
 
@@ -310,11 +309,14 @@ fn normalize_returning_if_expr(expr: &MirExpr) -> Option<MirExpr> {
 }
 
 fn normalize_returning_branch(block: &MirBlock) -> Option<MirBlock> {
+    if block.ends_return {
+        return None;
+    }
     if let Some(tail) = &block.tail_expr {
-        if block.stmts.iter().any(stmt_contains_return) {
+        if block.stmts.iter().any(MirStmt::leaves_function) {
             return None;
         }
-        let tail = if expr_contains_return(tail) {
+        let tail = if tail.leaves_function() {
             Box::new(normalize_returning_if_expr(tail)?)
         } else {
             tail.clone()
@@ -324,10 +326,11 @@ fn normalize_returning_branch(block: &MirBlock) -> Option<MirBlock> {
             ty: tail.ty.clone(),
             tail_expr: Some(tail),
             span: block.span,
+            ends_return: false,
         });
     }
     let (last, prefix) = block.stmts.split_last()?;
-    if prefix.iter().any(stmt_contains_return) {
+    if prefix.iter().any(MirStmt::leaves_function) {
         return None;
     }
     if let MirStmt::Return { value: Some(e), .. } = last {
@@ -336,40 +339,11 @@ fn normalize_returning_branch(block: &MirBlock) -> Option<MirBlock> {
             tail_expr: Some(Box::new(e.clone())),
             ty: e.ty.clone(),
             span: block.span,
+            ends_return: false,
         })
     } else {
         None
     }
-}
-
-/// Whether `stmt` is or contains a `return`, at any depth (block tails, branches, nested
-/// expressions). An inlined `return` would leave the caller, so a template must have none.
-fn stmt_contains_return(stmt: &MirStmt) -> bool {
-    let block = MirBlock {
-        stmts: vec![stmt.clone()],
-        tail_expr: None,
-        ty: Ty::Unit,
-        span: avocet_diag::ByteSpan::default(),
-    };
-    block_contains_return(&block)
-}
-
-fn expr_contains_return(expr: &MirExpr) -> bool {
-    let block = MirBlock {
-        stmts: Vec::new(),
-        tail_expr: Some(Box::new(expr.clone())),
-        ty: expr.ty.clone(),
-        span: expr.span,
-    };
-    block_contains_return(&block)
-}
-
-fn block_contains_return(block: &MirBlock) -> bool {
-    let mut found = false;
-    visit_block_stmts(block, &mut |stmt| {
-        found |= matches!(stmt, MirStmt::Return { .. });
-    });
-    found
 }
 
 fn block_is_inlinable(block: &MirBlock, self_id: FnId, nodes: &mut usize) -> bool {
@@ -980,6 +954,7 @@ fn inline_in_expr(
         tail_expr: Some(Box::new(tail_expr)),
         ty: block_ty,
         span: expr.span,
+        ends_return: false,
     });
     counts.sites += 1;
     if loop_depth > 0 {
@@ -999,6 +974,7 @@ fn remap_block(block: &MirBlock, map: &HashMap<usize, LocalId>) -> MirBlock {
             .map(|e| Box::new(remap_expr(e, map))),
         ty: block.ty.clone(),
         span: block.span,
+        ends_return: block.ends_return,
     }
 }
 

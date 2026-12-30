@@ -74,6 +74,7 @@ impl Lowerer<'_> {
                         tail_expr: None,
                         ty: Ty::Unit,
                         span: clause.span,
+                        ends_return: false,
                     },
                     sig: sig.clone(),
                 },

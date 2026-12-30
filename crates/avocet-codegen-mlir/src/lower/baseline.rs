@@ -218,58 +218,6 @@ fn normalize_text(text: &str, root: &Path) -> String {
         .replace("\r\n", "\n")
 }
 
-/// Renumbers the register prefixes emitted from `llvm_lower.rs`'s process-global
-/// `LLVM_TMP_SEQ` (`%stack_field_N`, `%record_field_N`, `%field_ptr_N`, `%abi_lo_N`,
-/// `%abi_hi_wide_N`, `%abi_hi_N`, `%abi_pair_lo_N`) to sequential `1, 2, ...` in order of
-/// first appearance within one module. Mapping by the raw numeric suffix preserves the shared
-/// ID across the four registers of one `emit_abi_pack_i128` call and reproduces fresh-process
-/// numbering deterministically across worker threads without touching `llvm_lower.rs`.
-fn normalize_llvm_global_seq(ir: &str) -> String {
-    const PREFIXES: [&str; 7] = [
-        "%stack_field_",
-        "%record_field_",
-        "%field_ptr_",
-        "%abi_lo_",
-        "%abi_hi_wide_",
-        "%abi_hi_",
-        "%abi_pair_lo_",
-    ];
-    let bytes = ir.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut map: BTreeMap<String, usize> = BTreeMap::new();
-    let mut next_id = 1usize;
-    let mut i = 0usize;
-
-    while i < len {
-        if bytes[i] == b'%'
-            && let Some(prefix) = PREFIXES.iter().copied().find(|p| ir[i..].starts_with(p))
-        {
-            let num_start = i + prefix.len();
-            let mut num_end = num_start;
-            while num_end < len && bytes[num_end].is_ascii_digit() {
-                num_end += 1;
-            }
-            if num_end > num_start {
-                let raw_num = &ir[num_start..num_end];
-                let mapped = *map.entry(raw_num.to_string()).or_insert_with(|| {
-                    let id = next_id;
-                    next_id += 1;
-                    id
-                });
-                use std::fmt::Write;
-                let _ = write!(&mut out, "{prefix}{mapped}");
-                i = num_end;
-                continue;
-            }
-        }
-        let ch = ir[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
 fn record_diagnostics(diags: &[Diagnostic], root: &Path) -> Vec<DiagRecord> {
     diags
         .iter()
@@ -817,7 +765,6 @@ fn run_mir_pipeline(
                         let (llvm_ir_status, llvm_ir_error, llvm_ir_file, llvm_ir_sha256) =
                             match catch_unwind(AssertUnwindSafe(|| native_release_ir(&release))) {
                                 Ok(Ok(ir)) => {
-                                    let ir = normalize_llvm_global_seq(&ir);
                                     let ir_rel =
                                         format!("dumps/{input_dir_key}/{pipeline_name}_native.ll");
                                     let (file, sha) = if let Some(dir) = out_dir {
@@ -1386,6 +1333,7 @@ mod direct_verification_tests {
             tail_expr: None,
             ty: cfg.return_type.clone(),
             span: ByteSpan::default(),
+            ends_return: false,
         };
         MirProgram {
             imports: Vec::new(),
@@ -1502,6 +1450,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             )],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let synth_module = lower_mir_to_mlir(&minimal_program(cfg), &MlirLowerOptions::default());
         verify_mlir_module(&synth_module).expect("synthetic coalesce module should verify");
@@ -1559,6 +1508,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             ],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
 
         let module = lower_mir_to_mlir(&minimal_program(cfg), &MlirLowerOptions::default());
@@ -1622,6 +1572,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             )],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let callee_cfg = MirCfgBody {
             name: "callee".to_string(),
@@ -1644,6 +1595,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             )],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
 
         let mut program = minimal_program(caller_cfg);
@@ -1657,6 +1609,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
                 tail_expr: None,
                 ty: Ty::I64,
                 span: ByteSpan::default(),
+                ends_return: false,
             },
             cfg: callee_cfg,
             async_sm: None,
@@ -1689,6 +1642,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let err_ty = Ty::Named {
             name: "OtherErr".to_string(),
@@ -1817,6 +1771,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let fn_ret_tys = HashMap::new();
         let fn_ret_avo_tys = HashMap::new();
@@ -1888,6 +1843,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let fn_ret_tys = HashMap::new();
         let fn_ret_avo_tys = HashMap::new();

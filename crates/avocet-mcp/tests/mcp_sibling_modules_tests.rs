@@ -459,3 +459,82 @@ fn a_kernel_calls_a_generic_function_of_a_dependency() {
         "{heap}"
     );
 }
+
+/// Tests run in the program that the check accepted: with the instances of other modules'
+/// generic functions, and with the ownership of their parameters.
+#[test]
+fn tests_call_generic_functions_and_owned_parameters_of_other_modules() {
+    let mut server = McpServer::new();
+    let files = json!([
+        {"path": "calls_lib.avo", "content": "pub trait Shape {\n    fn area(self) -> i64\n}\npub fn twice<T: Shape>(t: T) -> i64 { return t.area() * 2 }\npub struct Bag {\n    pub xs: [i64]\n}\nimpl Bag {\n    pub fn grow(self) -> Bag {\n        let mut ys = self.xs\n        ys.push(7)\n        return Bag { xs: ys }\n    }\n}\ntest \"not run\" { assert false }\n"},
+        {"path": "calls_main.avo", "content": "use calls_lib\nstruct Sq { n: i64 }\nimpl calls_lib.Shape for Sq {\n    fn area(self) -> i64 { return self.n * self.n }\n}\ntest \"generic\" { assert calls_lib.twice(Sq { n: 3 }) == 18 }\ntest \"owned\" { assert calls_lib.Bag { xs: [1] }.grow().xs == [1, 7] }\n"}
+    ]);
+    let checked = server.tool_check(json!({ "files": files })).unwrap();
+    assert_eq!(checked["status"], "ok", "{checked:#}");
+    let run = server
+        .tool_run_tests(json!({ "target_files": ["calls_main.avo"] }))
+        .unwrap();
+    assert_eq!(run["status"], "ok", "{run:#}");
+    assert_eq!(run["summary"], json!({ "passed": 2, "failed": 0 }));
+}
+
+/// A file with a warning still compiles, so its tests run.
+#[test]
+fn a_warning_does_not_stop_the_tests() {
+    let mut server = McpServer::new();
+    let content = "@deprecated(note: \"x\")\nfn legacy() -> i64 { return 1 }\ntest \"t\" { assert legacy() == 1 }\n";
+    let checked = server
+        .tool_check(json!({ "files": [{ "path": "warned.avo", "content": content }] }))
+        .unwrap();
+    assert_eq!(checked["diagnostics"][0]["code"], "W4025", "{checked:#}");
+    let run = server
+        .tool_run_tests(json!({ "target_files": ["warned.avo"] }))
+        .unwrap();
+    assert_eq!(
+        run["summary"],
+        json!({ "passed": 1, "failed": 0 }),
+        "{run:#}"
+    );
+}
+
+/// A long-lived server and a new one agree while imports appear, disappear and form cycles.
+#[test]
+fn import_changes_and_cycles_agree_with_a_new_server() {
+    let unsupported = "pub fn f(n: i64) -> i64 {\n    let rows: {i64: fn({u8: i64}) -> ()} = {:}\n    return n + rows.len\n}\n";
+    let leaf = "pub fn f(n: i64) -> i64 { return n }\n";
+    let calls = |module: &str| {
+        format!("use cyc_{module}\npub fn f(n: i64) -> i64 {{ return cyc_{module}.f(n) }}\n")
+    };
+    let steps: Vec<[String; 3]> = vec![
+        [leaf.into(), calls("a"), calls("b")],
+        [unsupported.into(), calls("a"), calls("b")],
+        // a -> c -> b -> a
+        [calls("c"), calls("a"), calls("b")],
+        // b -> c -> b, with a unsupported leaf beside them
+        [unsupported.into(), calls("c"), calls("b")],
+        // c -> c
+        [leaf.into(), calls("a"), calls("c")],
+        [leaf.into(), leaf.into(), calls("a")],
+        [unsupported.into(), calls("a"), calls("a")],
+        [calls("b"), leaf.into(), calls("a")],
+        [leaf.into(), calls("a"), calls("b")],
+    ];
+    let mut server = McpServer::new();
+    for step in &steps {
+        let mut files: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .zip(step)
+            .map(|(name, text)| json!({ "path": format!("cyc_{name}.avo"), "content": text }))
+            .collect();
+        let report = server
+            .tool_check(json!({ "files": files, "include_patches": true }))
+            .unwrap();
+        // The order of the files in a request does not matter either.
+        files.reverse();
+        let fresh = McpServer::new()
+            .tool_check(json!({ "files": files, "include_patches": true }))
+            .unwrap();
+        assert_eq!(report["diagnostics"], fresh["diagnostics"], "{step:#?}");
+        assert_eq!(report["summary"], fresh["summary"], "{step:#?}");
+    }
+}

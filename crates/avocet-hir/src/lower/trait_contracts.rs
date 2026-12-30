@@ -163,6 +163,7 @@ impl Lowerer<'_> {
                         tail_expr: None,
                         ty: Ty::Unit,
                         span: m.span,
+                        ends_return: false,
                     },
                     sig,
                 };
@@ -449,6 +450,7 @@ impl ClauseFunctions<'_> {
                 ty: value.ty.clone(),
                 span: value.span,
                 tail_expr: Some(Box::new(value)),
+                ends_return: false,
             },
         });
         f

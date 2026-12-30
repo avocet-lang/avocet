@@ -26,7 +26,7 @@ RFC-0031의 2단계(`parallel_for`)와 3단계(CUDA)는 계산용 스레드 풀�
 | w4의 텐서 대여 | w2, w3 | 백엔드가 런타임의 대여 함수와 투영된 시그니처를 쓴다. |
 | w6의 Windows 배포 패키지 검증 | [0.1.8-w11](schedule-0.1.8.md#018-w11--rust-없는-windows-네이티브-빌드-tool-5)(TOOL-5) | 지금은 같은 버전의 `rustc`가 있어야 빌드된다. |
 
-w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이므로 먼저 진행해도 된다. [0.1.10](schedule-0.1.10.md)의 C 소스 빌드는 선행 조건이 아니다.
+w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이므로 먼저 진행해도 된다. [0.1.8](schedule-0.1.8.md)의 C 소스 빌드는 w3의 빌드 키 항목에만 필요하다.
 
 ### 작업 순서
 
@@ -54,6 +54,7 @@ w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이�
 - [ ] `const DLTensor *`와 `DLTensor *` 매개변수를 `Tensor<T>`와 `mut Tensor<T>`로 투영한다. 배치가 다른 `DLTensor`와 잘못된 `mut` 인자는 `check`가 진단한다.
 - [ ] `ffi.Ptr<DLTensor>?`를 넘기는 기존 호출이 그대로 동작한다.
 - [ ] `avocet_native.h`와 `dlpack.h`를 툴체인에 넣고 `use c`가 추가 옵션 없이 찾는다. 배포 아카이브에도 포함한다.
+- [ ] [C 소스 빌드](../design/tooling/native-build.md)가 [배포한 툴체인 헤더](../rfcs/0031-native-tensor-abi.md#헤더-배포)를 도구 체인 헤더로 허용하고 내용을 빌드 키에 넣는다.
 - [ ] MCP의 `avocet_query_symbol`이 투영된 시그니처를 반환한다.
   - 검증: `cargo nextest run -p avocet-ffi -p avocet-hir -p avocet-mcp`; 배포 패키지 스모크에서 `use c "avocet_native.h"`의 `check`. 텐서를 넘기는 실행은 w4 뒤에 w6에서 확인한다.
 
@@ -94,4 +95,4 @@ w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이�
 
 ## Status
 
-제안. 구현을 시작하지 않았다. RFC-0031은 검토 중(Proposed)이며 w1에서 승인 여부를 정한다. 패키지의 C 소스 빌드는 [0.1.10](schedule-0.1.10.md)에 있으므로, 이 patch에서는 미리 빌드한 라이브러리를 사용한다.
+제안. 구현을 시작하지 않았다. RFC-0031은 검토 중(Proposed)이며 w1에서 승인 여부를 정한다. 검증에는 별도로 빌드한 라이브러리를 사용한다.

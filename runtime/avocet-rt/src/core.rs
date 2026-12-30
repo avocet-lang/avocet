@@ -16,7 +16,7 @@
 //! [`CORE_FNS`] is the single table the code generators use to register (JIT) or import (AOT)
 //! these symbols; [`crate::aot::force_link`] keeps every entry in the static runtime.
 
-use crate::alloc::avocet_cow_record;
+use crate::alloc::{avocet_cow_layout, avocet_cow_record};
 use crate::json::{avocet_json_decode, avocet_json_encode};
 use std::cmp::Ordering;
 use std::ptr;
@@ -324,6 +324,7 @@ core_fns! {
     avocet_arena_cow_owned_v1(I64, I64) -> I32;
     avocet_list_copy(I64) -> I64;
     avocet_cow_record(I64, I64, I64) -> I64;
+    avocet_cow_layout(I64, I64, I64, I64, I64) -> I64;
     avocet_cow_list(I64, I64) -> I64;
     avocet_json_encode(I64, I64) -> I64;
     avocet_json_decode(I64, I64) -> I64;

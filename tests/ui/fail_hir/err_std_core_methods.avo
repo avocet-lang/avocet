@@ -5,15 +5,22 @@ pub struct Point {
     y: i64
 }
 
-pub fn first_big(xs: [i64]) -> i64 {
-    // E4015: `return` inside a closure that is expanded inline would leave `first_big`.
+fn half(x: i64) -> Result<i64, str> {
+    if x % 2 != 0 {
+        return Err("odd")
+    }
+    return Ok(x / 2)
+}
+
+pub fn halves(xs: [i64]) -> Result<[i64], str> {
+    // E4015: `?` inside a closure written inline. A `return` there ends the closure only.
     let ys = xs.map(|x| {
-        if x > 100 {
-            return x
+        if x == 0 {
+            return Ok(0)
         }
-        x * 2
+        Ok(half(x)?)
     })
-    return ys.len
+    return Ok([ys.len])
 }
 
 pub fn shout(s: str) -> str {

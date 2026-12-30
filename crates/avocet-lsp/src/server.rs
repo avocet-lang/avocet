@@ -1,18 +1,18 @@
 //! Avocet Language Server Protocol (LSP 3.17) server sharing `avocet-mcp::db`'s `salsa` cache.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use avocet_diag::{Diagnostic, SourceFile};
+use avocet_diag::{AiJsonReport, Diagnostic, SourceFile, SpanRole};
 use avocet_hir::{ModuleIndex, ProjectSymbolIndex, module_name_from_path};
 use avocet_mcp::db::{
     PreparedPackageDeps, VirtualDeps, VirtualFile, VirtualImport, analyze_virtual_file,
-    check_virtual_file, definition_sites, index_virtual_file, parse_virtual_file,
-    prepare_package_deps_all, update_virtual_deps,
+    check_front_end, check_virtual_file, definition_sites, index_virtual_file, module_closure,
+    parse_virtual_file, prepare_package_deps_all, run_file_tests, update_virtual_deps,
 };
 use salsa::Setter;
 use serde_json::{Value, json};
@@ -72,6 +72,8 @@ struct DepsWalk {
     open: Vec<(VirtualFile, Vec<(String, VirtualFile)>)>,
     /// The manifest key of each directory looked up so far.
     manifests: HashMap<PathBuf, Option<String>>,
+    /// Keeps the Git dependencies of those manifests from being replaced during the walk.
+    snapshots: avocet_pkg::SnapshotGuards,
 }
 
 impl Default for LspServer {
@@ -146,7 +148,8 @@ impl LspServer {
             let manifest = avocet_pkg::discover_manifest(dir).ok();
             let manifest_key = manifest.as_deref().map(path_to_key);
             if let Some(manifest) = manifest {
-                self.sync_manifest(&manifest);
+                let guards = self.sync_manifest(&manifest);
+                walk.snapshots.extend(guards);
             }
             walk.manifests
                 .insert(dir.to_path_buf(), manifest_key.clone());
@@ -157,13 +160,18 @@ impl LspServer {
 
     /// Files each package entry of `manifest` under its package's module name, loading the
     /// dependencies from disk. A manifest that fails to resolve keeps path-based names and
-    /// logs why (shown in the extension's output channel).
-    fn sync_manifest(&mut self, manifest: &Path) {
+    /// logs why (shown in the extension's output channel). Returns the locks that keep the
+    /// sources of its Git dependencies unchanged; the server does not hold them while idle.
+    fn sync_manifest(&mut self, manifest: &Path) -> avocet_pkg::SnapshotGuards {
         let manifest_key = path_to_key(manifest);
-        if let Some(state) = self.manifests.get(&manifest_key)
-            && state.stamps.iter().all(|(p, t)| modified(p) == *t)
-        {
-            return;
+        if let Some(state) = self.manifests.get(&manifest_key) {
+            let snapshots = state.workspace.as_ref().map(|w| &w.snapshots);
+            let guards = snapshots.map(|s| s.lock()).unwrap_or_default();
+            if snapshots.is_none_or(avocet_pkg::SnapshotUse::are_current)
+                && state.stamps.iter().all(|(p, t)| modified(p) == *t)
+            {
+                return guards;
+            }
         }
         let previous = self
             .manifests
@@ -178,8 +186,11 @@ impl LspServer {
             .join(avocet_pkg::LOCKFILE_NAME);
         stamps.push((lockfile.clone(), modified(&lockfile)));
         let mut entries = Vec::new();
+        let mut guards = avocet_pkg::SnapshotGuards::default();
         let workspace = match avocet_pkg::resolve_workspace_offline(manifest) {
-            Ok(workspace) => {
+            Ok(mut workspace) => {
+                guards = workspace.snapshots.take_guards();
+                self.reload_snapshot_files(&workspace);
                 for pkg in &workspace.packages {
                     let pkg_manifest = &pkg.manifest_path;
                     if path_to_key(pkg_manifest) != manifest_key {
@@ -211,6 +222,29 @@ impl LspServer {
             if !entries.contains(&key) && !still_pinned {
                 self.pinned.remove(&key);
                 self.set_module(&key, module_name_from_path(&key));
+            }
+        }
+        guards
+    }
+
+    /// Reads the loaded files of Git dependencies again. A snapshot keeps its path when its tag
+    /// is accepted at another commit.
+    fn reload_snapshot_files(&mut self, workspace: &avocet_pkg::ResolvedWorkspace) {
+        let roots: Vec<String> = workspace
+            .packages
+            .iter()
+            .filter(|pkg| matches!(pkg.source, avocet_pkg::PackageSource::Git { .. }))
+            .filter_map(|pkg| Some(format!("{}/", path_to_key(pkg.manifest_path.parent()?))))
+            .collect();
+        let loaded: Vec<String> = self
+            .files
+            .keys()
+            .filter(|key| roots.iter().any(|root| key.starts_with(root)))
+            .cloned()
+            .collect();
+        for key in loaded {
+            if let Ok(text) = fs::read_to_string(&key) {
+                self.upsert_uri(&path_to_uri(Path::new(&key)), text);
             }
         }
     }
@@ -595,7 +629,7 @@ impl LspServer {
                         resolved_imports.push(VirtualImport {
                             written,
                             file: dep_file,
-                            deps: Some(dep_deps),
+                            deps: dep_deps,
                         });
                     } else {
                         let reason = format!("Cyclic import of module '{written}'.");
@@ -696,34 +730,6 @@ impl LspServer {
         resolved
     }
 
-    fn check_native_file(
-        &mut self,
-        file: VirtualFile,
-        deps: VirtualDeps,
-    ) -> avocet_mcp::db::CheckedFile {
-        let mut modules = Vec::new();
-        self.collect_modules(file, Some(deps), &mut HashSet::new(), &mut modules);
-        avocet_mcp::db::check_native_modules(&self.db, &modules)
-    }
-
-    /// Collects virtual files in dependency-first order for native checks and tests.
-    fn collect_modules(
-        &mut self,
-        file: VirtualFile,
-        deps: Option<VirtualDeps>,
-        seen: &mut HashSet<VirtualFile>,
-        modules: &mut Vec<(VirtualFile, VirtualDeps)>,
-    ) {
-        if !seen.insert(file) {
-            return;
-        }
-        let deps = deps.unwrap_or_else(|| self.deps_for(file));
-        for dep in deps.imports(&self.db).clone() {
-            self.collect_modules(dep.file, dep.deps, seen, modules);
-        }
-        modules.push((file, deps));
-    }
-
     fn project_index(&mut self) -> Arc<ProjectSymbolIndex> {
         if !self.index_dirty
             && let Some(idx) = &self.cached_index
@@ -768,6 +774,49 @@ impl LspServer {
         }
     }
 
+    /// Checks an open document. A diagnostic that the document causes in a module it uses, by
+    /// the types it calls a generic function with, is shown at the `use` that leads there and
+    /// keeps its own location as related information: the protocol places every diagnostic of a
+    /// document inside that document.
+    fn check_document(&self, file: VirtualFile, deps: VirtualDeps) -> Vec<Diagnostic> {
+        let mut diagnostics = check_virtual_file(&self.db, file, deps).diagnostics;
+        for diagnostic in &mut diagnostics {
+            let Some(elsewhere) = diagnostic
+                .spans
+                .first()
+                .map(|span| span.file.clone())
+                .filter(|path| path != file.path(&self.db))
+            else {
+                continue;
+            };
+            let leads_there = |dep: &&VirtualImport| {
+                module_closure(&self.db, dep.file, dep.deps)
+                    .iter()
+                    .any(|(module, _)| *module.path(&self.db) == elsewhere)
+            };
+            let Some(import) = deps.imports(&self.db).iter().find(leads_there) else {
+                continue;
+            };
+            let program = parse_virtual_file(&self.db, file).program;
+            let Some(span) = program.items.iter().find_map(|item| match item {
+                avocet_parser::Item::Use(decl) if decl.foreign.is_none() => {
+                    let names = decl.path.segments.iter().map(|s| s.name.as_str());
+                    (names.collect::<Vec<_>>().join(".") == import.written).then_some(decl.span)
+                }
+                _ => None,
+            }) else {
+                continue;
+            };
+            for span in &mut diagnostic.spans {
+                span.role = SpanRole::Secondary;
+            }
+            let source = SourceFile::new(file.path(&self.db).clone(), file.text(&self.db).clone());
+            let at_import = source.diagnostic_span(span, SpanRole::Primary, None, true);
+            diagnostic.spans.insert(0, at_import);
+        }
+        diagnostics
+    }
+
     fn publish_diagnostics_for_uri(&mut self, uri: &str) -> Value {
         let Some((key, vfile)) = self.ensure_uri_loaded(uri) else {
             return json_rpc_notification(
@@ -776,11 +825,10 @@ impl LspServer {
             );
         };
         let vdeps = self.deps_for(vfile);
-        let checked = self.check_native_file(vfile, vdeps);
+        let diagnostics = self.check_document(vfile, vdeps);
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
-        let lsp_diags =
-            to_lsp_diagnostics(uri, &source, &checked.diagnostics, |f| self.related_file(f));
-        self.last_diagnostics.insert(key, checked.diagnostics);
+        let lsp_diags = to_lsp_diagnostics(uri, &source, &diagnostics, |f| self.related_file(f));
+        self.last_diagnostics.insert(key, diagnostics);
 
         json_rpc_notification(
             "textDocument/publishDiagnostics",
@@ -918,10 +966,10 @@ impl LspServer {
             cached.clone()
         } else {
             let vdeps = self.deps_for(vfile);
-            let checked = self.check_native_file(vfile, vdeps);
+            let diagnostics = self.check_document(vfile, vdeps);
             self.last_diagnostics
-                .insert(key.clone(), checked.diagnostics.clone());
-            checked.diagnostics
+                .insert(key.clone(), diagnostics.clone());
+            diagnostics
         };
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
 
@@ -1030,53 +1078,23 @@ impl LspServer {
                 format!("Document not loaded: '{uri}'"),
             )];
         };
-        let mut modules = Vec::new();
-        self.collect_modules(vfile, None, &mut HashSet::new(), &mut modules);
-        let mut compiled = Vec::with_capacity(modules.len());
-        for (file, deps) in modules {
-            let key = file.path(&self.db);
-            let db: &dyn salsa::Database = &self.db;
-            let checked = check_virtual_file(db, file, deps);
-            if !checked.diagnostics.is_empty() {
-                let msg = format!(
-                    "Avocet test aborted: {} compile diagnostic(s) in '{key}'.",
-                    checked.diagnostics.len()
-                );
-                return vec![
-                    json_rpc_notification(
-                        "window/showMessage",
-                        json!({ "type": 1, "message": msg }),
-                    ),
-                    json_rpc_ok(
-                        req_id,
-                        json!({
-                            "status": "error",
-                            "passed": 0,
-                            "failed": checked.diagnostics.len()
-                        }),
-                    ),
-                ];
-            }
-
-            let Some(mut mir) = checked.mir_program else {
-                return vec![json_rpc_error(
+        let vdeps = self.deps_for(vfile);
+        let checked = check_front_end(&self.db, vfile, vdeps);
+        if checked.has_errors() {
+            let errors = AiJsonReport::from_diagnostics(checked.diagnostics)
+                .summary
+                .errors;
+            let key = vfile.path(&self.db);
+            let msg = format!("Avocet test aborted: {errors} compile error(s) in '{key}'.");
+            return vec![
+                json_rpc_notification("window/showMessage", json!({ "type": 1, "message": msg })),
+                json_rpc_ok(
                     req_id,
-                    -32603,
-                    "MIR unavailable for JIT test",
-                )];
-            };
-            if file != vfile {
-                mir.tests.clear();
-            }
-            let source = SourceFile::new(key, file.text(&self.db).clone());
-            compiled.push((file.module(&self.db).clone(), source, mir));
+                    json!({ "status": "error", "passed": 0, "failed": errors }),
+                ),
+            ];
         }
-
-        let jit_inputs: Vec<_> = compiled
-            .iter()
-            .map(|(name, source, mir)| (name.clone(), source, mir))
-            .collect();
-        match avocet_codegen_cranelift::run_project_tests(&jit_inputs, filter) {
+        match run_file_tests(&self.db, vfile, vdeps, filter) {
             Ok(run) => {
                 let passed = run.passed_count();
                 let failed = run.failed_count();
@@ -1158,7 +1176,7 @@ mod tests {
     }
 
     /// The inputs each file imports, by path.
-    fn stored_deps(lsp: &LspServer) -> Vec<(String, Vec<Option<VirtualDeps>>)> {
+    fn stored_deps(lsp: &LspServer) -> Vec<(String, Vec<VirtualDeps>)> {
         let mut stored: Vec<_> = lsp
             .file_deps
             .iter()
@@ -1200,12 +1218,6 @@ mod tests {
             lsp.project_index();
             assert_eq!(revision(&lsp) - before, 1, "only the text of 'main'");
         }
-        assert!(
-            stored_deps(&lsp)
-                .iter()
-                .all(|(_, imports)| imports.iter().all(Option::is_some)),
-            "every import knows its own dependencies"
-        );
     }
 
     /// The CLI rejects these files. The server must neither recurse forever nor store inputs
@@ -1252,7 +1264,7 @@ mod tests {
             hover(&mut lsp, name);
             let file = lsp.files[&uri_to_normalized_path(&uri(name))];
             let deps = lsp.deps_for(file);
-            let checked = lsp.check_native_file(file, deps);
+            let checked = check_virtual_file(&lsp.db, file, deps);
             if matches!(name, "a" | "b") {
                 assert!(
                     checked.diagnostics.iter().all(|d| d.code != "E4017"),
@@ -1271,12 +1283,11 @@ mod tests {
         assert_eq!(revision(&lsp), before);
         assert_eq!(stored_deps(&lsp), stored);
         for (key, imports) in stored {
-            let known: Vec<_> = imports.iter().map(Option::is_some).collect();
-            let expected: &[bool] = match key.rsplit('/').next().unwrap() {
-                "a.avo" | "b.avo" | "main.avo" => &[true],
-                _ => &[],
+            let expected = match key.rsplit('/').next().unwrap() {
+                "a.avo" | "b.avo" | "main.avo" => 1,
+                _ => 0,
             };
-            assert_eq!(known, expected, "{key}");
+            assert_eq!(imports.len(), expected, "{key}");
             let errors = lsp.file_deps[&key].errors(&lsp.db);
             match key.rsplit('/').next().unwrap() {
                 "a.avo" => assert_eq!(errors.len(), 1, "{key}: {errors:?}"),

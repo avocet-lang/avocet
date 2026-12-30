@@ -7,9 +7,9 @@
 | 명령 | 동작 |
 | --- | --- |
 | `avocet check [FILE]` | 문법, 타입, 값 의미론을 검사한다. |
-| `avocet test [FILE]` | 인라인 `test` 블록을 JIT로 실행한다. |
+| `avocet test [FILE]` | 인라인 `test` 블록을 JIT로 실행한다. 패키지의 C 소스를 Debug 프로필로 [빌드한다](#네이티브-빌드). |
 | `avocet run [FILE] [-- ARGS]` | 네이티브 실행 파일을 만들어 바로 실행한다. 작업 공간이면 `build`와 같은 위치(`target/<프로필>/`)에 만들고 [빌드 캐시](../guides/avocet-build.md#작업-공간-빌드-캐시)를 함께 쓴다. |
-| `avocet build [FILE]` | 실행 파일, 정적 라이브러리, 오브젝트, WASM 컴포넌트를 만든다. |
+| `avocet build [FILE]` | 실행 파일, 정적 라이브러리, 오브젝트, WASM 컴포넌트를 만든다. 패키지의 C 소스도 [빌드한다](#네이티브-빌드). |
 | `avocet fmt <PATHS>...` | 소스를 표준 형식으로 고친다. |
 | `avocet doc [FILE]` | API의 HTML과 `llms.txt`를 만든다. |
 | `avocet spec` | 내장된 압축 명세를 출력한다. |
@@ -25,7 +25,7 @@
 | 옵션 | 동작 |
 | --- | --- |
 | `--locked` | `Avocet.lock`이 없거나 해석 결과가 달라지면 실패한다. lock을 쓰지 않는다. |
-| `--offline` | 네트워크를 사용하지 않는다. 필요한 잠금 SHA의 source snapshot이 cache에 없으면 실패한다. |
+| `--offline` | 네트워크를 사용하지 않는다. 잠긴 커밋의 소스가 캐시에 없거나 캐시의 파일이 바뀌었으면 실패한다. |
 | `--frozen` | `--locked --offline`과 같은 동작이다. |
 | `-I, --include-dir <DIR>` | `use c`의 헤더를 찾을 디렉터리. 반복할 수 있다. |
 | `-l, --link <LIB>` | 링크할 네이티브 라이브러리. 헤더 이름에서 추정한 라이브러리를 대체한다. |
@@ -34,9 +34,9 @@
 | `--manifest-path <PATH>` | 사용할 `Avocet.toml`. `check`, `test`, `build`, `run`, `doc`과 `pkg`의 의존성 명령에서 쓴다. |
 | `-p, --package <NAME>` | 작업 공간의 패키지 선택. `test`, `build`, `run`에서 쓴다. |
 
-패키지가 쓰는 C 라이브러리는 `-I`, `-l`, `-L` 대신 매니페스트의 [`[native]`](../spec/package-manifest.ko.md)에 선언할 수 있다.
+패키지가 쓰는 C 라이브러리는 `-I`, `-l`, `-L` 대신 매니페스트의 [`[native]`](../spec/package-manifest.ko.md#5-native)에 선언할 수 있다. C 소스로 만드는 라이브러리는 [`[[native.build]]`](../spec/package-manifest.ko.md#6-nativebuild)에 선언한다.
 
-이 옵션은 package-resolving `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에 적용한다. `pkg update`, `pkg add`, `pkg remove`와는 함께 사용할 수 없다. `--locked`만 사용하면 잠금된 SHA를 가져올 수 있지만 lock을 갱신하지 않는다. `--offline`만 사용하면 cache source로 선언 변경을 반영해 lock을 쓸 수 있다.
+이 옵션은 package-resolving `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에 적용한다. `pkg update`, `pkg add`, `pkg remove`와는 함께 사용할 수 없다. `--locked`만 사용하면 잠긴 커밋을 가져올 수 있지만 lock을 갱신하지 않는다. `--offline`만 사용하면 cache source로 선언 변경을 반영해 lock을 쓸 수 있다.
 
 ## 진단 출력
 
@@ -52,6 +52,8 @@
 
 `run`의 표준 출력에는 프로그램 출력만 나온다. 종료 코드 2의 `error: ...` 메시지는 형식과 관계없이 표준 오류의 한 줄이다.
 
+진단의 소스 경로는 Windows에서도 `/`로 구분한다. 사람용과 AI-JSON 모두 같다.
+
 ## build와 run
 
 | 옵션 | 명령 | 동작 |
@@ -66,6 +68,35 @@
 | `--emit-obj` | `build` | 링크하지 않고 오브젝트만 만든다. |
 | `--emit-llvm-ir <PATH>` | `build` | LLVM이 컴파일한 함수의 IR을 저장한다. |
 | `--emit-wit <PATH>` | `build` | WASM 컴포넌트의 WIT를 저장한다. |
+
+## 네이티브 빌드
+
+매니페스트의 [`[[native.build]]`](../spec/package-manifest.ko.md#6-nativebuild)에 선언한 C 소스를 명령마다 다음과 같이 처리한다. 의존 그래프에서 대상 플랫폼에 적용되는 모든 항목이 대상이다.
+
+| 명령 | C 소스 |
+| --- | --- |
+| `build`(실행 패키지), `run` | 선택한 프로필로 빌드해 프로그램에 링크하고, 공유 라이브러리를 실행 파일 옆에 복사한다. |
+| `build`(라이브러리 패키지) | 선택한 프로필로 빌드하고 결과 줄 아래의 `native` 줄에 라이브러리의 이름, 패키지, 경로를 출력한다. 정적 아카이브에는 넣지 않는다. |
+| `test` | Debug 프로필로 빌드하고 JIT가 읽는다. |
+| `build --emit-obj`, `check` | 빌드하지 않고 선언과 경로를 검사한다. |
+| `doc`, `pkg`, `lsp`, `mcp`, WASM 대상 | 빌드하지 않는다. |
+
+입력이 같으면 이전 결과를 다시 쓴다. `--offline`, `--locked`, `--frozen`에서도 빌드한다. `build --verbose`와 `run --verbose`는 사용한 도구와, 항목마다 새로 빌드했는지 재사용했는지를 표준 오류로 출력한다. C 컴파일러의 경고는 빌드할 때 표준 오류로 나오며, 재사용할 때는 나오지 않는다. `run --error-format ai-json`에서도 나오지 않는다.
+
+라이브러리마다 마지막 결과 하나만 보관한다. 다른 명령이 쓰고 있는 결과를 바꿔야 하면, 그 명령이 끝날 때까지 기다리며 표준 오류로 알린다.
+
+다음 오류는 종료 코드 2로 끝난다.
+
+| 코드 | 원인 |
+| --- | --- |
+| `NATIVE_TOOLCHAIN_UNAVAILABLE` | 컴파일러, 링커, Windows SDK가 없거나 버전이나 아키텍처가 맞지 않는다. |
+| `NATIVE_TARGET_UNSUPPORTED` | 항목이 호스트가 아닌 대상이나 macOS에 적용된다. |
+| `NATIVE_BUILD_FAILED` | 컴파일이나 링크에 실패했다. 도구의 출력을 함께 보여 준다. |
+| `NATIVE_INPUT_CHANGED` | 빌드하는 동안 소스나 헤더가 바뀌었다. 다시 실행한다. |
+| `NATIVE_INPUT_OUTSIDE_PACKAGE` | 의존 패키지가 자기 디렉터리 밖의 헤더를 포함했다. |
+| `NATIVE_NAME_CONFLICT` | 라이브러리 파일 이름이 다른 라이브러리나 `runtime-files`와 같다. |
+
+필요한 도구와 배포 방법은 [빌드 가이드](../guides/avocet-build.md#c-소스-빌드)에 있다.
 
 ## check, test, fmt, doc
 
@@ -85,8 +116,8 @@
 | `pkg init [DIR] [--name <NAME>] [--lib]` | 새 패키지를 만든다. |
 | `pkg add <NAME> --path <PATH>` | 로컬 의존성을 추가한다. |
 | `pkg remove <NAME>` | 직접 의존성을 제거한다. |
-| `pkg update [NAME...] [--dry-run]` | 모든 가변 Git 의존성 또는 지정 패키지를 갱신한다. |
-| `pkg add <NAME> --git <URL> [--branch\|--tag\|--rev <값>]` | Git 의존성을 추가한다. |
+| `pkg update [NAME...] [--dry-run]` | `tag`를 적지 않은 Git 의존성을 가장 높은 정식 버전 태그로 갱신한다. 이름을 지정하면 그 패키지만 갱신하고, 옮겨진 태그의 새 커밋도 받아들인다. |
+| `pkg add <NAME> --git <URL> [--tag <태그>]` | Git 의존성을 추가한다. `--tag`를 생략하면 가장 높은 정식 버전 태그를 고른다. |
 | `pkg add <NAME> --registry <DIR> --version <버전>` | [로컬 레지스트리](local-package-registry.md)의 의존성을 추가한다. |
 | `pkg lock [--check] [--verify-sources]` | `Avocet.lock`을 만들거나 검사한다. `--check`는 네트워크 없이 검사하고 `--verify-sources`는 cache snapshot을 검증한다. |
 | `pkg tree` | 의존성 트리를 출력한다. |
