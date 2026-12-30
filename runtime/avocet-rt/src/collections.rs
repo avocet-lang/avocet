@@ -755,8 +755,52 @@ pub unsafe extern "C" fn avocet_cow_list(list: *mut u8, elem_rc: i64) -> *mut u8
     if elem_rc != 0 {
         unsafe { avocet_list_dup_elems(copy) };
     }
-    let _ = hdr.drop_ref();
+    // SAFETY: the caller owns a reference to `list`, and `copy` one to each of its elements.
+    unsafe { release_copied_list(list, elem_rc) };
     copy
+}
+
+/// Releases the caller's reference to a list it has just copied. The other owners of a
+/// shared-atomic list can release theirs while it is copied, so this may be the last one: the
+/// list then gives up its references to its elements, which the copy keeps alive, and is freed
+/// with its buffer, or parked without elements to release while it is pinned.
+///
+/// # Safety
+/// `list` must be a live list of which the caller owns a reference. When `elem_rc != 0`, its
+/// elements must be null or live payloads, and another live object must own a reference to
+/// each ([`avocet_list_dup_elems`]).
+unsafe fn release_copied_list(list: *mut u8, elem_rc: i64) {
+    use crate::header::DropAction;
+
+    // SAFETY: the caller owns a reference to the live list.
+    let hdr = unsafe { &*crate::alloc::header_ptr_const(list) };
+    if hdr.drop_ref() == DropAction::Alive {
+        return;
+    }
+    let l = unsafe { &*(list as *const AvocetList) };
+    // The elements that `avocet_list_dup_elems` takes a reference to.
+    if elem_rc != 0 && l.stride == size_of::<i64>() {
+        for i in 0..l.len {
+            // SAFETY: an element is null or live, and the copy's reference outlives this one.
+            unsafe {
+                let elem = *l.data.add(i) as *const u8;
+                if !elem.is_null() {
+                    let action = (*crate::alloc::header_ptr_const(elem)).drop_ref();
+                    debug_assert!(action == DropAction::Alive, "the copy owns the element");
+                }
+            }
+        }
+    }
+    let (size, align) = (size_of::<AvocetList>(), align_of::<AvocetList>());
+    // SAFETY: this was the last reference, and the list owns only its buffer any more.
+    unsafe {
+        if !hdr.is_pinned()
+            || !crate::pin::park_with_dtor(list, size, align, Some(drop_list_buffer))
+        {
+            drop_list_buffer(list);
+            crate::alloc::avocet_free(list, size, align);
+        }
+    }
 }
 
 /// Moves the elements of a pinned list whose caller is its only owner to a fresh list and parks
@@ -1463,6 +1507,72 @@ mod pin_cow_tests {
             avocet_list_set(list, 0, 2);
             assert_eq!((*(list as *const AvocetList)).data, before);
             avocet_list_drop(list);
+        }
+    }
+}
+
+#[cfg(test)]
+mod copy_on_write_tests {
+    use super::*;
+    use crate::alloc::{AuditScope, avocet_alloc, avocet_drop, avocet_dup, avocet_header_raw};
+
+    /// Copies a shared list and lets the other owner release its reference before the copier
+    /// does. `heap` says whether the elements are heap values or plain words.
+    fn release_after_the_other_owner(heap: bool, pinned: bool) {
+        let audit = AuditScope::enter();
+        let elem_rc = i64::from(heap);
+        // SAFETY: every object is live until its last release and allocated as `(8, 8)`.
+        unsafe {
+            let elem = avocet_alloc(8, 8);
+            let list = avocet_list_new(0);
+            // A null element, one element twice, or words that are no pointers.
+            for word in if heap {
+                [elem as i64, 0, elem as i64]
+            } else {
+                [1, 0, 3]
+            } {
+                avocet_list_push(list, word);
+            }
+            if heap {
+                avocet_dup(elem);
+            }
+            let words = |list: *mut u8| [0, 1, 2].map(|i| avocet_list_get(list, i));
+            let expected = words(list);
+            if pinned {
+                crate::avocet_pin_enter(list);
+            }
+            let copy = avocet_list_copy(list);
+            if heap {
+                avocet_list_dup_elems(copy);
+            }
+
+            release_copied_list(list, elem_rc);
+            assert_eq!(
+                avocet_header_raw(elem),
+                if heap { 1 } else { 0 },
+                "only the copy owns the elements"
+            );
+            if pinned {
+                assert_eq!(words(list), expected, "still readable");
+                crate::avocet_pin_exit(list);
+            }
+            assert_eq!(words(copy), expected);
+            assert!(avocet_list_drop(copy));
+            if heap {
+                assert!(!avocet_drop(elem, 8, 8));
+            }
+            assert!(avocet_drop(elem, 8, 8));
+        }
+        let report = audit.finish();
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(report.allocs, report.frees, "{report:?}");
+    }
+
+    #[test]
+    fn a_copied_list_is_freed_once_when_its_other_owner_is_gone() {
+        for heap in [false, true] {
+            release_after_the_other_owner(heap, false);
+            release_after_the_other_owner(heap, true);
         }
     }
 }

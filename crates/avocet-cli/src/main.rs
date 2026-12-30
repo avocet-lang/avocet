@@ -1295,6 +1295,8 @@ struct CompiledWorkspace {
     /// Warnings of the frontend and MIR. The compile step does not print them: each command
     /// reports them once, in its own output.
     diagnostics: Vec<avocet_diag::Diagnostic>,
+    /// The Python stubs the frontend searched for, sorted (inputs of the build cache).
+    py_stubs: Vec<avocet_ffi::PyStubSearch>,
     /// Tests that did not compile, failed alone (`avocet test` only, see `test_isolation`).
     isolated: Option<test_isolation::Isolated>,
 }
@@ -1504,13 +1506,17 @@ fn compile_workspace_to_mir_stages(
 
     let mut exports = std::collections::HashMap::<String, avocet_hir::ModuleExport>::new();
     let mut hirs = Vec::with_capacity(inputs.len());
+    let mut py_stubs = Vec::new();
     profile::stage("HIR", || {
         for input in &inputs {
             let hir = input.lower(&mut exports);
             diagnostics.extend(hir.diagnostics);
+            py_stubs.extend(hir.py_stubs);
             hirs.push(hir.program);
         }
     });
+    py_stubs.sort();
+    py_stubs.dedup();
     let hir_diagnostics = diagnostics;
 
     let (mir_diagnostics, mut mir_programs) = lower_workspace_rounds(&inputs, &hirs, &exports)?;
@@ -1575,6 +1581,7 @@ fn compile_workspace_to_mir_stages(
         workspace,
         modules,
         diagnostics,
+        py_stubs,
         isolated,
     })
 }
@@ -2116,19 +2123,15 @@ fn package_content_checksum(package: &pkg::ResolvedPackage) -> Option<String> {
 }
 
 /// The directories of a package's sources that import C headers (`use c`). `None` when a
-/// source cannot be read or imports Python (`use py`), whose stubs and interpreter the build
-/// cache does not track.
+/// source cannot be read, which turns the build cache off.
 fn package_c_import_dirs(package: &pkg::ResolvedPackage) -> Option<Vec<PathBuf>> {
     let root = package.manifest_path.parent()?;
     let mut files = Vec::new();
     collect_avo_sources(root, &mut files).ok()?;
     let mut dirs: Vec<PathBuf> = Vec::new();
     for path in files {
-        let source = fs::read_to_string(&path).ok()?;
-        if source.contains("use py ") {
-            return None;
-        }
-        if source.contains("use c ")
+        let source = SourceFile::new("", fs::read_to_string(&path).ok()?);
+        if avocet_parser::foreign_imports(&source).contains(&avocet_parser::ForeignLang::C)
             && let Some(dir) = path.parent()
             && !dirs.iter().any(|d| d == dir)
         {
@@ -2230,7 +2233,7 @@ fn build_cache_fingerprint(
     let executable = std::env::current_exe().ok()?;
     let metadata = fs::metadata(executable).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "avocet-cli-build-cache-v9-static-lib-strict-release".hash(&mut hasher);
+    "avocet-cli-build-cache-v10-py-stubs".hash(&mut hasher);
     inputs.hash(&mut hasher);
     package.hash(&mut hasher);
     output.hash(&mut hasher);
@@ -2266,10 +2269,10 @@ fn output_fingerprint(path: &Path) -> Option<String> {
 
 /// The version of the `.avocet-cache` marker. A marker of another version, or one that does
 /// not parse, is a miss that the next build overwrites (DESIGN-TOOL-005).
-const BUILD_CACHE_FORMAT: u64 = 4;
+const BUILD_CACHE_FORMAT: u64 = 5;
 
-/// The warnings stored with `output` when its marker names `fingerprint` and the output's
-/// current contents; `None` on any mismatch.
+/// The warnings stored with `output` when its marker names `fingerprint`, Python stubs that a
+/// search still finds unchanged, and the output's current contents; `None` on any mismatch.
 fn build_cache_hit(output: &Path, fingerprint: &str) -> Option<Vec<avocet_diag::Diagnostic>> {
     if !output.is_file() {
         return None;
@@ -2282,12 +2285,26 @@ fn build_cache_hit(output: &Path, fingerprint: &str) -> Option<Vec<avocet_diag::
     {
         return None;
     }
+    let py_stubs: Vec<avocet_ffi::PyStubSearch> =
+        serde_json::from_value(marker["py_stubs"].clone()).ok()?;
+    if !py_stubs.iter().all(avocet_ffi::PyStubSearch::is_current) {
+        return None;
+    }
     serde_json::from_value(marker["diagnostics"].clone()).ok()
 }
 
-/// Records that `output` was built from the inputs behind `fingerprint` with `diagnostics`
-/// (warnings only: a build with errors writes no output).
-fn write_build_cache(output: &Path, fingerprint: &str, diagnostics: &[avocet_diag::Diagnostic]) {
+/// Records that `output` was built from the inputs behind `fingerprint` and `py_stubs` with
+/// `diagnostics` (warnings only: a build with errors writes no output). A stub path that JSON
+/// cannot hold leaves the output without a marker, so the next build is a miss.
+fn write_build_cache(
+    output: &Path,
+    fingerprint: &str,
+    py_stubs: &[avocet_ffi::PyStubSearch],
+    diagnostics: &[avocet_diag::Diagnostic],
+) {
+    let Ok(py_stubs) = serde_json::to_value(py_stubs) else {
+        return;
+    };
     let Some(binary_fingerprint) = output_fingerprint(output) else {
         return;
     };
@@ -2295,6 +2312,7 @@ fn write_build_cache(output: &Path, fingerprint: &str, diagnostics: &[avocet_dia
         "format": BUILD_CACHE_FORMAT,
         "fingerprint": fingerprint,
         "output": binary_fingerprint,
+        "py_stubs": py_stubs,
         "diagnostics": diagnostics,
     });
     let _ = fs::write(cache_marker(output), format!("{marker}\n"));
@@ -2570,7 +2588,12 @@ fn run_build_dispatch(
                         && cached.output == report.output_path
                     {
                         profile::stage("write build cache", || {
-                            write_build_cache(&report.output_path, &cached.fingerprint, &warnings)
+                            write_build_cache(
+                                &report.output_path,
+                                &cached.fingerprint,
+                                &compiled.py_stubs,
+                                &warnings,
+                            )
                         });
                     }
                     match error_format {
@@ -2774,7 +2797,12 @@ fn run_aot_dispatch(
                         return ExitCode::from(2);
                     }
                     profile::stage("write build cache", || {
-                        write_build_cache(&cached.output, &cached.fingerprint, &warnings)
+                        write_build_cache(
+                            &cached.output,
+                            &cached.fingerprint,
+                            &compiled.py_stubs,
+                            &warnings,
+                        )
                     });
                     if let Err(code) = report_run_warnings(warnings, error_format) {
                         return code;

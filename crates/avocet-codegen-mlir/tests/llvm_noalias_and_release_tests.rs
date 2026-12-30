@@ -563,3 +563,32 @@ fn count_lines(ir: &str, name: &str, operation: &str) -> usize {
         .filter(|line| line.trim_start().starts_with(name) && line.contains(operation))
         .count()
 }
+
+/// A record of more than 64 words has no word mask: both LLVM outputs pass the byte offsets of
+/// its heap fields in a constant table, which records of the same layout share.
+#[test]
+fn wide_records_are_copied_by_their_heap_field_offsets() {
+    let record = |name: &str, words: usize| {
+        let fields: String = (1..words).map(|i| format!("    f{i}: i64\n")).collect();
+        format!(
+            "struct {name} {{\n    items: [i64]\n{fields}}}\n\
+             fn change_{name}(state: mut {name}) {{\n    state.items.push(2)\n}}\n"
+        )
+    };
+    let code = [record("A", 64), record("B", 65), record("C", 65)].concat();
+    let report = compile_release("wide_record.avo", &code);
+
+    let ir = &report.llvm.llvm_ir;
+    assert!(ir.contains("i64 64, i64 1)"), "64 words use the mask: {ir}");
+    let call = "i64 520, i64 8, ptr @avocet.cow.offsets.0, i64 1)";
+    assert_eq!(ir.matches(call).count(), 2, "{ir}");
+    let table = "@avocet.cow.offsets.0 = private unnamed_addr constant [1 x i64] [i64 0], align 8";
+    assert_eq!(ir.matches(table).count(), 1, "{ir}");
+
+    let dialect = &report.llvm.llvm_dialect_mlir;
+    let calls = dialect.matches("= llvm.call @avocet_cow_layout(").count();
+    assert_eq!(calls, 2, "{dialect}");
+    let table = "llvm.mlir.global private constant @avocet.cow.offsets.0(dense<[0]> : \
+                 tensor<1xi64>) : !llvm.array<1 x i64>";
+    assert_eq!(dialect.matches(table).count(), 1, "{dialect}");
+}

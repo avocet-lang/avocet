@@ -725,6 +725,81 @@ fn release_object_cache_recompiles_module_when_inline_changes() {
     fs::remove_dir_all(root).ok();
 }
 
+/// The IR of a module depends on that module alone: another record built in `api`, which is
+/// emitted first, leaves the object of `app` valid, and `--verbose`, which analyses the
+/// functions before the build does, leaves both.
+#[test]
+fn release_object_cache_is_independent_of_other_modules_and_verbose() {
+    let root = setup_release_cache_workspace("llvm-cache-names");
+    let point = |name: &str, x: i64| {
+        format!(
+            "pub fn {name}(y: i64) -> Point {{\n    let mut p = Point {{ x: {x}, y: y }}\n    p.x += y\n    return p\n}}\n"
+        )
+    };
+    let api = format!(
+        "pub struct Point {{\n    pub x: i64\n    pub y: i64\n}}\n\n{}",
+        point("near", 1)
+    );
+    fs::write(root.join("api/src/lib.avo"), &api).unwrap();
+    fs::write(
+        root.join("app/src/main.avo"),
+        "use api\nstruct Pair {\n    first: api.Point\n    second: i64\n}\nfn pair(n: i64) -> Pair {\n    return Pair { first: api.near(n), second: n }\n}\nfn main() {\n    let p = pair(2)\n    print(\"{p.first.x + p.second}\")\n}\n",
+    )
+    .unwrap();
+    let program = root.join(if cfg!(windows) {
+        "app/target/release/app.exe"
+    } else {
+        "app/target/release/app"
+    });
+    let build = |args: &[&str]| {
+        // Only the object cache is under test: the whole build must not be reused.
+        let mut marker = program.clone().into_os_string();
+        marker.push(".avocet-cache");
+        fs::remove_file(marker).ok();
+        let output = cli()
+            .args(["build", "--release"])
+            .args(args)
+            .arg("--manifest-path")
+            .arg(root.join("app/Avocet.toml"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        let cache = stdout
+            .split("llvm-cache=")
+            .nth(1)
+            .and_then(|rest| rest.split([',', '\n']).next())
+            .map(|cache| cache.trim().to_string());
+        (cache, stdout)
+    };
+    let (first, stdout) = build(&[]);
+    let Some(first) = first else {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "LLVM Release is required:\n{stdout}"
+        );
+        fs::remove_dir_all(root).ok();
+        return;
+    };
+    assert_eq!(first, "0/2", "{stdout}");
+    for args in [&["--verbose"][..], &[]] {
+        let (cache, stdout) = build(args);
+        assert_eq!(cache.as_deref(), Some("2/2"), "{args:?}: {stdout}");
+    }
+
+    fs::write(
+        root.join("api/src/lib.avo"),
+        format!("{api}\n{}", point("far", 100)),
+    )
+    .unwrap();
+    let (cache, stdout) = build(&[]);
+    assert_eq!(cache.as_deref(), Some("1/2"), "{stdout}");
+    let run = Command::new(&program).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "5");
+    fs::remove_dir_all(root).ok();
+}
+
 /// Within one package: a use in another module of the same package warns with the declaring
 /// file as the secondary span; `since` is checked for form against a real manifest, and a
 /// version above the package's own (`0.1.0`) is accepted, never compared.

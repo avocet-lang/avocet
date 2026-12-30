@@ -29,8 +29,8 @@ pub use cheader::{
     parse_c_header_for_triple, resolve_header,
 };
 pub use pystub::{
-    PyFnSig, PyFunction, PyParam, PyParamKind, PyStubFile, PyStubSet, PySymbol, PyType,
-    host_python_candidates, host_python_sys_path, parse_py_stub,
+    PyFnSig, PyFunction, PyParam, PyParamKind, PyStubFile, PyStubSearch, PyStubSet, PySymbol,
+    PyType, host_python_candidates, host_python_sys_path, parse_py_stub,
 };
 pub use query::{
     CFieldInfo, CParamInfo, CSymbolInfo, PyParamInfo, PySymbolInfo, avocet_callback_type,

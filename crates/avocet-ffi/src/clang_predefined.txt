@@ -1,4 +1,4 @@
-# clang 23.1.7 C17: target, name, stability, replacement. D: same in clang 17-23; V/P: the value/definition depends on options; v/p: on the clang or MSVC release (p keeps a value only if every release that defines it agrees).
+# clang 23.1.7 C17: target, name, stability, replacement. D: same in clang 17-23; V/P: the value/definition depends on options or the build host; v/p: on the clang or MSVC release (p keeps a value only if every release that defines it agrees).
 x86_64-pc-windows-msvc	_CRT_USE_BUILTIN_OFFSETOF	p	1
 x86_64-pc-windows-msvc	_INTEGRAL_MAX_BITS	D	64
 x86_64-pc-windows-msvc	_ISO_VOLATILE	p	1
@@ -1401,8 +1401,8 @@ aarch64-apple-darwin	__DBL_MIN__	D	2.2250738585072014e-308
 aarch64-apple-darwin	__DBL_NORM_MAX__	p	1.7976931348623157e+308
 aarch64-apple-darwin	__DECIMAL_DIG__	D	__LDBL_DECIMAL_DIG__
 aarch64-apple-darwin	__DYNAMIC__	D	1
-aarch64-apple-darwin	__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__	D	1040
-aarch64-apple-darwin	__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__	D	1040
+aarch64-apple-darwin	__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__	V	1040
+aarch64-apple-darwin	__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__	V	1040
 aarch64-apple-darwin	__EXCEPTIONS	P	
 aarch64-apple-darwin	__FINITE_MATH_ONLY__	D	0
 aarch64-apple-darwin	__FLT16_DECIMAL_DIG__	D	5

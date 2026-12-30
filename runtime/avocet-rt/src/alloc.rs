@@ -531,10 +531,9 @@ pub unsafe extern "C" fn avocet_free(
 /// MVS copy-on-write of a record or tuple of `words` 8-byte words, for generated code that has
 /// no layout of its own (the LLVM IR of the MLIR pipeline). Returns `payload_ptr` itself if it
 /// is unique; otherwise a copy that takes a reference to each heap word (bit `i` of
-/// `heap_mask` marks word `i`), after releasing the caller's reference to the original, which
-/// keeps its other owners. A pinned record whose only owner is the caller is not changed in
-/// place: its words and children move to a fresh copy and the original is parked until its
-/// final unpin (RFC-0004 rule 2).
+/// `heap_mask` marks word `i`), after releasing the caller's reference to the original. A
+/// pinned record whose only owner is the caller is not changed in place: its words and children
+/// move to a fresh copy and the original is parked until its final unpin (RFC-0004 rule 2).
 ///
 /// # Safety
 /// `payload_ptr` must be null or a live record payload of at least `words` words whose marked
@@ -545,33 +544,11 @@ pub unsafe extern "C" fn avocet_cow_record(
     words: usize,
     heap_mask: u64,
 ) -> *mut u8 {
-    if payload_ptr.is_null() {
-        return payload_ptr;
-    }
-    // SAFETY: the caller passes a live payload.
-    let hdr = unsafe { &*header_ptr_const(payload_ptr) };
-    let size = words.max(1) * 8;
-    if hdr.is_unique() {
-        // RFC-0004 rule 2: a pinned record is not changed in place.
-        if hdr.is_pinned()
-            && let Some(fresh) = unsafe { move_out_of_pinned(payload_ptr, size, 8) }
-        {
-            return fresh;
-        }
-        return payload_ptr;
-    }
-    let copy = avocet_alloc(size, 8);
-    // SAFETY: both payloads span `size` bytes and do not overlap.
-    unsafe { ptr::copy_nonoverlapping(payload_ptr, copy, size) };
-    for i in 0..words.min(64) {
-        if heap_mask & (1u64 << i) != 0 {
-            // SAFETY: a marked word is null or a live payload.
-            unsafe { avocet_dup(*(copy as *const *mut u8).add(i)) };
-        }
-    }
-    // Not unique: another owner remains, so this never frees.
-    let _ = hdr.drop_ref();
-    copy
+    let children = (0..words.min(64))
+        .filter(move |i| heap_mask & (1u64 << i) != 0)
+        .map(|i| i * 8);
+    // SAFETY: the caller passes a record of `words` words whose marked words are heap values.
+    unsafe { cow_object(payload_ptr, words.max(1) * 8, 8, children) }
 }
 
 /// [`avocet_cow_record`] for a record without heap fields whose `size` is not a whole number
@@ -585,6 +562,49 @@ pub unsafe extern "C" fn avocet_cow_bytes(
     payload_ptr: *mut u8,
     size: usize,
     align: usize,
+) -> *mut u8 {
+    // SAFETY: the caller passes a record allocated as `(size, align)`.
+    unsafe { cow_object(payload_ptr, size, align, std::iter::empty()) }
+}
+
+/// [`avocet_cow_record`] for a record or tuple whose heap fields do not fit its 64-bit mask:
+/// `rc_offsets` points to the byte offsets of the `rc_count` heap fields.
+///
+/// # Safety
+/// `payload_ptr` must be null or a live record payload allocated as `(size, align)`.
+/// `rc_offsets` must point to `rc_count` distinct offsets of fields inside the record, each
+/// holding null or a live Avocet payload.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_cow_layout(
+    payload_ptr: *mut u8,
+    size: usize,
+    align: usize,
+    rc_offsets: *const u64,
+    rc_count: usize,
+) -> *mut u8 {
+    let offsets = if rc_count == 0 {
+        &[][..]
+    } else {
+        // SAFETY: the caller passes a table of `rc_count` offsets.
+        unsafe { std::slice::from_raw_parts(rc_offsets, rc_count) }
+    };
+    let children = offsets.iter().map(|&offset| offset as usize);
+    // SAFETY: the caller passes a record allocated as `(size, align)` with these heap fields.
+    unsafe { cow_object(payload_ptr, size, align, children) }
+}
+
+/// The copy-on-write of the `avocet_cow_*` functions of records: `children` yields the byte
+/// offset of each heap field.
+///
+/// # Safety
+/// `payload_ptr` must be null or a live payload allocated as `(size, align)` whose fields at
+/// `children` are null or live Avocet payloads.
+#[inline]
+unsafe fn cow_object(
+    payload_ptr: *mut u8,
+    size: usize,
+    align: usize,
+    children: impl Iterator<Item = usize> + Clone,
 ) -> *mut u8 {
     if payload_ptr.is_null() {
         return payload_ptr;
@@ -601,11 +621,53 @@ pub unsafe extern "C" fn avocet_cow_bytes(
         return payload_ptr;
     }
     let copy = avocet_alloc(size, align);
-    // SAFETY: both payloads span `size` bytes and do not overlap.
-    unsafe { ptr::copy_nonoverlapping(payload_ptr, copy, size) };
-    // Not unique: another owner remains, so this never frees.
-    let _ = hdr.drop_ref();
+    // SAFETY: both payloads span `size` bytes and do not overlap; a child is null or live.
+    unsafe {
+        ptr::copy_nonoverlapping(payload_ptr, copy, size);
+        for offset in children.clone() {
+            avocet_dup(copy.add(offset).cast::<*mut u8>().read());
+        }
+        release_copied(payload_ptr, size, align, children);
+    }
     copy
+}
+
+/// Releases the caller's reference to an object it has just copied. The other owners of a
+/// shared-atomic object can release theirs while it is copied, so this may be the last one: the
+/// object then gives up its references to its children, which the copy keeps alive, and is
+/// freed, or parked without children while it is pinned.
+///
+/// # Safety
+/// As [`cow_object`], and another live object must own a reference to each child.
+#[inline]
+unsafe fn release_copied(
+    payload_ptr: *mut u8,
+    size: usize,
+    align: usize,
+    children: impl Iterator<Item = usize>,
+) {
+    // SAFETY: the caller owns a reference to the live payload.
+    if unsafe { &*header_ptr_const(payload_ptr) }.drop_ref() == DropAction::Alive {
+        return;
+    }
+    for offset in children {
+        // SAFETY: a child is null or live, and the copy's reference outlives this one.
+        unsafe {
+            let child = payload_ptr.add(offset).cast::<*mut u8>().read();
+            if !child.is_null() {
+                let action = (*header_ptr_const(child)).drop_ref();
+                debug_assert!(action == DropAction::Alive, "the copy owns the child");
+            }
+        }
+    }
+    // SAFETY: this was the last reference, and the object owns no children any more.
+    unsafe {
+        if !(*header_ptr_const(payload_ptr)).is_pinned()
+            || !crate::pin::park_with_dtor(payload_ptr, size, align, None)
+        {
+            avocet_free(payload_ptr, size, align);
+        }
+    }
 }
 
 /// Increments the reference count of `payload_ptr` (`Perceus dup`).
@@ -986,5 +1048,56 @@ pub unsafe fn alloc_at_typed<T>(token: Option<NonNull<T>>, value: T) -> NonNull<
     unsafe {
         ptr::write(dst, value);
         NonNull::new_unchecked(dst)
+    }
+}
+
+#[cfg(test)]
+mod copy_on_write_tests {
+    use super::*;
+
+    /// Copies a record of `words` words with a child in the first and last word, then lets the
+    /// other owner release its reference before the copier does.
+    fn release_after_the_other_owner(words: usize, pinned: bool) {
+        let audit = AuditScope::enter();
+        let size = words * 8;
+        let children = [0, size - 8];
+        // SAFETY: every object is live until its last release and allocated as `(size, 8)`.
+        unsafe {
+            let child = avocet_alloc(8, 8);
+            avocet_dup(child);
+            let record = avocet_alloc(size, 8);
+            record.write_bytes(0, size);
+            for offset in children {
+                record.add(offset).cast::<*mut u8>().write(child);
+            }
+            if pinned {
+                crate::avocet_pin_enter(record);
+            }
+            let copy = avocet_alloc(size, 8);
+            ptr::copy_nonoverlapping(record, copy, size);
+            avocet_dup(child);
+            avocet_dup(child);
+
+            release_copied(record, size, 8, children.into_iter());
+            assert_eq!(avocet_header_raw(child), 1, "only the copy owns the child");
+            if pinned {
+                assert_eq!(record.cast::<*mut u8>().read(), child, "still readable");
+                crate::avocet_pin_exit(record);
+            }
+            assert!(avocet_drop(copy, size, 8));
+            assert!(!avocet_drop(child, 8, 8));
+            assert!(avocet_drop(child, 8, 8));
+        }
+        let report = audit.finish();
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(report.allocs, report.frees, "{report:?}");
+    }
+
+    #[test]
+    fn a_copied_original_is_freed_once_when_its_other_owner_is_gone() {
+        for words in [2, 64, 65] {
+            release_after_the_other_owner(words, false);
+            release_after_the_other_owner(words, true);
+        }
     }
 }

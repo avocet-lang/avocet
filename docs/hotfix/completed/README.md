@@ -4,6 +4,13 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [수치 트랩 위치 테스트가 Windows에서 항상 실패함](2026-12-30-windows-diagnostic-path-test.md) | 검증. 테스트가 `/`로 쓰는 진단 경로를 `\`로 검색함 | 완료 |
+| [복사하는 동안 다른 스레드가 놓은 공유 리스트가 누수됨](2026-12-30-shared-list-cow-leak.md) | LLVM Release의 `avocet_cow_list`가 마지막 참조를 놓고도 원본을 해제하지 않음 | 완료 |
+| [다른 모듈의 수정이나 `--verbose` 때문에 LLVM 오브젝트 캐시가 빗나감](2026-12-30-llvm-object-cache-global-names.md) | 앞 모듈에 레코드 하나를 더하면 `avo`의 `llvm-cache`가 `55/55`에서 `2/55`로 떨어짐 | 완료 |
+| [`use py`가 하나라도 있으면 작업 공간 빌드 캐시를 쓰지 못함](2026-12-30-python-workspace-build-cache.md) | 바뀐 것이 없는 Python 작업 공간을 매번 다시 빌드함 | 완료 |
+| [작업 공간 빌드에서 `std.time.ns` 링크 실패](2026-12-30-workspace-time-ns-link.md) | Windows에서 Debug와 Release 작업 공간의 `std.time.ns` 호출이 미해결 모듈 심볼을 남김 | 완료 |
+| [LLVM Release에서 관리 참조가 있는 큰 레코드·튜플의 쓰기 시 복사 실패](2026-12-30-llvm-wide-record-cow.md) | 64워드를 초과하면 `avocet.make_unique`를 하강하지 못해 정상 프로그램의 Release 빌드가 실패함 | 완료 |
+| [소스의 `use py` 글자 때문에 작업 공간 빌드 캐시가 꺼짐](2026-12-30-build-cache-python-text.md) | 문자열이나 주석에 글자만 있어도 바뀐 것이 없는 작업 공간을 매번 다시 빌드함 | 완료 |
 | [태스크 스코프를 넘는 옵션 캡처](2026-12-26-task-scope-optional-captures.md) | 컴파일러와 백엔드 | 완료 |
 | [태스크 스코프 사이에 바꾼 리스트를 다시 넘기면 해제된 메모리를 읽음](2026-12-30-list-update-between-scopes.md) | 한 번 승격한 리스트에 넣은 문자열의 참조 카운트가 스레드 사이에서 경합 | 완료 |
 | [네이티브가 여러 종류의 불변식을 거부함](2026-12-28-invariant-conditions.md) | 리스트 길이, 옵션, 중첩 필드 등을 쓰는 불변식이 있으면 구조체를 만들 수 없음 | 완료 |

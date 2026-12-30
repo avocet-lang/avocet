@@ -18,6 +18,7 @@ map-counters = ["avocet-rt/map-counters"]
 avocet-codegen-cranelift.workspace = true
 avocet-codegen-mlir = { workspace = true, optional = true }
 avocet-diag.workspace = true
+avocet-ffi.workspace = true
 avocet-hal.workspace = true
 avocet-hir.workspace = true
 avocet-lexer.workspace = true

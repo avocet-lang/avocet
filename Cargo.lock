@@ -148,6 +148,7 @@ dependencies = [
  "avocet-codegen-cranelift",
  "avocet-codegen-mlir",
  "avocet-diag",
+ "avocet-ffi",
  "avocet-hal",
  "avocet-hir",
  "avocet-lexer",

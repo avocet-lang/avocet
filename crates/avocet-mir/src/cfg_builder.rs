@@ -1659,15 +1659,8 @@ impl<'a> CfgFnBuilder<'a> {
         args: &[crate::mir::MirCallArg],
     ) -> Option<MirOperand> {
         if let (MirCallee::ImportedFunction { module, name }, [count]) = (callee, args)
-            && module == "std.time"
+            && let Some(unit) = duration_unit_nanos(module, name)
         {
-            let unit = match name.as_str() {
-                "sec" => "1000000000",
-                "ms" => "1000000",
-                "us" => "1000",
-                "ns" => "1",
-                _ => return None,
-            };
             let count = self.lower_expr(&count.expr);
             if self.terminated {
                 return Some(MirOperand::ConstUnit);
@@ -3900,4 +3893,19 @@ fn enum_name_of(enums: &[HirEnum], enum_id: avocet_hir::EnumId, ty: &Ty) -> Stri
     enums
         .get(enum_id.0)
         .map_or_else(|| "Enum".to_string(), |e| e.name.clone())
+}
+
+/// The nanoseconds in the unit of `time.sec`, `time.ms`, `time.us` or `time.ns`. The CFG holds
+/// arithmetic instead of these calls, so no backend may import them as functions of a module.
+pub fn duration_unit_nanos(module: &str, name: &str) -> Option<&'static str> {
+    if module != "std.time" {
+        return None;
+    }
+    Some(match name {
+        "sec" => "1000000000",
+        "ms" => "1000000",
+        "us" => "1000",
+        "ns" => "1",
+        _ => return None,
+    })
 }
