@@ -38,7 +38,10 @@ use crate::noalias::{
 use crate::trap_site::{TrapSite, trap_site};
 use avocet_rt::aot::AotTrapKind;
 
-static LLVM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+/// Numbers the temporary files of this process. Names inside LLVM IR come from
+/// [`LlvmIrEmitter::fresh`] instead: the object cache keys a module by its IR, which must not
+/// depend on what the process emitted before.
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn generic_int_attr(attrs: &[(String, MlirAttr)], name: &str) -> i64 {
     find_int_attr(attrs, name).unwrap_or(0)
@@ -225,12 +228,13 @@ pub(crate) fn emit_abi_unpack_i128(out: &mut String, result: &str, pair: &str) {
     );
 }
 
+/// Defines `pair`, the `{ i64, i64 }` words of the `i128` `value`. The names of the steps derive
+/// from `pair`, which is unique in its function.
 pub(crate) fn emit_abi_pack_i128(out: &mut String, pair: &str, value: &str) {
-    let id = LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let lo = format!("%abi_lo_{id}");
-    let hi_wide = format!("%abi_hi_wide_{id}");
-    let hi = format!("%abi_hi_{id}");
-    let first = format!("%abi_pair_lo_{id}");
+    let lo = format!("{pair}.lo");
+    let hi_wide = format!("{pair}.hi.wide");
+    let hi = format!("{pair}.hi");
+    let first = format!("{pair}.first");
     let _ = writeln!(out, "  {lo} = trunc i128 {value} to i64");
     let _ = writeln!(out, "  {hi_wide} = lshr i128 {value}, 64");
     let _ = writeln!(out, "  {hi} = trunc i128 {hi_wide} to i64");
@@ -1396,6 +1400,7 @@ impl LlvmIrEmitter {
         }
     }
 
+    /// A register name not used before in this module.
     fn fresh(&mut self, prefix: &str) -> String {
         let id = self.tmp_seq;
         self.tmp_seq += 1;
@@ -5282,13 +5287,10 @@ impl LlvmIrEmitter {
                                 let value = self.resolve_val(operand, remap);
                                 let lty = mlir_ty_to_llvm_ir(ty);
                                 let field_align = llvm_align_for_ty(ty);
-                                let ptr = format!(
-                                    "stack_field_{}",
-                                    LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-                                );
+                                let ptr = self.fresh("stack_field_");
                                 let _ = writeln!(
                                     out,
-                                    "  %{ptr} = getelementptr i8, ptr {}, i64 {offset}\n  store {lty} {value}, ptr %{ptr}, align {field_align}",
+                                    "  {ptr} = getelementptr i8, ptr {}, i64 {offset}\n  store {lty} {value}, ptr {ptr}, align {field_align}",
                                     format_llvm_val(res)
                                 );
                             }
@@ -5319,13 +5321,10 @@ impl LlvmIrEmitter {
                                 let value = self.resolve_val(operand, remap);
                                 let lty = mlir_ty_to_llvm_ir(ty);
                                 let field_align = llvm_align_for_ty(ty);
-                                let ptr = format!(
-                                    "record_field_{}",
-                                    LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-                                );
+                                let ptr = self.fresh("record_field_");
                                 let _ = writeln!(
                                     out,
-                                    "  %{ptr} = getelementptr i8, ptr {}, i64 {offset}\n  store {lty} {value}, ptr %{ptr}, align {field_align}",
+                                    "  {ptr} = getelementptr i8, ptr {}, i64 {offset}\n  store {lty} {value}, ptr {ptr}, align {field_align}",
                                     format_llvm_val(res)
                                 );
                             }
@@ -5337,13 +5336,10 @@ impl LlvmIrEmitter {
                             let offset = generic_int_attr(attrs, "offset");
                             let lty = mlir_ty_to_llvm_ir(rty);
                             let align = llvm_align_for_ty(rty);
-                            let ptr = format!(
-                                "field_ptr_{}",
-                                LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-                            );
+                            let ptr = self.fresh("field_ptr_");
                             let _ = writeln!(
                                 out,
-                                "  %{ptr} = getelementptr i8, ptr {b}, i64 {offset}\n  {} = load {lty}, ptr %{ptr}, align {align}",
+                                "  {ptr} = getelementptr i8, ptr {b}, i64 {offset}\n  {} = load {lty}, ptr {ptr}, align {align}",
                                 format_llvm_val(res)
                             );
                         }
@@ -5355,21 +5351,18 @@ impl LlvmIrEmitter {
                             let offset = generic_int_attr(attrs, "offset");
                             let lty = mlir_ty_to_llvm_ir(vty);
                             let align = llvm_align_for_ty(vty);
-                            let ptr = format!(
-                                "field_ptr_{}",
-                                LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-                            );
+                            let ptr = self.fresh("field_ptr_");
                             let _ = writeln!(
                                 out,
-                                "  %{ptr} = getelementptr i8, ptr {base}, i64 {offset}"
+                                "  {ptr} = getelementptr i8, ptr {base}, i64 {offset}"
                             );
                             let displaced = string_attr(attrs, "release").map(|layout| {
                                 let old = self.fresh("displaced");
-                                let _ = writeln!(out, "  {old} = load ptr, ptr %{ptr}, align 8");
+                                let _ = writeln!(out, "  {old} = load ptr, ptr {ptr}, align 8");
                                 (old, layout)
                             });
                             let _ =
-                                writeln!(out, "  store {lty} {value}, ptr %{ptr}, align {align}");
+                                writeln!(out, "  store {lty} {value}, ptr {ptr}, align {align}");
                             if let Some((old, layout)) = displaced {
                                 self.emit_drop_value(out, &old, layout);
                             }
@@ -8378,7 +8371,7 @@ pub fn compile_llvm_ir_to_object(llvm_ir: &str) -> Result<LlvmToolStatus, String
 
 /// Compiles host LLVM IR with an already selected LLVM command.
 pub fn compile_llvm_ir_with(tool: &str, llvm_ir: &str) -> Result<Vec<u8>, String> {
-    let seq = LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let tmp_dir = std::env::temp_dir();
     let ll_path = tmp_dir.join(format!("avocet_release_{pid}_{seq}.ll"));

@@ -33,6 +33,7 @@ Release 0.1.8 allows function calls in contract clauses, checks the contracts of
 
 - **Duration units in workspaces.** A workspace module that calls `time.sec`, `time.ms`, `time.us` or `time.ns` links again. Debug and Release builds failed with an unresolved `avocet_mod_..._fn_ns` symbol.
 - **Build cache of workspaces that mention `use py`.** The text `use py` in a string or comment no longer turns the build cache off, and a `use py` declaration turns it off however it is spaced.
+- **LLVM object cache across modules.** A Release build of a workspace compiles only the modules whose code changed. Adding a record to one module, or turning `--verbose` on or off, recompiled nearly every module after it.
 - **Updates of large records and tuples in LLVM Release.** `--release` compiles functions that update a record or tuple of more than 64 words (512 bytes) with a string, list or other managed field. The build failed with `LLVM Release cannot lower`.
 - **Records and lists copied while another task releases them.** In LLVM Release, an update of a record or list shared between tasks no longer leaks the original when its other owner releases it during the copy.
 - **Failed checks in tasks under `avocet test`.** A list index out of range, an invalid shift count, or invalid `clamp` bounds in a spawned task now reports its location and values as outside a task. `E3023` had neither, `E3024` showed the count as `unknown`, and `E3025` showed both bounds as 0.
