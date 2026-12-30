@@ -3767,23 +3767,26 @@ impl LlvmIrEmitter {
                             let dst_index = self.resolve_val(dst_index, remap);
                             let src = self.resolve_val(src, remap);
                             let src_index = self.resolve_val(src_index, remap);
-                            self.decls.insert("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into());
-                            let line = generic_int_attr(attrs, "line");
-                            let col = generic_int_attr(attrs, "col");
-                            for (list, index) in [(&dst, &dst_index), (&src, &src_index)] {
-                                let len_ptr = self.fresh("move_len_ptr");
-                                let len = self.fresh("move_len");
-                                let valid = self.fresh("move_bounds");
-                                let ok = self.fresh("move_bounds_ok");
-                                let fail = self.fresh("move_bounds_fail");
-                                let _ = writeln!(
-                                    out,
-                                    "  {len_ptr} = getelementptr i8, ptr {list}, i64 {}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {valid} = icmp ult i64 {index}, {len}\n  br i1 {valid}, label {ok}, label {fail}\n{}:\n  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})\n  unreachable\n{}:",
-                                    avocet_rt::AVOCET_LIST_LEN_OFFSET,
-                                    fail.trim_start_matches('%'),
-                                    ok.trim_start_matches('%')
-                                );
-                                *cur_label = ok;
+                            if !bool_attr(attrs, "in_bounds") {
+                                self.decls.insert("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into());
+                                let line = generic_int_attr(attrs, "line");
+                                let col = generic_int_attr(attrs, "col");
+                                for (list, index) in [(&dst, &dst_index), (&src, &src_index)] {
+                                    let len_ptr = self.fresh("move_len_ptr");
+                                    let len = self.fresh("move_len");
+                                    let valid = self.fresh("move_bounds");
+                                    let ok = self.fresh("move_bounds_ok");
+                                    let fail = self.fresh("move_bounds_fail");
+                                    let _ = writeln!(
+                                        out,
+                                        "  {len_ptr} = getelementptr i8, ptr {list}, i64 {}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {valid} = icmp ult i64 {index}, {len}\n  br i1 {valid}, label {ok}, label {fail}\n{}:\n  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})\n  unreachable\n{}:",
+                                        avocet_rt::AVOCET_LIST_LEN_OFFSET,
+                                        fail.trim_start_matches('%'),
+                                        ok.trim_start_matches('%')
+                                    );
+                                    *cur_label = ok;
+                                }
+                                self.bounds_trap_count += 2;
                             }
                             let dst_data_field = self.fresh("move_dst_data_ptr");
                             let dst_data = self.fresh("move_dst_data");
@@ -3800,7 +3803,6 @@ impl LlvmIrEmitter {
                                 avocet_rt::AVOCET_LIST_DATA_OFFSET,
                                 avocet_rt::AVOCET_LIST_DATA_OFFSET
                             );
-                            self.bounds_trap_count += 2;
                         }
                     }
                     "arith.select" if self.executable => {

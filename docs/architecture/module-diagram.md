@@ -223,6 +223,7 @@ flowchart TB
     end
     subgraph n_g_구성_변환["구성·변환"]
         n_cfg_builder["cfg_builder"]
+        n_merge_bounds["merge_bounds"]
         n_contracts["contracts"]
         n_inline["inline"]
         n_async_lower["async_lower"]
@@ -254,7 +255,7 @@ flowchart TB
     end
     n_cfg --> n_cfg_locals & n_control_flow & n_perceus
     n_cfg_locals --> n_cfg
-    n_cfg_builder --> n_cfg & n_contracts & n_ffi_safety & n_perceus & n_promote & n_value_eq_glue
+    n_cfg_builder --> n_cfg & n_contracts & n_ffi_safety & n_merge_bounds & n_perceus & n_promote & n_value_eq_glue
     n_codegen_support --> n_cfg & n_kernel_safety & n_par_kernel & n_release_plan
     n_contracts --> n_cross_module & n_perceus
     n_control_flow --> n_dominators
@@ -267,6 +268,7 @@ flowchart TB
     n_large_functions --> n_cfg & n_contracts
     n_liveness --> n_control_flow
     n_map_value --> n_release_plan
+    n_merge_bounds --> n_cfg & n_control_flow
     n_mir --> n_async_lower & n_cfg & n_contracts & n_inline & n_promote
     n_monomorph --> n_contracts & n_cross_module
     n_mvs --> n_aliasing & n_cfg_builder & n_contracts & n_inline

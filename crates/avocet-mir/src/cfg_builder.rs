@@ -19,6 +19,7 @@ use crate::cfg::{
 };
 use crate::contracts::{ClauseFn, MirContract};
 use crate::invariants::{InvariantCheck, InvariantFns};
+use crate::merge_bounds::{self, MergeLocals};
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirIterationPlan, MirIterationSource, MirRange,
     MirStmt, MirStringPart,
@@ -217,6 +218,8 @@ struct CfgFnBuilder<'a> {
     length_roots: Vec<(MirPlace, MirPlace)>,
     /// The entry values of the `old(...)` operands of each contract.
     old_values: Vec<Vec<MirOperand>>,
+    /// The merge sorts whose element moves may be proven to be in bounds.
+    merge_sorts: Vec<MergeLocals>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -257,6 +260,7 @@ impl<'a> CfgFnBuilder<'a> {
             map_item_fields: HashMap::new(),
             length_roots: Vec::new(),
             old_values: Vec::new(),
+            merge_sorts: Vec::new(),
         }
     }
 
@@ -278,7 +282,7 @@ impl<'a> CfgFnBuilder<'a> {
                 inline_arg: l.inline_arg,
             })
             .collect();
-        MirCfgBody {
+        let mut body = MirCfgBody {
             name: self.name,
             params: self.params,
             locals: cfg_locals,
@@ -287,7 +291,12 @@ impl<'a> CfgFnBuilder<'a> {
             blocks: self.blocks,
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+        };
+        // Only the CFG that code generation gets needs the proof.
+        if self.ctx.native_tasks {
+            merge_bounds::mark_moves_in_bounds(&mut body, &self.merge_sorts);
         }
+        body
     }
 
     fn new_block(&mut self, label: impl Into<String>) -> BlockId {
@@ -2738,8 +2747,9 @@ impl<'a> CfgFnBuilder<'a> {
                         }
                     }
                 }
-                if callee_name == ".__list_move" && lowered_args.len() == 4 {
-                    let [dst, dst_index, src, src_index] = lowered_args.as_slice() else {
+                if callee_name == ".__list_move" {
+                    let [dst, dst_index, src, src_index, merge @ ..] = lowered_args.as_slice()
+                    else {
                         unreachable!("list move has receiver and three arguments")
                     };
                     let (MirOperand::Place(dst), MirOperand::Place(src)) =
@@ -2747,6 +2757,12 @@ impl<'a> CfgFnBuilder<'a> {
                     else {
                         unreachable!("sort work lists are places")
                     };
+                    let sort = MergeLocals::from_operands([dst, src], &dst_index.operand, merge);
+                    if let Some(sort) = sort
+                        && !self.merge_sorts.contains(&sort)
+                    {
+                        self.merge_sorts.push(sort);
+                    }
                     self.push_inst(MirInst::ListMove {
                         dst: dst.clone(),
                         dst_index: dst_index.operand.clone(),
@@ -2756,6 +2772,7 @@ impl<'a> CfgFnBuilder<'a> {
                             let pos = self.ctx.source.line_col(expr.span.start);
                             (pos.line as u32, pos.col as u32)
                         },
+                        in_bounds: false,
                         span: expr.span,
                     });
                     return MirOperand::ConstUnit;

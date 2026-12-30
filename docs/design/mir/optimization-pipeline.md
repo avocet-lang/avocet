@@ -61,7 +61,7 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 
 일반 함수의 인라인 인자도 CFG에 한 번만 평가해 묶는다. 합성한 지역 변수가 참조를 소유하는지는 [Perceus의 인라인 인자 빌림 검사](../memory/perceus.md#인라인-호출의-인자)가 정한다.
 
-힙 원소의 병합 쓰기는 전용 `list_move` MIR 명령으로 워드를 옮기며 원소별 `dup`·교체·해제를 하지 않는다([RFC-0013](../../rfcs/0013-sort-merge-element-moves.md), [설계](sort-merge-element-moves.md)). Cranelift 네이티브와 LLVM Release에 구현되어 있다. WASM의 `__slice` 미지원 때문에 WASM 정렬 경로는 아직 완료되지 않았다.
+힙 원소의 병합 쓰기는 전용 `list_move` MIR 명령으로 워드를 옮기며 원소별 `dup`·교체·해제를 하지 않는다. 코드 생성용 CFG를 만든 직후 병합 인덱스가 작업 목록의 범위 안임을 증명하고, 증명한 이동은 백엔드가 범위를 검사하지 않는다([RFC-0013](../../rfcs/0013-sort-merge-element-moves.md), [설계](sort-merge-element-moves.md)). Cranelift 네이티브와 LLVM Release에 구현되어 있다. WASM의 `__slice` 미지원 때문에 WASM 정렬 경로는 아직 완료되지 않았다.
 
 ## Invariants
 

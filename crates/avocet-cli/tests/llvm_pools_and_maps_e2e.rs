@@ -14,6 +14,8 @@
 //! - W6 sort_by coverage checks LLVM list slicing, stable duplicate ordering, empty and sorted
 //!   inputs, and that sorting leaves its source list unchanged.
 //! - RFC-0011 sort_by coverage checks borrowed comparator parameters and their owned uses.
+//! - RFC-0013 sort_by coverage checks unchecked element moves for every length up to 33 and for
+//!   comparators that define no order.
 //! - Scalar-list sort_by coverage checks that `[i64]`, `[f64]`, `[bool]`, `[i32]` and `[u8]`
 //!   work lists are sliced with LLVM.
 //! - The `tests/ui/pass` functions Release still leaves to Cranelift are pinned with their
@@ -1199,6 +1201,150 @@ fn main() {
     let release = Command::new(&release_exe).output().unwrap();
     assert!(release.status.success(), "{}", text(&release));
     assert_eq!(stdout(&release), expected, "{}", text(&release));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// RFC-0013: `sort_by` moves its elements without bounds checks. For every length up to 33 and
+/// for comparators that define no order, the JIT (strict allocation audit), Debug and Release
+/// return each element once, and the LLVM IR has no check for a move.
+#[test]
+fn sort_by_moves_stay_in_bounds_for_every_comparator() {
+    let dir = scratch("sort_by_moves");
+    let source = dir.join("sort_by_moves.avo");
+    fs::write(
+        &source,
+        r#"struct Rec {
+    pub key: i64
+    pub tag: i64
+    pub name: str
+}
+fn records(n: i64) -> [Rec] {
+    let mut xs: [Rec] = []
+    let mut i = 0
+    while i < n {
+        xs.push(Rec { key: (i * 7 + 3) % 5, tag: i, name: "r${i}" })
+        i += 1
+    }
+    return xs
+}
+fn by_key(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| a.key < b.key)
+}
+fn always(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| true)
+}
+fn never(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| false)
+}
+fn no_order(xs: [Rec]) -> [Rec] {
+    let mut calls = 0
+    return xs.sort_by(|a, b| {
+        calls += 1
+        (a.tag * 31 + b.tag * 17 + calls) % 3 == 0
+    })
+}
+fn by_loop(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| {
+        let mut i = 0
+        while i < a.key {
+            i += 1
+        }
+        i < b.key
+    })
+}
+fn is_stable(xs: [Rec]) -> bool {
+    let mut i = 1
+    while i < xs.len() {
+        let p = xs[i - 1]
+        let q = xs[i]
+        if p.key > q.key or (p.key == q.key and p.tag > q.tag) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+fn has_each_once(xs: [Rec], n: i64) -> bool {
+    let mut seen: [i64] = []
+    let mut i = 0
+    while i < n {
+        seen.push(0)
+        i += 1
+    }
+    for x in xs {
+        if x.name != "r${x.tag}" {
+            return false
+        }
+        seen[x.tag] += 1
+    }
+    for count in seen {
+        if count != 1 {
+            return false
+        }
+    }
+    return xs.len() == n
+}
+fn failures() -> i64 {
+    let mut failed = 0
+    let mut n = 0
+    while n <= 33 {
+        let xs = records(n)
+        for ys in [by_key(xs), always(xs), never(xs), no_order(xs), by_loop(xs), xs] {
+            if not has_each_once(ys, n) {
+                failed += 1
+            }
+        }
+        if not is_stable(by_key(xs)) or not is_stable(by_loop(xs)) {
+            failed += 1
+        }
+        n += 1
+    }
+    return failed
+}
+fn main() {
+    println(failures())
+    println(no_order(records(9)).map(|r| r.name).join(","))
+}
+test "sort_by keeps every element" {
+    assert(failures() == 0)
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    let debug_exe = exe(&dir, "debug");
+    build(&source, false, &debug_exe);
+    let debug = Command::new(&debug_exe).output().unwrap();
+    assert!(debug.status.success(), "{}", text(&debug));
+    assert!(stdout(&debug).starts_with("0\n"), "{}", text(&debug));
+
+    let release_exe = exe(&dir, "release");
+    let ir = dir.join("release.ll");
+    let release_build = avocet()
+        .args(["build", "--release", "--emit-llvm-ir"])
+        .arg(&ir)
+        .arg("-o")
+        .arg(&release_exe)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(release_build.status.success(), "{}", text(&release_build));
+    if used_llvm(&release_build) {
+        let ir = fs::read_to_string(&ir).unwrap();
+        assert!(ir.contains("%move_dst_data"), "{ir}");
+        assert!(!ir.contains("%move_bounds"), "{ir}");
+    }
+    let release = Command::new(&release_exe).output().unwrap();
+    assert!(release.status.success(), "{}", text(&release));
+    assert_eq!(stdout(&release), stdout(&debug), "{}", text(&release));
     let _ = fs::remove_dir_all(&dir);
 }
 

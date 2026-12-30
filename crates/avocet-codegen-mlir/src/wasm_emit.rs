@@ -2504,7 +2504,10 @@ impl<'a> WasmFnCompiler<'a> {
                     if let [(dst, _), (dst_index, _), (src, _), (src_index, _)] =
                         operands.as_slice()
                     {
-                        for (list, index) in [(dst, dst_index), (src, src_index)] {
+                        let checked = [(dst, dst_index), (src, src_index)]
+                            .into_iter()
+                            .filter(|_| !crate::llvm_lower::bool_attr(attrs, "in_bounds"));
+                        for (list, index) in checked {
                             self.emit_get(index, WasmValType::I64);
                             self.emit_get(list, WasmValType::I32);
                             self.emit_wasm_load(WasmValType::I64, 0);

@@ -46,6 +46,7 @@ impl FnLowerer<'_> {
                 src,
                 src_index,
                 site,
+                in_bounds,
                 span: _,
             } => {
                 let (dst_v, dst_ty) = self.lower_place_read(dst, ops);
@@ -69,8 +70,7 @@ impl FnLowerer<'_> {
                         ("elem_size".to_string(), MlirAttr::Int(8)),
                         ("line".to_string(), MlirAttr::Int(site.0 as i64)),
                         ("col".to_string(), MlirAttr::Int(site.1 as i64)),
-                        ("line".to_string(), MlirAttr::Int(site.0 as i64)),
-                        ("col".to_string(), MlirAttr::Int(site.1 as i64)),
+                        ("in_bounds".to_string(), MlirAttr::Bool(*in_bounds)),
                         ("elem_ty".to_string(), MlirAttr::Str(elem_ty.to_string())),
                     ],
                 });

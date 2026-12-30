@@ -22,6 +22,7 @@ pub mod kernel_safety;
 mod large_functions;
 mod liveness;
 pub mod map_value;
+mod merge_bounds;
 pub mod mir;
 pub mod monomorph;
 mod mvs;

@@ -499,6 +499,10 @@ pub enum MirInst {
         /// Source location of the `sort_by` call used if either index is out of bounds.
         #[serde(default)]
         site: (u32, u32),
+        /// Whether both indices are proven to be inside their lists (`merge_bounds.rs`). Code
+        /// generation checks them otherwise.
+        #[serde(default)]
+        in_bounds: bool,
         span: ByteSpan,
     },
     ContractCheck {
@@ -593,9 +597,14 @@ impl fmt::Display for MirInst {
                 dst_index,
                 src,
                 src_index,
+                in_bounds,
                 ..
             } => {
-                write!(f, "list_move({dst}[{dst_index}], {src}[{src_index}])")
+                write!(f, "list_move({dst}[{dst_index}], {src}[{src_index}])")?;
+                if *in_bounds {
+                    write!(f, " in bounds")?;
+                }
+                Ok(())
             }
             MirInst::ContractCheck {
                 kind,

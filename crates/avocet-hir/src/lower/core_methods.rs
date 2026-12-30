@@ -1854,12 +1854,12 @@ impl BodyChecker<'_, '_> {
         let move_elements = crate::needs_rc(elem) && !sort_comparator_may_suspend(f);
         let write_elem = |dst_index: HirExpr, src_index: HirExpr| {
             if move_elements {
-                HirStmt::Expr(b.method(
-                    b.local(buf, &lt),
-                    "__list_move",
-                    vec![dst_index, b.local(a, &lt), src_index],
-                    Ty::Unit,
-                ))
+                // The variables of the merge follow the operands of the move. MIR proves with
+                // them that `lo <= i <= mid <= j <= hi <= n` and `k == i + j - mid`, and then
+                // leaves out the bounds checks (`merge_bounds.rs`).
+                let mut args = vec![dst_index, b.local(a, &lt), src_index];
+                args.extend([n, w, lo, mid, hi, i, j].map(v));
+                HirStmt::Expr(b.method(b.local(buf, &lt), "__list_move", args, Ty::Unit))
             } else {
                 b.set_index(
                     b.local(buf, &lt),

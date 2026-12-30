@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | RFC-0003 | 호스트가 아닌 타깃과 `--emit-obj`의 LLVM 코드 생성 | [타깃 지원표](../reference/target-support.md#실행-방식) |
 | RFC-0005 | CUDA에서 PyTorch DLPack 왕복 검증 | [이기종 실행 구조](../architecture/heterogeneous-computing.md#현재-범위) |
-| RFC-0013 | WASM의 `sort_by` 지원, 할당과 회수 감사 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
+| RFC-0013 | WASM의 `sort_by` 지원, 취소되는 비교자의 메모리 검증, 전체 릴리스 비교 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
 | RFC-0015 | 전체 계산과의 차등 검증, Linux ASAN과 LSAN 검증 | [설계](../design/tooling/incremental-native-selection.md#implementation-status) |
 | RFC-0018 | 일반 어댑터의 콜백 분석과 융합 | [IterationPlan 설계](../design/mir/iteration-plan.md#implementation-status) |
 | RFC-0022 | WASM의 `f32`, `f64`, `u64` 문자열 변환 | [기술 부채](../roadmap/technical-debt.md) |
