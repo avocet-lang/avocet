@@ -111,6 +111,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 ### 0.1.8-w14 — 릴리스 검증
 
+- [ ] 인라인 클로저의 `return`(LANG-9)을 구현하고 리스트 연산의 평가 계약 회귀(LANG-8)를 추가해 통과한다.
 - [ ] w4, w5, w8의 남은 항목을 포함해 앞 주차의 완료 근거를 확인하고 공통 릴리스 기준을 통과한다.
 - [x] 현재 Linux 환경에서 `avocet-pkg`, CLI package E2E, LSP, MCP 테스트와 CLI check를 실행했다. Windows와 TOOL-1~3·TOOL-5 검증은 완료하지 않았다.
   - 선행 조건: w1~w13
@@ -118,7 +119,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 ## Acceptance Criteria
 
-- [ ] PKG-1~5와 TOOL-1~3·TOOL-5가 [마일스톤](milestone-0.1.md#작업-정의-및-완료-조건)의 명령·측정 근거와 연결된다.
+- [ ] PKG-1~5, TOOL-1~3·TOOL-5와 LANG-8·LANG-9가 [마일스톤](milestone-0.1.md#작업-정의-및-완료-조건)의 명령·측정 근거와 연결된다.
 - [ ] journal 강제 종료 복구, 프로세스 간 snapshot 수명, Git 보안, Windows lock 및 원자 교체의 정상·경계·실패 회귀가 통과한다.
 - [ ] `--locked`, `--offline`, `--frozen`, 선택 update, LSP/MCP 제한 분석, Lock v1 복구 진단의 계약이 구현·사용 안내·참조 문서에서 일치한다.
 - [ ] 변경한 설계·명세·CLI 문서를 구현과 대조하고 `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 확인한다.

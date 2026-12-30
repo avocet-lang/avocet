@@ -20,7 +20,7 @@
 | [RFC-0014](0014-list-index-write-bounds.md) | 리스트 인덱스 쓰기의 범위 검사 | Accepted | verified | 0.1.3 | [ADR-0014](../adr/0014-list-index-write-bounds.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
 | [RFC-0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 네이티브 선택 분석 재사용 | Accepted | complete | 0.1.3 | [ADR-0015](../adr/0015-incremental-mcp-native-selection.md) · [설계](../design/tooling/incremental-native-selection.md) |
 | [RFC-0016](0016-incremental-mcp-project-index.md) | 증분 MCP 프로젝트 인덱스 재구성 비용 줄이기 | Accepted | complete | 0.1.3 | [ADR-0016](../adr/0016-mcp-project-index-cache.md) · [설계](../design/tooling/incremental-project-index.md) |
-| [RFC-0017](0017-functional-iteration-and-early-termination.md) | 함수형 반복 연산과 조기 종료 | Draft | not-started | 미정 | [ADR-0017 검토안](../adr/0017-defer-lang-2-until-iteration-rfc-review.md) |
+| [RFC-0017](0017-functional-iteration-and-early-termination.md) | 함수형 반복 연산과 조기 종료 | Accepted | partial | 0.1.8 | [ADR-0032](../adr/0032-sequential-collection-operations.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
 | [RFC-0018](0018-common-iteration-design.md) | 반복 연산의 공통 설계 | Accepted | partial | 0.1.4 | [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
 | [RFC-0019](0019-structural-value-comparison.md) | 구조적 비교의 공통 설계 | Accepted | complete | 0.1.7 | [ADR-0021](../adr/0021-structural-value-equality.md) · [설계](../design/mir/value-equality-plan.md) |
 | [RFC-0020](0020-language-attributes.md) | 언어 Attribute | Accepted | complete | 0.1.4 | [ADR-0020](../adr/0020-language-attributes.md) · [설계](../design/frontend/language-attributes.md) |
@@ -45,7 +45,8 @@
 | RFC-0003 | 호스트가 아닌 타깃과 `--emit-obj`의 LLVM 코드 생성 | [타깃 지원표](../reference/target-support.md#실행-방식) |
 | RFC-0005 | CUDA에서 PyTorch DLPack 왕복 검증 | [이기종 실행 구조](../architecture/heterogeneous-computing.md#현재-범위) |
 | RFC-0013 | WASM의 `sort_by` 지원, 취소되는 비교자의 메모리 검증, 전체 릴리스 비교 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
-| RFC-0018 | 일반 어댑터의 콜백 분석과 융합 | [IterationPlan 설계](../design/mir/iteration-plan.md#implementation-status) |
+| RFC-0017 | 인라인 클로저의 `return` 구현, 평가와 `mut` 계약의 회귀 테스트(JIT·Debug·LLVM Release·WASM) | [RFC-0017](0017-functional-iteration-and-early-termination.md#verification) |
+| RFC-0018 | 일반 어댑터의 콜백 분석과 융합. 허용 범위는 별도 RFC에서 정한다([ADR-0032](../adr/0032-sequential-collection-operations.md)) | [IterationPlan 설계](../design/mir/iteration-plan.md#implementation-status) |
 | RFC-0022 | WASM의 `f32`, `f64`, `u64` 문자열 변환 | [기술 부채](../roadmap/technical-debt.md) |
 | RFC-0024 | SSH와 TLS 검증, LSP와 MCP의 잠금 원인 진단, Windows CI 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#status) |
 
