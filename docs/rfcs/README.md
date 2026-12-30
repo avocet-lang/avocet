@@ -35,6 +35,7 @@
 | [RFC-0029](0029-native-build-support.md) | 패키지의 C 소스 빌드 | Accepted | not-started | 0.1.10 | [ADR-0027](../adr/0027-declarative-native-builds.md) · [설계](../design/tooling/native-build.md) |
 | [RFC-0030](0030-contract-clause-calls.md) | 계약식에서 허용할 호출 | Accepted | complete | 0.1.8 | [ADR-0028](../adr/0028-contract-clause-calls.md) |
 | [RFC-0031](0031-native-tensor-abi.md) | 패키지 C 커널의 텐서 접근과 런타임 함수 테이블 | Proposed | not-started | 0.1.9 | 없음 |
+| [RFC-0032](0032-tag-based-git-dependencies.md) | 태그 기반 Git 의존성과 패키지 캐시 단순화 | Draft | not-started | 미정 | 없음 |
 
 ## 남은 구현
 
