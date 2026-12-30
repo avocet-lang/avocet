@@ -47,7 +47,8 @@ pub use alloc::{
 };
 pub use aot::{
     avocet_aot_has_trap, avocet_aot_print_bool, avocet_aot_print_f64, avocet_aot_print_i64,
-    avocet_aot_print_str, avocet_aot_set_call_site, avocet_aot_trap, force_link,
+    avocet_aot_print_str, avocet_aot_set_call_site, avocet_aot_trap, avocet_aot_trap_at,
+    avocet_aot_trap_in, force_link,
 };
 pub use arena::{
     ARENA_ALLOC, ARENA_CLONE, ARENA_EXHAUSTED, ARENA_INVALID, ARENA_OK, ARENA_STALE, Id, Pool,

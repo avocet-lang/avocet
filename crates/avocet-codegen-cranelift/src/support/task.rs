@@ -133,6 +133,7 @@ pub(crate) fn compile_adapters<M: Module>(
         }],
         elided_rc_pairs: 0,
         control_flow: Default::default(),
+        source: Default::default(),
     };
     let mut ctx = module.make_context();
     let mut builder_ctx = FunctionBuilderContext::new();

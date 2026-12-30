@@ -12,5 +12,6 @@ pub(crate) mod project;
 pub(crate) mod py;
 pub(crate) mod sys;
 pub(crate) mod task;
+pub(crate) mod trap_sites;
 pub(crate) mod unused_loads;
 pub(crate) mod values;

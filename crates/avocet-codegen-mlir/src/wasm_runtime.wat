@@ -46,6 +46,9 @@
   (global $next_pool_id (mut i64) (i64.const 1))
   (global $sp (mut i32) (i32.const 0))       ;; 8: frame stack pointer, grows down
   (global $last (mut i32) (i32.const 0))     ;; 9: size of the block that ends at $top
+  (global $texts i32 (i32.const 0))          ;; 10: address of the texts of the trap messages
+  (global $numeric_line (mut i32) (i32.const 0))
+  (global $numeric_col (mut i32) (i32.const 0))
   (global $allocs (mut i64) (i64.const 0))   ;;stats
   (global $frees (mut i64) (i64.const 0))    ;;stats
   (global $reused (mut i64) (i64.const 0))   ;;stats
@@ -68,7 +71,8 @@
 
   ;; An object with one owner and an uninitialized payload.
   (func $alloc (param $size i32) (result i32) (local $header i32)
-    (if (i32.gt_u (local.get $size) (i32.const 0xffffff00)) (then (unreachable)))
+    (if (i32.gt_u (local.get $size) (i32.const 0xffffff00))
+      (then (call $trap_memory) (unreachable)))
     (local.set $header
       (call $malloc (i32.add (local.get $size) (i32.const 8)) (i32.const 8)))
     (i64.store (local.get $header) (i64.const 0))
@@ -143,7 +147,7 @@
 
   ;; A list of `len` uninitialized elements: len i64 @0, capacity @8, buffer @12, stride @16.
   (func $list_new (param $len i64) (param $stride i32) (result i32) (local $list i32)
-    (if (i64.gt_u (local.get $len) (i64.const 134217727)) (then (unreachable)))
+    (if (i64.gt_u (local.get $len) (i64.const 134217727)) (then (call $trap_memory) (unreachable)))
     (local.set $list (call $alloc (i32.const 20)))
     (i64.store (local.get $list) (local.get $len))
     (i32.store offset=8 (local.get $list) (i32.wrap_i64 (local.get $len)))
@@ -161,7 +165,8 @@
     (local.set $buffer (i32.load offset=12 (local.get $list)))
     (if (i32.eq (local.get $len) (local.get $capacity))
       (then
-        (if (i32.gt_u (local.get $capacity) (i32.const 134217727)) (then (unreachable)))
+        (if (i32.gt_u (local.get $capacity) (i32.const 134217727))
+          (then (call $trap_memory) (unreachable)))
         (local.set $capacity
           (i32.or (i32.shl (local.get $capacity) (i32.const 1)) (i32.const 1)))
         (i32.store offset=8 (local.get $list) (local.get $capacity))
@@ -246,11 +251,16 @@
 
   ;; The decimal digits of an integer as a new string.
   (func $format_int (param $value i64) (result i32)
+    (if (result i32) (i64.lt_s (local.get $value) (i64.const 0))
+      (then
+        (call $format_digits (i64.sub (i64.const 0) (local.get $value)) (i32.const 1)))
+      (else (call $format_digits (local.get $value) (i32.const 0)))))
+
+  ;; An unsigned `value` as a new string, after a `-` if `negative` is 1.
+  (func $format_digits (param $value i64) (param $negative i32) (result i32)
     (local $rest i64) (local $len i32) (local $string i32) (local $at i32)
-    (local.set $rest
-      (select (i64.sub (i64.const 0) (local.get $value)) (local.get $value)
-        (i64.lt_s (local.get $value) (i64.const 0))))
-    (local.set $len (i64.lt_s (local.get $value) (i64.const 0)))
+    (local.set $rest (local.get $value))
+    (local.set $len (local.get $negative))
     (loop $digit
       (local.set $len (i32.add (local.get $len) (i32.const 1)))
       (local.set $rest (i64.div_u (local.get $rest) (i64.const 10)))
@@ -258,26 +268,331 @@
     (local.set $string (call $alloc (i32.add (local.get $len) (i32.const 8))))
     (i64.store (local.get $string) (i64.extend_i32_u (local.get $len)))
     (local.set $at (i32.add (local.get $string) (local.get $len)))
-    (local.set $rest
-      (select (i64.sub (i64.const 0) (local.get $value)) (local.get $value)
-        (i64.lt_s (local.get $value) (i64.const 0))))
     (loop $digit
       (i64.store8 offset=7 (local.get $at)
-        (i64.add (i64.rem_u (local.get $rest) (i64.const 10)) (i64.const 48)))
+        (i64.add (i64.rem_u (local.get $value) (i64.const 10)) (i64.const 48)))
       (local.set $at (i32.sub (local.get $at) (i32.const 1)))
-      (local.set $rest (i64.div_u (local.get $rest) (i64.const 10)))
-      (br_if $digit (i64.ne (local.get $rest) (i64.const 0))))
-    (if (i64.lt_s (local.get $value) (i64.const 0))
+      (local.set $value (i64.div_u (local.get $value) (i64.const 10)))
+      (br_if $digit (i64.ne (local.get $value) (i64.const 0))))
+    (if (local.get $negative)
       (then (i32.store8 offset=8 (local.get $string) (i32.const 45))))
     (local.get $string))
+
+  ;; `x.to_fixed(digits)` of the `f64` with these bits: 0 to 17 fractional digits.
+  (func $to_fixed (param $bits i64) (param $digits i64) (result i32)
+    (local.set $digits
+      (select (local.get $digits) (i64.const 0) (i64.gt_s (local.get $digits) (i64.const 0))))
+    (call $format_float (local.get $bits)
+      (i32.wrap_i64
+        (select (local.get $digits) (i64.const 17) (i64.lt_s (local.get $digits) (i64.const 17))))))
+
+  ;; The `f64` with these bits as a new string without an exponent. `fraction` is the number of
+  ;; fractional digits, rounded from the exact value with ties to even. If it is negative, the
+  ;; string has the fewest digits that read back as the same value, the closest to it if several
+  ;; do: as an `f64` for -1, as the `f32` that was widened for -2. The text equals that of Rust's
+  ;; `Display`, which the native runtime prints.
+  ;;
+  ;; The digits come from exact integers of `n` limbs (Steele and White, Dragon4): the value is
+  ;; r / s * 10^k with r < s, and m / s * 10^k is half the distance to the next smaller value.
+  ;; The distance to the next larger one is `up` times that.
+  (func $format_float (param $bits i64) (param $fraction i32) (result i32)
+    (local $mantissa i64) (local $exponent i32) (local $log i32) (local $k i32) (local $up i32)
+    (local $n i32) (local $r i32) (local $s i32) (local $m i32) (local $t i32)
+    (local $digits i32) (local $len i32) (local $digit i32) (local $order i32)
+    (local $odd i32) (local $low i32) (local $high i32)
+    (local $negative i32) (local $string i32) (local $at i32)
+    (local.set $negative (i32.wrap_i64 (i64.shr_u (local.get $bits) (i64.const 63))))
+    (local.set $exponent
+      (i32.and (i32.wrap_i64 (i64.shr_u (local.get $bits) (i64.const 52))) (i32.const 0x7ff)))
+    (local.set $mantissa (i64.and (local.get $bits) (i64.const 0xfffffffffffff)))
+    (if (i32.eq (local.get $exponent) (i32.const 0x7ff))
+      (then
+        (local.set $string (call $alloc (i32.const 16)))
+        (if (i64.ne (local.get $mantissa) (i64.const 0))
+          (then
+            (i64.store (local.get $string) (i64.const 3))
+            (i64.store offset=8 (local.get $string) (i64.const 0x4e614e))) ;; NaN
+          (else
+            (i64.store (local.get $string)
+              (i64.extend_i32_u (i32.add (local.get $negative) (i32.const 3))))
+            (i64.store offset=8 (local.get $string)
+              (select (i64.const 0x666e692d) (i64.const 0x666e69) (local.get $negative)))))
+        (return (local.get $string))))
+    ;; The value is mantissa * 2^exponent. Below a power of two the values are twice as dense.
+    (local.set $up (i32.const 1))
+    (if (local.get $exponent)
+      (then
+        (if (i32.and (i64.eqz (local.get $mantissa))
+              (i32.gt_u (local.get $exponent) (i32.const 1)))
+          (then (local.set $up (i32.const 2))))
+        (local.set $mantissa (i64.or (local.get $mantissa) (i64.const 0x10000000000000))))
+      (else (local.set $exponent (i32.const 1))))
+    (local.set $exponent (i32.sub (local.get $exponent) (i32.const 1075)))
+    (if (i32.eq (local.get $fraction) (i32.const -2))
+      (then
+        ;; An `f32` has 29 bits less, and its exponent is at least -149.
+        (local.set $at (i32.sub (i32.const -149) (local.get $exponent)))
+        (if (i32.gt_s (local.get $at) (i32.const 28))
+          (then (local.set $up (i32.const 1)))
+          (else (local.set $at (i32.const 29))))
+        (local.set $mantissa
+          (i64.shr_u (local.get $mantissa) (i64.extend_i32_u (local.get $at))))
+        (local.set $exponent (i32.add (local.get $exponent) (local.get $at)))))
+    (local.set $odd (i32.wrap_i64 (i64.and (local.get $mantissa) (i64.const 1))))
+    ;; log = floor(log2(value)); 10^(k - 1) <= 2^log for k = floor(log * log10(2)) + 1.
+    (local.set $log
+      (i32.add (local.get $exponent)
+        (i32.sub (i32.const 63) (i32.wrap_i64 (i64.clz (local.get $mantissa))))))
+    (local.set $k
+      (i32.add (i32.shr_s (i32.mul (local.get $log) (i32.const 78913)) (i32.const 18))
+        (i32.const 1)))
+    ;; Every number below is less than 2^(max(-exponent, 0) + max(log, 0) + 14).
+    (local.set $n
+      (i32.add (i32.const 1)
+        (i32.shr_u
+          (i32.add (i32.const 14)
+            (i32.add
+              (select (local.get $log) (i32.const 0) (i32.gt_s (local.get $log) (i32.const 0)))
+              (select (i32.sub (i32.const 0) (local.get $exponent)) (i32.const 0)
+                (i32.lt_s (local.get $exponent) (i32.const 0)))))
+          (i32.const 5))))
+    ;; r, s, m, a temporary t, and at most 309 + 17 digits.
+    (local.set $at (i32.shl (local.get $n) (i32.const 2)))
+    (local.set $r
+      (call $malloc (i32.add (i32.shl (local.get $at) (i32.const 2)) (i32.const 328))
+        (i32.const 8)))
+    (local.set $s (i32.add (local.get $r) (local.get $at)))
+    (local.set $m (i32.add (local.get $s) (local.get $at)))
+    (local.set $t (i32.add (local.get $m) (local.get $at)))
+    (local.set $digits (i32.add (local.get $t) (local.get $at)))
+    (block $done
+      (if (i64.eqz (local.get $mantissa))
+        (then
+          (local.set $k (i32.const 1))
+          (br $done)))
+      ;; Each one may write zeros after its limbs, so the next one is set after it.
+      (local.set $at
+        (select (local.get $exponent) (i32.const 0)
+          (i32.gt_s (local.get $exponent) (i32.const 0))))
+      (call $big_set (local.get $r) (local.get $n)
+        (i64.shl (local.get $mantissa) (i64.const 2)) (local.get $at))
+      (call $big_set (local.get $s) (local.get $n) (i64.const 4)
+        (i32.sub (local.get $at) (local.get $exponent)))
+      (call $big_set (local.get $m) (local.get $n)
+        (i64.extend_i32_u (i32.sub (i32.const 3) (local.get $up))) (local.get $at))
+      (if (i32.gt_s (local.get $k) (i32.const 0))
+        (then (call $big_pow10 (local.get $s) (local.get $n) (local.get $k)))
+        (else
+          (call $big_pow10 (local.get $r) (local.get $n)
+            (i32.sub (i32.const 0) (local.get $k)))
+          (call $big_pow10 (local.get $m) (local.get $n)
+            (i32.sub (i32.const 0) (local.get $k)))))
+      ;; k may be one too small: for the value, or for the largest number that reads back as it.
+      (if (i32.lt_s (local.get $fraction) (i32.const 0))
+        (then
+          (call $big_add (local.get $t) (local.get $r) (local.get $m) (local.get $up)
+            (local.get $n))
+          (local.set $order
+            (i32.gt_s (call $big_cmp (local.get $t) (local.get $s) (local.get $n))
+              (i32.sub (local.get $odd) (i32.const 1)))))
+        (else
+          (local.set $order
+            (i32.ge_s (call $big_cmp (local.get $r) (local.get $s) (local.get $n))
+              (i32.const 0)))))
+      (if (local.get $order)
+        (then
+          (local.set $k (i32.add (local.get $k) (i32.const 1)))
+          (call $big_pow10 (local.get $s) (local.get $n) (i32.const 1))))
+      (if (i32.ge_s (local.get $fraction) (i32.const 0))
+        (then
+          (local.set $order (i32.add (local.get $k) (local.get $fraction)))
+          ;; Less than a tenth of the last place.
+          (if (i32.lt_s (local.get $order) (i32.const 0))
+            (then
+              (local.set $k (i32.const 1))
+              (br $done)))))
+      (block $end (loop $next
+        (if (i32.ge_s (local.get $fraction) (i32.const 0))
+          (then (br_if $end (i32.eq (local.get $len) (local.get $order)))))
+        (call $big_pow10 (local.get $r) (local.get $n) (i32.const 1))
+        (local.set $digit (i32.const 48))
+        (block $less (loop $subtract
+          (br_if $less
+            (i32.lt_s (call $big_cmp (local.get $r) (local.get $s) (local.get $n))
+              (i32.const 0)))
+          (call $big_sub (local.get $r) (local.get $s) (local.get $n))
+          (local.set $digit (i32.add (local.get $digit) (i32.const 1)))
+          (br $subtract)))
+        (i32.store8 (i32.add (local.get $digits) (local.get $len)) (local.get $digit))
+        (local.set $len (i32.add (local.get $len) (i32.const 1)))
+        (br_if $next (i32.ge_s (local.get $fraction) (i32.const 0)))
+        ;; Stop once the digits, or the digits plus one in the last place, read back as the
+        ;; value. A number halfway to a neighbor reads back as the one with an even mantissa.
+        (call $big_pow10 (local.get $m) (local.get $n) (i32.const 1))
+        (local.set $low
+          (i32.lt_s (call $big_cmp (local.get $r) (local.get $m) (local.get $n))
+            (i32.sub (i32.const 1) (local.get $odd))))
+        (call $big_add (local.get $t) (local.get $r) (local.get $m) (local.get $up)
+          (local.get $n))
+        (local.set $high
+          (i32.gt_s (call $big_cmp (local.get $t) (local.get $s) (local.get $n))
+            (i32.sub (local.get $odd) (i32.const 1))))
+        (br_if $next (i32.eqz (i32.or (local.get $low) (local.get $high))))))
+      ;; Round the last digit by twice the rest.
+      (call $big_add (local.get $t) (local.get $r) (local.get $r) (i32.const 1) (local.get $n))
+      (local.set $order (call $big_cmp (local.get $t) (local.get $s) (local.get $n)))
+      (if (i32.lt_s (local.get $fraction) (i32.const 0))
+        (then
+          (local.set $order
+            (i32.and (local.get $high)
+              (i32.or (i32.eqz (local.get $low))
+                (i32.ge_s (local.get $order) (i32.const 0))))))
+        (else
+          (local.set $order
+            (i32.or (i32.gt_s (local.get $order) (i32.const 0))
+              (i32.and (i32.eqz (local.get $order))
+                (if (result i32) (local.get $len)
+                  (then
+                    (i32.and (i32.const 1)
+                      (i32.load8_u
+                        (i32.sub (i32.add (local.get $digits) (local.get $len))
+                          (i32.const 1)))))
+                  (else (i32.const 0))))))))
+      (if (local.get $order)
+        (then
+          ;; Drop the nines, whose places then print as 0, and increment the digit before them.
+          (block $end (loop $nine
+            (if (i32.eqz (local.get $len))
+              (then
+                (i32.store8 (local.get $digits) (i32.const 49))
+                (local.set $len (i32.const 1))
+                (local.set $k (i32.add (local.get $k) (i32.const 1)))
+                (br $end)))
+            (local.set $at
+              (i32.sub (i32.add (local.get $digits) (local.get $len)) (i32.const 1)))
+            (local.set $digit (i32.load8_u (local.get $at)))
+            (if (i32.ne (local.get $digit) (i32.const 57))
+              (then
+                (i32.store8 (local.get $at) (i32.add (local.get $digit) (i32.const 1)))
+                (br $end)))
+            (local.set $len (i32.sub (local.get $len) (i32.const 1)))
+            (br $nine)))))
+      (if (i32.eqz (local.get $len)) (then (local.set $k (i32.const 1)))))
+    (if (i32.lt_s (local.get $fraction) (i32.const 0))
+      (then
+        (local.set $fraction (i32.sub (local.get $len) (local.get $k)))
+        (if (i32.lt_s (local.get $fraction) (i32.const 0))
+          (then (local.set $fraction (i32.const 0))))))
+    ;; The digit at place `order` is 0 outside of `digits`. The point follows place k - 1.
+    (local.set $order (i32.sub (local.get $k) (i32.const 1)))
+    (if (i32.gt_s (local.get $order) (i32.const 0)) (then (local.set $order (i32.const 0))))
+    (local.set $at
+      (i32.add (i32.add (local.get $negative) (i32.sub (local.get $k) (local.get $order)))
+        (i32.add (local.get $fraction) (i32.ne (local.get $fraction) (i32.const 0)))))
+    (local.set $string (call $alloc (i32.add (local.get $at) (i32.const 8))))
+    (i64.store (local.get $string) (i64.extend_i32_u (local.get $at)))
+    (local.set $at (i32.add (local.get $string) (i32.const 8)))
+    (if (local.get $negative)
+      (then
+        (i32.store8 (local.get $at) (i32.const 45))
+        (local.set $at (i32.add (local.get $at) (i32.const 1)))))
+    (loop $place
+      (if (i32.eq (local.get $order) (local.get $k))
+        (then
+          (i32.store8 (local.get $at) (i32.const 46))
+          (local.set $at (i32.add (local.get $at) (i32.const 1)))))
+      (i32.store8 (local.get $at)
+        (if (result i32) (i32.lt_u (local.get $order) (local.get $len))
+          (then (i32.load8_u (i32.add (local.get $digits) (local.get $order))))
+          (else (i32.const 48))))
+      (local.set $at (i32.add (local.get $at) (i32.const 1)))
+      (local.set $order (i32.add (local.get $order) (i32.const 1)))
+      (br_if $place
+        (i32.lt_s (local.get $order) (i32.add (local.get $k) (local.get $fraction)))))
+    (call $free (local.get $r))
+    (local.get $string))
+
+  ;; Unsigned integers of `n` little-endian 32-bit limbs.
+
+  ;; p = value * 2^shift. Writes up to 8 bytes of zeros after the limbs.
+  (func $big_set (param $p i32) (param $n i32) (param $value i64) (param $shift i32)
+    (local $bits i64)
+    (memory.fill (local.get $p) (i32.const 0) (i32.shl (local.get $n) (i32.const 2)))
+    (local.set $p
+      (i32.add (local.get $p)
+        (i32.shl (i32.shr_u (local.get $shift) (i32.const 5)) (i32.const 2))))
+    (local.set $bits (i64.extend_i32_u (i32.and (local.get $shift) (i32.const 31))))
+    (i64.store (local.get $p) (i64.shl (local.get $value) (local.get $bits)))
+    (i64.store32 offset=8 (local.get $p)
+      (i64.shr_u (i64.shr_u (local.get $value) (i64.const 1))
+        (i64.sub (i64.const 63) (local.get $bits)))))
+
+  ;; p = a + b * factor
+  (func $big_add (param $p i32) (param $a i32) (param $b i32) (param $factor i32) (param $n i32)
+    (local $carry i64)
+    (loop $limb
+      (local.set $carry
+        (i64.add
+          (i64.add (local.get $carry) (i64.load32_u (local.get $a)))
+          (i64.mul (i64.load32_u (local.get $b)) (i64.extend_i32_u (local.get $factor)))))
+      (i64.store32 (local.get $p) (local.get $carry))
+      (local.set $carry (i64.shr_u (local.get $carry) (i64.const 32)))
+      (local.set $p (i32.add (local.get $p) (i32.const 4)))
+      (local.set $a (i32.add (local.get $a) (i32.const 4)))
+      (local.set $b (i32.add (local.get $b) (i32.const 4)))
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br_if $limb (local.get $n))))
+
+  ;; p = p * 10^power
+  (func $big_pow10 (param $p i32) (param $n i32) (param $power i32) (local $factor i32)
+    (block $done (loop $next
+      (br_if $done (i32.eqz (local.get $power)))
+      (local.set $factor (i32.const 1))
+      (loop $ten
+        (local.set $factor (i32.mul (local.get $factor) (i32.const 10)))
+        (local.set $power (i32.sub (local.get $power) (i32.const 1)))
+        (br_if $ten
+          (i32.and (i32.ne (local.get $power) (i32.const 0))
+            (i32.ne (local.get $factor) (i32.const 1000000000)))))
+      (call $big_add (local.get $p) (local.get $p) (local.get $p)
+        (i32.sub (local.get $factor) (i32.const 1)) (local.get $n))
+      (br $next))))
+
+  ;; p = p - a, where a <= p
+  (func $big_sub (param $p i32) (param $a i32) (param $n i32) (local $borrow i64)
+    (loop $limb
+      (local.set $borrow
+        (i64.add (local.get $borrow)
+          (i64.sub (i64.load32_u (local.get $p)) (i64.load32_u (local.get $a)))))
+      (i64.store32 (local.get $p) (local.get $borrow))
+      (local.set $borrow (i64.shr_s (local.get $borrow) (i64.const 32)))
+      (local.set $p (i32.add (local.get $p) (i32.const 4)))
+      (local.set $a (i32.add (local.get $a) (i32.const 4)))
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br_if $limb (local.get $n))))
+
+  ;; -1, 0 or 1 as a is less than, equal to or greater than b
+  (func $big_cmp (param $a i32) (param $b i32) (param $n i32) (result i32)
+    (local $left i32) (local $right i32)
+    (loop $limb
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (local.set $left
+        (i32.load (i32.add (local.get $a) (i32.shl (local.get $n) (i32.const 2)))))
+      (local.set $right
+        (i32.load (i32.add (local.get $b) (i32.shl (local.get $n) (i32.const 2)))))
+      (br_if $limb
+        (i32.and (i32.eq (local.get $left) (local.get $right))
+          (i32.ne (local.get $n) (i32.const 0)))))
+    (i32.sub (i32.gt_u (local.get $left) (local.get $right))
+      (i32.lt_u (local.get $left) (local.get $right))))
 
   ;; A pool: live count i64 @0, list of slots @8, free slot index + 1 @12, identity i64 @16.
   ;; A slot is an object of its own: generation @0, next free index + 1 @4, `Some` box @8 (0 when
   ;; the slot is free).
-  (func $pool_new (param $capacity i64) (result i32)
+  (func $pool_new (param $capacity i64) (param $operation i32) (result i32)
     (local $id i64) (local $pool i32) (local $slots i32)
     (local.set $id (global.get $next_pool_id))
-    (if (i64.eqz (local.get $id)) (then (call $trap_pool_id) (unreachable)))
+    (if (i64.eqz (local.get $id)) (then (call $trap_pool_id (local.get $operation)) (unreachable)))
     ;; The identity after the last one is 0, which means exhausted (RFC-0023).
     (global.set $next_pool_id (i64.add (local.get $id) (i64.const 1)))
     (local.set $pool (call $alloc (i32.const 24)))
@@ -423,25 +738,183 @@
           (br $byte))))
     (i32.const 1))
 
-  ;; Named trap frames keep the Avocet diagnostic in a backtrace without a host import.
-  ;; A host may reuse an instance after a trap, so the ones without operands clear the code.
-  (func $trap_contract (global.set $trap_code (i32.const 0)) (unreachable))
-  (func $trap_ensures (global.set $trap_code (i32.const 0)) (unreachable))
-  (func $trap_invariant (global.set $trap_code (i32.const 3014)) (unreachable))
-  (func $trap_overflow (global.set $trap_code (i32.const 0)) (unreachable))
-  (func $trap_div_zero (global.set $trap_code (i32.const 0)) (unreachable))
-  (func $trap_shift (global.set $trap_code (i32.const 0)) (unreachable))
-  (func $trap_clamp (global.set $trap_code (i32.const 0)) (unreachable))
+  ;; Each trap has a function, whose name shows the diagnostic in a backtrace. It writes the
+  ;; message of the native runtime (`avocet_aot_trap`) to standard error and stops. A host may
+  ;; reuse an instance after a trap, so the ones without a code or operands clear the code.
+  (func $trap_contract
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 11)) (unreachable))
+  (func $trap_ensures
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 12)) (unreachable))
+  (func $trap_invariant
+    (global.set $trap_code (i32.const 3014)) (call $report (i32.const 13)) (unreachable))
+  (func $trap_div_zero
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 14)) (call $report_site) (call $print_text (i32.const 36)) (unreachable))
+  (func $trap_overflow
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 15)) (call $report_site) (call $print_text (i32.const 36)) (unreachable))
+  (func $trap_map_key
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 16)) (unreachable))
+  (func $trap_assert
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 17)) (unreachable))
+  (func $trap_stack
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 18)) (unreachable))
+  (func $trap_memory
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 19)) (unreachable))
+  ;; `operation` is the text of `Pool.new` or `Pool.with_capacity`.
+  (func $trap_pool_id (param $operation i32)
+    (global.set $trap_code (i32.const 3026)) (call $report (local.get $operation)) (unreachable))
+  (func $trap_pool_slot
+    (global.set $trap_code (i32.const 3026)) (call $report (i32.const 22)) (unreachable))
+  ;; The count extended to 64 bits, and the types of the count and of the shifted value, which
+  ;; is `width` bits wide.
+  (func $trap_shift (param $count i64) (param $count_type i32) (param $type i32) (param $width i32)
+    (global.set $trap_code (i32.const 0))
+    (call $report_shift
+      (local.get $count) (local.get $count_type) (local.get $type) (local.get $width))
+    (unreachable))
+  ;; The bounds as `$print_number` takes them.
+  (func $trap_clamp (param $lo i64) (param $hi i64) (param $type i32)
+    (global.set $trap_code (i32.const 0))
+    (call $report_clamp (local.get $lo) (local.get $hi) (local.get $type))
+    (unreachable))
   (func $trap_bounds (param $index i64) (param $len i64) (param $line i32) (param $col i32)
     (global.set $trap_index (local.get $index))
     (global.set $trap_len (local.get $len))
     (global.set $trap_line (local.get $line))
     (global.set $trap_col (local.get $col))
     (global.set $trap_code (i32.const 3023))
+    (call $report_bounds
+      (local.get $index) (local.get $len) (local.get $line) (local.get $col))
     (unreachable))
-  (func $trap_pool_id (global.set $trap_code (i32.const 3026)) (unreachable))
-  (func $trap_pool_slot (global.set $trap_code (i32.const 3026)) (unreachable))
-  (func $trap_stack (global.set $trap_code (i32.const 0)) (unreachable))
+
+  ;; The texts below, each ended by a zero byte. 1 to 10 are the type codes of the emitter.
+  (data (i32.const 0)
+    "avocet runtime error: \00" ;; 0
+    "i8\00" "i16\00" "i32\00" "i64\00" "u8\00" "u16\00" "u32\00" "u64\00" "f32\00" "f64\00"
+    "E3012: contract precondition failed\n\00" ;; 11
+    "E3013: contract postcondition failed\n\00"
+    "E3014: struct invariant failed\n\00"
+    "E3020: integer division by zero\00"
+    "E3021: integer overflow\00"
+    "E3099: map key not found\n\00"
+    "contract or assertion failed\n\00"
+    "stack overflow\n\00"
+    "out of memory\n\00"
+    "E3026 pool_identity_exhausted: Pool.new\n\00" ;; 20
+    "E3026 pool_identity_exhausted: Pool.with_capacity\n\00"
+    "E3026 pool_slot_identity_exhausted: Pool.insert\n\00"
+    "E3024 invalid_shift_count\00"
+    " (\00"
+    ") for \00"
+    "-bit operand)\n\00"
+    "E3025 invalid_clamp_bounds\00"
+    ", hi=\00"
+    "); expected non-NaN lo <= hi\n\00"
+    "E3023 index_out_of_bounds\00" ;; 30
+    " at \00"
+    ":\00"
+    " (index=\00"
+    ", len=\00"
+    ")\n\00"
+    "\n\00" ;; 36
+    ": \00"
+    ": lo=\00")
+
+  ;; In a module without `fd_write` the emitter leaves the `$report` functions empty.
+  (func $report (param $text i32)
+    (call $print_text (i32.const 0))
+    (call $print_text (local.get $text)))
+  (func $report_shift
+    (param $count i64) (param $count_type i32) (param $type i32) (param $width i32)
+    (call $report (i32.const 23))
+    (call $report_site)
+    (call $print_text (i32.const 37))
+    (call $print_number (local.get $count) (local.get $count_type))
+    (call $print_text (i32.const 24))
+    (call $print_text (local.get $count_type))
+    (call $print_text (i32.const 25))
+    (call $print_text (local.get $type))
+    (call $print_text (i32.const 24))
+    (call $print_number (i64.extend_i32_u (local.get $width)) (i32.const 4))
+    (call $print_text (i32.const 26)))
+  (func $report_clamp (param $lo i64) (param $hi i64) (param $type i32)
+    (call $report (i32.const 27))
+    (call $report_site)
+    (call $print_text (i32.const 38))
+    (call $print_number (local.get $lo) (local.get $type))
+    (call $print_text (i32.const 28))
+    (call $print_number (local.get $hi) (local.get $type))
+    (call $print_text (i32.const 24))
+    (call $print_text (local.get $type))
+    (call $print_text (i32.const 29)))
+  (func $report_site
+    (if (global.get $numeric_line)
+      (then
+        (call $print_text (i32.const 31))
+        (call $print_number (i64.extend_i32_u (global.get $numeric_line)) (i32.const 4))
+        (call $print_text (i32.const 32))
+        (call $print_number (i64.extend_i32_u (global.get $numeric_col)) (i32.const 4)))))
+  ;; Line 0 is an unknown position.
+  (func $report_bounds (param $index i64) (param $len i64) (param $line i32) (param $col i32)
+    (call $print_text (i32.const 30))
+    (if (local.get $line)
+      (then
+        (call $print_text (i32.const 31))
+        (call $print_number (i64.extend_i32_u (local.get $line)) (i32.const 4))
+        (call $print_text (i32.const 32))
+        (call $print_number (i64.extend_i32_u (local.get $col)) (i32.const 4))))
+    (call $print_text (i32.const 33))
+    (call $print_number (local.get $index) (i32.const 4))
+    (call $print_text (i32.const 34))
+    (call $print_number (local.get $len) (i32.const 4))
+    (call $print_text (i32.const 35)))
+
+  ;; Writes text `n` to standard error.
+  (func $print_text (param $n i32) (local $at i32) (local $end i32)
+    (local.set $end (global.get $texts))
+    (loop $text
+      (local.set $at (local.get $end))
+      (loop $byte
+        (local.set $end (i32.add (local.get $end) (i32.const 1)))
+        (br_if $byte (i32.load8_u (local.get $end))))
+      (if (local.get $n)
+        (then
+          (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+          (local.set $end (i32.add (local.get $end) (i32.const 1)))
+          (br $text))))
+    (call $write_stderr (local.get $at) (i32.sub (local.get $end) (local.get $at))))
+
+  ;; Writes a number of type `type` to standard error: an integer extended to 64 bits, or the
+  ;; bits of a float widened to `f64`.
+  (func $print_number (param $bits i64) (param $type i32) (local $string i32)
+    (local.set $string
+      (if (result i32) (i32.gt_u (local.get $type) (i32.const 8))
+        (then
+          (call $format_float (local.get $bits)
+            (i32.sub (local.get $type) (i32.const 11)))) ;; f32: -2, f64: -1
+        (else
+          (if (result i32) (i32.gt_u (local.get $type) (i32.const 4))
+            (then (call $format_digits (local.get $bits) (i32.const 0)))
+            (else (call $format_int (local.get $bits)))))))
+    (call $write_stderr (i32.add (local.get $string) (i32.const 8))
+      (i32.load (local.get $string)))
+    (call $free_object (local.get $string)))
+
+  ;; A failing host ends the message, not the trap it describes.
+  (func $write_stderr (param $at i32) (param $len i32) (local $written i32)
+    (loop $more
+      (if (local.get $len)
+        (then
+          (i32.store (i32.const 8) (local.get $at))
+          (i32.store (i32.const 12) (local.get $len))
+          (if (call $fd_write (i32.const 2) (i32.const 8) (i32.const 1) (i32.const 16))
+            (then (return)))
+          (local.set $written (i32.load (i32.const 16)))
+          (if (i32.gt_u (i32.sub (local.get $written) (i32.const 1))
+                (i32.sub (local.get $len) (i32.const 1)))
+            (then (return)))
+          (local.set $at (i32.add (local.get $at) (local.get $written)))
+          (local.set $len (i32.sub (local.get $len) (local.get $written)))
+          (br $more)))))
 
   ;; Returns memory from $cabi_realloc or $malloc. Addresses below the heap are ignored.
   (func $free (param $p i32)
@@ -657,7 +1130,6 @@
     (i32.const 0))
 
   ;; `map[key]` of a missing key.
-  (func $trap_map_key (global.set $trap_code (i32.const 0)) (unreachable))
 
   ;; Writes bytes to standard output, also through a host that writes fewer than it is given.
   (func $write_stdout (param $at i32) (param $len i32) (local $written i32)
@@ -712,7 +1184,8 @@
   (func $alloc_array (param $n i32) (param $stride i32) (result i32) (local $size i64)
     (local.set $size
       (i64.mul (i64.extend_i32_u (local.get $n)) (i64.extend_i32_u (local.get $stride))))
-    (if (i64.gt_u (local.get $size) (i64.const 0xffffff00)) (then (unreachable)))
+    (if (i64.gt_u (local.get $size) (i64.const 0xffffff00))
+      (then (call $trap_memory) (unreachable)))
     (call $alloc (i32.wrap_i64 (local.get $size))))
 
   (func $pool_slot (param $slots i32) (param $index i32) (result i32)
@@ -721,7 +1194,7 @@
 
   ;; The size of the block for `n` bytes of contents.
   (func $block_size (param $n i32) (result i32) (local $step i32)
-    (if (i32.gt_u (local.get $n) (i32.const 0xf0000000)) (then (unreachable)))
+    (if (i32.gt_u (local.get $n) (i32.const 0xf0000000)) (then (call $trap_memory) (unreachable)))
     (local.set $n (i32.and (i32.add (local.get $n) (i32.const 15)) (i32.const -8)))
     (if (i32.lt_u (local.get $n) (i32.const 16)) (then (return (i32.const 16))))
     (if (i32.lt_u (local.get $n) (i32.const 512)) (then (return (local.get $n))))
@@ -801,7 +1274,8 @@
     (if (i32.gt_u (local.get $align) (i32.const 8))
       (then
         ;; Room to move the contents to an aligned address and leave a free block before them.
-        (if (i32.gt_u (local.get $align) (i32.const 0x1000000)) (then (unreachable)))
+        (if (i32.gt_u (local.get $align) (i32.const 0x1000000))
+          (then (call $trap_memory) (unreachable)))
         (local.set $found
           (call $block_size
             (i32.add (local.get $size) (i32.add (local.get $align) (i32.const 16))))))
@@ -859,14 +1333,15 @@
   (func $extend (param $size i32) (result i32) (local $block i32) (local $end i32) (local $pages i32)
     (local.set $block (global.get $top))
     (local.set $end (i32.add (local.get $block) (local.get $size)))
-    (if (i32.lt_u (local.get $end) (local.get $block)) (then (unreachable)))
+    (if (i32.lt_u (local.get $end) (local.get $block)) (then (call $trap_memory) (unreachable)))
     (local.set $pages
       (i32.sub
         (i32.add (i32.shr_u (i32.sub (local.get $end) (i32.const 1)) (i32.const 16)) (i32.const 1))
         (memory.size)))
     (if (i32.gt_s (local.get $pages) (i32.const 0))
       (then
-        (if (i32.eq (memory.grow (local.get $pages)) (i32.const -1)) (then (unreachable)))))
+        (if (i32.eq (memory.grow (local.get $pages)) (i32.const -1))
+          (then (call $trap_memory) (unreachable)))))
     (i32.store (local.get $block) (local.get $size))
     (i32.store offset=4 (local.get $block) (global.get $last))
     (global.set $last (local.get $size))
@@ -966,7 +1441,8 @@
     (local.set $size
       (i64.mul (i64.extend_i32_u (local.get $capacity))
         (i64.add (i64.extend_i32_u (i32.load offset=24 (local.get $map))) (i64.const 12))))
-    (if (i64.gt_u (local.get $size) (i64.const 0xf0000000)) (then (unreachable)))
+    (if (i64.gt_u (local.get $size) (i64.const 0xf0000000))
+      (then (call $trap_memory) (unreachable)))
     (i32.wrap_i64 (local.get $size)))
 
   ;; Gives the map a table of `capacity` empty slots. The previous table is the caller's.
@@ -1060,11 +1536,7 @@
   (func $heap_value (param $value i64) (local $text i32) ;;stats
     (local.set $text (call $format_int (local.get $value))) ;;stats
     (i32.store8 (i32.const 24) (i32.const 10)) ;;stats
-    (call $stderr (i32.add (local.get $text) (i32.const 8)) (i32.load (local.get $text))) ;;stats
-    (call $stderr (i32.const 24) (i32.const 1)) ;;stats
+    (call $write_stderr (i32.add (local.get $text) (i32.const 8)) (i32.load (local.get $text))) ;;stats
+    (call $write_stderr (i32.const 24) (i32.const 1)) ;;stats
     (call $free_object (local.get $text))) ;;stats
-  (func $stderr (param $at i32) (param $len i32) ;;stats
-    (i32.store (i32.const 8) (local.get $at)) ;;stats
-    (i32.store (i32.const 12) (local.get $len)) ;;stats
-    (drop (call $fd_write (i32.const 2) (i32.const 8) (i32.const 1) (i32.const 16)))) ;;stats
 )

@@ -9,15 +9,20 @@
 //!   in place (`ys.push(x)` on an alias of the pair's binding).
 
 use avocet_diag::SourceFile;
-use avocet_mir::{MirCfgBody, MirInst, MirProgram};
+use avocet_hir::HirProgram;
+use avocet_mir::{MirCfgBody, MirInst, MirProgram, MirResult};
 
 fn lower(src: &str) -> MirProgram {
+    lower_by(src, avocet_mir::lower_and_check)
+}
+
+fn lower_by(src: &str, lower: fn(&SourceFile, &HirProgram) -> MirResult) -> MirProgram {
     let src = SourceFile::new("mvs.avo", src.to_string());
     let parsed = avocet_parser::parse(&src);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let hir = avocet_hir::lower_and_check(&src, &parsed.program);
     assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
-    let mir = avocet_mir::lower_and_check(&src, &hir.program);
+    let mir = lower(&src, &hir.program);
     assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
     assert_eq!(mir.program.verify_cfgs(), Ok(()));
     mir.program
@@ -352,6 +357,112 @@ fn by_scaled_key(input: [Rec]) -> [Rec] {
     );
     let (_, drops, dump) = rc_of(scaled, "a");
     assert_eq!(drops, 1, "{dump}");
+}
+
+/// RFC-0013: the indices of the element moves are proven on the CFG whatever the comparator
+/// does, so code generation leaves out their bounds checks.
+#[test]
+fn sort_by_moves_are_proven_in_bounds() {
+    let program = lower_by(
+        "struct Rec {
+    key: i64
+    name: str
+    tags: [str]
+}
+
+fn less(a: Rec, b: Rec) -> bool {
+    return a.key < b.key
+}
+
+fn by_function(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(less)
+}
+
+fn by_two_keys(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| a.key < b.key or (a.key == b.key and a.name < b.name))
+}
+
+fn with_loop(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| {
+        let mut i = 0
+        let mut found = false
+        while i < a.tags.len() and i < b.tags.len() and not found {
+            if a.tags[i] < b.tags[i] {
+                found = true
+            }
+            i += 1
+        }
+        found
+    })
+}
+
+fn with_returns(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| {
+        if a.key != b.key {
+            return a.key < b.key
+        }
+        for tag in a.tags {
+            if tag == b.name {
+                return true
+            }
+        }
+        return false
+    })
+}
+
+fn nested(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| {
+        let p = a.tags.sort_by(|x, y| x < y)
+        let q = b.tags.sort_by(|x, y| y < x)
+        p[0] < q[0]
+    })
+}
+
+fn with_effects(xs: [Rec]) -> [Rec] {
+    let mut ys = xs
+    let mut seen: [Rec] = []
+    let zs = ys.sort_by(|a, b| {
+        seen.push(a)
+        ys.push(b)
+        a.key < b.key
+    })
+    return zs
+}
+
+fn repeated(xs: [Rec], n: i64) -> [Rec] {
+    let mut ys = xs
+    let mut i = 0
+    while i < n {
+        ys = ys.sort_by(|a, b| a.key < b.key).sort_by(|a, b| a.name < b.name)
+        i += 1
+    }
+    return ys
+}
+
+fn never(xs: [str]) -> [str] {
+    return xs.sort_by(|a, b| false)
+}
+",
+        avocet_mir::lower_and_check_for_codegen,
+    );
+    for (name, sorts) in [
+        ("by_function", 1),
+        ("by_two_keys", 1),
+        ("with_loop", 1),
+        ("with_returns", 1),
+        ("nested", 3),
+        ("with_effects", 1),
+        ("repeated", 2),
+        ("never", 1),
+    ] {
+        let dump = cfg(&program, name).dump();
+        let moves: Vec<&str> = dump.lines().filter(|l| l.contains("list_move(")).collect();
+        // The left and the right branch of each merge.
+        assert_eq!(moves.len(), 2 * sorts, "{name}: {dump}");
+        for line in moves {
+            assert!(line.ends_with(" in bounds"), "{name}: {line}\n{dump}");
+        }
+    }
 }
 
 #[test]

@@ -514,3 +514,52 @@ pub fn build_all() -> i64 {
         }
     }
 }
+
+/// RFC-0013: an element move of `sort_by` has no bounds check when MIR proved its indices, and
+/// both checks otherwise.
+#[test]
+fn sort_moves_are_checked_unless_proven_in_bounds() {
+    let source = SourceFile::new(
+        "sort_moves.avo",
+        "struct Rec {
+    key: i64
+}
+
+pub fn sort(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| a.key < b.key)
+}
+",
+    );
+    let parsed = avocet_parser::parse(&source);
+    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+    let mut mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program).program;
+    let opts = MlirLowerOptions {
+        module_name: "sort_moves".to_string(),
+        include_tests: false,
+    };
+    for (proven, checks) in [(true, 0), (false, 4)] {
+        let blocks = mir.functions.iter_mut().flat_map(|f| &mut f.cfg.blocks);
+        for inst in blocks.flat_map(|block| &mut block.insts) {
+            if let avocet_mir::MirInst::ListMove { in_bounds, .. } = inst {
+                assert!(*in_bounds, "MIR proves the moves");
+                *in_bounds = proven;
+            }
+        }
+        let release = prepare_native_release(&mir, &opts).unwrap();
+        let ir = native_release_ir(&release).unwrap();
+        verify_llvm_ir(&ir).unwrap();
+        assert_eq!(count_lines(&ir, "%move_dst_data", "= load ptr"), 2, "{ir}");
+        assert_eq!(
+            count_lines(&ir, "%move_bounds", "= icmp ult i64"),
+            checks,
+            "{ir}"
+        );
+    }
+}
+
+/// The lines of `ir` that define a value whose name starts with `name` by `operation`.
+fn count_lines(ir: &str, name: &str, operation: &str) -> usize {
+    ir.lines()
+        .filter(|line| line.trim_start().starts_with(name) && line.contains(operation))
+        .count()
+}

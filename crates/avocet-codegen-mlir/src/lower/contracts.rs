@@ -44,6 +44,7 @@ impl FnLowerer<'_> {
                         cond: cond_v.clone(),
                         contract_kind: "requires".to_string(),
                         expr_text: condition.to_string(),
+                        site: None,
                     });
                 }
                 // `contract_opt` reads an assumption as a fact about the whole
@@ -62,6 +63,7 @@ impl FnLowerer<'_> {
                     cond: cond_v,
                     contract_kind: "ensures".to_string(),
                     expr_text: condition.to_string(),
+                    site: None,
                 });
             }
             ContractCheckKind::Invariant { struct_name, phase } => {
@@ -69,6 +71,7 @@ impl FnLowerer<'_> {
                     cond: cond_v,
                     contract_kind: format!("invariant:{struct_name}@{phase}"),
                     expr_text: condition.to_string(),
+                    site: None,
                 });
             }
             ContractCheckKind::Assert => {
@@ -76,6 +79,7 @@ impl FnLowerer<'_> {
                     cond: cond_v,
                     contract_kind: "assert".to_string(),
                     expr_text: condition.to_string(),
+                    site: None,
                 });
             }
         }

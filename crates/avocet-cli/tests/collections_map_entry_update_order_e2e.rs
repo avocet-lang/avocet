@@ -64,6 +64,29 @@ fn key(m: mut {str: R}) -> str {
 fn show(t: str, r: R) {
     println("{t} {r.n} {r.k} {r.tags.join(",")}")
 }
+fn drop_count(m: mut {str: i64}) -> i64 {
+    let gone = m.remove("a")
+    assert not m.contains("a")
+    return 10
+}
+fn drop_name(m: mut {str: str}) -> str {
+    let gone = m.remove("a")
+    assert not m.contains("a")
+    return "!"
+}
+// An entry that is itself the target is inserted again, as a plain assignment does.
+fn removed_entries() {
+    let mut m = {"a": 1, "b": 2}
+    let shared = m
+    m["a"] += drop_count(m)
+    println("reinsert {m["a"]} {m["b"]} {m.len} {shared["a"]} {shared.len}")
+    m["a"] = drop_count(m)
+    println("reinsert {m["a"]} {m["b"]} {m.len}")
+    let mut names = {"a": "n{m.len}", "b": "k"}
+    let kept = names
+    names["a"] += drop_name(names)
+    println("reinsert {names["a"]} {names["b"]} {names.len} {kept["a"]} {kept.len}")
+}
 fn cases() -> i64 {
     let mut m = fresh()
     let shared = m
@@ -106,6 +129,7 @@ fn cases() -> i64 {
     let mut b = Box { name: "b", m: fresh() }
     b.update()
     println("self {b.m["a"].n} {b.m["a"].k}")
+    removed_entries()
     return 1
 }
 "#;
@@ -126,6 +150,9 @@ const EXPECTED: &[&str] = &[
     "leaf 40 41 1",
     "invariant 3 9",
     "self 10 70",
+    "reinsert 11 2 2 1 2",
+    "reinsert 10 2 2",
+    "reinsert n2! k 2 n2 2",
     "1",
 ];
 

@@ -211,6 +211,7 @@ fn emit_non_assign_inst<'a>(
             src,
             src_index,
             site,
+            in_bounds,
             ..
         } => {
             let (dst_list, _) = places::eval_place(builder, config, refs, bindings, strings, dst)?;
@@ -219,7 +220,10 @@ fn emit_non_assign_inst<'a>(
                 places::eval_op(builder, config, refs, bindings, strings, dst_index)?;
             let (src_idx, _) =
                 places::eval_op(builder, config, refs, bindings, strings, src_index)?;
-            for (list, index) in [(dst_list, dst_idx), (src_list, src_idx)] {
+            let checked = [(dst_list, dst_idx), (src_list, src_idx)]
+                .into_iter()
+                .filter(|_| !in_bounds);
+            for (list, index) in checked {
                 let len_ptr = builder
                     .ins()
                     .iadd_imm(list, avocet_rt::AVOCET_LIST_LEN_OFFSET as i64);

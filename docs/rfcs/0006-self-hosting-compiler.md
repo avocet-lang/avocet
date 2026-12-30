@@ -1,6 +1,6 @@
 # RFC-0006: 셀프 호스팅 컴파일러
 
-- **상태**: Draft
+- **상태**: Withdrawn (2026-12-30) · 별도 프로젝트 [Avo](https://github.com/avocet-lang/avo)로 시작해 이 저장소의 제안에서 철회했다. 아래 본문은 철회 당시의 기록이며 이 저장소의 계획이 아니다. 셀프 호스팅과 무관한 작업은 [따로 옮겼다](#철회에-따른-작업-이관).
 - **관련 크레이트**: 컴파일러 전체
 - **로드맵**: [별도 프로젝트](../roadmap/roadmap-1.md#별도-프로젝트)
 
@@ -45,3 +45,26 @@
 - Rust 구현을 유지하는 Stage 1의 지원 기간과 Stage 2/3 부트스트랩의 재현성 범위를 정한다.
 - 백엔드 라이브러리 경계, 컴파일러 저장소 구조, CI 실행 자원과 크로스 플랫폼 지원 범위를 정한다.
 - 단계별 성공 기준을 측정 가능하게 정의하고, 미달 시 진행·중단 판단 규칙을 둔다.
+
+## 철회에 따른 작업 이관
+
+2026-12-30에 정리했다. 진행 상태는 각 링크에서 관리한다.
+
+| 이 RFC의 작업 | 옮긴 곳 |
+| --- | --- |
+| 컴파일러 포팅과 부트스트랩(Week 85–90) | [Avo](https://github.com/avocet-lang/avo) |
+| REL-2 결과와 미달 사유 공개, CPU·WASM·GPU 최종 벤치마크 | [비교 벤치마크 보고서](../hotfix/2026-12-30-benchmark-comparison-report.md) |
+| `parser_scan` 목표 미달 | [`parser_scan` 성능](../hotfix/2026-12-30-parser-scan-performance.md) |
+| `tree_update` 목표 미달 | [레코드 재사용 갱신 성능](../hotfix/2026-12-27-fbip-tree-update-performance.md) |
+| `sort_bench` 목표 미달, `numeric_loop` 재현성 | 등록하지 않음. [로컬 테스트 보고서](../reports/local-tests/latest.md)에서 둘 다 90% 이상 |
+| GPU-5 CUDA DLPack 왕복 | [CUDA DLPack 왕복 검증](../hotfix/2026-12-26-cuda-dlpack-roundtrip.md) |
+| AI 자가 치유율 벤치마크 | [현재 명세 LLM 자가 치유율](../hotfix/2026-12-26-llm-self-healing-remeasurement.md) |
+| 문서의 코드 블록 자동 검증 | 명세는 [완료](../hotfix/completed/2026-12-26-spec-code-block-check.md), 가이드는 [가이드 코드 블록 검사](../hotfix/2026-12-30-guide-code-block-check.md) |
+| 마이그레이션 가이드 | [Python·Rust·C 이전 가이드](../hotfix/2026-12-30-migration-guides.md) |
+| Homebrew, WinGet, Cargo 배포 | [Homebrew](../hotfix/2026-12-26-homebrew-distribution.md), [WinGet](../hotfix/2026-12-26-winget-distribution.md), [Cargo](../hotfix/2026-12-26-cargo-distribution.md) |
+| Docker 이미지, 에디터 마켓플레이스 | [Docker 이미지](../hotfix/2026-12-30-docker-image.md), [에디터 확장 배포](../hotfix/2026-12-30-editor-extension-marketplace.md) |
+| SBOM과 라이선스 감사 | [릴리스 파일의 라이선스와 SBOM](../hotfix/2026-12-30-release-licenses-and-sbom.md) |
+| 바이너리 서명 | [릴리스 파일의 코드 서명](../hotfix/2026-12-30-release-code-signing.md) |
+| 공식 웹사이트 | [공식 웹사이트](../hotfix/2026-12-30-official-website.md) |
+| 명세 v1.0 확정 | [1.0 로드맵](../roadmap/roadmap-1.md#minor-버전별-목표) |
+| GitHub Releases, SHA-256 체크섬, 튜토리얼, `llms.txt` 생성, `v0.1.0` 공개 | 완료. 등록하지 않음 |

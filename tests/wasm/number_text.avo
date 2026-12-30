@@ -1,0 +1,118 @@
+// The text of `f32`, `f64` and `u64` values (RFC-0022): WASM prints what native code prints.
+struct Sample {
+    small: f32
+    value: f64
+    count: u64
+}
+
+fn scaled(value: f64, power: i64) -> f64 {
+    let mut result = value
+    for _ in 0..power.abs() {
+        if power < 0 {
+            result /= 2.0
+        } else {
+            result *= 2.0
+        }
+    }
+    return result
+}
+
+fn show(value: f64) {
+    println("{value} {f32(value)} {value.to_fixed(0)} {value.to_fixed(1)} {value.to_fixed(17)}")
+}
+
+fn special_values() {
+    let zero = 0.0
+    let nan = zero / zero
+    let infinity = 1.0 / zero
+    for value in [zero, -0.0, nan, -nan, infinity, -infinity] {
+        show(value)
+        println(value)
+        print(f32(value))
+        println(" {value.to_str()} {f32(value).to_str()} {f32(value).to_fixed(2)}")
+    }
+}
+
+fn limits() {
+    // The largest and smallest values, neighbors of powers of two, and long integers.
+    for value in [
+        1.7976931348623157e308,
+        2.2250738585072014e-308,
+        2.225073858507201e-308,
+        5e-324,
+        3.4028234663852886e38,
+        1.401298464324817e-45,
+        9007199254740991.0,
+        9007199254740993.0,
+        1152921504606846976.0,
+        1e21,
+        1e22,
+        1e23,
+        0.1,
+        0.3,
+        1.0,
+        100.0,
+        123456.789,
+        3.0e-5,
+    ] {
+        show(value)
+        show(-value)
+    }
+}
+
+fn rounding() {
+    // Halfway cases go to the even digit; a carry adds a digit.
+    for value in [0.5, 1.5, 2.5, 0.25, 0.125, 0.375, 0.05, 0.95, 9.5, 99.5, 999.96, 0.004, -0.001] {
+        println("{value.to_fixed(0)} {value.to_fixed(1)} {value.to_fixed(2)} {value.to_fixed(3)}")
+    }
+    // The number of digits is limited to 0 to 17.
+    for digits in [-9223372036854775807 - 1, -1, 0, 16, 17, 18, 9223372036854775807] {
+        println((2.0 / 3.0).to_fixed(digits))
+    }
+}
+
+fn unsigned() {
+    for value in [u64(0), u64(9), u64(10), u64(9223372036854775807), 18446744073709551615] {
+        println(value)
+        print(value)
+        println(" {value} {value.to_str()} {value.to_str().len}")
+    }
+}
+
+fn places() {
+    let sample = Sample { small: f32(0.1), value: 2.675, count: 18446744073709551615 }
+    println("{sample.small} {sample.value} {sample.count}")
+    println(sample.value.to_fixed(2) + sample.count.to_str() + sample.small.to_fixed(4))
+    let values = [1.25, 2.5]
+    println(values[1].to_fixed(1) + values.map(|v| v.to_str()).join(";"))
+    let counts = {"a": u64(18446744073709551614)}
+    println(counts["a"].to_str())
+    let mut text = ""
+    for i in 0..3 {
+        text += (f64(i) / 4.0).to_fixed(2)
+        text += "{f64(i) / 4.0}"
+    }
+    println(text)
+}
+
+// Mantissas and exponents spread over the whole range.
+fn spread() {
+    let mut seed = 20221
+    for i in 0..600 {
+        seed = seed * 48271 % 2147483647
+        let high = seed
+        seed = seed * 48271 % 2147483647
+        let value = scaled(f64(high) * 2147483648.0 + f64(seed), i * 37 % 2090 - 1130)
+        println("{value} {f32(value)} {value.to_fixed(i % 18)}")
+        println("{f64(seed % 1000000) / 1000.0} {(f64(seed % 4096) / 64.0).to_fixed(i % 6)}")
+    }
+}
+
+pub fn main() {
+    special_values()
+    limits()
+    rounding()
+    unsigned()
+    places()
+    spread()
+}

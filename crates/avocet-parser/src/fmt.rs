@@ -170,6 +170,8 @@ struct Formatter<'a> {
     /// Inside a condition or another expression that a block follows, where the parser reads the
     /// brace of a struct literal without parentheses as that block.
     before_block: bool,
+    /// Where that expression starts in the output. The parser reads a brace there as the block.
+    header_start: usize,
 }
 
 impl Formatter<'_> {
@@ -187,6 +189,7 @@ impl Formatter<'_> {
             trailing_comments: Vec::new(),
             in_string: false,
             before_block: false,
+            header_start: 0,
         }
     }
 
@@ -1333,15 +1336,25 @@ impl Formatter<'_> {
 
     /// Runs `write` with [`Self::before_block`] set to `before_block`.
     fn fmt_before_block(&mut self, before_block: bool, write: impl FnOnce(&mut Self)) {
-        let outer = std::mem::replace(&mut self.before_block, before_block);
+        let outer = (self.before_block, self.header_start);
+        if before_block {
+            self.header_start = self.out.len();
+        }
+        self.before_block = before_block;
         write(self);
-        self.before_block = outer;
+        (self.before_block, self.header_start) = outer;
     }
 
     fn fmt_expr(&mut self, expr: &Expr) {
         // Delimiters, closures and match arms allow struct literals again.
         if self.before_block {
+            let starts_header = self.out.len() == self.header_start;
             match &expr.kind {
+                ExprKind::MapLit(_) | ExprKind::Block(_) if starts_header => {
+                    self.push_char('(');
+                    self.fmt_before_block(false, |f| f.fmt_expr(expr));
+                    return self.push_char(')');
+                }
                 ExprKind::StructLit { .. } => {
                     self.push_char('(');
                     self.fmt_before_block(false, |f| f.fmt_expr(expr));
@@ -1471,19 +1484,12 @@ impl Formatter<'_> {
                 }
             }
             ExprKind::Range { start, end, step } => {
-                let left_parens = expr_prec(start) < 56;
-                if left_parens {
-                    self.push_char('(');
-                }
-                self.fmt_expr(start);
-                if left_parens {
-                    self.push_char(')');
-                }
+                self.fmt_range_bound(start);
                 self.push("..");
-                self.fmt_expr(end);
+                self.fmt_range_bound(end);
                 if let Some(step) = step {
                     self.push(" by ");
-                    self.fmt_expr(step);
+                    self.fmt_range_bound(step);
                 }
             }
             ExprKind::Call {
@@ -1606,6 +1612,18 @@ impl Formatter<'_> {
                 }
             }
             ExprKind::Error => self.push("<error>"),
+        }
+    }
+
+    /// A bound or step of a range. `..` binds more tightly than some binary operators.
+    fn fmt_range_bound(&mut self, bound: &Expr) {
+        let parens = expr_prec(bound) <= 56;
+        if parens {
+            self.push_char('(');
+        }
+        self.fmt_expr(bound);
+        if parens {
+            self.push_char(')');
         }
     }
 

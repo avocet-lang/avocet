@@ -50,7 +50,7 @@
 - [ ] LANG-1, LANG-3~6: 맵 조작과 순회, 리스트 조작, 수학 함수, 범위 반복과 컴파일 타임 Attribute의 범위 및 규칙을 확정하고 구현한다. LANG-6 중 구조적 동등 비교는 0.1.7로 옮겼다.
 - [ ] LANG-7의 공통 값 계약, 런타임과 Cranelift 연결(w2~w3)을 마친다. 공통 Map 구현과 LLVM 통합은 0.1.5에서 진행한다.
 - [ ] 0.1.4는 v0.1.3 대비 Map 삽입·조회 성능이 저하된 상태(정수 키 +70~74%, 문자열 키 +24~42%)를 알려진 문제로 명시하고, 해소는 0.1.5에서 한다.
-- [ ] LANG-2 (`break`·`continue`)는 [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)에 따라 보류한다. 함수형 반복 연산 대안은 [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) 검토 후 범위와 버전을 정한다.
+- LANG-2 (`break`·`continue`)는 이 버전에서 구현하지 않았고 [ADR-0032](../adr/0032-sequential-collection-operations.md)에 따라 계속 보류한다.
 - 근거: [주간 일정](schedule-0.1.4.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [ADR-0018](../adr/0018-generic-map-value-storage.md), [Map 값 저장 설계](../design/memory/generic-map-value-storage.md), [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md).
 
 ### 0.1.5 — 공통 Map 구현
@@ -96,8 +96,10 @@
 - [ ] 개발 트리의 링커가 빌드 프로필로 런타임을 고른다(`TOOL-1`·`TOOL-2` 측정의 선행 작업).
 - [x] [RFC-0030](../rfcs/0030-contract-clause-calls.md)에 따라 계약식에서 순수한 내장 연산과 부작용 없는 함수의 호출을 [지원한다](../hotfix/completed/2026-12-26-contract-clause-calls.md).
 - [x] [RFC-0028](../rfcs/0028-struct-field-visibility.md)에 따라 다른 모듈의 비공개 구조체 필드 접근을 [거부한다](../design/frontend/struct-field-visibility.md).
+- [x] [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md)에서 정한 리스트 연산의 평가 순서와 조기 종료 계약을 모든 백엔드의 [회귀 테스트](../../crates/avocet-cli/tests/language_list_evaluation_e2e.rs)로 검증한다(`LANG-8`).
+- [x] 같은 RFC에 따라 인라인 클로저의 `return`을 클로저 값과 같게 [지원한다](../../crates/avocet-cli/tests/language_closure_return_e2e.rs)(`LANG-9`).
 - 작업 순서: TOOL-5 → TOOL-1·TOOL-2 → TOOL-3 → 릴리스 검증. 체크섬 수정도 릴리스 검증보다 먼저 끝낸다.
-- 근거: [TOOL-1~3·TOOL-5](#작업-정의-및-완료-조건).
+- 근거: [TOOL-1~3·TOOL-5·LANG-8·LANG-9](#작업-정의-및-완료-조건).
 - 구현 계획과 검증 기준: [0.1.8 일정](schedule-0.1.8.md) 및 [패키지 관리자 설계](../design/tooling/package-manager.md).
 
 ### 0.1.9 — 패키지 C 커널의 텐서 접근
@@ -152,12 +154,14 @@
 | PERF-6 | 0.1.3 | `sort_bench`가 C의 90% 이상, `record_sort`가 Rust의 2배 이내다. 미달은 기술 부채에 남긴다. |
 | PERF-7 | 0.1.3 | 릴리스 간 언어 기능 벤치마크를 같은 절차로 비교한다. |
 | LANG-1 | 0.1.4 | 맵 포함 확인·안전 조회·삭제·키 목록·순회를 추가한다. 순서, 순회 중 변경, 없는 키의 결과를 정한다. |
-| LANG-2 | 보류 | `break`·`continue` 도입을 보류한다. 대안은 RFC-0017 검토 후 결정한다. |
+| LANG-2 | 보류 | `break`·`continue` 도입을 보류한다. 이유는 우선순위와 구현·검증 비용이며, 다시 검토할 조건은 [ADR-0032](../adr/0032-sequential-collection-operations.md)에 있다. |
 | LANG-3 | 0.1.4 | 리스트 `pop`, `insert`, `remove`, `clear`를 추가하고 빈 리스트와 범위 초과 결과를 정한다. |
 | LANG-4 | 0.1.4 | 수학 연산자와 메서드를 추가하고 우선순위, 결합 방향, 지원 타입과 시프트 범위를 정한다. |
 | LANG-5 | 0.1.4 | 정수 범위 반복과 `enumerate`의 범위 및 동작을 정한다. |
 | LANG-6 | 0.1.4, 0.1.7 | 선언 Attribute(`@inline`, `@deprecated`, `@experimental`)는 0.1.4, 구조적 동등 비교는 0.1.7에 추가한다. Attribute의 적용 대상·인자·진단은 [RFC-0020](../rfcs/0020-language-attributes.md)이 정하며 조건부 컴파일은 제외한다. 구조적 동등 비교는 [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 Verification, 실제 LLVM 선택과 WASM 지원 범위를 검증한다. |
 | LANG-7 | 0.1.5 | 범용 맵 저장을 구현한다. RFC-0008 검증 행렬, 실제 LLVM 혼합 실행과 엄격 할당 감사를 통과한다. |
+| LANG-8 | 0.1.8 | 리스트 연산이 [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md#verification)의 평가 계약을 지키는지 JIT·Debug·LLVM Release·WASM 회귀 테스트로 검증한다. 인라인 클로저의 `mut` 변수 변경과 [`await`](../../crates/avocet-cli/tests/async_inline_closure_await_e2e.rs)(검증 완료)를 포함한다. |
+| LANG-9 | 0.1.8 | 인라인 클로저의 `return`이 [클로저의 현재 호출만 끝낸다](../rfcs/0017-functional-iteration-and-early-termination.md#클로저의-return). 인라인 클로저의 `?`는 `E4015`를 유지한다. 클로저 값과 결과가 같고 모든 백엔드에서 `defer`와 소유권 정리를 검증한다. 영문·한국어 명세의 `E4015` 규칙을 함께 고친다. |
 | TOOL-1 | 0.1.8 | `println`만 사용하는 실행 파일이 1 MB 이하가 되도록 미사용 런타임을 제외한다. |
 | TOOL-2 | 0.1.8 | 작은 파일의 Debug 빌드 링크 시간이 150 ms 이하가 되도록 개선한다. |
 | TOOL-3 | 0.1.8 | 일반 CI에서 배포 패키지 스모크 검사를 수행한다. |

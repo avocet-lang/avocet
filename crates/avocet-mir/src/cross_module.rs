@@ -10,6 +10,7 @@
 //! may be lowered before the instance exists, and an unknown callee is treated as borrowing every
 //! argument, so both sides agree on the calling convention without another pass.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 
 use avocet_hir::{
@@ -17,12 +18,45 @@ use avocet_hir::{
     invariant_fn,
 };
 
+use crate::cfg::ParamOwnership;
 use crate::invariants::{GenericRecords, type_args};
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirImplFn, MirProgram, MirStmt, MirStringPart,
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirImplFn, MirProgram, MirStmt, MirStringPart,
 };
 use crate::monomorph::{EndlessInstances, exceeds_limits};
 use crate::mvs::trait_method_name;
+
+/// How many times a driver lowers a project's modules again for the instances they request of
+/// each other. Instances can request further instances: `E4031` stops those whose types grow
+/// without end, and this bounds everything else.
+pub const MAX_GENERIC_ROUNDS: usize = 256;
+
+/// The ownership of the parameters of other modules' functions and methods, by the name that a
+/// call spells: `module.function` or `module.Type::method`.
+pub type ImportedModes = HashMap<String, Vec<ParamOwnership>>;
+
+/// The [`ImportedModes`] that `program`, the lowered `module`, gives the modules that use it.
+/// Instances of generic functions are among them, but always borrow (see the module docs).
+pub fn export_param_modes(module: &str, program: &MirProgram) -> ImportedModes {
+    let modes = |f: &MirFn| f.cfg.params.iter().map(|p| p.ownership).collect();
+    let callable = |f: &MirFn| f.sig.is_pub && f.sig.generic_params.is_empty();
+    let functions = program
+        .functions
+        .iter()
+        .filter(|f| callable(f))
+        .map(|f| (format!("{module}.{}", f.sig.name), modes(f)));
+    let methods = program
+        .impls
+        .iter()
+        .filter(|imp| imp.generic_params.is_empty())
+        .filter_map(|imp| Some((imp, imp.target_type.named_type_name()?)))
+        .filter(|(_, ty)| !ty.contains('.'))
+        .flat_map(|(imp, ty)| {
+            let methods = imp.methods.iter().filter(|m| callable(m));
+            methods.map(move |m| (format!("{module}.{ty}::{}", m.sig.name), modes(m)))
+        });
+    functions.chain(methods).collect()
+}
 
 /// A concrete instance of a generic function that another module calls.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -75,15 +109,16 @@ pub struct CrossModuleGenerics {
 impl CrossModuleGenerics {
     /// Collects the generic exports of every module in `exports` and the definitions `instances`
     /// need from modules other than `module`.
-    pub fn new(
+    pub fn new<E: Borrow<ModuleExport>>(
         module: &str,
-        exports: &HashMap<String, ModuleExport>,
+        exports: &HashMap<String, E>,
         instances: Vec<GenericInstance>,
     ) -> Self {
         let mut imported = HashMap::new();
         let mut imported_methods = HashMap::new();
         let mut module_types = HashMap::new();
         for (name, export) in exports {
+            let export = export.borrow();
             let types: HashSet<String> = export
                 .structs
                 .keys()
@@ -138,10 +173,10 @@ impl CrossModuleGenerics {
         cx
     }
 
-    fn collect_impl_fns(&mut self, exports: &HashMap<String, ModuleExport>) {
+    fn collect_impl_fns<E: Borrow<ModuleExport>>(&mut self, exports: &HashMap<String, E>) {
         let mut found = Vec::new();
         for (name, export) in exports.iter().filter(|(name, _)| **name != self.module) {
-            for m in export.methods_by_type.values().flatten() {
+            for m in export.borrow().methods_by_type.values().flatten() {
                 if let (Some(function), Some(trait_name)) = (&m.function, &m.trait_name) {
                     found.push(MirImplFn {
                         method: trait_method_name(name, trait_name, &m.sig.name),
@@ -169,7 +204,7 @@ impl CrossModuleGenerics {
 
     /// Adds the qualified definitions of other modules' types that the instances mention,
     /// following their fields and payloads.
-    fn collect_foreign_types(&mut self, exports: &HashMap<String, ModuleExport>) {
+    fn collect_foreign_types<E: Borrow<ModuleExport>>(&mut self, exports: &HashMap<String, E>) {
         let mut pending: Vec<Ty> = self
             .instances
             .iter()
@@ -189,7 +224,7 @@ impl CrossModuleGenerics {
                 if module == self.module {
                     continue;
                 }
-                let Some(export) = exports.get(module) else {
+                let Some(export) = exports.get(module).map(Borrow::borrow) else {
                     continue;
                 };
                 if let Some((_, s)) = export.structs.get(name) {

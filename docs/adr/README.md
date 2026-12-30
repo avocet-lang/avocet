@@ -20,7 +20,7 @@
 | [0014](0014-list-index-write-bounds.md) | 리스트 읽기와 쓰기에 같은 범위 실패 계약을 적용한다 |
 | [0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 모듈별 네이티브 선택 요약을 재사용한다 |
 | [0016](0016-mcp-project-index-cache.md) | MCP 프로젝트 인덱스 의존성 입력을 서버 수명 안에서 재사용한다 |
-| [0017](0017-defer-lang-2-until-iteration-rfc-review.md) | RFC-0017 검토까지 LANG-2를 보류한다 (검토 중) |
+| [0017](0017-defer-lang-2-until-iteration-rfc-review.md) | RFC-0017 검토까지 LANG-2를 보류한다 ([0032](0032-sequential-collection-operations.md)로 대체) |
 | [0018](0018-generic-map-value-storage.md) | Map 값은 공통 descriptor와 typed 소유권 계약으로 저장한다 |
 | [0019](0019-common-iteration-semantics.md) | IterationPlan으로 반복 의미와 소유권을 통일한다 |
 | [0020](0020-language-attributes.md) | 선언 Attribute는 닫힌 built-in 집합과 공통 검증으로 도입한다 |
@@ -35,3 +35,5 @@
 | [0029](0029-associated-function-calls.md) | 사용자 타입의 연관 함수를 타입 이름으로 호출한다 |
 | [0030](0030-trait-contract-inheritance.md) | 트레이트 메서드의 계약을 구현 메서드가 물려받는다 |
 | [0031](0031-struct-field-visibility.md) | 구조체의 비공개 필드는 정의 모듈에서만 접근한다 |
+| [0032](0032-sequential-collection-operations.md) | 리스트 연산은 즉시 평가하고 순차로 실행하며 LANG-2를 계속 보류한다 |
+| [0033](0033-numeric-semantics.md) | 수치 연산의 결과와 트랩을 모든 백엔드에서 같게 정한다 |

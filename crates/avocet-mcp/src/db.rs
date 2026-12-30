@@ -3,11 +3,15 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use avocet_diag::{Diagnostic, SourceFile};
+use avocet_codegen_cranelift::{NativeExport, NativeInterface, TestRunReport};
+use avocet_diag::{Diagnostic, ErrorCode, Severity, SourceFile};
 use avocet_hir::{
     Definition, HirProgram, ModuleExport, ModuleIndex, ModuleRegistry, build_module_index,
 };
-use avocet_mir::MirProgram;
+use avocet_mir::{
+    CrossModuleGenerics, GenericInstance, ImportedKernelFns, ImportedModes, MAX_GENERIC_ROUNDS,
+    MirProgram,
+};
 use avocet_parser::Item;
 use avocet_pkg::{ResolvedModule, ResolvedPackage, ResolvedWorkspace};
 use salsa::Setter;
@@ -40,7 +44,7 @@ pub struct VirtualDeps {
 pub struct VirtualImport {
     pub written: String,
     pub file: VirtualFile,
-    pub deps: Option<VirtualDeps>,
+    pub deps: VirtualDeps,
 }
 
 pub struct PreparedPackageDeps {
@@ -169,7 +173,7 @@ pub fn prepare_package_deps_all(
                             resolved_imports.push(VirtualImport {
                                 written,
                                 file: dep_file,
-                                deps: Some(dep_deps),
+                                deps: dep_deps,
                             });
                         } else {
                             let reason = format!("Cyclic import of module '{written}'.");
@@ -246,14 +250,25 @@ pub struct AnalyzedFile {
 
 impl Eq for AnalyzedFile {}
 
-/// Memoized output of running `parse -> hir -> mir` on a `VirtualFile`.
-#[derive(Clone, Debug, PartialEq)]
+/// The diagnostics of a check that starts at one [`VirtualFile`]: those of the file, and those
+/// that its use of other modules' generic functions causes in these modules. A diagnostic that
+/// a check of the other module reports by itself is not among them.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckedFile {
     pub diagnostics: Vec<Diagnostic>,
-    pub mir_program: Option<MirProgram>,
 }
 
 impl Eq for CheckedFile {}
+
+impl CheckedFile {
+    pub fn has_errors(&self) -> bool {
+        has_errors(&self.diagnostics)
+    }
+}
+
+fn has_errors(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics.iter().any(|d| d.severity == Severity::Error)
+}
 
 /// Incremental `salsa` query: parses a [`VirtualFile`] and records its imported module paths.
 #[salsa::tracked]
@@ -285,23 +300,7 @@ pub fn parse_virtual_file(db: &dyn salsa::Database, file: VirtualFile) -> Parsed
 /// Incremental `salsa` early-cutoff query: extracts a span-free [`ModuleExport`] for downstream
 /// virtual buffers that `use` this module.
 #[salsa::tracked]
-pub fn export_virtual_file(db: &dyn salsa::Database, file: VirtualFile) -> Arc<ModuleExport> {
-    let mut export = standalone_export(db, file);
-    export.strip_spans();
-    Arc::new(export)
-}
-
-fn standalone_export(db: &dyn salsa::Database, file: VirtualFile) -> ModuleExport {
-    let parsed = parse_virtual_file(db, file);
-    let path = file.path(db).clone();
-    let mod_name = file.module(db).clone();
-    let source = SourceFile::new(path, file.text(db).clone());
-    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
-    ModuleExport::from_hir(mod_name, &hir.program)
-}
-
-#[salsa::tracked]
-fn export_package_module(
+fn export_module(
     db: &dyn salsa::Database,
     file: VirtualFile,
     deps: VirtualDeps,
@@ -369,21 +368,15 @@ pub fn definition_sites(
 fn export_for_import(
     db: &dyn salsa::Database,
     file: VirtualFile,
-    deps: Option<VirtualDeps>,
+    deps: VirtualDeps,
     keep_spans: bool,
 ) -> ModuleExport {
-    let mut export = match (deps, keep_spans) {
-        (Some(deps), true) => ModuleExport::from_hir(
-            file.module(db).clone(),
-            &analyze_virtual_file(db, file, deps).hir_program,
-        ),
-        (None, true) => standalone_export(db, file),
-        (Some(deps), false) => (*export_package_module(db, file, deps)).clone(),
-        (None, false) => (*export_virtual_file(db, file)).clone(),
-    };
-    if keep_spans {
-        export.retain_definition_spans();
+    if !keep_spans {
+        return (*export_module(db, file, deps)).clone();
     }
+    let analyzed = analyze_virtual_file(db, file, deps);
+    let mut export = ModuleExport::from_hir(file.module(db).clone(), &analyzed.hir_program);
+    export.retain_definition_spans();
     export
 }
 
@@ -410,9 +403,7 @@ fn import_registry(
         if visited.insert(dep.file) {
             let export = export_for_import(db, dep.file, dep.deps, keep_spans);
             registry.register(export);
-            if let Some(sub_deps) = dep.deps {
-                transitive.push(sub_deps);
-            }
+            transitive.push(dep.deps);
         }
     }
     // Walk transitive imports so indirectly reached types keep their fields, methods, enums,
@@ -422,351 +413,532 @@ fn import_registry(
             if visited.insert(dep.file) {
                 let export = export_for_import(db, dep.file, dep.deps, keep_spans);
                 registry.register(export);
-                if let Some(next_deps) = dep.deps {
-                    transitive.push(next_deps);
-                }
+                transitive.push(dep.deps);
             }
         }
     }
     Some(registry)
 }
 
+/// A file and the files it reaches through `use`, dependencies first and `file` last.
 #[salsa::tracked]
-fn export_standalone_kernel_fns(
-    db: &dyn salsa::Database,
-    file: VirtualFile,
-) -> Arc<avocet_mir::ImportedKernelFns> {
-    let parsed = parse_virtual_file(db, file);
-    if !parsed.diagnostics.is_empty() {
-        return Arc::new(avocet_mir::ImportedKernelFns::new());
-    }
-    let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
-    let mir = avocet_mir::lower_and_check(&source, &hir.program);
-    let empty = avocet_mir::ImportedKernelFns::new();
-    Arc::new(avocet_mir::export_kernel_fns(
-        file.module(db),
-        &mir.program,
-        &empty,
-    ))
-}
-
-#[salsa::tracked]
-fn export_package_kernel_fns(
+pub fn module_closure(
     db: &dyn salsa::Database,
     file: VirtualFile,
     deps: VirtualDeps,
-) -> Arc<avocet_mir::ImportedKernelFns> {
+) -> Arc<Vec<(VirtualFile, VirtualDeps)>> {
+    fn visit(
+        db: &dyn salsa::Database,
+        file: VirtualFile,
+        deps: VirtualDeps,
+        seen: &mut HashSet<VirtualFile>,
+        out: &mut Vec<(VirtualFile, VirtualDeps)>,
+    ) {
+        if seen.insert(file) {
+            for dep in deps.imports(db) {
+                visit(db, dep.file, dep.deps, seen, out);
+            }
+            out.push((file, deps));
+        }
+    }
+    let mut out = Vec::new();
+    visit(db, file, deps, &mut HashSet::new(), &mut out);
+    Arc::new(out)
+}
+
+/// The instances of generic functions that the modules of one program request of each other.
+///
+/// A module is lowered with the instances of its own functions only (see [`own_instances`]).
+/// Most modules have none, so they are lowered once whichever file a check starts from.
+#[salsa::interned]
+struct ProgramInstances<'db> {
+    /// The file whose closure requests the instances. An instance can be for a type that its
+    /// module does not import, whose definition only this closure has. `None` without instances.
+    root: Option<(VirtualFile, VirtualDeps)>,
+    #[return_ref]
+    list: Vec<GenericInstance>,
+    /// An instance still missing after [`MAX_GENERIC_ROUNDS`].
+    #[return_ref]
+    unresolved: Option<GenericInstance>,
+}
+
+fn no_instances(db: &dyn salsa::Database) -> ProgramInstances<'_> {
+    ProgramInstances::new(db, None, Vec::new(), None)
+}
+
+/// The instances in `all` of functions of the modules that `keep` accepts.
+fn filter_instances<'db>(
+    db: &'db dyn salsa::Database,
+    all: ProgramInstances<'db>,
+    keep: impl Fn(&str) -> bool,
+) -> ProgramInstances<'db> {
+    let list: Vec<_> = all
+        .list(db)
+        .iter()
+        .filter(|instance| keep(&instance.module))
+        .cloned()
+        .collect();
+    if list.is_empty() {
+        no_instances(db)
+    } else {
+        ProgramInstances::new(db, all.root(db), list, None)
+    }
+}
+
+/// The instances in `all` that `file` or a module it reaches defines.
+fn closure_instances<'db>(
+    db: &'db dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+    all: ProgramInstances<'db>,
+) -> ProgramInstances<'db> {
+    if all.list(db).is_empty() {
+        return no_instances(db);
+    }
+    let closure = module_closure(db, file, deps);
+    filter_instances(db, all, |module| {
+        closure.iter().any(|(file, _)| file.module(db) == module)
+    })
+}
+
+/// The instances in `all` that lowering `file` reads: those of its own functions, and for a
+/// module with `std.par` kernels, which are expanded with the functions they call, those of
+/// every module it reaches.
+fn own_instances<'db>(
+    db: &'db dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+    all: ProgramInstances<'db>,
+) -> ProgramInstances<'db> {
+    if all.list(db).is_empty() {
+        no_instances(db)
+    } else if has_kernels(db, file, deps) {
+        closure_instances(db, file, deps, all)
+    } else {
+        filter_instances(db, all, |module| file.module(db) == module)
+    }
+}
+
+#[salsa::tracked]
+fn has_kernels(db: &dyn salsa::Database, file: VirtualFile, deps: VirtualDeps) -> bool {
+    avocet_mir::hir_uses_std_par(&analyze_virtual_file(db, file, deps).hir_program)
+}
+
+/// One module of a program, lowered to MIR as the CLI's project build lowers it.
+#[derive(Debug, PartialEq)]
+struct LoweredModule {
+    /// The diagnostics of the MIR passes.
+    diagnostics: Vec<Diagnostic>,
+    program: MirProgram,
+    /// The instances of other modules' generic functions that the module calls.
+    requests: Vec<GenericInstance>,
+}
+
+impl Eq for LoweredModule {}
+
+/// Lowers a module to MIR with `instances` of its generic functions, or returns `None` if it
+/// does not parse.
+///
+/// The database keeps the MIR of a bounded number of modules, because a long session collects
+/// one entry for each set of types that edits use a module's generic functions with.
+#[salsa::tracked(lru = 4096)]
+fn lower_module<'db>(
+    db: &'db dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+    instances: ProgramInstances<'db>,
+) -> Option<Arc<LoweredModule>> {
     let analyzed = analyze_virtual_file(db, file, deps);
     if !analyzed.parse_diagnostics.is_empty() {
-        return Arc::new(avocet_mir::ImportedKernelFns::new());
+        return None;
     }
-    let imported = collect_imported_kernel_fns(db, file, deps);
+    let closure = module_closure(db, file, deps);
+    let (_, dependencies) = closure.split_last().expect("a closure ends with its root");
+    let mut modes = ImportedModes::new();
+    let mut kernels = ImportedKernelFns::new();
+    for &(dep, dep_deps) in dependencies {
+        modes.extend(
+            param_modes(db, dep, dep_deps)
+                .iter()
+                .map(|(name, modes)| (name.clone(), modes.clone())),
+        );
+    }
+    if !dependencies.is_empty() && has_kernels(db, file, deps) {
+        kernels = dependency_kernels(db, dependencies, instances);
+    }
+
+    let module = file.module(db);
+    let (root, root_deps) = instances.root(db).unwrap_or((file, deps));
+    let exports: HashMap<String, Arc<ModuleExport>> = module_closure(db, root, root_deps)
+        .iter()
+        .map(|&(file, deps)| (file.module(db).clone(), export_module(db, file, deps)))
+        .collect();
+    let own = instances.list(db).iter().filter(|i| i.module == *module);
+    let generics = CrossModuleGenerics::new(module, &exports, own.cloned().collect());
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-    let mir = avocet_mir::lower_and_check_with_kernels(&source, &analyzed.hir_program, &imported);
+    let (mir, requests) = avocet_mir::lower_module_with_generics_and_kernels(
+        &source,
+        &analyzed.hir_program,
+        &modes,
+        &generics,
+        &kernels,
+    );
+    Some(Arc::new(LoweredModule {
+        diagnostics: mir.diagnostics,
+        program: mir.program,
+        requests,
+    }))
+}
+
+/// The parameter ownership that callers of a module's functions and methods must follow. An
+/// instance of a generic function always borrows, as a caller assumes of a name it does not
+/// find here, so the result is the same for every set of instances.
+#[salsa::tracked]
+fn param_modes(
+    db: &dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+) -> Arc<ImportedModes> {
+    let lowered = lower_module(db, file, deps, no_instances(db));
+    Arc::new(lowered.map_or_else(ImportedModes::new, |lowered| {
+        avocet_mir::export_param_modes(file.module(db), &lowered.program)
+    }))
+}
+
+/// The bodies of a module's functions that `std.par` kernels of other modules can expand.
+#[salsa::tracked]
+fn export_kernels<'db>(
+    db: &'db dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+    instances: ProgramInstances<'db>,
+) -> Arc<ImportedKernelFns> {
+    let own = own_instances(db, file, deps, instances);
+    let Some(lowered) = lower_module(db, file, deps, own) else {
+        return Arc::default();
+    };
+    let closure = module_closure(db, file, deps);
+    let imported = dependency_kernels(db, &closure[..closure.len() - 1], instances);
     Arc::new(avocet_mir::export_kernel_fns(
         file.module(db),
-        &mir.program,
+        &lowered.program,
         &imported,
     ))
 }
 
-fn collect_imported_kernel_fns(
-    db: &dyn salsa::Database,
-    root: VirtualFile,
-    deps: VirtualDeps,
-) -> avocet_mir::ImportedKernelFns {
-    let mut visited = HashSet::from([root]);
-    let mut out = avocet_mir::ImportedKernelFns::new();
-    for dep in deps.imports(db) {
-        if !visited.insert(dep.file) {
-            continue;
-        }
-        let exported = match dep.deps {
-            Some(sub_deps) => export_package_kernel_fns(db, dep.file, sub_deps),
-            None => export_standalone_kernel_fns(db, dep.file),
-        };
-        out.extend(exported.iter().map(|(k, v)| (k.clone(), v.clone())));
+fn dependency_kernels<'db>(
+    db: &'db dyn salsa::Database,
+    dependencies: &[(VirtualFile, VirtualDeps)],
+    instances: ProgramInstances<'db>,
+) -> ImportedKernelFns {
+    let mut out = ImportedKernelFns::new();
+    for &(file, deps) in dependencies {
+        let kernels = export_kernels(db, file, deps, closure_instances(db, file, deps, instances));
+        out.extend(kernels.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
     out
 }
 
-/// Incremental `salsa` query: re-runs full `parse -> hir -> mir` only when `file` or its
-/// imported modules' exported API surfaces change.
+/// Early-cutoff query for the instances that a module requests of others.
 #[salsa::tracked]
-pub fn check_virtual_file(
+fn instance_requests<'db>(
+    db: &'db dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+    instances: ProgramInstances<'db>,
+) -> Arc<Vec<GenericInstance>> {
+    Arc::new(
+        lower_module(db, file, deps, instances)
+            .map(|lowered| lowered.requests.clone())
+            .unwrap_or_default(),
+    )
+}
+
+/// The instances that the program starting at `file` needs: its modules are lowered until none
+/// requests an instance that it was not lowered with, in the order the CLI finds them.
+#[salsa::tracked]
+fn program_instances<'db>(
+    db: &'db dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+) -> ProgramInstances<'db> {
+    let closure = module_closure(db, file, deps);
+    let mut list: Vec<GenericInstance> = Vec::new();
+    for round in 1.. {
+        let all = ProgramInstances::new(db, Some((file, deps)), list.clone(), None);
+        let mut fresh: Vec<GenericInstance> = Vec::new();
+        for &(module, module_deps) in closure.iter() {
+            let own = own_instances(db, module, module_deps, all);
+            for request in instance_requests(db, module, module_deps, own).iter() {
+                if !list.contains(request) && !fresh.contains(request) {
+                    fresh.push(request.clone());
+                }
+            }
+        }
+        if fresh.is_empty() {
+            return all;
+        }
+        if round == MAX_GENERIC_ROUNDS {
+            let unresolved = fresh.into_iter().next();
+            return ProgramInstances::new(db, Some((file, deps)), list, unresolved);
+        }
+        list.extend(fresh);
+    }
+    unreachable!("the loop returns by its last round")
+}
+
+/// Whether a module has no errors of its own when lowered with `instances`.
+#[salsa::tracked]
+fn module_compiles<'db>(
+    db: &'db dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+    instances: ProgramInstances<'db>,
+) -> bool {
+    let analyzed = analyze_virtual_file(db, file, deps);
+    !has_errors(&analyzed.hir_diagnostics)
+        && lower_module(db, file, deps, instances)
+            .is_some_and(|lowered| !has_errors(&lowered.diagnostics))
+}
+
+/// Checks a file as [`check_virtual_file`] does, without the native selection.
+#[salsa::tracked]
+pub fn check_front_end(
     db: &dyn salsa::Database,
     file: VirtualFile,
     deps: VirtualDeps,
 ) -> CheckedFile {
     let analyzed = analyze_virtual_file(db, file, deps);
     let mut diagnostics = analyzed.parse_diagnostics;
-    let mut mir_program = None;
+    if !diagnostics.is_empty() {
+        return CheckedFile { diagnostics };
+    }
+    let all = program_instances(db, file, deps);
+    diagnostics.extend(analyzed.hir_diagnostics);
+    let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+    // Like `avocet check FILE`, a check of one file takes it as the program's entry.
+    diagnostics.extend(avocet_hir::entry_point_diagnostic(
+        &source,
+        &analyzed.hir_program,
+    ));
+    let own = own_instances(db, file, deps, all);
+    let lowered = lower_module(db, file, deps, own).expect("the file parses");
+    diagnostics.extend(lowered.diagnostics.iter().cloned());
 
-    if diagnostics.is_empty() {
-        diagnostics.extend(analyzed.hir_diagnostics);
-
-        let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-        // Like `avocet check FILE`, a check of one file takes it as the program's entry.
-        diagnostics.extend(avocet_hir::entry_point_diagnostic(
-            &source,
-            &analyzed.hir_program,
-        ));
-        let imported_kernels = if avocet_mir::hir_uses_std_par(&analyzed.hir_program)
-            && !deps.imports(db).is_empty()
+    // Only a module that defines instances is lowered otherwise than by its own check.
+    let mut elsewhere = Vec::new();
+    let closure = module_closure(db, file, deps);
+    for &(dep, dep_deps) in &closure[..closure.len() - 1] {
+        if all.list(db).iter().any(|i| i.module == *dep.module(db))
+            && let Some(lowered) =
+                lower_module(db, dep, dep_deps, own_instances(db, dep, dep_deps, all))
         {
-            collect_imported_kernel_fns(db, file, deps)
-        } else {
-            avocet_mir::ImportedKernelFns::new()
-        };
-        let mir = avocet_mir::lower_and_check_with_kernels(
-            &source,
-            &analyzed.hir_program,
-            &imported_kernels,
-        );
-        diagnostics.extend(mir.diagnostics);
+            elsewhere.extend(lowered.diagnostics.iter().cloned());
+        }
+    }
+    retain_unreported(db, &closure, &mut elsewhere, check_front_end);
+    diagnostics.extend(elsewhere);
+    if let Some(instance) = all.unresolved(db) {
+        diagnostics.push(too_many_rounds(instance));
+    }
+    CheckedFile { diagnostics }
+}
 
+/// Removes the diagnostics that a `check` of a dependency in `closure` reports by itself.
+fn retain_unreported(
+    db: &dyn salsa::Database,
+    closure: &[(VirtualFile, VirtualDeps)],
+    diagnostics: &mut Vec<Diagnostic>,
+    check: impl Fn(&dyn salsa::Database, VirtualFile, VirtualDeps) -> CheckedFile,
+) {
+    for &(dep, dep_deps) in &closure[..closure.len() - 1] {
         if diagnostics.is_empty() {
-            mir_program = Some(mir.program);
+            return;
         }
-    }
-
-    CheckedFile {
-        diagnostics,
-        mir_program,
+        let reported = check(db, dep, dep_deps).diagnostics;
+        diagnostics.retain(|d| !reported.contains(d));
     }
 }
 
-/// Incremental Cranelift preparation for one module. Salsa records the module's MIR query as
-/// the dependency (it holds the values of imported constants), so a module is not prepared
-/// again when its own MIR is unchanged.
-#[salsa::tracked]
-fn prepare_native_module(
-    db: &dyn salsa::Database,
+fn too_many_rounds(instance: &GenericInstance) -> Diagnostic {
+    Diagnostic::builder(
+        ErrorCode::E4031,
+        format!(
+            "Generic functions instantiate each other across modules more than \
+             {MAX_GENERIC_ROUNDS} levels deep; last request: {}.{}.",
+            instance.module, instance.template
+        ),
+    )
+    .build()
+}
+
+/// The MIR of a module after the Cranelift preparation passes.
+#[salsa::tracked(lru = 4096)]
+fn prepare_native_module<'db>(
+    db: &'db dyn salsa::Database,
     file: VirtualFile,
     deps: VirtualDeps,
+    instances: ProgramInstances<'db>,
 ) -> Option<Arc<MirProgram>> {
-    let raw = check_virtual_file(db, file, deps).mir_program?;
-    Some(Arc::new(avocet_codegen_cranelift::prepare_native_mir(&raw)))
+    let lowered = lower_module(db, file, deps, instances)?;
+    Some(Arc::new(avocet_codegen_cranelift::prepare_native_mir(
+        &lowered.program,
+    )))
 }
 
-#[derive(Clone, Debug)]
-struct NativeSelectionModule {
-    module: String,
-    mir: Arc<MirProgram>,
-    exports: HashMap<String, avocet_codegen_cranelift::NativeExport>,
-}
-
-impl PartialEq for NativeSelectionModule {
-    fn eq(&self, other: &Self) -> bool {
-        self.module == other.module
-            && self.exports == other.exports
-            && native_selection_interface_eq(&self.mir, &other.mir)
-    }
-}
-
-impl Eq for NativeSelectionModule {}
-
-/// Compare only dependency data that can affect a downstream module's selection. Function and
-/// method bodies are represented by `exports`; private body edits therefore cut off propagation.
-fn native_selection_interface_eq(a: &MirProgram, b: &MirProgram) -> bool {
-    a.structs == b.structs
-        && a.enums == b.enums
-        && a.imported_structs == b.imported_structs
-        && a.imported_enums == b.imported_enums
-        && a.functions.len() == b.functions.len()
-        && a.functions.iter().zip(&b.functions).all(|(a, b)| {
-            a.sig.name == b.sig.name
-                && a.sig.is_pub == b.sig.is_pub
-                && a.sig.is_synthesized() == b.sig.is_synthesized()
-                && a.sig.generic_params == b.sig.generic_params
-        })
-        && a.impls.len() == b.impls.len()
-        && a.impls.iter().zip(&b.impls).all(|(a, b)| {
-            a.generic_params == b.generic_params
-                && a.target_type == b.target_type
-                && a.methods.len() == b.methods.len()
-                && a.methods.iter().zip(&b.methods).all(|(a, b)| {
-                    a.sig.name == b.sig.name
-                        && a.sig.is_pub == b.sig.is_pub
-                        && a.sig.generic_params == b.sig.generic_params
-                        && a.sig.return_type == b.sig.return_type
-                        && a.sig.params.len() == b.sig.params.len()
-                        && a.sig.params.iter().zip(&b.sig.params).all(|(a, b)| {
-                            a.name == b.name
-                                && a.is_mut == b.is_mut
-                                && a.is_self == b.is_self
-                                && a.ty == b.ty
-                                && a.has_default == b.has_default
-                        })
-                        && a.cfg.params.iter().map(|p| (&p.ty, p.ownership)).eq(b
-                            .cfg
-                            .params
-                            .iter()
-                            .map(|p| (&p.ty, p.ownership)))
-                })
-        })
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct NativeSelectionSummary {
-    /// Dependency-first transitive closure, including the module described by this summary.
-    modules: Vec<NativeSelectionModule>,
-}
-
-/// Memoizes span-free native exports for a module and its dependency closure. Recursive calls
-/// follow the acyclic import graph, so unchanged dependency summaries remain Salsa cutoffs.
+/// Early-cutoff query for what the native selection of an importer reads from a module besides
+/// its exports. It is asked only of modules that compile.
 #[salsa::tracked]
-fn native_selection_summary(
+fn native_interface(
     db: &dyn salsa::Database,
     file: VirtualFile,
     deps: VirtualDeps,
-) -> Option<Arc<NativeSelectionSummary>> {
-    let mir = prepare_native_module(db, file, deps)?;
-    let mut modules = Vec::new();
-    let mut seen = HashSet::new();
-    for import in deps.imports(db) {
-        let import_deps = import.deps?;
-        let summary = native_selection_summary(db, import.file, import_deps)?;
-        for dependency in &summary.modules {
-            if seen.insert(dependency.module.clone()) {
-                modules.push(dependency.clone());
-            }
-        }
-    }
+) -> Arc<NativeInterface> {
+    let prepared = prepare_native_module(db, file, deps, no_instances(db));
+    Arc::new(NativeInterface::new(&prepared.unwrap_or_default()))
+}
 
-    let dependency_exports = modules
+type NativeExports = HashMap<String, NativeExport>;
+
+#[derive(Debug, Default, PartialEq)]
+struct SelectedModule {
+    exports: NativeExports,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Eq for SelectedModule {}
+
+/// The native exports and the unsupported bodies of a module of a program without generic
+/// bodies, from the interfaces and exports of the modules it reaches.
+#[salsa::tracked]
+fn select_native_module(
+    db: &dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+) -> Arc<SelectedModule> {
+    let Some(mir) = prepare_native_module(db, file, deps, no_instances(db)) else {
+        return Arc::default();
+    };
+    let closure = module_closure(db, file, deps);
+    let dependencies = &closure[..closure.len() - 1];
+    let mut exports = NativeExports::new();
+    let mut interfaces = Vec::with_capacity(dependencies.len());
+    for &(dep, dep_deps) in dependencies {
+        interfaces.push((dep.module(db).as_str(), native_interface(db, dep, dep_deps)));
+        let native = native_exports(db, dep, dep_deps);
+        exports.extend(native.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    let interfaces: Vec<_> = interfaces
         .iter()
-        .flat_map(|module| {
-            module
-                .exports
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-        })
+        .map(|(module, interface)| (*module, interface.as_ref()))
         .collect();
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-    let mut project: Vec<_> = modules
-        .iter()
-        .map(|module| (module.module.as_str(), &source, module.mir.as_ref()))
-        .collect();
-    // Diagnostics are intentionally discarded here: a cached export summary has no source spans.
-    project.push((file.module(db).as_str(), &source, mir.as_ref()));
-    let (exports, _) =
-        avocet_codegen_cranelift::native_module_selection(&project, &dependency_exports);
-    modules.push(NativeSelectionModule {
-        module: file.module(db).clone(),
-        mir,
+    let (exports, diagnostics) = avocet_codegen_cranelift::native_module_selection(
+        &interfaces,
+        &exports,
+        (file.module(db), &source, &mir),
+    );
+    Arc::new(SelectedModule {
         exports,
-    });
-    Some(Arc::new(NativeSelectionSummary { modules }))
+        diagnostics,
+    })
 }
 
-fn full_native_diagnostics(
+/// Early-cutoff query for a module's native exports, which hold no source positions.
+#[salsa::tracked]
+fn native_exports(
     db: &dyn salsa::Database,
-    modules: &[(VirtualFile, VirtualDeps)],
-    root: VirtualFile,
-) -> Option<Vec<Diagnostic>> {
-    let mut raw_project = Vec::with_capacity(modules.len());
-    for &(file, deps) in modules {
-        let program = check_virtual_file(db, file, deps).mir_program?;
-        let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-        raw_project.push((file.module(db).clone(), source, program));
-    }
-    let project: Vec<_> = raw_project
-        .iter()
-        .map(|(name, source, mir)| (name.as_str(), source, mir))
-        .collect();
-    Some(
-        avocet_codegen_cranelift::native_codegen_diagnostics(&project)
-            .into_iter()
-            .filter(|diagnostic| {
-                diagnostic
-                    .spans
-                    .first()
-                    .is_some_and(|span| &span.file == root.path(db))
-            })
-            .collect(),
-    )
+    file: VirtualFile,
+    deps: VirtualDeps,
+) -> Arc<NativeExports> {
+    Arc::new(select_native_module(db, file, deps).exports.clone())
 }
 
-/// Check a dependency-first closure, reporting diagnostics for its final file only.
-/// Keep native selection outside the per-file query since it needs imported bodies.
-pub fn check_native_modules(
+/// Checks a file and the modules it reaches as `avocet check` does, and returns the diagnostics
+/// described at [`CheckedFile`].
+#[salsa::tracked]
+pub fn check_virtual_file(
     db: &dyn salsa::Database,
-    modules: &[(VirtualFile, VirtualDeps)],
+    file: VirtualFile,
+    deps: VirtualDeps,
 ) -> CheckedFile {
-    let &(root, deps) = modules.last().expect("missing root module");
-    let mut checked = check_virtual_file(db, root, deps);
-    let Some(_) = &checked.mir_program else {
+    let mut checked = check_front_end(db, file, deps);
+    if checked.has_errors() {
         return checked;
-    };
-    let mut dependency_summaries = Vec::new();
-    let mut seen = HashSet::new();
-    let mut summary_complete = true;
-    for import in deps.imports(db) {
-        let Some(import_deps) = import.deps else {
-            summary_complete = false;
-            break;
-        };
-        let Some(summary) = native_selection_summary(db, import.file, import_deps) else {
-            summary_complete = false;
-            break;
-        };
-        for module in &summary.modules {
-            if seen.insert(module.module.clone()) {
-                dependency_summaries.push(module.clone());
-            }
-        }
     }
-    if !summary_complete
-        || dependency_summaries.len() + 1 != modules.len()
-        || dependency_summaries
-            .iter()
-            .zip(&modules[..modules.len() - 1])
-            .any(|(summary, (file, _))| summary.module != *file.module(db))
+    let all = program_instances(db, file, deps);
+    let closure = module_closure(db, file, deps);
+    if !closure
+        .iter()
+        .all(|&(file, deps)| module_compiles(db, file, deps, own_instances(db, file, deps, all)))
     {
-        if let Some(diagnostics) = full_native_diagnostics(db, modules, root) {
-            checked.diagnostics.extend(diagnostics);
-        }
         return checked;
     }
-    let mirs: Option<Vec<_>> = modules
+    if !closure
         .iter()
-        .map(|(file, deps)| prepare_native_module(db, *file, *deps))
-        .collect();
-    let Some(mirs) = mirs else {
-        if let Some(diagnostics) = full_native_diagnostics(db, modules, root) {
-            checked.diagnostics.extend(diagnostics);
-        }
+        .any(|&(file, deps)| native_interface(db, file, deps).has_generic_bodies())
+    {
+        let selection = select_native_module(db, file, deps);
+        checked
+            .diagnostics
+            .extend(selection.diagnostics.iter().cloned());
         return checked;
-    };
-    let source_files: Vec<_> = modules
+    }
+
+    // Generic bodies can call the functions of modules that use them, so no order of the
+    // modules puts every callee first: select the whole program.
+    let modules: Vec<_> = closure
         .iter()
-        .map(|(file, _)| SourceFile::new(file.path(db).clone(), file.text(db).clone()))
-        .collect();
-    let project: Vec<_> = modules
-        .iter()
-        .zip(&source_files)
-        .zip(&mirs)
-        .map(|(((file, _), source), mir)| (file.module(db).as_str(), source, mir.as_ref()))
-        .collect();
-    let dependency_exports = dependency_summaries
-        .iter()
-        .flat_map(|module| {
-            module
-                .exports
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
+        .map(|&(file, deps)| {
+            let mir = prepare_native_module(db, file, deps, own_instances(db, file, deps, all));
+            let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+            (file.module(db), source, mir.expect("the module compiles"))
         })
         .collect();
-    let (_, diagnostics) =
-        avocet_codegen_cranelift::native_module_selection(&project, &dependency_exports);
-    checked.diagnostics.extend(
-        diagnostics
-            .into_iter()
-            .filter(|d| d.spans.first().is_some_and(|s| &s.file == root.path(db))),
-    );
+    let modules: Vec<_> = modules
+        .iter()
+        .map(|(module, source, mir)| (module.as_str(), source, mir.as_ref()))
+        .collect();
+    let mut selected = avocet_codegen_cranelift::native_prepared_diagnostics(&modules);
     checked
+        .diagnostics
+        .extend(selected.pop().unwrap_or_default());
+    let mut elsewhere = selected.into_iter().flatten().collect();
+    retain_unreported(db, &closure, &mut elsewhere, check_virtual_file);
+    checked.diagnostics.extend(elsewhere);
+    checked
+}
+
+/// Runs the tests of `file`, and not those of the modules it reaches, in the program that
+/// [`check_front_end`] checked.
+pub fn run_file_tests(
+    db: &dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+    filter: Option<&str>,
+) -> Result<TestRunReport, String> {
+    let all = program_instances(db, file, deps);
+    let mut modules = Vec::new();
+    for &(module, module_deps) in module_closure(db, file, deps).iter() {
+        let own = own_instances(db, module, module_deps, all);
+        let lowered = lower_module(db, module, module_deps, own)
+            .filter(|_| module_compiles(db, module, module_deps, own))
+            .ok_or_else(|| {
+                let (path, root) = (module.path(db), file.path(db));
+                format!("module '{path}' imported by '{root}' does not compile")
+            })?;
+        let mut mir = lowered.program.clone();
+        if module != file {
+            mir.tests.clear();
+        }
+        let source = SourceFile::new(module.path(db).clone(), module.text(db).clone());
+        modules.push((module.module(db).clone(), source, mir));
+    }
+    let modules: Vec<_> = modules
+        .iter()
+        .map(|(name, source, mir)| (name.clone(), source, mir))
+        .collect();
+    avocet_codegen_cranelift::run_project_tests(&modules, filter)
 }
 
 /// Incremental `salsa` query: extracts the memoized [`ModuleIndex`] (symbols, contracts,
@@ -785,3 +957,6 @@ pub fn index_virtual_file(
         avocet_hir::index_module_documentation(&index.module_name, &source, &parsed.program);
     Arc::new(index)
 }
+
+#[cfg(test)]
+mod tests;

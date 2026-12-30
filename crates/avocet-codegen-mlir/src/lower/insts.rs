@@ -9,11 +9,30 @@ use super::layout::int_signed;
 use super::slots::{EntryFrame, place_root_slot};
 use super::{Displaced, FnLowerer, ty_to_mlir};
 use crate::dialect::{MlirAttr, MlirOp, MlirType};
+use crate::trap_site::set_trap_sites;
 
 impl FnLowerer<'_> {
     /// Lowers one MIR instruction. `async_sleep_state` numbers the suspension points of the
     /// whole function.
     pub(super) fn lower_inst(
+        &mut self,
+        cfg: &MirCfgBody,
+        inst: &MirInst,
+        entry_frame: &EntryFrame,
+        async_sleep_state: &mut i64,
+        ops: &mut Vec<MlirOp>,
+    ) {
+        let first = ops.len();
+        self.lower_inst_ops(cfg, inst, entry_frame, async_sleep_state, ops);
+        if let MirInst::Assign { span, .. }
+        | MirInst::CompoundAssign { span, .. }
+        | MirInst::Eval { span, .. } = inst
+        {
+            set_trap_sites(&mut ops[first..], || cfg.source.site(*span));
+        }
+    }
+
+    fn lower_inst_ops(
         &mut self,
         cfg: &MirCfgBody,
         inst: &MirInst,
@@ -46,6 +65,7 @@ impl FnLowerer<'_> {
                 src,
                 src_index,
                 site,
+                in_bounds,
                 span: _,
             } => {
                 let (dst_v, dst_ty) = self.lower_place_read(dst, ops);
@@ -69,8 +89,7 @@ impl FnLowerer<'_> {
                         ("elem_size".to_string(), MlirAttr::Int(8)),
                         ("line".to_string(), MlirAttr::Int(site.0 as i64)),
                         ("col".to_string(), MlirAttr::Int(site.1 as i64)),
-                        ("line".to_string(), MlirAttr::Int(site.0 as i64)),
-                        ("col".to_string(), MlirAttr::Int(site.1 as i64)),
+                        ("in_bounds".to_string(), MlirAttr::Bool(*in_bounds)),
                         ("elem_ty".to_string(), MlirAttr::Str(elem_ty.to_string())),
                     ],
                 });

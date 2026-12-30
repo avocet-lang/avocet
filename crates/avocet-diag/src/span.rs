@@ -9,6 +9,23 @@ pub struct ByteSpan {
     pub end: usize,
 }
 
+#[cfg(test)]
+mod operator_tests {
+    use super::{ByteSpan, SourceFile};
+
+    #[test]
+    fn operator_ignores_nested_and_line_comments() {
+        let text = "a /* << /* << */ */ // <<\n << b";
+        let source = SourceFile::new("test", text);
+        let right = text.rfind('b').unwrap();
+        let operator = text.rfind("<<").unwrap();
+        assert_eq!(
+            source.operator_span(ByteSpan::new(0, 1), ByteSpan::new(right, right + 1), "<<"),
+            Some(ByteSpan::new(operator, operator + 2)),
+        );
+    }
+}
+
 impl ByteSpan {
     pub const fn new(start: usize, end: usize) -> Self {
         Self { start, end }
@@ -65,6 +82,46 @@ impl SourceFile {
         let gap = self.content.get(base.end..index.start)?;
         let start = base.end + gap.find('[')?;
         Some(ByteSpan::new(start, start + 1))
+    }
+
+    /// Locates the operator spelled `operator` between its operands `left` and `right`.
+    pub fn operator_span(
+        &self,
+        left: ByteSpan,
+        right: ByteSpan,
+        operator: &str,
+    ) -> Option<ByteSpan> {
+        let gap = self.content.get(left.end..right.start)?;
+        let bytes = gap.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at..].starts_with(b"//") {
+                at += bytes[at..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .unwrap_or(bytes.len() - at);
+            } else if bytes[at..].starts_with(b"/*") {
+                at += 2;
+                let mut depth = 1;
+                while at < bytes.len() && depth > 0 {
+                    if bytes[at..].starts_with(b"/*") {
+                        depth += 1;
+                        at += 2;
+                    } else if bytes[at..].starts_with(b"*/") {
+                        depth -= 1;
+                        at += 2;
+                    } else {
+                        at += 1;
+                    }
+                }
+            } else if bytes[at..].starts_with(operator.as_bytes()) {
+                let start = left.end + at;
+                return Some(ByteSpan::new(start, start + operator.len()));
+            } else {
+                at += 1;
+            }
+        }
+        None
     }
 
     pub fn new(name: impl Into<String>, content: impl Into<String>) -> Self {

@@ -35,7 +35,7 @@
 
 ## 별도 프로젝트
 
-셀프 호스팅 컴파일러는 언어와 백엔드가 안정된 뒤 별도 프로젝트로 진행한다. 범위와 착수 전에 결정할 내용은 [RFC-0006](../rfcs/0006-self-hosting-compiler.md)에 있다.
+셀프 호스팅 컴파일러는 별도 프로젝트 [Avo](https://github.com/avocet-lang/avo)로 시작했으며 이 로드맵의 범위가 아니다. 이 저장소에 있던 제안은 철회했고 [RFC-0006](../rfcs/0006-self-hosting-compiler.md)에 기록으로 남긴다.
 
 ## 버전 규칙
 

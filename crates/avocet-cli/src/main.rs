@@ -1588,9 +1588,8 @@ fn lower_workspace_rounds(
 ) -> Result<(Vec<avocet_diag::Diagnostic>, Vec<avocet_mir::MirProgram>), ExitCode> {
     // A module that calls another module's generic function requests a concrete instance of it,
     // which the defining module (lowered earlier) exports. Lower again until no module requests
-    // an instance it was not lowered with. Instances can request further instances: `E4031` stops
-    // those whose types grow without end, and the round count bounds everything else.
-    const MAX_GENERIC_ROUNDS: usize = 256;
+    // an instance it was not lowered with.
+    use avocet_mir::MAX_GENERIC_ROUNDS;
     let mut instances: Vec<avocet_mir::GenericInstance> = Vec::new();
     let mut lowered: Vec<Option<LoweredModule>> = inputs.iter().map(|_| None).collect();
     let mut round = 0;
@@ -1639,13 +1638,11 @@ struct LoweredModule {
     program: avocet_mir::MirProgram,
 }
 
-type ImportedModes = std::collections::HashMap<String, Vec<avocet_mir::ParamOwnership>>;
-
 /// The names a module's MIR calls, with their entries in `imported_modes`. Ownership inference
 /// (Perceus, FBIP) reads `imported_modes` only by callee name.
 fn called_modes(
     program: &avocet_mir::MirProgram,
-    imported_modes: &ImportedModes,
+    imported_modes: &avocet_mir::ImportedModes,
 ) -> Vec<(String, Option<Vec<avocet_mir::ParamOwnership>>)> {
     let callees: std::collections::BTreeSet<&str> = program
         .functions
@@ -1689,7 +1686,7 @@ fn lower_workspace_mir(
 ) {
     let mut diagnostics = Vec::new();
     let mut requests = Vec::new();
-    let mut imported_modes = ImportedModes::new();
+    let mut imported_modes = avocet_mir::ImportedModes::new();
     let mut imported_kernels = avocet_mir::ImportedKernelFns::new();
     for ((input, hir), slot) in inputs.iter().zip(hirs).zip(lowered.iter_mut()) {
         let src = &input.source;
@@ -1741,32 +1738,8 @@ fn lower_workspace_mir(
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
         requests.extend(module.requests.iter().cloned());
-        let mir_res = module;
-        for f in &mir_res.program.functions {
-            if f.sig.is_pub && f.sig.generic_params.is_empty() {
-                imported_modes.insert(
-                    format!("{module_name}.{}", f.sig.name),
-                    f.cfg.params.iter().map(|p| p.ownership).collect(),
-                );
-            }
-        }
-        for imp in &mir_res.program.impls {
-            let Some(name) = imp.target_type.named_type_name() else {
-                continue;
-            };
-            if !imp.generic_params.is_empty() || name.contains('.') {
-                continue;
-            }
-            for method in &imp.methods {
-                if method.sig.is_pub && method.sig.generic_params.is_empty() {
-                    imported_modes.insert(
-                        format!("{module_name}.{name}::{}", method.sig.name),
-                        method.cfg.params.iter().map(|p| p.ownership).collect(),
-                    );
-                }
-            }
-        }
-        diagnostics.extend(mir_res.diagnostics.iter().cloned());
+        imported_modes.extend(avocet_mir::export_param_modes(module_name, &module.program));
+        diagnostics.extend(module.diagnostics.iter().cloned());
     }
     (diagnostics, requests)
 }

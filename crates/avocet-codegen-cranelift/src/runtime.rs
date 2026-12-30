@@ -225,6 +225,19 @@ pub(crate) enum TrapEntry {
     },
 }
 
+impl TrapEntry {
+    /// The span of a trap of RFC-0022: `E3020`, `E3021`, `E3024` or `E3025`.
+    fn numeric_span(&self) -> Option<ByteSpan> {
+        match self {
+            Self::DivisionByZero { span }
+            | Self::IntegerOverflow { span, .. }
+            | Self::InvalidShiftCount { span, .. }
+            | Self::InvalidClampBounds { span, .. } => Some(*span),
+            _ => None,
+        }
+    }
+}
+
 /// The location of a contract clause. Its module is `None` when its source is not compiled.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ClauseSpan {
@@ -287,6 +300,18 @@ impl TrapTable {
             TrapEntry::CallbackReleased { .. } => AotTrapKind::CallbackReleased.with_id(id),
             _ => i64::from(id),
         }
+    }
+
+    /// Where each trap of this table is, if it is a numeric one, by its number.
+    pub(crate) fn numeric_spans(&self) -> impl Iterator<Item = Option<ByteSpan>> {
+        self.traps.iter().map(TrapEntry::numeric_span)
+    }
+
+    /// Whether `operand` is the [`Self::aot_operand`] of a numeric trap of this table.
+    pub(crate) fn is_numeric_operand(&self, operand: i64) -> bool {
+        let id = operand as u32;
+        let trap = self.traps.get(id as usize);
+        trap.and_then(TrapEntry::numeric_span).is_some() && self.aot_operand(id) == operand
     }
 
     pub(crate) fn for_project(module_names: Vec<String>) -> Self {

@@ -1386,6 +1386,7 @@ mod direct_verification_tests {
             tail_expr: None,
             ty: cfg.return_type.clone(),
             span: ByteSpan::default(),
+            ends_return: false,
         };
         MirProgram {
             imports: Vec::new(),
@@ -1502,6 +1503,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             )],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let synth_module = lower_mir_to_mlir(&minimal_program(cfg), &MlirLowerOptions::default());
         verify_mlir_module(&synth_module).expect("synthetic coalesce module should verify");
@@ -1559,6 +1561,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             ],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
 
         let module = lower_mir_to_mlir(&minimal_program(cfg), &MlirLowerOptions::default());
@@ -1622,6 +1625,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             )],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let callee_cfg = MirCfgBody {
             name: "callee".to_string(),
@@ -1644,6 +1648,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             )],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
 
         let mut program = minimal_program(caller_cfg);
@@ -1657,6 +1662,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
                 tail_expr: None,
                 ty: Ty::I64,
                 span: ByteSpan::default(),
+                ends_return: false,
             },
             cfg: callee_cfg,
             async_sm: None,
@@ -1689,6 +1695,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let err_ty = Ty::Named {
             name: "OtherErr".to_string(),
@@ -1817,6 +1824,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let fn_ret_tys = HashMap::new();
         let fn_ret_avo_tys = HashMap::new();
@@ -1888,6 +1896,7 @@ pub fn bad_kernel(xs: [i64], k: i64?) -> [i64] {
             blocks: vec![bb(0, Vec::new(), MirTerminator::Return { value: None })],
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: Default::default(),
         };
         let fn_ret_tys = HashMap::new();
         let fn_ret_avo_tys = HashMap::new();

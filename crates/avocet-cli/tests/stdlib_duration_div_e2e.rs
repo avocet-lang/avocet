@@ -128,6 +128,25 @@ fn check(
                 String::from_utf8_lossy(&output.stderr).contains(code),
                 "{name}: {case}: {output:?}"
             );
+            let diagnostic = avocet()
+                .args(["test", "--error-format=ai-json"])
+                .arg(&source)
+                .output()
+                .unwrap();
+            let report: serde_json::Value = serde_json::from_slice(&diagnostic.stdout).unwrap();
+            let col = report["diagnostics"][0]["spans"][0]["col_start"]
+                .as_u64()
+                .unwrap();
+            let source_text = program(body);
+            let line = source_text
+                .lines()
+                .position(|line| line.trim() == body)
+                .unwrap()
+                + 1;
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(&format!(" at {line}:{col}")),
+                "{name}: {case}: {output:?}; diagnostic {report}"
+            );
         }
     }
     fs::remove_dir_all(dir).unwrap();

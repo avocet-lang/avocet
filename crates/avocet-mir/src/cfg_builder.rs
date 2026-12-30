@@ -4,6 +4,7 @@
 //! contract checks.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use avocet_diag::{ByteSpan, SourceFile};
 use avocet_hir::{
@@ -13,12 +14,13 @@ use avocet_hir::{
 use avocet_parser::{AssignOp, BinaryOp, ContractKind};
 
 use crate::cfg::{
-    BasicBlock, BlockId, ContractCheckKind, InvariantPhase, MirCfgArg, MirCfgBody, MirCfgLocal,
-    MirCfgParam, MirInst, MirOperand, MirPlace, MirRvalue, MirTempInfo, MirTerminator,
+    BasicBlock, BlockId, BodySource, ContractCheckKind, InvariantPhase, MirCfgArg, MirCfgBody,
+    MirCfgLocal, MirCfgParam, MirInst, MirOperand, MirPlace, MirRvalue, MirTempInfo, MirTerminator,
     ParamOwnership, TempId,
 };
 use crate::contracts::{ClauseFn, MirContract};
 use crate::invariants::{InvariantCheck, InvariantFns};
+use crate::merge_bounds::{self, MergeLocals};
 use crate::mir::{
     MirBlock, MirCallee, MirExpr, MirExprKind, MirIterationPlan, MirIterationSource, MirRange,
     MirStmt, MirStringPart,
@@ -53,9 +55,23 @@ struct ScopeFrame {
     map_iteration: Option<(TempId, TempId, ByteSpan)>,
 }
 
+/// A call of a closure expanded in place whose body is being lowered (see
+/// [`MirBlock::ends_return`]).
+#[derive(Clone)]
+struct InlineCall {
+    /// The number of scopes around the body.
+    depth: usize,
+    /// Where the value goes, unless the type is `()`.
+    result: Option<TempId>,
+    /// Where the enclosing body goes on.
+    exit: BlockId,
+}
+
 /// Shared program metadata needed while lowering each function/method/test into CFG MIR.
 pub(crate) struct CfgLoweringContext<'a> {
     pub(crate) source: &'a SourceFile,
+    /// `source`, for the bodies to keep.
+    shared_source: Arc<SourceFile>,
     pub(crate) fn_names: Vec<String>,
     pub(crate) structs: &'a [HirStruct],
     pub(crate) enums: &'a [HirEnum],
@@ -83,6 +99,7 @@ impl<'a> CfgLoweringContext<'a> {
         }
         Self {
             source,
+            shared_source: Arc::new(source.clone()),
             fn_names,
             structs,
             enums,
@@ -203,7 +220,13 @@ struct CfgFnBuilder<'a> {
     terminated: bool,
     scopes: Vec<ScopeFrame>,
     next_defer_index: usize,
-    in_defer_unwind: bool,
+    /// The calls around the current expression, innermost last.
+    inline_calls: Vec<InlineCall>,
+    /// Whether the body of a `defer` is being lowered. It has no cancellation checkpoints.
+    in_defer: bool,
+    /// Whether the cleanup of a cancelled task is being lowered. A `return` or `?` of a `defer`
+    /// body does not end the cancellation.
+    cancelling: bool,
     is_async: bool,
     /// `ffi.CStr` temps produced by `s.as_c_str()`, mapped to the borrowed `str` place that
     /// must stay pinned while a foreign call reads it (RFC-0004 rule 1).
@@ -217,6 +240,8 @@ struct CfgFnBuilder<'a> {
     length_roots: Vec<(MirPlace, MirPlace)>,
     /// The entry values of the `old(...)` operands of each contract.
     old_values: Vec<Vec<MirOperand>>,
+    /// The merge sorts whose element moves may be proven to be in bounds.
+    merge_sorts: Vec<MergeLocals>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -249,7 +274,9 @@ impl<'a> CfgFnBuilder<'a> {
             terminated: false,
             scopes: Vec::new(),
             next_defer_index: 0,
-            in_defer_unwind: false,
+            inline_calls: Vec::new(),
+            in_defer: false,
+            cancelling: false,
             is_async: false,
             cstr_pin_sources: HashMap::new(),
             ascii_comparison_bytes: HashMap::new(),
@@ -257,6 +284,7 @@ impl<'a> CfgFnBuilder<'a> {
             map_item_fields: HashMap::new(),
             length_roots: Vec::new(),
             old_values: Vec::new(),
+            merge_sorts: Vec::new(),
         }
     }
 
@@ -278,7 +306,7 @@ impl<'a> CfgFnBuilder<'a> {
                 inline_arg: l.inline_arg,
             })
             .collect();
-        MirCfgBody {
+        let mut body = MirCfgBody {
             name: self.name,
             params: self.params,
             locals: cfg_locals,
@@ -287,7 +315,13 @@ impl<'a> CfgFnBuilder<'a> {
             blocks: self.blocks,
             elided_rc_pairs: 0,
             control_flow: Default::default(),
+            source: BodySource::new(self.ctx.shared_source.clone()),
+        };
+        // Only the CFG that code generation gets needs the proof.
+        if self.ctx.native_tasks {
+            merge_bounds::mark_moves_in_bounds(&mut body, &self.merge_sorts);
         }
+        body
     }
 
     fn new_block(&mut self, label: impl Into<String>) -> BlockId {
@@ -342,46 +376,119 @@ impl<'a> CfgFnBuilder<'a> {
     /// Pops the innermost lexical scope, emitting its `defer` cleanups in LIFO order
     /// followed by `StorageDead` markers when the current block is still live.
     fn pop_scope_normal(&mut self) {
-        let Some(frame) = self.scopes.pop() else {
-            return;
-        };
+        self.emit_scope_exit();
+        self.scopes.pop();
+    }
+
+    /// Emits the cleanups of the innermost scope. Each `defer` is taken off the scope before its
+    /// body is lowered, so a `return` in the body runs the ones that are left.
+    fn emit_scope_exit(&mut self) {
+        while !self.terminated
+            && let Some(entry) = self.scopes.last_mut().and_then(|scope| scope.defers.pop())
+        {
+            self.push_inst(MirInst::DeferCleanup {
+                scope_depth: entry.scope_depth,
+                defer_index: entry.defer_index,
+                summary: entry.summary,
+                span: entry.span,
+            });
+            let outer = std::mem::replace(&mut self.in_defer, true);
+            let _ = self.lower_expr(&entry.body);
+            self.in_defer = outer;
+        }
         if self.terminated {
             return;
         }
-        self.emit_scope_exit(&frame);
-    }
-
-    fn emit_scope_exit(&mut self, frame: &ScopeFrame) {
-        self.emit_defer_entries_lifo(&frame.defers);
-        if let Some((map, keys, span)) = frame.map_iteration {
+        let Some(frame) = self.scopes.last_mut() else {
+            return;
+        };
+        let locals = std::mem::take(&mut frame.locals);
+        if let Some((map, keys, span)) = frame.map_iteration.take() {
             self.push_inst(MirInst::Eval {
                 rvalue: map_iteration_call("$map_for_end", [map, keys]),
                 span,
             });
         }
-        for (local, name) in frame.locals.iter().rev() {
-            self.push_inst(MirInst::StorageDead {
-                local: *local,
-                name: name.clone(),
+        for (local, name) in locals.into_iter().rev() {
+            self.push_inst(MirInst::StorageDead { local, name });
+        }
+    }
+
+    /// Emits the cleanups of the scopes inside the outermost `depth` ones, innermost first. The
+    /// scopes stay active for the other branches of the CFG.
+    fn emit_exit_to(&mut self, depth: usize) {
+        let scopes = self.scopes.clone();
+        let calls = self.inline_calls.clone();
+        while self.scopes.len() > depth {
+            // A `defer` outside the body of an expanded closure does not return from that call.
+            let around = self.scopes.len();
+            self.inline_calls.retain(|call| call.depth < around);
+            self.pop_scope_normal();
+        }
+        self.scopes = scopes;
+        self.inline_calls = calls;
+    }
+
+    /// Leaves the function with `value` in its return slot.
+    fn emit_function_return(&mut self, value: Option<MirRvalue>, span: ByteSpan) {
+        if self.cancelling {
+            self.emit_exit_to(0);
+            self.set_terminator(MirTerminator::Return { value: None });
+            return;
+        }
+        let returned = value.is_some();
+        if let Some(rvalue) = value {
+            self.push_inst(MirInst::Assign {
+                place: MirPlace::ReturnSlot,
+                rvalue,
+                span,
+            });
+        }
+        self.emit_exit_to(0);
+        self.emit_ensures_contracts();
+        self.set_terminator(MirTerminator::Return {
+            value: returned.then_some(MirOperand::Place(MirPlace::ReturnSlot)),
+        });
+    }
+
+    /// Lowers the body of a closure expanded in place. A `return` in it leaves its scopes and
+    /// goes on after the body.
+    fn lower_call_body(&mut self, block: &MirBlock, ty: &Ty) -> MirOperand {
+        let entry = self.current_bb;
+        let call = InlineCall {
+            depth: self.scopes.len(),
+            result: (*ty != Ty::Unit).then(|| self.new_temp(ty.clone())),
+            exit: self.new_block("call.exit"),
+        };
+        self.inline_calls.push(call.clone());
+        let tail = self.lower_scoped_block(block);
+        self.inline_calls.pop();
+        self.emit_call_result(&call, tail, block.span);
+        self.set_terminator(MirTerminator::Goto { target: call.exit });
+        self.switch_to(call.exit);
+        let reached = self.blocks[entry.0..].iter().any(
+            |block| matches!(block.terminator, MirTerminator::Goto { target } if target == call.exit),
+        );
+        if !reached {
+            self.set_terminator(MirTerminator::Unreachable);
+        }
+        call.result.map_or(MirOperand::ConstUnit, |result| {
+            MirOperand::Place(MirPlace::Temp(result))
+        })
+    }
+
+    fn emit_call_result(&mut self, call: &InlineCall, value: Option<MirOperand>, span: ByteSpan) {
+        if let (Some(result), Some(value)) = (call.result, value) {
+            self.push_inst(MirInst::Assign {
+                place: MirPlace::Temp(result),
+                rvalue: MirRvalue::Use(value),
+                span,
             });
         }
     }
 
-    /// Emits all currently active `defer` cleanups from innermost scope to outermost scope
-    /// in strict LIFO order, without destroying `self.scopes` (since other CFG branches
-    /// remain inside those scopes).
-    fn emit_all_active_defers_lifo(&mut self) {
-        if self.in_defer_unwind {
-            return;
-        }
-        let all_frames: Vec<ScopeFrame> = self.scopes.iter().rev().cloned().collect();
-        for frame in &all_frames {
-            self.emit_scope_exit(frame);
-        }
-    }
-
     fn emit_cancellation_checkpoint(&mut self, span: ByteSpan) {
-        if !self.is_async || self.in_defer_unwind || self.terminated {
+        if !self.is_async || self.in_defer || self.terminated {
             return;
         }
         let cancelled = self.assign_temp(
@@ -400,29 +507,13 @@ impl<'a> CfgFnBuilder<'a> {
             else_bb: resume,
         });
         self.switch_to(cleanup);
-        self.emit_all_active_defers_lifo();
-        if !self.terminated {
-            self.set_terminator(MirTerminator::Return { value: None });
-        }
+        // Neither does a `return` of the closure calls around the checkpoint.
+        let calls = std::mem::take(&mut self.inline_calls);
+        self.cancelling = true;
+        self.emit_function_return(None, span);
+        self.cancelling = false;
+        self.inline_calls = calls;
         self.switch_to(resume);
-    }
-
-    fn emit_defer_entries_lifo(&mut self, defers: &[DeferEntry]) {
-        if defers.is_empty() || self.in_defer_unwind {
-            return;
-        }
-        let prev = self.in_defer_unwind;
-        self.in_defer_unwind = true;
-        for entry in defers.iter().rev() {
-            self.push_inst(MirInst::DeferCleanup {
-                scope_depth: entry.scope_depth,
-                defer_index: entry.defer_index,
-                summary: entry.summary.clone(),
-                span: entry.span,
-            });
-            let _ = self.lower_expr(&entry.body);
-        }
-        self.in_defer_unwind = prev;
     }
 
     fn emit_entry_contracts(&mut self) {
@@ -606,7 +697,7 @@ impl<'a> CfgFnBuilder<'a> {
             };
             self.set_terminator(MirTerminator::Return { value: ret_val });
         } else {
-            let _ = self.scopes.pop();
+            self.scopes.pop();
         }
     }
 
@@ -615,14 +706,16 @@ impl<'a> CfgFnBuilder<'a> {
         let mut tail = self.lower_block_contents(block);
         // A tail that reads a binding of this block (`{ let out = []; ...; out }`) moves it
         // into a temp before the binding's `StorageDead`, so Perceus sees the value leave the
-        // scope instead of dropping it there and reading it afterwards.
+        // scope instead of dropping it there and reading it afterwards. So does one that reads
+        // a variable which a `defer` of this block may change.
         if let (Some(MirOperand::Place(place)), Some(frame), Some(expr)) =
             (&tail, self.scopes.last(), block.tail_expr.as_deref())
             && !self.terminated
-            && frame
-                .locals
-                .iter()
-                .any(|(id, _)| crate::perceus::place_root_is_local(place, *id))
+            && (!frame.defers.is_empty()
+                || frame
+                    .locals
+                    .iter()
+                    .any(|(id, _)| crate::perceus::place_root_is_local(place, *id)))
         {
             let temp = self.new_temp(expr.ty.clone());
             self.push_inst(MirInst::Assign {
@@ -814,10 +907,8 @@ impl<'a> CfgFnBuilder<'a> {
                         };
                         self.ctx
                             .source
-                            .content()
-                            .get(target.span.end..value.span.start)
-                            .and_then(|gap| gap.find(spelling).map(|at| target.span.end + at))
-                            .map_or(*span, |start| ByteSpan::new(start, start + 3))
+                            .operator_span(target.span, value.span, spelling)
+                            .unwrap_or(*span)
                     } else {
                         *span
                     };
@@ -845,24 +936,15 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return;
                 }
-                // `return ()` has no value to store.
-                if let Some(op) = ret_op
-                    && self.return_type != Ty::Unit
-                {
-                    self.push_inst(MirInst::Assign {
-                        place: MirPlace::ReturnSlot,
-                        rvalue: MirRvalue::Use(op),
-                        span: *span,
-                    });
+                if let Some(call) = self.inline_calls.last().cloned() {
+                    self.emit_call_result(&call, ret_op, *span);
+                    self.emit_exit_to(call.depth);
+                    self.set_terminator(MirTerminator::Goto { target: call.exit });
+                    return;
                 }
-                self.emit_all_active_defers_lifo();
-                self.emit_ensures_contracts();
-                let ret_val = if value.is_some() && self.return_type != Ty::Unit {
-                    Some(MirOperand::Place(MirPlace::ReturnSlot))
-                } else {
-                    None
-                };
-                self.set_terminator(MirTerminator::Return { value: ret_val });
+                // `return ()` has no value to store.
+                let value = ret_op.filter(|_| self.return_type != Ty::Unit);
+                self.emit_function_return(value.map(MirRvalue::Use), *span);
             }
             MirStmt::Assert {
                 condition,
@@ -2395,10 +2477,8 @@ impl<'a> CfgFnBuilder<'a> {
                     let spelling = if *op == BinaryOp::Shl { "<<" } else { ">>" };
                     self.ctx
                         .source
-                        .content()
-                        .get(left.span.end..right.span.start)
-                        .and_then(|gap| gap.find(spelling).map(|at| left.span.end + at))
-                        .map_or(expr.span, |start| ByteSpan::new(start, start + 2))
+                        .operator_span(left.span, right.span, spelling)
+                        .unwrap_or(expr.span)
                 } else {
                     expr.span
                 };
@@ -2738,8 +2818,9 @@ impl<'a> CfgFnBuilder<'a> {
                         }
                     }
                 }
-                if callee_name == ".__list_move" && lowered_args.len() == 4 {
-                    let [dst, dst_index, src, src_index] = lowered_args.as_slice() else {
+                if callee_name == ".__list_move" {
+                    let [dst, dst_index, src, src_index, merge @ ..] = lowered_args.as_slice()
+                    else {
                         unreachable!("list move has receiver and three arguments")
                     };
                     let (MirOperand::Place(dst), MirOperand::Place(src)) =
@@ -2747,6 +2828,12 @@ impl<'a> CfgFnBuilder<'a> {
                     else {
                         unreachable!("sort work lists are places")
                     };
+                    let sort = MergeLocals::from_operands([dst, src], &dst_index.operand, merge);
+                    if let Some(sort) = sort
+                        && !self.merge_sorts.contains(&sort)
+                    {
+                        self.merge_sorts.push(sort);
+                    }
                     self.push_inst(MirInst::ListMove {
                         dst: dst.clone(),
                         dst_index: dst_index.operand.clone(),
@@ -2756,6 +2843,7 @@ impl<'a> CfgFnBuilder<'a> {
                             let pos = self.ctx.source.line_col(expr.span.start);
                             (pos.line as u32, pos.col as u32)
                         },
+                        in_bounds: false,
                         span: expr.span,
                     });
                     return MirOperand::ConstUnit;
@@ -2980,16 +3068,10 @@ impl<'a> CfgFnBuilder<'a> {
                 // Early-return error/none path: unwind all active `defer`s in LIFO order
                 // and verify `ensures` before returning!
                 self.switch_to(err_bb);
-                self.push_inst(MirInst::Assign {
-                    place: MirPlace::ReturnSlot,
-                    rvalue: MirRvalue::PropagateTry(scrutinee.clone()),
-                    span: expr.span,
-                });
-                self.emit_all_active_defers_lifo();
-                self.emit_ensures_contracts();
-                self.set_terminator(MirTerminator::Return {
-                    value: Some(MirOperand::Place(MirPlace::ReturnSlot)),
-                });
+                self.emit_function_return(
+                    Some(MirRvalue::PropagateTry(scrutinee.clone())),
+                    expr.span,
+                );
 
                 // Happy path: unwrap value and continue execution
                 self.switch_to(ok_bb);
@@ -3109,8 +3191,7 @@ impl<'a> CfgFnBuilder<'a> {
                                 else_bb: miss,
                             });
                             self.switch_to(miss);
-                            let frame = self.scopes.last().expect("match arm scope").clone();
-                            self.emit_scope_exit(&frame);
+                            self.emit_exit_to(self.scopes.len() - 1);
                             self.set_terminator(MirTerminator::Goto { target: next_bb });
                             self.switch_to(body_bb);
                         }
@@ -3225,6 +3306,7 @@ impl<'a> CfgFnBuilder<'a> {
                     MirOperand::Place(MirPlace::Temp(t))
                 })
             }
+            MirExprKind::Block(block) if block.ends_return => self.lower_call_body(block, &expr.ty),
             MirExprKind::Block(block) => self
                 .lower_scoped_block(block)
                 .unwrap_or(MirOperand::ConstUnit),

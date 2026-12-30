@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use avocet_diag::ByteSpan;
 use avocet_hir::{HirLambdaParam, LocalId, Ty};
 use avocet_mir::par_kernel::{clamp_expr_bounds_proven_valid, float_kernel_without_traps};
-use avocet_mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirStmt};
+use avocet_mir::{BodySource, MirBlock, MirCallee, MirExpr, MirExprKind, MirStmt};
 use avocet_parser::{BinaryOp, UnaryOp};
 use cranelift_codegen::ir::{
     Block, InstBuilder, MemFlags, StackSlotData, StackSlotKind, Type, Value,
@@ -266,6 +266,7 @@ fn finish_gpu_dispatch(
 
 struct KernelEnv<'a> {
     meta: &'a ProgramMeta<'a>,
+    source: &'a BodySource,
     locals: HashMap<usize, Value>,
     trap: cranelift_codegen::ir::FuncRef,
     record_shift_context: cranelift_codegen::ir::FuncRef,
@@ -461,14 +462,21 @@ impl KernelEnv<'_> {
                         | BinaryOp::Sub
                         | BinaryOp::Mul
                         | BinaryOp::Div
-                        | BinaryOp::Mod => self.checked(builder, *op, lv, rv, &left.ty, expr.span),
+                        | BinaryOp::Mod => self.checked(
+                            builder,
+                            *op,
+                            lv,
+                            rv,
+                            &left.ty,
+                            self.source.numeric_trap_span(expr),
+                        ),
                         BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                             emit_cfg_bitop(builder, *op, lv, rv, &left.ty)
                         }
                         BinaryOp::Shl | BinaryOp::Shr => {
                             let width = integer_bit_width(&left.ty);
                             let id = self.traps.register_invalid_shift_count(
-                                expr.span,
+                                self.source.numeric_trap_span(expr),
                                 left.ty.to_string(),
                                 right.ty.to_string(),
                                 width,
@@ -695,6 +703,7 @@ impl KernelEnv<'_> {
 pub(crate) fn emit_std_par_call(
     builder: &mut FunctionBuilder<'_>,
     meta: &ProgramMeta<'_>,
+    source: &BodySource,
     rt: &LocalRtRefs,
     ptr_ty: Type,
     name: &str,
@@ -748,6 +757,7 @@ pub(crate) fn emit_std_par_call(
             {
                 let mut env = KernelEnv {
                     meta,
+                    source,
                     trap: rt.trap,
                     record_shift_context: rt.record_shift_context,
                     record_clamp_context: rt.record_clamp_context,
@@ -833,6 +843,7 @@ pub(crate) fn emit_std_par_call(
             let vy = unbox_from_i64(builder, raw_y, &b_elem);
             let mut env = KernelEnv {
                 meta,
+                source,
                 trap: rt.trap,
                 record_shift_context: rt.record_shift_context,
                 record_clamp_context: rt.record_clamp_context,
@@ -882,6 +893,7 @@ pub(crate) fn emit_std_par_call(
             {
                 let mut env = KernelEnv {
                     meta,
+                    source,
                     trap: rt.trap,
                     record_shift_context: rt.record_shift_context,
                     record_clamp_context: rt.record_clamp_context,
@@ -943,6 +955,7 @@ pub(crate) fn emit_std_par_call(
             let vx = unbox_from_i64(builder, raw_x, &in_elem);
             let mut env = KernelEnv {
                 meta,
+                source,
                 trap: rt.trap,
                 record_shift_context: rt.record_shift_context,
                 record_clamp_context: rt.record_clamp_context,
@@ -1017,6 +1030,7 @@ pub(crate) fn emit_std_par_call(
             let vx = unbox_from_i64(builder, raw_x, &elem_ty);
             let mut env = KernelEnv {
                 meta,
+                source,
                 trap: rt.trap,
                 record_shift_context: rt.record_shift_context,
                 record_clamp_context: rt.record_clamp_context,

@@ -806,6 +806,7 @@ fn block(stmts: Vec<MirStmt>, tail: Option<MirExpr>) -> MirBlock {
         ty: tail.as_ref().map_or(Ty::Unit, |e| e.ty.clone()),
         tail_expr: tail.map(Box::new),
         span: SPAN,
+        ends_return: false,
     }
 }
 

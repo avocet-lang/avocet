@@ -52,6 +52,7 @@ fn body(succs: &[Vec<usize>]) -> MirCfgBody {
         blocks,
         elided_rc_pairs: 0,
         control_flow: Default::default(),
+        source: Default::default(),
     }
 }
 

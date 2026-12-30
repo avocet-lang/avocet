@@ -142,3 +142,15 @@ Existing eager list adapter behavior, order, closure invocation count, Result/tr
 - 측정: workload별 15회 interleaved runs, median과 spread, output checksum, allocations, 실제 backend 기록. Existing list loop/fold 및 range의 candidate median regression은 baseline 대비 5% 이내가 목표이며, 10% 초과 회귀는 사유·개선 계획과 함께 검토될 때까지 gate 실패로 처리한다. Direct List/Range plan에는 per-item heap allocation이 없어야 한다. Default Map iteration에 정렬 scratch allocation이 없음을 확인한다. 명시적 sorted traversal과 eager adapter output 비용은 별도 측정한다.
 
 기존 시작 fixture는 [`std_core_collections.avo`](../../tests/ui/pass/std_core_collections.avo), [`strings_utf8_for.avo`](../../tests/llvm_values/strings_utf8_for.avo), [`string_chars.avo`](../../tests/benchmarks/language_features/string_chars.avo)다. 새 Map/Range/ownership fixtures와 backend-selection e2e는 구현과 함께 추가한다.
+
+## Implementation Notes
+
+2026-12-30에 구현과 검증을 마쳤다. 현재 구조는 [IterationPlan 설계](../design/mir/iteration-plan.md)에 있다.
+
+- **콜백 분석:** `map`, `filter`, `count`, `fold`의 클로저와 반복 source의 Effect Summary를 채운다. 증명하지 못한 사실은 `Unknown`이다. 결과는 항등 `map` 제거의 판정에만 쓴다.
+- **융합:** 이 RFC는 융합의 조건만 정한다. 새 융합 최적화는 [ADR-0032](../adr/0032-sequential-collection-operations.md)에 따라 별도 RFC에서 정하며 이 RFC의 남은 일이 아니다.
+- **`find`, `any`, `all`:** 결정된 원소에서 끝나는 index loop로 낮춘다. IterationPlan을 쓰지 않으며, 계약은 [회귀 테스트](../../crates/avocet-cli/tests/language_list_evaluation_e2e.rs)로 검증한다.
+- **Sorted traversal:** 새 API 없이 `m.keys().sorted()`를 순회한다. WASM은 `sorted()`를 지원하지 않는다.
+- **Map 순회의 WASM 지원:** WASM-1에서 구현했다.
+
+Linux x86-64의 JIT, Cranelift Debug, 실제 LLVM Release와 Wasmtime에서 [`language_iteration_contract_e2e.rs`](../../crates/avocet-cli/tests/language_iteration_contract_e2e.rs)로 검증했다. 네이티브 실행은 엄격 할당 감사를 켠다. 취소는 WASM이 `task.timeout`을 지원하지 않아 네이티브에서만 검사한다. 이번 변경 전후로 벤치마크, 예제와 LLVM 픽스처 중 Release로 빌드되는 144개 프로그램의 LLVM IR이 같아 성능은 다시 측정하지 않았다. 기존 측정은 [0.1.4 성능 게이트](../reports/benchmarks/0.1.4-w6-iteration-baseline.md)에 있다.

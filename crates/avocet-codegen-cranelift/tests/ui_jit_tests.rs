@@ -305,3 +305,63 @@ fn jit_node_fbip_hits_real_perceus_reuse_fast_path() {
         "expected >= 2 real Perceus FBIP reuse_hits from two increment_head calls (before={before}, after={after})"
     );
 }
+
+/// RFC-0013: an element move of `sort_by` that MIR did not prove to be in bounds is checked and
+/// traps at the call of `sort_by`.
+#[test]
+fn unproven_sort_moves_are_checked() {
+    use avocet_mir::{MirInst, MirOperand};
+
+    let source = SourceFile::new(
+        "sort_moves.avo",
+        "struct Rec {
+    key: i64
+}
+
+fn sort(xs: [Rec]) -> [Rec] {
+    return xs.sort_by(|a, b| a.key < b.key)
+}
+
+test \"sorts\" {
+    let xs = sort([Rec { key: 3 }, Rec { key: 1 }, Rec { key: 2 }])
+    assert(xs[0].key * 100 + xs[1].key * 10 + xs[2].key == 123)
+}
+",
+    );
+    let parsed = avocet_parser::parse(&source);
+    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+    let proven = avocet_mir::lower_and_check_for_codegen(&source, &hir.program).program;
+    let run = |change: fn(&mut MirOperand, &mut MirOperand)| {
+        let mut mir = proven.clone();
+        let mut moves = 0;
+        let blocks = mir.functions.iter_mut().flat_map(|f| &mut f.cfg.blocks);
+        for inst in blocks.flat_map(|block| &mut block.insts) {
+            if let MirInst::ListMove {
+                dst_index,
+                src_index,
+                in_bounds,
+                ..
+            } = inst
+            {
+                assert!(*in_bounds, "MIR proves the moves");
+                *in_bounds = false;
+                change(dst_index, src_index);
+                moves += 1;
+            }
+        }
+        assert_eq!(moves, 2);
+        avocet_codegen_cranelift::run_tests(&source, &mir, None).unwrap()
+    };
+    let unchanged = run(|_, _| {});
+    assert!(unchanged.all_passed(), "{}", unchanged.format_human());
+    let changes: [fn(&mut MirOperand, &mut MirOperand); 2] = [
+        |dst, _| *dst = MirOperand::ConstInt("3".to_string()),
+        |_, src| *src = MirOperand::ConstInt("-1".to_string()),
+    ];
+    for change in changes {
+        let report = run(change);
+        assert_eq!(report.failed_count(), 1, "{}", report.format_human());
+        let text = report.format_human();
+        assert!(text.contains("E3023") && text.contains(":6:"), "{text}");
+    }
+}

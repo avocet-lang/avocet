@@ -9,7 +9,7 @@
 | [RFC-0003](0003-backend-mlir-llvm.md) | MIR에서 CPU, WASM, GPU로 가는 백엔드 | Accepted | partial | 0.1.0 | [컴파일러 구조](../architecture/compiler.md) |
 | [RFC-0004](0004-zero-cost-ffi.md) | C와 Python 직접 호출, 메모리 고정 규칙 | Accepted | verified | 0.1.0 | [FFI 설계](../design/runtime/ffi.md) |
 | [RFC-0005](0005-avocet-hal-runtime.md) | 이기종 런타임과 Fat Binary | Accepted | partial | 0.1.0 | [이기종 실행 구조](../architecture/heterogeneous-computing.md) |
-| [RFC-0006](0006-self-hosting-compiler.md) | 셀프 호스팅 컴파일러 | Draft | not-started | 미정 | 없음 |
+| [RFC-0006](0006-self-hosting-compiler.md) | 셀프 호스팅 컴파일러 | Withdrawn | not-applicable | 없음 | 없음 |
 | [RFC-0007](0007-checked-integer-arithmetic.md) | 모든 정수 타입의 산술 오버플로 검사 | Accepted | verified | 0.1.2 | [정수 산술 ADR](../adr/0007-checked-integer-arithmetic.md) · [값 표현](../design/codegen/value-representation.md) |
 | [RFC-0008](0008-generic-map-value-storage.md) | 범용 Map 값 저장과 복합 자료형의 소유권 관리 | Accepted | complete | 0.1.5 | [ADR-0018](../adr/0018-generic-map-value-storage.md) · [설계](../design/memory/generic-map-value-storage.md) |
 | [RFC-0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 진단 | Accepted | verified | 0.1.3 | [ADR-0009](../adr/0009-list-index-out-of-bounds.md) |
@@ -18,14 +18,14 @@
 | [RFC-0012](0012-llvm-list-alias-metadata.md) | LLVM 리스트 헤더와 원소 저장소의 별칭 메타데이터 | Accepted | verified | 0.1.3 | [ADR-0012](../adr/0012-llvm-list-tbaa.md) · [LLVM 백엔드](../design/codegen/llvm.md) |
 | [RFC-0013](0013-sort-merge-element-moves.md) | `sort_by` 병합의 참조 카운트 없는 원소 이동 | Accepted | partial | 0.1.3 | [ADR-0013](../adr/0013-sort-merge-element-moves.md) · [설계](../design/mir/sort-merge-element-moves.md) |
 | [RFC-0014](0014-list-index-write-bounds.md) | 리스트 인덱스 쓰기의 범위 검사 | Accepted | verified | 0.1.3 | [ADR-0014](../adr/0014-list-index-write-bounds.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
-| [RFC-0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 네이티브 선택 분석 재사용 | Accepted | partial | 0.1.3 | [ADR-0015](../adr/0015-incremental-mcp-native-selection.md) · [설계](../design/tooling/incremental-native-selection.md) |
+| [RFC-0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 네이티브 선택 분석 재사용 | Accepted | complete | 0.1.3 | [ADR-0015](../adr/0015-incremental-mcp-native-selection.md) · [설계](../design/tooling/incremental-native-selection.md) |
 | [RFC-0016](0016-incremental-mcp-project-index.md) | 증분 MCP 프로젝트 인덱스 재구성 비용 줄이기 | Accepted | complete | 0.1.3 | [ADR-0016](../adr/0016-mcp-project-index-cache.md) · [설계](../design/tooling/incremental-project-index.md) |
-| [RFC-0017](0017-functional-iteration-and-early-termination.md) | 함수형 반복 연산과 조기 종료 | Draft | not-started | 미정 | [ADR-0017 검토안](../adr/0017-defer-lang-2-until-iteration-rfc-review.md) |
-| [RFC-0018](0018-common-iteration-design.md) | 반복 연산의 공통 설계 | Accepted | partial | 0.1.4 | [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
+| [RFC-0017](0017-functional-iteration-and-early-termination.md) | 함수형 반복 연산과 조기 종료 | Accepted | complete | 0.1.8 | [ADR-0032](../adr/0032-sequential-collection-operations.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
+| [RFC-0018](0018-common-iteration-design.md) | 반복 연산의 공통 설계 | Accepted | complete | 0.1.8 | [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
 | [RFC-0019](0019-structural-value-comparison.md) | 구조적 비교의 공통 설계 | Accepted | complete | 0.1.7 | [ADR-0021](../adr/0021-structural-value-equality.md) · [설계](../design/mir/value-equality-plan.md) |
 | [RFC-0020](0020-language-attributes.md) | 언어 Attribute | Accepted | complete | 0.1.4 | [ADR-0020](../adr/0020-language-attributes.md) · [설계](../design/frontend/language-attributes.md) |
 | [RFC-0021](0021-memory-exhaustion-optimization-policy.md) | 메모리 자원 고갈에 대한 공통 최적화 정책 | Draft | not-started | 미정 | 없음 |
-| [RFC-0022](0022-unified-numeric-operations-and-arithmetic-semantics.md) | 통합 수치 연산과 산술 의미론 | Accepted | partial | 0.1.4 | [수치 연산 명세](../spec/avocet-spec.ko.md#산술-비트-연산-및-수치-메서드) |
+| [RFC-0022](0022-unified-numeric-operations-and-arithmetic-semantics.md) | 통합 수치 연산과 산술 의미론 | Accepted | partial | 0.1.4 | [ADR-0033](../adr/0033-numeric-semantics.md) · [수치 연산 명세](../spec/avocet-spec.ko.md#산술-비트-연산-및-수치-메서드) |
 | [RFC-0023](0023-pool-id-identity-stability-and-generation-exhaustion.md) | Pool/Id identity 안정성과 generation 소진 정책 | Accepted | complete | 0.1.6 | [ADR-0004](../adr/0004-pool-identity.md) · [설계](../design/memory/pool-and-handle.md) |
 | [RFC-0024](0024-package-resolution-and-update.md) | 패키지 의존성 해석과 업데이트 정책 | Accepted | partial | 0.1.8 | [패키지 관리자 설계](../design/tooling/package-manager.md) |
 | [RFC-0025](0025-unified-value-storage-and-release.md) | 네이티브 값의 저장과 해제 분류 단일화 | Accepted | complete | 0.1.6 | [ADR-0025](../adr/0025-unified-value-storage-and-release.md) · [설계](../design/memory/release-plan.md) |
@@ -44,10 +44,8 @@
 | --- | --- | --- |
 | RFC-0003 | 호스트가 아닌 타깃과 `--emit-obj`의 LLVM 코드 생성 | [타깃 지원표](../reference/target-support.md#실행-방식) |
 | RFC-0005 | CUDA에서 PyTorch DLPack 왕복 검증 | [이기종 실행 구조](../architecture/heterogeneous-computing.md#현재-범위) |
-| RFC-0013 | WASM의 `sort_by` 지원, 할당과 회수 감사 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
-| RFC-0015 | 전체 계산과의 차등 검증, Linux ASAN과 LSAN 검증 | [설계](../design/tooling/incremental-native-selection.md#implementation-status) |
-| RFC-0018 | 일반 어댑터의 콜백 분석과 융합 | [IterationPlan 설계](../design/mir/iteration-plan.md#implementation-status) |
-| RFC-0022 | WASM의 `f32`, `f64`, `u64` 문자열 변환 | [기술 부채](../roadmap/technical-debt.md) |
+| RFC-0013 | WASM의 `sort_by` 지원, 취소되는 비교자의 메모리 검증, 전체 릴리스 비교 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
+| RFC-0022 | `avocet run`과 네이티브·WASM 실행 파일의 수치 트랩 메시지에 소스 위치 표시 | [hotfix](../hotfix/2026-12-30-numeric-trap-source-location.md) |
 | RFC-0024 | SSH와 TLS 검증, LSP와 MCP의 잠금 원인 진단, Windows CI 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#status) |
 
 ## 작성
