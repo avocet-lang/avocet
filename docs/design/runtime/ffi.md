@@ -34,7 +34,7 @@ C 헤더와 Python 스텁을 읽어 Avocet 시그니처로 투영하고 래퍼 �
 - 첫 고정은 [헤더](../memory/object-layout.md)의 `pinned` 비트로 표시하고, 중첩된 고정은 프로세스 전역 표에서 센다. 비동기 C I/O가 다른 스레드에서 끝날 수 있으므로 표는 잠금으로 보호한다.
 - `ffi.pin`은 `avocet_pin_enter`로, `release()`는 `avocet_pin_exit`로 하강한다. 가드는 참조를 갖지 않는다. 객체는 아래 보류로 고정이 풀릴 때까지 유지된다.
 - 고정된 동안 마지막 소유자가 사라지면 해제 경로(`avocet_drop_with_dtor`, [지연 해제](../memory/deferred-drop.md)의 직접 해제와 자식 넣기, 리스트 해제)와 관계없이 객체를 표에 맡긴다. 표에는 자식을 놓는 방법(소멸 함수, 지연 해제 스캐너, 리스트 원소의 해제 방법)을 함께 둔다. 마지막 고정 해제가 그 방법으로 자식을 놓고 지연 해제 목록을 비운 뒤 객체를 해제한다. 맡길 때 고정 비트를 표의 잠금 안에서 다시 읽으므로, 그 사이 다른 스레드에서 고정이 풀렸으면 맡기지 않고 바로 해제한다.
-- 고정된 레코드·튜플을 고치거나 FBIP로 재사용할 때, 호출자가 유일한 소유자이면 바이트와 자식의 소유권을 새 객체로 옮기고 원래 객체는 자식 없이 표에 맡긴다(`avocet_cow_record`, `avocet_cow_bytes`, `avocet_drop_reuse_sized`). 외부 코드가 보는 바이트는 바뀌지 않는다. 다른 소유자가 있으면 보통의 [Copy-on-Write](../memory/copy-on-write.md)처럼 복사한다.
+- 고정된 레코드·튜플을 고치거나 FBIP로 재사용할 때, 호출자가 유일한 소유자이면 바이트와 자식의 소유권을 새 객체로 옮기고 원래 객체는 자식 없이 표에 맡긴다(`avocet_cow_record`, `avocet_cow_bytes`, `avocet_cow_layout`, `avocet_drop_reuse_sized`). 외부 코드가 보는 바이트는 바뀌지 않는다. 다른 소유자가 있으면 보통의 [Copy-on-Write](../memory/copy-on-write.md)처럼 복사한다.
 - 고정된 리스트를 Avocet에서 고치면 [Copy-on-Write](../memory/copy-on-write.md)로 새 리스트를 만들고, 이전 리스트를 버퍼와 함께 고정 해제까지 표에 맡긴다. LLVM은 `avocet_cow_list`가 원소를 옮기고, Cranelift는 원소의 참조를 늘려 복사한 뒤 원래 리스트를 놓는다. 고정된 리스트를 직접 받은 런타임 변경 함수(`avocet_list_set` 등)는 머리를 그대로 두고 버퍼만 새로 만든다.
 - 고정이 지키는 것은 고정한 객체 자신의 메모리와 바이트다. 고정 중에 새 객체로 옮긴 자식이나 리스트 원소를 Avocet이 바꾸면, 밀려난 자식은 보통의 소유권 규칙대로 해제된다. 아래 [얕은 고정](#얕은-고정)의 조건을 따른다.
 

@@ -320,3 +320,29 @@ fn borrowed_call_args_and_loop_slot_reuse_stay_sound_across_backends() {
         assert_eq!(lines, ["3290983"]);
     }
 }
+
+/// 64 words is the most that the copy with a word mask covers. `--release` rejects a function
+/// that LLVM cannot lower, so a passing run also shows that no wider record is left out.
+#[test]
+fn records_and_tuples_of_more_than_64_words_are_copied_on_every_backend() {
+    let fixture = "tests/ui/pass/wide_record_cow.avo";
+    let expected = [
+        "1307",
+        "1347",
+        "1307",
+        "7222321112",
+        "2111272223",
+        "72223",
+        "112277",
+    ];
+    verify_shadowed_fixture(fixture, &expected);
+    if let Some(lines) = node_output(
+        "wide_record",
+        fixture,
+        "[e.mask64_update(), e.first65_update(), e.last65_update(), \
+          e.mixed_copy_dropped_first(5n), e.mixed_original_dropped_first(5n), \
+          e.unique_update(5n), e.tuple_update(5n)].join('\\n')",
+    ) {
+        assert_eq!(lines, expected);
+    }
+}

@@ -149,6 +149,8 @@ impl FnLowerer<'_> {
                         // No heap field: copied by its size (`avocet_cow_bytes`).
                         attrs.push(("cow_bytes".into(), MlirAttr::Bool(true)));
                     }
+                    // Any other layout is copied by its size and `rc_offsets`
+                    // (`avocet_cow_layout`), which WASM uses for every layout.
                     let rc_offsets = rc.iter().map(usize::to_string).collect();
                     attrs.push(("rc_offsets".into(), MlirAttr::StrArray(rc_offsets)));
                 }

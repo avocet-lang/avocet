@@ -20,6 +20,7 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 순서 | 등급 | 계획 | 범위 | 상태 |
 | --- | --- | --- | --- | --- |
 | 13 | P1 | [수치 트랩 메시지에 소스 위치가 없음](2026-12-30-numeric-trap-source-location.md) | `avocet run`과 실행 파일의 `E3020`·`E3021`·`E3024`·`E3025`가 위치를 알리지 않음. RFC-0022 완료 조건 | 진행 중 |
+| 13d | P1 | [복사하는 동안 다른 스레드가 놓은 공유 리스트가 누수됨](2026-12-30-shared-list-cow-leak.md) | LLVM Release의 `avocet_cow_list`가 마지막 참조를 놓고도 원본을 해제하지 않음 | 초안 |
 | 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 갓 만든 실행 파일의 실행이나 덮어쓰기가 간헐적으로 실패. Windows CI에서도 발생 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |

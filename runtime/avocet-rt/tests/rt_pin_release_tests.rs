@@ -6,7 +6,7 @@
 
 use std::mem::{align_of, size_of};
 
-use avocet_rt::alloc::avocet_cow_bytes;
+use avocet_rt::alloc::{avocet_cow_bytes, avocet_cow_layout};
 use avocet_rt::{
     AuditReport, AuditScope, avocet_alloc, avocet_alloc_at, avocet_cow_list, avocet_cow_record,
     avocet_deferred_pending, avocet_drop_deferred, avocet_drop_deferred_budget,
@@ -233,6 +233,31 @@ fn byte_copy_on_write_does_not_change_a_pinned_record() {
         assert_eq!(*record.cast::<[u32; 3]>(), [1, 2, 3]);
         avocet_pin_exit(record);
         avocet_rt::avocet_drop(copy, 12, 4);
+    }
+    assert_clean(audit.finish());
+}
+
+#[test]
+fn wide_record_copy_on_write_does_not_change_a_pinned_record() {
+    const WIDE: usize = 65 * 8;
+    const LAST: usize = WIDE - 8;
+    let audit = AuditScope::enter();
+    let child = pair(std::ptr::null_mut(), 1);
+    let record = avocet_alloc(WIDE, 8);
+    unsafe {
+        record.write_bytes(0, WIDE);
+        record.add(LAST).cast::<*mut u8>().write(child);
+        avocet_pin_enter(record);
+        let copy = avocet_cow_layout(record, WIDE, 8, &(LAST as u64), 1);
+        assert!(copy != record, "a pinned record is copied");
+        assert_eq!(owners(child), Some(1), "the child moved to the copy");
+        copy.cast::<i64>().write(9);
+        assert_eq!(record.cast::<i64>().read(), 0);
+        assert_eq!(record.add(LAST).cast::<*mut u8>().read(), child);
+        avocet_pin_exit(record);
+        assert_eq!(read(copy.add(LAST).cast::<*mut u8>().read()).1, 1);
+        avocet_rt::avocet_drop(copy, WIDE, 8);
+        avocet_rt::avocet_drop(child, SIZE, ALIGN);
     }
     assert_clean(audit.finish());
 }

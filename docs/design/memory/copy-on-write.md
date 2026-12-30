@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-27
+last-reviewed: 2026-12-30
 related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 ---
 
@@ -25,7 +25,21 @@ related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 2. 복사본을 원래 자리에 저장한다.
 3. 공유하던 객체를 해제한다.
 
-레코드, 바이트열, 리스트, 맵에 각각 런타임 함수가 있다. 풀도 같은 규칙을 따르며 복사본이 [풀 식별자](pool-and-handle.md)를 유지한다.
+복사하는 동안 다른 스레드의 소유자가 원자적 공유 객체를 놓으면 3단계의 해제가 마지막일 수 있다. 이때는 원래 객체가 가진 자식의 참조를 놓고 그 객체를 해제한다. 자식은 복사본이 소유하므로 살아 있다.
+
+리스트, 맵과 레코드에 각각 런타임 함수가 있다. 풀도 같은 규칙을 따르며 복사본이 [풀 식별자](pool-and-handle.md)를 유지한다.
+
+### 레코드와 튜플의 복사 함수
+
+LLVM은 [값 배치](value-layout.md)에 따라 다음 함수 중 하나를 부른다. 세 함수는 단독 소유, 고정, 해제를 같은 코드로 처리한다.
+
+| 배치 | 함수 | 자식의 위치 |
+| --- | --- | --- |
+| 64워드 이하이고 크기와 관리 참조가 워드에 정렬됨 | `avocet_cow_record` | 64비트 마스크. 비트 `i`가 워드 `i` |
+| 그 밖의 배치, 관리 참조 없음 | `avocet_cow_bytes` | 없음 |
+| 그 밖의 배치, 관리 참조 있음 | `avocet_cow_layout` | 바이트 오프셋의 상수 표 |
+
+오프셋 표는 필드 수에 제한이 없으며, 배치가 같은 레코드는 모듈 안에서 한 표를 함께 쓴다. 작은 레코드는 표를 읽지 않도록 마스크를 유지한다. Cranelift와 WASM은 필드별 코드를 생성하므로 크기 제한이 없다.
 
 ## Invariants
 
@@ -48,7 +62,7 @@ related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 
 ## Testing and Verification
 
-[`language_mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/language_mvs_value_semantics_e2e.rs)가 JIT, Debug, Release와 WASM의 결과를 확인한다.
+[`language_mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/language_mvs_value_semantics_e2e.rs)가 JIT, Debug, Release와 WASM의 결과를 확인한다. 64워드 경계는 [`wide_record_cow.avo`](../../../tests/ui/pass/wide_record_cow.avo), 복사 함수의 참조 수와 복사 중 해제는 [`rt_copy_on_write_tests.rs`](../../../runtime/avocet-rt/tests/rt_copy_on_write_tests.rs), 고정은 [`rt_pin_release_tests.rs`](../../../runtime/avocet-rt/tests/rt_pin_release_tests.rs)가 확인한다.
 
 ## Implementation Status
 

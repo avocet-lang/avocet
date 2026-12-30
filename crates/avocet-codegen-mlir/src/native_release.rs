@@ -1661,15 +1661,16 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     },
                     // `avocet_cow_record` copies `cow_words` 8-byte words and dups the words
                     // of `cow_mask`: a record or tuple whose layout aligns to words (Week 97).
+                    // `avocet_cow_layout` dups the fields at `rc_offsets` in any other layout.
                     // `avocet_map_cow_owned_v1` copies a shared map via the v1 status ABI.
                     Some("map" | "pool") => {
                         matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
                     }
                     Some("record" | "tuple") => {
                         matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
-                            && attrs
-                                .iter()
-                                .any(|(key, _)| key == "cow_words" || key == "cow_bytes")
+                            && attrs.iter().any(|(key, _)| {
+                                matches!(key.as_str(), "cow_words" | "cow_bytes" | "rc_offsets")
+                            })
                     }
                     _ => false,
                 },

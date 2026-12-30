@@ -345,9 +345,18 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
     );
     let _ = writeln!(
         out,
+        "  llvm.func @avocet_cow_bytes(!llvm.ptr, i64, i64) -> !llvm.ptr"
+    );
+    let _ = writeln!(
+        out,
+        "  llvm.func @avocet_cow_layout(!llvm.ptr, i64, i64, !llvm.ptr, i64) -> !llvm.ptr"
+    );
+    let _ = writeln!(
+        out,
         "  llvm.func @avocet_cow_list(!llvm.ptr, i64) -> !llvm.ptr"
     );
 
+    let mut cow_tables = CowTables::new();
     for func in &module.functions {
         out.push('\n');
         let linkage = if func.is_private { "internal " } else { "" };
@@ -383,7 +392,7 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
             if bb_idx > 0 {
                 let _ = writeln!(out, "  ^{}:", bb.label);
             }
-            emit_llvm_dialect_ops(&mut out, &bb.ops, &mut lbl_counter);
+            emit_llvm_dialect_ops(&mut out, &bb.ops, &mut lbl_counter, &mut cow_tables);
             match &bb.terminator {
                 MlirTerminator::Br { target } => {
                     let _ = writeln!(out, "    llvm.br ^{target}");
@@ -414,11 +423,26 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
         }
         out.push_str("  }\n");
     }
+    // A symbol may be defined after its uses.
+    for (offsets, symbol) in &cow_tables {
+        let count = offsets.len();
+        let values: Vec<String> = offsets.iter().map(u64::to_string).collect();
+        let _ = writeln!(
+            out,
+            "  llvm.mlir.global private constant {symbol}(dense<[{}]> : tensor<{count}xi64>) : !llvm.array<{count} x i64>",
+            values.join(", ")
+        );
+    }
     out.push_str("}\n");
     out
 }
 
-fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usize) {
+fn emit_llvm_dialect_ops(
+    out: &mut String,
+    ops: &[MlirOp],
+    lbl_counter: &mut usize,
+    cow_tables: &mut CowTables,
+) {
     for op in ops {
         match op {
             MlirOp::ConstInt { result, value, ty } => {
@@ -669,10 +693,10 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                 *lbl_counter += 1;
                 let _ = writeln!(out, "    llvm.cond_br {cond}, ^if_then_{id}, ^if_else_{id}");
                 let _ = writeln!(out, "  ^if_then_{id}:");
-                emit_llvm_dialect_ops(out, then_ops, lbl_counter);
+                emit_llvm_dialect_ops(out, then_ops, lbl_counter, cow_tables);
                 let _ = writeln!(out, "    llvm.br ^if_end_{id}");
                 let _ = writeln!(out, "  ^if_else_{id}:");
-                emit_llvm_dialect_ops(out, else_ops, lbl_counter);
+                emit_llvm_dialect_ops(out, else_ops, lbl_counter, cow_tables);
                 let _ = writeln!(out, "    llvm.br ^if_end_{id}");
                 let _ = writeln!(out, "  ^if_end_{id}:");
             }
@@ -697,7 +721,7 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                     "    llvm.cond_br %for_cmp_{id}, ^for_body_{id}, ^for_exit_{id}"
                 );
                 let _ = writeln!(out, "  ^for_body_{id}:");
-                emit_llvm_dialect_ops(out, body_ops, lbl_counter);
+                emit_llvm_dialect_ops(out, body_ops, lbl_counter, cow_tables);
                 let _ = writeln!(out, "    %for_next_{id} = llvm.add {iv}, {step} : i64");
                 let _ = writeln!(out, "    llvm.br ^for_hdr_{id}(%for_next_{id} : i64)");
                 let _ = writeln!(out, "  ^for_exit_{id}:");
@@ -727,7 +751,7 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                     "    llvm.cond_br %aff_cmp_{id}, ^aff_body_{id}, ^aff_exit_{id}"
                 );
                 let _ = writeln!(out, "  ^aff_body_{id}:");
-                emit_llvm_dialect_ops(out, body_ops, lbl_counter);
+                emit_llvm_dialect_ops(out, body_ops, lbl_counter, cow_tables);
                 let _ = writeln!(
                     out,
                     "    %aff_next_{id} = llvm.add {iv}, %aff_step_{id} : i64"
@@ -860,29 +884,27 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                             "    {res} = llvm.load {slot} {{alignment = 8 : i64}} : !llvm.ptr -> !llvm.ptr"
                         );
                     } else {
-                        let (_, call) = make_unique_call(attrs);
-                        // `@f(ptr $v, i64 n)` as dialect operands: constants first.
-                        let callee = call.split('(').next().unwrap_or_default().to_string();
+                        let call = CowCall::new(attrs);
                         let mut operands = vec![val.to_string()];
-                        let mut tys = vec!["!llvm.ptr".to_string()];
-                        let args = call
-                            .trim_end_matches(')')
-                            .split_once('(')
-                            .map(|(_, a)| a.to_string())
-                            .unwrap_or_default();
-                        for arg in args.split(", ").skip(1) {
-                            let n = arg.trim_start_matches("i64 ");
+                        for arg in &call.args {
                             let c = format!("%cow_{}", *lbl_counter);
                             *lbl_counter += 1;
-                            let _ = writeln!(out, "    {c} = llvm.mlir.constant({n} : i64) : i64");
+                            let definition = match arg {
+                                CowArg::Int(n) => format!("llvm.mlir.constant({n} : i64) : i64"),
+                                CowArg::Offsets(offsets) => format!(
+                                    "llvm.mlir.addressof {} : !llvm.ptr",
+                                    cow_table(cow_tables, offsets).0
+                                ),
+                            };
+                            let _ = writeln!(out, "    {c} = {definition}");
                             operands.push(c);
-                            tys.push("i64".to_string());
                         }
                         let _ = writeln!(
                             out,
-                            "    {res} = llvm.call {callee}({}) : ({}) -> !llvm.ptr",
+                            "    {res} = llvm.call @{}({}) : ({}) -> !llvm.ptr",
+                            call.symbol,
                             operands.join(", "),
-                            tys.join(", ")
+                            call.param_tys("!llvm.ptr").join(", ")
                         );
                     }
                 } else if op_name == "avocet.bounds_trap" && operands.len() == 2 {
@@ -925,41 +947,80 @@ fn descriptor_cow_symbol(attrs: &[(String, crate::MlirAttr)]) -> Option<&'static
     }
 }
 
-/// The runtime declaration and call (`$v` stands for the object) of `avocet.make_unique` for
-/// its layout attributes: `avocet_cow_list` or `avocet_cow_record`. Maps and pools use the status
-/// ABI of [`descriptor_cow_symbol`].
-fn make_unique_call(attrs: &[(String, crate::MlirAttr)]) -> (String, String) {
-    let attr = |name: &str| attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v);
-    let int = |name: &str| match attr(name) {
-        Some(crate::MlirAttr::Int(v)) => *v,
-        _ => 0,
-    };
-    match attr("kind") {
-        Some(crate::MlirAttr::Str(k)) if k == "list" => {
-            let elem_rc = i64::from(matches!(attr("elem_rc"), Some(crate::MlirAttr::Bool(true))));
-            (
-                "declare ptr @avocet_cow_list(ptr, i64)".to_string(),
-                format!("@avocet_cow_list(ptr $v, i64 {elem_rc})"),
-            )
+/// The constant tables of heap field offsets that `avocet_cow_layout` calls name, by content.
+type CowTables = BTreeMap<Vec<u64>, String>;
+
+/// The symbol of the table of `offsets`, and whether this call added it.
+fn cow_table(tables: &mut CowTables, offsets: &[u64]) -> (String, bool) {
+    if let Some(symbol) = tables.get(offsets) {
+        return (symbol.clone(), false);
+    }
+    let symbol = format!("@avocet.cow.offsets.{}", tables.len());
+    tables.insert(offsets.to_vec(), symbol.clone());
+    (symbol, true)
+}
+
+/// An argument of a copy-on-write runtime function after the object.
+enum CowArg {
+    Int(i64),
+    /// The address of a constant table of `i64` byte offsets.
+    Offsets(Vec<u64>),
+}
+
+/// The runtime function that `avocet.make_unique` calls for its layout attributes, with the
+/// arguments that follow the object. Maps and pools use the status ABI of
+/// [`descriptor_cow_symbol`].
+struct CowCall {
+    symbol: &'static str,
+    args: Vec<CowArg>,
+}
+
+impl CowCall {
+    fn new(attrs: &[(String, MlirAttr)]) -> Self {
+        let attr = |name: &str| attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+        let int = |name: &str| CowArg::Int(generic_int_attr(attrs, name));
+        if string_attr(attrs, "kind") == Some("list") {
+            return Self {
+                symbol: "avocet_cow_list",
+                args: vec![CowArg::Int(i64::from(bool_attr(attrs, "elem_rc")))],
+            };
         }
         // A record without heap fields, copied by its size (Week 97).
-        _ if attr("cow_bytes").is_some() => (
-            "declare ptr @avocet_cow_bytes(ptr, i64, i64)".to_string(),
-            format!(
-                "@avocet_cow_bytes(ptr $v, i64 {}, i64 {})",
-                int("size"),
-                int("align")
-            ),
-        ),
+        if attr("cow_bytes").is_some() {
+            return Self {
+                symbol: "avocet_cow_bytes",
+                args: vec![int("size"), int("align")],
+            };
+        }
+        // A record or tuple whose heap fields a mask of 64 words cannot name.
+        if attr("cow_words").is_none()
+            && let Some(MlirAttr::StrArray(offsets)) = attr("rc_offsets")
+        {
+            let offsets: Vec<u64> = offsets
+                .iter()
+                .map(|offset| offset.parse().expect("'rc_offsets' holds byte offsets"))
+                .collect();
+            let count = CowArg::Int(offsets.len() as i64);
+            return Self {
+                symbol: "avocet_cow_layout",
+                args: vec![int("size"), int("align"), CowArg::Offsets(offsets), count],
+            };
+        }
         // A record or tuple in its native layout of words (Week 97).
-        _ => (
-            "declare ptr @avocet_cow_record(ptr, i64, i64)".to_string(),
-            format!(
-                "@avocet_cow_record(ptr $v, i64 {}, i64 {})",
-                int("cow_words"),
-                int("cow_mask")
-            ),
-        ),
+        Self {
+            symbol: "avocet_cow_record",
+            args: vec![int("cow_words"), int("cow_mask")],
+        }
+    }
+
+    /// The parameter types, where `ptr` is the pointer type of the emitted dialect.
+    fn param_tys(&self, ptr: &'static str) -> Vec<&'static str> {
+        std::iter::once(ptr)
+            .chain(self.args.iter().map(|arg| match arg {
+                CowArg::Int(_) => "i64",
+                CowArg::Offsets(_) => ptr,
+            }))
+            .collect()
     }
 }
 
@@ -1273,6 +1334,7 @@ struct LlvmIrEmitter {
     map_descriptors: HashMap<String, String>,
     /// The `ClosureEnvV1` constants, by definition.
     closure_envs: HashMap<String, String>,
+    cow_tables: CowTables,
     /// Fixed-size `alloca`s of the current function, placed in its entry block so a stack
     /// object built in a loop reuses one frame slot.
     entry_allocas: String,
@@ -1318,6 +1380,7 @@ impl LlvmIrEmitter {
             dtors: HashMap::new(),
             map_descriptors: HashMap::new(),
             closure_envs: HashMap::new(),
+            cow_tables: CowTables::new(),
             entry_allocas: String::new(),
             executable: false,
             c_abi: None,
@@ -1371,6 +1434,39 @@ impl LlvmIrEmitter {
         ));
         self.map_descriptors.insert(key, descriptor.clone());
         descriptor
+    }
+
+    /// Declares the runtime function of a [`CowCall`] and returns the call, in which `$v`
+    /// stands for the object.
+    fn cow_call(&mut self, attrs: &[(String, MlirAttr)]) -> String {
+        let cow = CowCall::new(attrs);
+        let tys = cow.param_tys("ptr");
+        let CowCall { symbol, args } = &cow;
+        self.decls
+            .insert(format!("declare ptr @{symbol}({})", tys.join(", ")));
+        let mut call = format!("@{symbol}(ptr $v");
+        for arg in args {
+            let _ = match arg {
+                CowArg::Int(n) => write!(call, ", i64 {n}"),
+                CowArg::Offsets(offsets) => {
+                    let (table, added) = cow_table(&mut self.cow_tables, offsets);
+                    if added {
+                        let values: Vec<String> = offsets
+                            .iter()
+                            .map(|offset| format!("i64 {offset}"))
+                            .collect();
+                        self.globals.push(format!(
+                            "{table} = private unnamed_addr constant [{} x i64] [{}], align 8",
+                            offsets.len(),
+                            values.join(", ")
+                        ));
+                    }
+                    write!(call, ", ptr {table}")
+                }
+            };
+        }
+        call.push(')');
+        call
     }
 
     /// The `ClosureEnvV1` constant of a closure with `count` captures, described by the
@@ -4709,8 +4805,7 @@ impl LlvmIrEmitter {
                                     );
                                 }
                             } else {
-                                let (decl, call) = make_unique_call(attrs);
-                                self.decls.insert(decl);
+                                let call = self.cow_call(attrs);
                                 if lty == "ptr" {
                                     let _ = writeln!(
                                         out,
