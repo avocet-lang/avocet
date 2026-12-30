@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use avocet_pkg::{
-    BuiltLibrary, FileLock, LockMode, NativeBuildUnit, NativeSourceId, TargetOs,
+    BuiltLibrary, FileLock, LockMode, NativeBuildUnit, NativeLanguage, NativeSourceId, TargetOs,
     shared_library_file_name,
 };
 
@@ -40,7 +40,7 @@ const QUIET_WAIT: Duration = Duration::from_secs(1);
 pub(crate) enum Notes {
     /// Nothing: a tool reads the command's report there.
     Quiet,
-    /// The C compiler's messages, and what a command waits for.
+    /// The compilers' messages, and what a command waits for.
     Messages,
     /// Also the tools, and what was built or reused.
     Verbose,
@@ -64,7 +64,7 @@ pub(crate) fn build_native_libraries(
     if units.is_empty() {
         return Ok(BuiltLibraries::default());
     }
-    let toolchain = Toolchain::find()?;
+    let toolchain = Toolchain::find(units)?;
     if notes == Notes::Verbose {
         eprintln!("native: using {}", toolchain.summary);
     }
@@ -95,7 +95,7 @@ pub(crate) fn build_native_libraries(
     Ok(built)
 }
 
-/// Reports items that apply to a target this toolchain cannot build C for.
+/// Reports items that apply to a target this toolchain cannot build libraries for.
 pub(crate) fn check_target(units: &[NativeBuildUnit], cross: Option<&str>) -> Result<(), String> {
     let Some(unit) = units.first() else {
         return Ok(());
@@ -112,8 +112,10 @@ pub(crate) fn check_target(units: &[NativeBuildUnit], cross: Option<&str>) -> Re
         None => format!("the host '{host}' is not supported yet"),
     };
     Err(format!(
-        "NATIVE_TARGET_UNSUPPORTED: package '{}' builds the library '{}' from C sources, but {reason}; C sources are built only on Windows (MSVC) and Linux (GNU), for the host itself",
-        unit.package, unit.spec.name
+        "NATIVE_TARGET_UNSUPPORTED: package '{}' builds the library '{}' from {} sources, but {reason}; C and C++ sources are built only on Windows (MSVC) and Linux (GNU), for the host itself",
+        unit.package,
+        unit.spec.name,
+        unit.spec.language.title()
     ))
 }
 
@@ -318,7 +320,7 @@ impl Builder {
         }
         hash.add(host_triple())
             .add(if self.release { "release" } else { "debug" });
-        self.toolchain.hash_identity(&mut hash);
+        self.toolchain.hash_identity(unit, &mut hash);
         hash.count(plan.compiles.len());
         for run in plan.compiles.iter().chain([&plan.link]) {
             run.hash(&mut hash);
@@ -392,7 +394,7 @@ impl Builder {
             included.extend(found);
             fault("compile");
         }
-        let used = headers::classify(unit, &self.toolchain.system_dirs()?, work, &included)?;
+        let used = headers::classify(unit, &self.toolchain.system_dirs(unit)?, work, &included)?;
 
         messages.push_str(&self.run(unit, &plan.link, work, &unit.package_root)?);
         if let Some(import) = &files.import
@@ -400,7 +402,14 @@ impl Builder {
         {
             return Err(failed(
                 unit,
-                "the library exports no symbols; mark its functions with `__declspec(dllexport)`",
+                match unit.spec.language {
+                    NativeLanguage::C => {
+                        "the library exports no symbols; mark its functions with `__declspec(dllexport)`"
+                    }
+                    NativeLanguage::Cpp => {
+                        "the library exports no symbols; mark its functions with `extern \"C\" __declspec(dllexport)`"
+                    }
+                },
             ));
         }
 
@@ -426,7 +435,7 @@ impl Builder {
                 NativeSourceId::Git { url, rev } => format!("git:{url}#{rev}"),
                 NativeSourceId::Path { root } => format!("path:{}", root.display()),
             },
-            tools: self.toolchain.describe(),
+            tools: self.toolchain.describe(unit),
             package_headers: used.package,
             system_headers: used.system,
             artifacts,
@@ -436,7 +445,8 @@ impl Builder {
         fault("published");
         if self.notes != Notes::Quiet && !messages.trim().is_empty() {
             eprintln!(
-                "warning: C compiler messages for library '{}' of package '{}':\n{}",
+                "warning: {} compiler messages for library '{}' of package '{}':\n{}",
+                unit.spec.language.title(),
                 unit.spec.name,
                 unit.package,
                 messages.trim_end()
@@ -501,7 +511,7 @@ impl Builder {
         if changed.is_none() && self.build_key(unit, plan)? == key {
             return Ok(());
         }
-        let what = changed.map_or("the C sources".to_string(), |h| format!("'{h}'"));
+        let what = changed.map_or("a source file".to_string(), |h| format!("'{h}'"));
         Err(match &unit.source_id {
             NativeSourceId::Git { .. } => format!(
                 "SOURCE_INTEGRITY: {what} of Git package '{}' changed in '{}' while its library '{}' was built; delete that directory and run the command again",

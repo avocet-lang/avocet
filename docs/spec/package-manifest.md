@@ -190,19 +190,19 @@ mathx = { path = "../mathx" }
 
 ## 6. `[[native.build]]`
 
-Each `[[native.build]]` item is one shared library that Avocet builds from the package's C sources. `build`, `run` and `test` build the items of every package in the resolved graph and link or load the result. A package cannot name a command, a compiler or a compiler option. The item needs `[package]` in the same manifest.
+Each `[[native.build]]` item is one shared library that Avocet builds from the package's C or C++ sources. `build`, `run` and `test` build the items of every package in the resolved graph and link or load the result. A package cannot name a command, a compiler or a compiler option. The item needs `[package]` in the same manifest.
 
 ### 6.1 Keys
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `name` | string | required | Library name. It starts with an ASCII letter or `_` and continues with ASCII letters, digits, `_` or `-`. The file is `<name>.dll` on Windows and `lib<name>.so` on Linux. |
-| `language` | string | required | `"c"`. `"cpp"` is not supported yet. |
+| `language` | string | required | `"c"` or `"cpp"`. |
 | `kind` | string | required | `"shared"`. `"static"` is not supported yet. |
-| `sources` | array of strings | required | The `.c` files to compile, at least one. Patterns such as `*.c` are not supported, and a file may be listed once. |
+| `sources` | array of strings | required | The files to compile, at least one: `.c`, and with `language = "cpp"` also `.cpp`, `.cc` and `.cxx`. A `.c` file is always compiled as C. Patterns such as `*.c` are not supported, and a file may be listed once. |
 | `include-dirs` | array of strings | `[]` | Directories searched for headers while the sources compile. |
 | `defines` | array of strings | `[]` | Macros, as `"NAME"` or `"NAME=VALUE"`. |
-| `standard` | string | `"c11"` | `"c11"` or `"c17"`. |
+| `standard` | string | `"c11"` or `"c++17"` | `"c11"` or `"c17"` for `"c"`; `"c++17"` or `"c++20"` for `"cpp"`. The `.c` files of a `"cpp"` item are compiled as C11. |
 | `libs` | array of strings | `[]` | System libraries that this shared library links. A name is not empty, does not start with `-` or `@`, and contains no `/`, `\` or `:`. |
 | `platforms` | array of strings | every platform | The target platforms the item applies to: `"windows"`, `"linux"`, `"macos"`. The list may not be empty or repeat a platform. |
 
@@ -215,7 +215,7 @@ Paths follow [5.4](#54-paths). For the target platform, every `sources` entry mu
 | Setting | Purpose |
 | :--- | :--- |
 | `[native] include-dirs` | where `use c` finds headers |
-| `[[native.build]] include-dirs` | where the C sources find headers |
+| `[[native.build]] include-dirs` | where the C and C++ sources find headers |
 | `[native] libs` | libraries the program links |
 | `[[native.build]] libs` | libraries the built shared library links |
 
@@ -225,11 +225,14 @@ The file names of the built libraries of a graph must differ from each other and
 
 ### 6.3 Building
 
-- C sources are built on Windows with MSVC and on Linux with a GNU toolchain, for the host only. When an item applies to another target or host, `build`, `run` and `test` fail with `NATIVE_TARGET_UNSUPPORTED`. `wasm32-wasip2` ignores the items, as it ignores `[native]`.
+- Sources are built on Windows with MSVC and on Linux with a GNU toolchain, for the host only. When an item applies to another target or host, `build`, `run` and `test` fail with `NATIVE_TARGET_UNSUPPORTED`. `wasm32-wasip2` ignores the items, as it ignores `[native]`.
 - `build --release` optimizes the library. `test` builds it unoptimized with debug information, like `build` without `--release`. `NDEBUG` is not defined in either profile.
 - Sources are read as UTF-8 by MSVC.
 - On Windows a library exports the functions marked `__declspec(dllexport)`. A library without exports is an error. It uses the dynamic C runtime (`/MD`) in both profiles, so a program needs the [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) on the computer that runs it.
 - On Linux an undefined symbol in the library is a link error.
+- A function that Avocet calls has C linkage: C++ sources declare it `extern "C"`, and a header that both `use c` and C++ sources read puts that behind `#ifdef __cplusplus`.
+- C++ exceptions and run-time type information are enabled. An exception that leaves a function called by Avocet is undefined behavior, so the library catches it.
+- A C++ library uses the shared C++ runtime of the toolchain in both profiles: `MSVCP140.dll`, which the Visual C++ Redistributable installs, or `libstdc++.so`, whose version on the computer that runs the program must not be older than that of the build.
 - `check`, `doc`, `pkg`, `build --emit-obj`, the language server and the MCP server never run a compiler. `check` reports errors in the items of the target platform and in their paths.
 - The package's directory is not changed. The location of the results is not part of this standard.
 
@@ -273,7 +276,8 @@ A manifest error stops `check`, `test`, `run` and `build` with a message naming 
 | Neither `[package]` nor `[workspace]` | a file with only `[dependencies]` |
 | `[native]` or `[[native.build]]` without `[package]` | a `[workspace]`-only manifest with a `[native]` table |
 | Incomplete or repeated `[[native.build]]` item | an item without `sources`; two items named `"z"` for `linux` |
-| Unsupported `[[native.build]]` value | `language = "cpp"`, `kind = "static"`, `sources = ["src/*.c"]` |
+| Unsupported `[[native.build]]` value | `kind = "static"`, `sources = ["src/*.c"]` |
+| `[[native.build]]` keys that do not fit the language | a `.cpp` source or `standard = "c++17"` with `language = "c"` |
 | Invalid library name | `libs = ["lib/z"]`, `libs = [""]` |
 | Path outside a dependency | `lib-dirs = ["../shared"]` or `sources = ["../z.c"]` in a `path` or `git` dependency |
 | Missing path | a `lib-dirs` or `sources` entry for the target that does not exist |

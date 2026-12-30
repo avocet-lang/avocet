@@ -14,8 +14,8 @@ mod build;
 
 pub(crate) use build::{BUILD_TABLE, NativeBuildDraft};
 pub use build::{
-    BuiltLibrary, CStandard, NativeBuildSpec, NativeBuildUnit, NativeLanguage, NativeLibraryKind,
-    NativeSourceId, shared_library_file_name,
+    BuiltLibrary, NativeBuildSpec, NativeBuildUnit, NativeLanguage, NativeLibraryKind,
+    NativeSourceId, NativeStandard, shared_library_file_name,
 };
 
 /// A platform that has its own `[native.<name>]` table.
@@ -709,10 +709,10 @@ mod tests {
         assert_eq!(windows.sources, ["native/a.c", "native/b.c"]);
         assert_eq!(windows.include_dirs, ["native/inc"]);
         assert_eq!(windows.defines, ["A", "B=\"#1\""]);
-        assert_eq!(windows.standard, CStandard::C17);
+        assert_eq!(windows.standard, NativeStandard::C17);
         assert_eq!(windows.libs, ["user32"]);
         assert!(windows.applies_to(Some(TargetOs::Windows)) && !windows.applies_to(None));
-        assert_eq!(unix.standard, CStandard::C11);
+        assert_eq!(unix.standard, NativeStandard::C11);
         assert_eq!(unix.platforms, [TargetOs::Linux, TargetOs::Macos]);
         assert!(!manifest.native.is_empty());
         let again = Manifest::parse(&manifest.to_toml_string()).unwrap();
@@ -726,6 +726,47 @@ mod tests {
             spelled.unwrap().to_toml_string(),
             implied.unwrap().to_toml_string()
         );
+    }
+
+    #[test]
+    fn cpp_items_take_both_languages_and_a_cpp_standard() {
+        let cpp = BUILD.replace("\"c\"", "\"cpp\"");
+        let parse = |item: &str| Manifest::parse(&format!("[package]\nname = \"p\"\n{item}"));
+        // `standard` may come before `language`.
+        let mixed = cpp
+            .replace("[\"x.c\"]", "[\"a.c\", \"b.cpp\", \"c.cc\", \"d.cxx\"]")
+            .replace("language", "standard = \"c++20\"\nlanguage");
+        let manifest = parse(&mixed).unwrap();
+        let spec = &manifest.native.builds[0];
+        assert_eq!(spec.language, NativeLanguage::Cpp);
+        assert_eq!(spec.standard, NativeStandard::Cpp20);
+        let languages: Vec<_> = spec
+            .sources
+            .iter()
+            .map(|s| NativeLanguage::of_source(s).unwrap().title())
+            .collect();
+        assert_eq!(languages, ["C", "C++", "C++", "C++"]);
+        let again = Manifest::parse(&manifest.to_toml_string()).unwrap();
+        assert_eq!(again.native, manifest.native);
+
+        let implied = parse(&cpp).unwrap();
+        assert_eq!(implied.native.builds[0].standard, NativeStandard::Cpp17);
+        let spelled = parse(&format!("{cpp}standard = \"c++17\"\n")).unwrap();
+        assert_eq!(implied.to_toml_string(), spelled.to_toml_string());
+
+        for (item, expected) in [
+            (
+                format!("{cpp}standard = \"c17\"\n"),
+                "line 3: [[native.build]] item 'x' has the standard \"c17\", which is not one of language \"cpp\"",
+            ),
+            (
+                format!("{BUILD}standard = \"c++17\"\n"),
+                "has the standard \"c++17\", which is not one of language \"c\"",
+            ),
+        ] {
+            let err = parse_err(&format!("[package]\nname = \"p\"\n{item}"));
+            assert!(err.contains(expected), "{err}");
+        }
     }
 
     /// Locks written before RFC-0029 hold this fingerprint; it must not change for a manifest
@@ -777,20 +818,28 @@ mod tests {
             ("\"x\"", "\"\"", "invalid library name ''"),
             (
                 "\"c\"",
-                "\"cpp\"",
-                "line 7: [[native.build]] key 'language': \"cpp\" is not supported yet",
+                "\"rust\"",
+                "line 7: [[native.build]] key 'language': unknown value \"rust\"",
             ),
-            ("\"c\"", "\"rust\"", "unknown value \"rust\""),
             (
                 "\"shared\"",
                 "\"static\"",
                 "line 8: [[native.build]] key 'kind': \"static\" is not supported yet",
             ),
             ("\"shared\"", "\"dylib\"", "unknown value \"dylib\""),
-            ("[\"x.c\"]", "[]", "at least one C source file"),
+            ("[\"x.c\"]", "[]", "at least one source file"),
             ("[\"x.c\"]", "[\"src/*.c\"]", "looks like a pattern"),
-            ("[\"x.c\"]", "[\"x.cpp\"]", "'x.cpp' is not a '.c' file"),
-            ("[\"x.c\"]", "[\"dir/.c\"]", "is not a '.c' file"),
+            (
+                "[\"x.c\"]",
+                "[\"x.cpp\"]",
+                "line 5: [[native.build]] item 'x' has the C++ source 'x.cpp'; set language = \"cpp\"",
+            ),
+            (
+                "[\"x.c\"]",
+                "[\"dir/.c\"]",
+                "'dir/.c' is not a '.c', '.cpp', '.cc' or '.cxx' file",
+            ),
+            ("[\"x.c\"]", "[\"x.m\"]", "'x.m' is not a"),
             ("[\"x.c\"]", "[\"x.c\", \"x.c\"]", "listed twice"),
             ("[\"x.c\"]", "\"x.c\"", "expected array"),
         ] {

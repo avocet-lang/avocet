@@ -31,7 +31,7 @@ related: [RFC-0024, RFC-0029, ADR-0027, DESIGN-TOOL-001, DESIGN-TOOL-005, DESIGN
 - Git과 path 패키지를 같은 절차로 빌드한다.
 - 입력이 같으면 컴파일러를 실행하지 않는다.
 - 동시 실행과 강제 종료가 불완전한 산출물을 남겨도 사용하지 않는다.
-- 정적 라이브러리, C++, macOS, 크로스 컴파일, 이전 결과의 보존은 대상이 아니다.
+- 정적 라이브러리, macOS, 크로스 컴파일, 외부 라이브러리의 탐색과 내려받기, 코드 생성, 이전 결과의 보존은 대상이 아니다.
 
 ## Invariants
 
@@ -64,12 +64,12 @@ related: [RFC-0024, RFC-0029, ADR-0027, DESIGN-TOOL-001, DESIGN-TOOL-005, DESIGN
 // avocet-pkg: 매니페스트에 적힌 값
 pub struct NativeBuildSpec {
     pub name: String,
-    pub language: NativeLanguage,   // C
+    pub language: NativeLanguage,   // C, Cpp
     pub kind: NativeLibraryKind,    // Shared
     pub sources: Vec<String>,
     pub include_dirs: Vec<String>,
     pub defines: Vec<String>,
-    pub standard: CStandard,        // C11, C17
+    pub standard: NativeStandard,   // C11, C17, Cpp17, Cpp20
     pub libs: Vec<String>,
     pub platforms: Vec<TargetOs>,   // 비어 있으면 모든 플랫폼
 }
@@ -142,7 +142,7 @@ RFC-0029가 승인될 때의 배치는 경로에 빌드 키와 결과 키를 넣
 
 ### 선언 선택과 검증
 
-1. 파서는 모르는 키, 필수 키 누락, 잘못된 이름과 매크로를 줄 번호와 함께 거부한다. `cpp`와 `static`은 미지원 오류로 구분한다.
+1. 파서는 모르는 키, 필수 키 누락, 잘못된 이름과 매크로를 줄 번호와 함께 거부한다. `static`은 미지원 오류로 구분한다. 키의 순서는 자유이므로 언어와 `sources`, `standard`가 맞는지는 항목을 다 읽은 뒤 확인한다.
 2. 대상 플랫폼에 적용되는 항목을 의존하는 패키지가 앞에 오는 순서로 모은다.
 3. 항목이 있으면 대상이 지원하는 호스트인지 확인한다. 항목이 없으면 도구 체인도 찾지 않는다.
 4. 기존 `[native]`와 같은 경로 해석 함수로 소스와 `include-dirs`를 확인한다.
@@ -154,20 +154,24 @@ RFC-0029가 승인될 때의 배치는 경로에 빌드 키와 결과 키를 넣
 
 탐색 규칙과 컴파일 옵션은 [RFC-0029](../../rfcs/0029-native-build-support.md#도구-체인)가 정한다. 탐색 결과는 다음을 갖는다.
 
-- 컴파일러와 링커의 절대 경로, 크기, 수정 시각, 버전
+- 언어마다 컴파일러와 링커의 절대 경로, 크기, 수정 시각, 버전
 - 자식 프로세스에 줄 환경 변수
 - 시스템 헤더 디렉터리 목록
 
 MSVC의 버전은 도구 디렉터리의 버전 번호다. `cl.exe`를 실행하지 않으므로 캐시에 적중한 빌드는 컴파일러 프로세스를 시작하지 않는다. 최소 버전도 이 번호로 확인한다. GNU에서는 `--version`과 `-dumpmachine`, 링커의 `--version`의 첫 줄을 그대로 키에 쓴다. 대상 아키텍처가 호스트와 다르면 `NATIVE_TOOLCHAIN_UNAVAILABLE`이다. 탐색은 명령마다 한 번 한다.
+
+항목이 쓰는 언어의 컴파일러만 찾는다. 항목의 언어는 `language`와 각 소스의 확장자로 정한다. MSVC는 한 `cl.exe`가 두 언어를 맡고, GNU는 C에 `AVOCET_CC`나 `cc`, C++에 `AVOCET_CXX`나 `c++`를 쓴다. 링크는 `language`의 컴파일러가 맡으므로 C++ 라이브러리에는 C++ 런타임이 자동으로 연결된다. 키에는 그 항목이 쓰는 도구만 넣어, C++ 항목이 생겨도 C 라이브러리는 다시 빌드하지 않는다.
 
 RFC에 없는 세부는 다음과 같이 정했다.
 
 | 항목 | 결정 | 이유 |
 | --- | --- | --- |
 | MSVC 소스 인코딩 | `/utf-8`을 붙인다. | 붙이지 않으면 빌드하는 PC의 코드 페이지로 읽어 결과가 달라진다. |
+| MSVC의 C++ 옵션 | `/TP /EHsc /permissive- /Zc:__cplusplus`를 붙인다. | 예외, 표준을 벗어난 코드의 거부, `__cplusplus`의 값이 GCC·Clang과 같아진다. |
+| MSVC의 C++20 | Visual Studio 2019 16.11(도구 14.29.30133)보다 오래되면 `NATIVE_TOOLCHAIN_UNAVAILABLE`로 거부한다. | 이전 `cl`은 모르는 `/std` 값을 경고만 하고 C++14로 컴파일한다. |
 | Windows 링크 | `cl /LD` 대신 `link.exe /DLL`을 직접 실행한다. | 링커도 정해진 절대 경로와 인자로만 실행한다. |
 | Windows Debug 정보 | `/DEBUG`로 `.pdb`를 만들어 캐시에 함께 게시한다. 실행 파일 옆에는 복사하지 않는다. | `/Z7`의 디버그 정보는 오브젝트에만 있어 링크할 때 버려진다. |
-| 추가로 제거하는 변수 | `LD_RUN_PATH`, `DEPENDENCIES_OUTPUT`, `SUNPRO_DEPENDENCIES`, `CCC_OVERRIDE_OPTIONS` | 산출물이나 의존 파일을 바꾼다. |
+| 추가로 제거하는 변수 | `CPLUS_INCLUDE_PATH`, `LD_RUN_PATH`, `DEPENDENCIES_OUTPUT`, `SUNPRO_DEPENDENCIES`, `CCC_OVERRIDE_OPTIONS` | 산출물이나 의존 파일을 바꾼다. |
 | 유지하는 변수 | `GCC_EXEC_PREFIX`, `COMPILER_PATH`. 값을 키에 넣는다. | GCC가 자기 구성 요소를 찾는 데 필요하다. |
 
 `ToolInvocation`은 프로그램, 인자, 환경, 작업 디렉터리로 이루어진다. 부모 환경을 물려받되 RFC가 정한 변수를 제거하고, Windows에서는 `INCLUDE`와 `LIB`를 탐색 결과로 바꾼다. 셸은 쓰지 않는다.
@@ -183,7 +187,7 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 3. 각 소스의 경로와 내용 해시. 순서는 선언 순서
 4. 소스가 있는 디렉터리와 `include-dirs`의 하위 파일 경로를 바이트 순으로 정렬한 목록
 5. 대상 트리플, 프로필
-6. 도구 식별 정보와 모든 `ToolInvocation`. 출력은 작업 디렉터리 기준의 상대 경로이므로 `staging/`의 위치는 키에 들어가지 않는다.
+6. 항목이 쓰는 언어의 도구 식별 정보와 모든 `ToolInvocation`. 출력은 작업 디렉터리 기준의 상대 경로이므로 `staging/`의 위치는 키에 들어가지 않는다.
 
 4번은 `.git`, `.avocet`, `target`을 제외한다. 파일 내용이 아니라 이름만 넣는다. 읽은 헤더의 내용은 결과 키가 맡는다.
 
@@ -231,6 +235,8 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 | MSVC | `/sourceDependencies <파일>`이 쓰는 JSON의 `Data.Includes` |
 | GCC, Clang | `-MD -MF <파일>`의 규칙에서 대상과 소스를 뺀 경로. `\` 줄 연결과 이스케이프한 공백, `$$`를 해석 |
 
+시스템 헤더 디렉터리는 항목이 쓰는 언어마다 구해 합친다. GNU의 C++ 표준 헤더는 C 컴파일러의 검색 목록에 없기 때문이다.
+
 의존 파일이 없거나 해석할 수 없으면 빌드를 실패로 처리한다. 추적하지 못한 산출물을 게시하지 않기 위해서다.
 
 ## Interfaces and Contracts
@@ -252,7 +258,7 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 ## Error Handling and Edge Cases
 
 - 컴파일과 링크 오류는 `NATIVE_BUILD_FAILED` 뒤에 패키지, 항목 이름, 도구의 표준 출력과 표준 오류를 붙인다. MSVC는 오류를 표준 출력에 쓰므로 둘 다 필요하다. UTF-8이 아닌 출력은 Windows에서 시스템 코드 페이지로 해석한다. 한국어 Visual Studio의 메시지도 읽을 수 있다.
-- 성공한 빌드의 C 경고는 표준 오류로 보여 준다. 캐시에 적중하면 다시 출력하지 않는다. `run --error-format ai-json`은 표준 오류의 첫 줄이 보고서여야 하므로 C 경고와 잠금 안내를 출력하지 않는다.
+- 성공한 빌드의 컴파일러 경고는 표준 오류로 보여 준다. 캐시에 적중하면 다시 출력하지 않는다. `run --error-format ai-json`은 표준 오류의 첫 줄이 보고서여야 하므로 C 경고와 잠금 안내를 출력하지 않는다.
 - 서로 다른 디렉터리에 이름이 같은 소스가 있어도 순번 때문에 오브젝트가 충돌하지 않는다.
 - 잠금을 쥐지 않은 프로그램이 캐시의 DLL을 읽고 있어도 이름을 바꿀 수 있어 교체를 막지 않는다. 그 프로그램은 옮겨진 이전 파일을 계속 쓴다. 실행 파일 옆의 DLL을 바꾸지 못하면 기존 복사 오류로 끝난다.
 - Windows 경로는 구분자와 대소문자를 정규화해 비교하지만, 진단에는 원래 경로를 보여 준다.
@@ -281,18 +287,19 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 | --- | --- |
 | 파싱, 직렬화 왕복, 기존 직렬화 유지, 플랫폼 선택, 경로와 이름 충돌 | [`native.rs`](../../../crates/avocet-pkg/src/native.rs)의 단위 테스트 |
 | 여러 버전의 MSVC와 SDK, 불완전한 SDK, 개발자 환경, 없는 도구 | [`msvc.rs`](../../../crates/avocet-codegen-cranelift/src/msvc.rs)의 단위 테스트 |
-| 키의 변화, 간접 헤더와 먼저 검색되는 헤더, 패키지 밖 헤더, 손상, 빌드 중 입력 변경, 교체를 포함한 단계별 강제 종료, 여러 프로세스, 사용 중인 라이브러리의 교체 대기, 옵션 변수 제거, 도구 출력, 의존 파일 해석 | [`native_build/tests.rs`](../../../crates/avocet-cli/src/native_build/tests.rs) |
-| Git·path 패키지의 `build`·`run`·`test`, 두 프로필, 다른 디렉터리로 옮긴 실행, 라이브러리 패키지, 작업 공간 캐시, 다른 컴파일러, 동시 실행, 스냅샷 불변, 이름 충돌, 미지원 대상, 컴파일러를 쓰지 않는 명령 | [`native_build_e2e.rs`](../../../crates/avocet-cli/tests/native_build_e2e.rs) |
+| 키의 변화, 간접 헤더와 먼저 검색되는 헤더, 패키지 밖 헤더, 손상, 빌드 중 입력 변경, 교체를 포함한 단계별 강제 종료, 여러 프로세스, 사용 중인 라이브러리의 교체 대기, 옵션 변수 제거, 도구 출력, 의존 파일 해석, C++와 C를 섞은 라이브러리, C++ 표준, 공유 C++ 런타임 | [`native_build/tests.rs`](../../../crates/avocet-cli/src/native_build/tests.rs) |
+| Git·path 패키지의 `build`·`run`·`test`, 두 프로필, 다른 디렉터리로 옮긴 실행, 라이브러리 패키지, 작업 공간 캐시, 다른 C·C++ 컴파일러, C++ 패키지, 동시 실행, 스냅샷 불변, 이름 충돌, 미지원 대상, 컴파일러를 쓰지 않는 명령 | [`native_build_e2e.rs`](../../../crates/avocet-cli/tests/native_build_e2e.rs) |
 | 기존 `[native]` 패키지 | [`ffi_native_dependencies_e2e.rs`](../../../crates/avocet-cli/tests/ffi_native_dependencies_e2e.rs) |
 
 도구 체인이 없는 컴퓨터에서는 C 소스를 빌드하는 테스트를 건너뛴다. `AVOCET_TEST_REQUIRE_NATIVE=1`이면 건너뛰지 않고 실패한다.
 
 ## Implementation Status
 
-RFC-0029의 1단계를 구현했다. Windows x86-64와 Linux x86-64에서 위 테스트가 통과했다. 다음은 아직 확인하지 않았다.
+RFC-0029의 1단계와 3단계의 C++를 구현했다. Windows x86-64(MSVC 14.52)와 Linux x86-64(GCC 13.3)에서 위 테스트가 통과했고, `native_build/tests.rs`는 Linux의 Clang에서도 통과했다. 다음은 아직 확인하지 않았다.
 
 - 배포한 `terminal`을 Git 의존성으로 쓰는 `todo`의 실행([0.1.8-w22](../../roadmap/schedule-0.1.8.md#018-w22--terminal-이전과-릴리스-검증-pkg-10))
 - macOS에서의 `NATIVE_TARGET_UNSUPPORTED`와 ARM64 호스트
+- C++20을 지원하지 않는 이전 MSVC에서의 실제 거부. 버전 비교만 단위 테스트로 확인했다.
 
 주요 코드는 다음과 같다.
 
@@ -304,6 +311,8 @@ RFC-0029의 1단계를 구현했다. Windows x86-64와 Linux x86-64에서 위 �
 
 ## Known Limitations
 
+- 외부 라이브러리를 찾거나 내려받지 않고, 빌드 중에 코드를 생성하지 않으며, 파일마다 다른 옵션을 줄 수 없다. CMake로 여러 라이브러리를 묶는 `gui`는 아직 이 방식으로 옮길 수 없다.
+- 작업 공간 구성원이 아닌 패키지는 도구 체인의 기본 검색 목록에 없는 시스템 헤더(예: `/usr/include/freetype2`)를 `include-dirs`로 지정할 수 없다.
 - 시스템 라이브러리의 내용 변경과, 시스템 디렉터리에 새로 생겨 먼저 검색되는 헤더는 감지하지 않는다.
 - 크기와 수정 시각이 같은 시스템 헤더의 내용 변경은 감지하지 않는다.
 - 파일 목록이 키에 들어가므로 C 소스와 같은 디렉터리에 관련 없는 파일을 추가해도 다시 빌드한다.
@@ -313,4 +322,4 @@ RFC-0029의 1단계를 구현했다. Windows x86-64와 Linux x86-64에서 위 �
 
 ## Related Documents
 
-[RFC-0029](../../rfcs/0029-native-build-support.md) · [ADR-0027](../../adr/0027-declarative-native-builds.md) · [패키지 관리자](package-manager.md) · [작업 공간 빌드 캐시](workspace-build-cache.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md)
+[RFC-0029](../../rfcs/0029-native-build-support.md) · [ADR-0027](../../adr/0027-declarative-native-builds.md) · [ADR-0035](../../adr/0035-cpp-in-native-builds.md) · [패키지 관리자](package-manager.md) · [작업 공간 빌드 캐시](workspace-build-cache.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md)

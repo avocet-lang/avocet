@@ -190,19 +190,19 @@ mathx = { path = "../mathx" }
 
 ## 6. `[[native.build]]`
 
-`[[native.build]]` 항목 하나는 Avocet이 패키지의 C 소스로 만드는 공유 라이브러리 하나다. `build`, `run`, `test`는 해석된 의존 그래프에 있는 모든 패키지의 항목을 빌드해 링크하거나 읽는다. 패키지는 실행할 명령, 컴파일러, 컴파일러 옵션을 지정할 수 없다. 같은 매니페스트에 `[package]`가 있어야 한다.
+`[[native.build]]` 항목 하나는 Avocet이 패키지의 C 또는 C++ 소스로 만드는 공유 라이브러리 하나다. `build`, `run`, `test`는 해석된 의존 그래프에 있는 모든 패키지의 항목을 빌드해 링크하거나 읽는다. 패키지는 실행할 명령, 컴파일러, 컴파일러 옵션을 지정할 수 없다. 같은 매니페스트에 `[package]`가 있어야 한다.
 
 ### 6.1 키
 
 | 키 | 타입 | 기본값 | 의미 |
 | :--- | :--- | :--- | :--- |
 | `name` | 문자열 | 필수 | 라이브러리 이름. ASCII 영문자나 `_`로 시작하고 ASCII 영문자, 숫자, `_`, `-`로 이어진다. 파일 이름은 Windows에서 `<name>.dll`, Linux에서 `lib<name>.so`다. |
-| `language` | 문자열 | 필수 | `"c"`. `"cpp"`는 아직 지원하지 않는다. |
+| `language` | 문자열 | 필수 | `"c"` 또는 `"cpp"`. |
 | `kind` | 문자열 | 필수 | `"shared"`. `"static"`은 아직 지원하지 않는다. |
-| `sources` | 문자열 배열 | 필수 | 컴파일할 `.c` 파일. 하나 이상 적는다. `*.c` 같은 패턴은 지원하지 않으며 같은 파일을 두 번 적을 수 없다. |
-| `include-dirs` | 문자열 배열 | `[]` | C 소스를 컴파일할 때 헤더를 찾는 디렉터리. |
+| `sources` | 문자열 배열 | 필수 | 컴파일할 파일. 하나 이상 적는다. `.c`를 쓰며, `language = "cpp"`이면 `.cpp`, `.cc`, `.cxx`도 쓴다. `.c` 파일은 항상 C로 컴파일한다. `*.c` 같은 패턴은 지원하지 않으며 같은 파일을 두 번 적을 수 없다. |
+| `include-dirs` | 문자열 배열 | `[]` | 소스를 컴파일할 때 헤더를 찾는 디렉터리. |
 | `defines` | 문자열 배열 | `[]` | `"NAME"` 또는 `"NAME=VALUE"` 형식의 매크로. |
-| `standard` | 문자열 | `"c11"` | `"c11"` 또는 `"c17"`. |
+| `standard` | 문자열 | `"c11"` 또는 `"c++17"` | `"c"`에는 `"c11"`이나 `"c17"`, `"cpp"`에는 `"c++17"`이나 `"c++20"`. `"cpp"` 항목의 `.c` 파일은 C11로 컴파일한다. |
 | `libs` | 문자열 배열 | `[]` | 이 공유 라이브러리에 링크할 시스템 라이브러리. 이름은 비어 있지 않고, `-`나 `@`로 시작하지 않으며, `/`, `\`, `:`를 포함하지 않는다. |
 | `platforms` | 문자열 배열 | 모든 플랫폼 | 항목을 적용할 대상 플랫폼(`"windows"`, `"linux"`, `"macos"`). 빈 목록과 중복은 오류다. |
 
@@ -215,7 +215,7 @@ mathx = { path = "../mathx" }
 | 설정 | 용도 |
 | :--- | :--- |
 | `[native] include-dirs` | `use c`가 헤더를 찾는 위치 |
-| `[[native.build]] include-dirs` | C 소스가 헤더를 찾는 위치 |
+| `[[native.build]] include-dirs` | C와 C++ 소스가 헤더를 찾는 위치 |
 | `[native] libs` | 프로그램에 링크할 라이브러리 |
 | `[[native.build]] libs` | 생성하는 공유 라이브러리에 링크할 라이브러리 |
 
@@ -225,11 +225,14 @@ mathx = { path = "../mathx" }
 
 ### 6.3 빌드
 
-- C 소스는 Windows에서는 MSVC로, Linux에서는 GNU 도구 체인으로 빌드하며 호스트용만 만든다. 다른 대상이나 호스트에 적용되는 항목이 있으면 `build`, `run`, `test`가 `NATIVE_TARGET_UNSUPPORTED`로 실패한다. `wasm32-wasip2`에는 `[native]`처럼 적용하지 않는다.
+- 소스는 Windows에서는 MSVC로, Linux에서는 GNU 도구 체인으로 빌드하며 호스트용만 만든다. 다른 대상이나 호스트에 적용되는 항목이 있으면 `build`, `run`, `test`가 `NATIVE_TARGET_UNSUPPORTED`로 실패한다. `wasm32-wasip2`에는 `[native]`처럼 적용하지 않는다.
 - `build --release`는 라이브러리를 최적화한다. `test`는 `--release` 없는 `build`처럼 최적화 없이 디버그 정보를 넣어 만든다. 두 프로필 모두 `NDEBUG`를 정의하지 않는다.
 - MSVC는 소스를 UTF-8로 읽는다.
 - Windows 라이브러리는 `__declspec(dllexport)`를 붙인 함수를 내보낸다. 내보내는 함수가 없으면 오류다. 두 프로필 모두 동적 C 런타임(`/MD`)을 쓰므로, 프로그램을 실행할 컴퓨터에 [Visual C++ 재배포 가능 패키지](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)가 필요하다.
 - Linux에서는 라이브러리에 정의되지 않은 심볼이 있으면 링크 오류다.
+- Avocet이 호출하는 함수는 C 링크를 쓴다. C++ 소스에서는 `extern "C"`로 선언하고, `use c`와 C++ 소스가 함께 읽는 헤더에서는 이를 `#ifdef __cplusplus` 안에 둔다.
+- C++ 예외와 실행 중 타입 정보를 쓸 수 있다. Avocet이 호출한 함수 밖으로 예외가 나가면 동작을 정의하지 않으므로 라이브러리 안에서 잡아야 한다.
+- C++ 라이브러리는 두 프로필 모두 도구 체인의 공유 C++ 런타임을 쓴다. Windows에서는 Visual C++ 재배포 가능 패키지가 설치하는 `MSVCP140.dll`이고, Linux에서는 `libstdc++.so`다. 프로그램을 실행할 컴퓨터의 `libstdc++`는 빌드한 컴퓨터의 것보다 오래되지 않아야 한다.
 - `check`, `doc`, `pkg`, `build --emit-obj`, 언어 서버, MCP 서버는 컴파일러를 실행하지 않는다. `check`는 대상 플랫폼에 적용되는 항목과 그 경로의 오류를 보고한다.
 - 패키지 디렉터리는 바뀌지 않는다. 산출물을 저장하는 위치는 이 표준의 범위 밖이다.
 
@@ -273,7 +276,8 @@ sources = ["native/terminal_native.c"]
 | `[package]`·`[workspace]` 모두 없음 | `[dependencies]`만 있는 파일 |
 | `[package]` 없는 `[native]`나 `[[native.build]]` | `[workspace]`만 있는 매니페스트의 `[native]` 표 |
 | 불완전하거나 중복된 `[[native.build]]` 항목 | `sources`가 없는 항목, `linux`에 적용되는 두 `"z"` 항목 |
-| 지원하지 않는 `[[native.build]]` 값 | `language = "cpp"`, `kind = "static"`, `sources = ["src/*.c"]` |
+| 지원하지 않는 `[[native.build]]` 값 | `kind = "static"`, `sources = ["src/*.c"]` |
+| 언어와 맞지 않는 `[[native.build]]` 키 | `language = "c"`인 항목의 `.cpp` 소스나 `standard = "c++17"` |
 | 잘못된 라이브러리 이름 | `libs = ["lib/z"]`, `libs = [""]` |
 | 의존 패키지 밖의 경로 | `path`·`git` 의존성의 `lib-dirs = ["../shared"]`나 `sources = ["../z.c"]` |
 | 없는 경로 | 대상 플랫폼의 `lib-dirs`나 `sources` 항목이 존재하지 않음 |

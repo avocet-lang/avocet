@@ -1,4 +1,4 @@
-//! RFC-0029: `[[native.build]]` items are built from C sources by `build`, `run` and `test`, for
+//! RFC-0029: `[[native.build]]` items are built from C and C++ sources by `build`, `run` and `test`, for
 //! path and Git packages, and by no other command.
 
 use std::{
@@ -598,7 +598,7 @@ fn a_built_library_is_not_replaced_by_name() {
     let unknown = tree.run(&["build", "-l", "no_such_library_rfc29"]);
     assert!(!unknown.status.success());
     assert!(
-        stderr(&unknown).contains("answer (answer-sys, built from C sources)"),
+        stderr(&unknown).contains("answer (answer-sys, built from source)"),
         "{}",
         text(&unknown)
     );
@@ -778,4 +778,109 @@ fn targets_that_cannot_be_built_are_reported() {
         .unwrap();
     assert!(ran.status.success(), "{}", text(&ran));
     assert!(!tree.native_dir().exists());
+}
+
+impl Tree {
+    /// Makes `answer-sys` a C++ library that keeps its exceptions to itself.
+    fn write_cpp_sys(&self, dir: &str) {
+        self.write_sys(dir, 0);
+        self.write(
+            &format!("{dir}/Avocet.toml"),
+            "[package]\nname = \"answer-sys\"\nversion = \"0.1.0\"\n\n[native]\ninclude-dirs = [\"native\"]\n\n[[native.build]]\nname = \"answer\"\nlanguage = \"cpp\"\nstandard = \"c++20\"\nkind = \"shared\"\nsources = [\"native/answer.cpp\", \"native/seven.c\"]\n",
+        );
+        self.write(
+            &format!("{dir}/native/answer.h"),
+            "#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#ifdef _WIN32\n__declspec(dllexport)\n#endif\nint64_t answer(void);\n#ifdef __cplusplus\n}\n#endif\n",
+        );
+        self.write(
+            &format!("{dir}/native/seven.c"),
+            "int seven(void) { return 7; }\n",
+        );
+        self.write(
+            &format!("{dir}/native/answer.cpp"),
+            "#include \"answer.h\"\n#include <concepts>\n#include <map>\n#include <stdexcept>\n#include <string>\nextern \"C\" int seven(void);\ntemplate <std::integral T> T twice(T x) { return x * 2; }\nstatic const std::map<std::string, int> numbers{{\"six\", 6}};\nint64_t answer(void) {\n    try {\n        return numbers.at(\"none\");\n    } catch (const std::out_of_range &) {\n        return twice(numbers.at(\"six\") * seven());\n    }\n}\n",
+        );
+    }
+}
+
+#[test]
+fn a_cpp_package_is_built_run_and_tested_in_both_profiles() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("cpp");
+    tree.write_cpp_sys("sys");
+    tree.write_app("{ path = \"../sys\" }", 84);
+    let out = tree.ok(&["run"]);
+    assert_eq!(stdout(&out).lines().last(), Some("84"), "{}", text(&out));
+    tree.ok(&["test"]);
+    let program = tree
+        .0
+        .join(format!("release/calc{}", std::env::consts::EXE_SUFFIX));
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    tree.ok(&["build", "--release", "-o", program.to_str().unwrap()]);
+    // Away from the cache: the program uses the copy beside it.
+    let moved = tree.0.join("moved");
+    fs::create_dir_all(&moved).unwrap();
+    for file in [program.clone(), program.with_file_name(library_file())] {
+        fs::copy(&file, moved.join(file.file_name().unwrap())).unwrap();
+    }
+    fs::remove_dir_all(tree.native_dir()).unwrap();
+    fs::remove_dir_all(program.parent().unwrap()).unwrap();
+    let out = Command::new(moved.join(program.file_name().unwrap()))
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&out), "84", "{}", text(&out));
+}
+
+/// `AVOCET_CXX` picks the C++ compiler, which only C++ libraries need.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_cpp_compiler_is_separate_from_the_c_compiler() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("cxx");
+    let missing = "/no-such-directory/c++";
+    tree.write_sys("sys", 1);
+    tree.write_app("{ path = \"../sys\" }", 1);
+    let out = tree
+        .command(&["test"])
+        .env("AVOCET_CXX", missing)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+
+    tree.write_cpp_sys("sys");
+    tree.write_app("{ path = \"../sys\" }", 84);
+    let out = tree
+        .command(&["build"])
+        .env("AVOCET_CXX", missing)
+        .output()
+        .unwrap();
+    let err = stderr(&out);
+    assert!(
+        err.contains("NATIVE_TOOLCHAIN_UNAVAILABLE: AVOCET_CXX names '/no-such-directory/c++'"),
+        "{err}"
+    );
+    let wrapper = tree.0.join("my-c++");
+    for version in 1..=2 {
+        let script = format!("#!/bin/sh\n# {version}\nexec c++ \"$@\"\n");
+        fs::write(&wrapper, script + &"\n".repeat(version)).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        for state in ["built", "reused"] {
+            let out = tree
+                .command(&["build", "--verbose"])
+                .env("AVOCET_CXX", &wrapper)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+            assert!(
+                stderr(&out).contains(&format!("native: {state} 'answer'")),
+                "{version} {state}: {}",
+                text(&out)
+            );
+        }
+    }
 }

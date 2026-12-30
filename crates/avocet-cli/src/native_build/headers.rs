@@ -117,7 +117,7 @@ pub(super) fn classify(
             }
             if unit.confined {
                 return Err(format!(
-                    "NATIVE_INPUT_OUTSIDE_PACKAGE: library '{}' of package '{}' includes '{}', which is neither in the package nor a header of the C toolchain",
+                    "NATIVE_INPUT_OUTSIDE_PACKAGE: library '{}' of package '{}' includes '{}', which is neither in the package nor a header of the toolchain",
                     unit.spec.name,
                     unit.package,
                     real.display()

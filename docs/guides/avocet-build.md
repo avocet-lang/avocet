@@ -215,7 +215,7 @@ avocet build db.avo -I vendor/sqlite/include -L vendor/sqlite/lib -l sqlite3
 
 ## C 소스 빌드
 
-패키지에 C 소스를 넣고 매니페스트의 [`[[native.build]]`](../spec/package-manifest.ko.md#6-nativebuild)에 선언하면 `build`, `run`, `test`가 공유 라이브러리로 만들어 연결합니다. 별도의 빌드 스크립트나 미리 만든 라이브러리는 필요 없습니다.
+패키지에 C나 [C++](#c-소스) 소스를 넣고 매니페스트의 [`[[native.build]]`](../spec/package-manifest.ko.md#6-nativebuild)에 선언하면 `build`, `run`, `test`가 공유 라이브러리로 만들어 연결합니다. 별도의 빌드 스크립트나 미리 만든 라이브러리는 필요 없습니다.
 
 ```toml
 [native]
@@ -230,6 +230,43 @@ sources = ["native/counter.c"]
 
 Windows에서는 Avocet이 호출할 함수에 `__declspec(dllexport)`를 붙입니다.
 
+### C++ 소스
+
+`language = "cpp"`로 선언하면 `.cpp`, `.cc`, `.cxx`와 `.c`를 한 라이브러리로 만듭니다. 표준은 C++17이며 `standard = "c++20"`으로 바꿀 수 있습니다. `.c` 파일은 C11로 컴파일합니다.
+
+```toml
+[[native.build]]
+name = "counter"
+language = "cpp"
+standard = "c++20"
+kind = "shared"
+sources = ["native/counter.cpp", "native/helper.c"]
+```
+
+Avocet은 C 함수만 호출하므로 헤더에서 `extern "C"`로 선언합니다. `use c`도 이 헤더를 읽으므로 `#ifdef __cplusplus`로 감쌉니다.
+
+```c
+#include <stdint.h>
+#ifdef _WIN32
+#define COUNTER_API __declspec(dllexport)
+#else
+#define COUNTER_API
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+COUNTER_API int64_t counter_next(int64_t value);
+#ifdef __cplusplus
+}
+#endif
+```
+
+C++ 예외는 이 함수 안에서 모두 잡아야 합니다. 밖으로 나가면 프로그램의 동작을 보장하지 않습니다. 외부 라이브러리를 내려받거나 찾는 기능은 없으므로, CMake가 필요한 라이브러리는 미리 만들어 [`[native]`](../spec/package-manifest.ko.md#5-native)로 연결합니다.
+
+### 빌드 결과
+
+
 - 실행 패키지는 라이브러리를 링크하고 실행 파일 옆에 복사합니다. 두 파일을 같은 폴더에 두면 다른 위치로 옮겨도 실행됩니다.
 - 라이브러리 패키지는 C 소스를 빌드하고 만든 라이브러리의 경로를 출력합니다.
 - 결과는 작업 공간 루트의 `.avocet/build/native/<패키지>/<대상>-<프로필>/`에 저장합니다. 예: `.avocet/build/native/counter-sys/x86_64-pc-windows-msvc-debug/counter.dll`. 패키지의 폴더에는 파일을 만들지 않습니다.
@@ -239,14 +276,16 @@ Windows에서는 Avocet이 호출할 함수에 `__declspec(dllexport)`를 붙입
 
 ### 필요한 도구
 
-- **Windows:** Visual Studio 또는 Build Tools에서 "C++를 사용한 데스크톱 개발" 워크로드를 설치합니다. 일반 PowerShell, `cmd`, Git Bash에서 실행해도 MSVC와 Windows SDK를 자동으로 찾습니다. 개발자 명령 프롬프트에서는 그 환경을 그대로 씁니다. `PATH`의 `cl.exe`와 `AVOCET_CC`는 쓰지 않습니다.
-- **Linux:** `cc`를 씁니다. 다른 컴파일러는 `AVOCET_CC`로 지정합니다. Debian과 Ubuntu에서는 `sudo apt install build-essential`로 설치합니다.
+- **Windows:** Visual Studio 2019 16.8 이상(C++20은 16.11 이상) 또는 Build Tools에서 "C++를 사용한 데스크톱 개발" 워크로드를 설치합니다. 일반 PowerShell, `cmd`, Git Bash에서 실행해도 MSVC와 Windows SDK를 자동으로 찾습니다. 개발자 명령 프롬프트에서는 그 환경을 그대로 씁니다. `PATH`의 `cl.exe`와 `AVOCET_CC`, `AVOCET_CXX`는 쓰지 않습니다.
+- **Linux:** `cc`를 씁니다. C++ 소스에는 `c++`를 씁니다. 다른 컴파일러는 `AVOCET_CC`와 `AVOCET_CXX`로 각각 지정합니다. Debian과 Ubuntu에서는 `sudo apt install build-essential`로 설치합니다.
 
 사용한 도구는 `avocet build --verbose`가 `native: using ...`으로 보여 줍니다.
 
-### Windows에서 배포
+### 다른 컴퓨터에 배포
 
-만든 DLL은 Debug와 Release 모두 동적 C 런타임을 씁니다. 실행할 컴퓨터에 [Microsoft Visual C++ 재배포 가능 패키지](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)를 설치해야 합니다. 빌드에 쓴 MSVC와 같거나 새 버전을 씁니다. `avocet build`는 C 런타임 DLL을 복사하지 않습니다.
+Windows에서 만든 DLL은 Debug와 Release 모두 동적 C·C++ 런타임을 씁니다. 실행할 컴퓨터에 [Microsoft Visual C++ 재배포 가능 패키지](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)를 설치해야 합니다. 빌드에 쓴 MSVC와 같거나 새 버전을 씁니다. `avocet build`는 C 런타임 DLL을 복사하지 않습니다.
+
+Linux에서 C++ 소스로 만든 라이브러리는 `libstdc++.so`를 씁니다. 빌드한 컴퓨터보다 오래된 배포판에서는 실행되지 않을 수 있으므로, 지원할 가장 오래된 배포판에서 빌드합니다.
 
 ## GPU 커널 포함
 

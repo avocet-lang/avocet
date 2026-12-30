@@ -2,7 +2,7 @@
 
 ## Objective
 
-Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs/0024-package-resolution-and-update.md)의 패키지 의존성 해석·업데이트 계약을 구현하고 검증한다. [RFC-0032](../rfcs/0032-tag-based-git-dependencies.md)의 태그 기반 Git 의존성과 [RFC-0029](../rfcs/0029-native-build-support.md)의 C 소스 빌드 1단계를 함께 배포한다. patch 범위와 완료 조건은 [0.1 마일스톤](milestone-0.1.md#018--빌드와-배포-도구)에 둔다. 패키지 관리자의 현행 설계는 [패키지 관리자 설계](../design/tooling/package-manager.md)를, C 소스 빌드의 내부 구조는 [네이티브 빌드 설계](../design/tooling/native-build.md)를 따른다.
+Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs/0024-package-resolution-and-update.md)의 패키지 의존성 해석·업데이트 계약을 구현하고 검증한다. [RFC-0032](../rfcs/0032-tag-based-git-dependencies.md)의 태그 기반 Git 의존성과 [RFC-0029](../rfcs/0029-native-build-support.md)의 C 소스 빌드 1단계와 C++ 지원을 함께 배포한다. patch 범위와 완료 조건은 [0.1 마일스톤](milestone-0.1.md#018--빌드와-배포-도구)에 둔다. 패키지 관리자의 현행 설계는 [패키지 관리자 설계](../design/tooling/package-manager.md)를, C 소스 빌드의 내부 구조는 [네이티브 빌드 설계](../design/tooling/native-build.md)를 따른다.
 
 ## Related Documents
 
@@ -209,17 +209,25 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 - [ ] Avocet 0.1.8을 배포한 뒤 `terminal`의 기본 브랜치에 병합하고 정식 버전 태그를 만든다. 이전 Avocet은 새 선언을 읽지 못하므로 먼저 병합하지 않는다.
   - 검증: 공통 릴리스 기준의 전체 테스트; 실제 Git 의존성으로 두 플랫폼에서 실행
 
-### 0.1.8-w23 — 릴리스 검증
+### 0.1.8-w23 — C++ 소스 빌드 (PKG-12)
+
+- [x] `language = "cpp"`, C++ 확장자와 표준을 파싱하고, 언어와 맞지 않는 소스와 표준을 거부한다.
+- [x] C와 C++ 소스를 한 라이브러리로 만들고 [ADR-0035](../adr/0035-cpp-in-native-builds.md)의 규칙대로 런타임을 연결한다.
+- [x] 필요한 언어의 컴파일러만 찾고, C++ 컴파일러가 바뀌면 C++ 라이브러리만 다시 빌드한다.
+  - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-codegen-cranelift --lib`; `cargo test -p avocet-cli --bin avocet native_build`; `cargo test -p avocet-cli --test native_build_e2e`
+  - 결과: 2026-12-31에 Windows(MSVC 14.52)와 Linux(WSL, GCC 13.3)에서 통과했다. 네이티브 빌드 모듈 테스트는 Linux의 Clang에서도 통과했다. macOS와 이전 MSVC에서는 실행하지 않았다.
+
+### 0.1.8-w24 — 릴리스 검증
 
 - [x] 인라인 클로저의 `return`(LANG-9)을 구현하고 리스트 연산의 평가 계약 회귀(LANG-8)를 추가해 통과한다. 근거: [RFC-0017의 검증](../rfcs/0017-functional-iteration-and-early-termination.md#verification)
 - [ ] w4, w5, w8의 남은 항목을 포함해 앞 주차의 완료 근거를 확인하고 공통 릴리스 기준을 통과한다.
 - [x] 현재 Linux 환경에서 `avocet-pkg`, CLI package E2E, LSP, MCP 테스트와 CLI check를 실행했다. Windows와 TOOL-1~3·TOOL-5 검증은 완료하지 않았다.
-  - 선행 조건: w1~w22
+  - 선행 조건: w1~w23
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli -- --test-threads=1`; `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`; `cargo check -p avocet-cli`; `python tools/check-docs.py`
 
 ## Acceptance Criteria
 
-- [ ] PKG-1~11, TOOL-1~3·TOOL-5와 LANG-8·LANG-9가 [마일스톤](milestone-0.1.md#작업-정의-및-완료-조건)의 명령·측정 근거와 연결된다.
+- [ ] PKG-1~12, TOOL-1~3·TOOL-5와 LANG-8·LANG-9가 [마일스톤](milestone-0.1.md#작업-정의-및-완료-조건)의 명령·측정 근거와 연결된다.
 - [ ] journal 강제 종료 복구, 프로세스 간 snapshot 수명, Git 보안, Windows lock 및 원자 교체의 정상·경계·실패 회귀가 통과한다.
 - [ ] `--locked`, `--offline`, `--frozen`, 선택 update, LSP/MCP 제한 분석, Lock v1 복구 진단의 계약이 구현·사용 안내·참조 문서에서 일치한다.
 - [ ] [RFC-0032](../rfcs/0032-tag-based-git-dependencies.md#verification)와 [RFC-0029](../rfcs/0029-native-build-support.md#verification)의 검증 항목을 Windows와 Linux에서 통과한다.
@@ -228,4 +236,4 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 ## Status
 
-진행 중이다. lock v2 resolver, lock v1 SHA 복구·명시적 복구 진단, journal/CLI 잠금 모드, 선택·전체 update, LSP/MCP offline 제한 분석이 회귀 검증됐다. Git의 플랫폼별 SSH/TLS 검증, Windows lock/원자 교체, 전용 LSP/MCP lock 원인 진단, Git 의존성의 오프라인 체크섬 수정, Windows 패키지와 TOOL-1~3·TOOL-5의 완료 근거가 남아 있다. 환경에서 실행할 수 없는 항목은 해당 주차에 사유를 기록한다. 2026-12-28에 w10을 의존성 순서에 따라 w10~w14로 나눴다. 2026-12-30에 RFC-0032를 w14로 추가하고, 0.1.10에 있던 RFC-0029를 w15~w22로 옮겼으며, 릴리스 검증을 w23으로 바꿨다. 2026-12-31에 w15~w21을 구현했다. macOS 확인과 w22가 남아 있다.
+진행 중이다. lock v2 resolver, lock v1 SHA 복구·명시적 복구 진단, journal/CLI 잠금 모드, 선택·전체 update, LSP/MCP offline 제한 분석이 회귀 검증됐다. Git의 플랫폼별 SSH/TLS 검증, Windows lock/원자 교체, 전용 LSP/MCP lock 원인 진단, Git 의존성의 오프라인 체크섬 수정, Windows 패키지와 TOOL-1~3·TOOL-5의 완료 근거가 남아 있다. 환경에서 실행할 수 없는 항목은 해당 주차에 사유를 기록한다. 2026-12-28에 w10을 의존성 순서에 따라 w10~w14로 나눴다. 2026-12-30에 RFC-0032를 w14로 추가하고, 0.1.10에 있던 RFC-0029를 w15~w22로 옮겼으며, 릴리스 검증을 w23으로 바꿨다. 2026-12-31에 w15~w21을 구현하고, C++ 지원을 w23으로 추가해 구현했으며, 릴리스 검증을 w24로 바꿨다. macOS 확인과 w22가 남아 있다.

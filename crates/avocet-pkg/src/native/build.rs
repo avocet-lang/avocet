@@ -18,6 +18,38 @@ pub(crate) const BUILD_TABLE: &str = "[[native.build]]";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeLanguage {
     C,
+    /// C++, and C for the sources named `.c`.
+    Cpp,
+}
+
+impl NativeLanguage {
+    /// The name in a manifest.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::C => "c",
+            Self::Cpp => "cpp",
+        }
+    }
+
+    /// The name in messages.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::C => "C",
+            Self::Cpp => "C++",
+        }
+    }
+
+    /// The language that a source file of this name is compiled as.
+    pub fn of_source(source: &str) -> Option<Self> {
+        let name = source.rsplit(['/', '\\']).next().unwrap_or_default();
+        let (stem, extension) = name.rsplit_once('.')?;
+        match extension {
+            _ if stem.is_empty() => None,
+            "c" => Some(Self::C),
+            "cpp" | "cc" | "cxx" => Some(Self::Cpp),
+            _ => None,
+        }
+    }
 }
 
 /// The kind of library a declaration produces.
@@ -26,24 +58,44 @@ pub enum NativeLibraryKind {
     Shared,
 }
 
-/// The C standard the sources are compiled as.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CStandard {
-    #[default]
+/// The language standard the sources are compiled as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeStandard {
     C11,
     C17,
+    Cpp17,
+    Cpp20,
 }
 
-impl CStandard {
+impl NativeStandard {
+    const ALL: [Self; 4] = [Self::C11, Self::C17, Self::Cpp17, Self::Cpp20];
+
+    /// The name in a manifest, which is also what the compilers call it.
     pub fn name(self) -> &'static str {
         match self {
             Self::C11 => "c11",
             Self::C17 => "c17",
+            Self::Cpp17 => "c++17",
+            Self::Cpp20 => "c++20",
+        }
+    }
+
+    pub fn language(self) -> NativeLanguage {
+        match self {
+            Self::C11 | Self::C17 => NativeLanguage::C,
+            Self::Cpp17 | Self::Cpp20 => NativeLanguage::Cpp,
+        }
+    }
+
+    pub fn default_for(language: NativeLanguage) -> Self {
+        match language {
+            NativeLanguage::C => Self::C11,
+            NativeLanguage::Cpp => Self::Cpp17,
         }
     }
 }
 
-/// One `[[native.build]]` item, as written: a shared library built from C sources.
+/// One `[[native.build]]` item, as written: a shared library built from C or C++ sources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeBuildSpec {
     pub name: String,
@@ -52,7 +104,8 @@ pub struct NativeBuildSpec {
     pub sources: Vec<String>,
     pub include_dirs: Vec<String>,
     pub defines: Vec<String>,
-    pub standard: CStandard,
+    /// The standard of the sources in `language`.
+    pub standard: NativeStandard,
     /// System libraries the shared library itself links.
     pub libs: Vec<String>,
     /// The platforms the item applies to; empty means all of them.
@@ -74,9 +127,7 @@ impl NativeBuildSpec {
     pub fn to_toml_string(&self) -> String {
         let mut out = format!("{BUILD_TABLE}\n");
         let _ = writeln!(out, "name = \"{}\"", escape_toml_str(&self.name));
-        let language = match self.language {
-            NativeLanguage::C => "c",
-        };
+        let language = self.language.name();
         let kind = match self.kind {
             NativeLibraryKind::Shared => "shared",
         };
@@ -98,7 +149,7 @@ impl NativeBuildSpec {
                 let _ = writeln!(out, "{key} = [{}]", toml_list(items));
             }
         }
-        if self.standard != CStandard::default() {
+        if self.standard != NativeStandard::default_for(self.language) {
             let _ = writeln!(out, "standard = \"{}\"", self.standard.name());
         }
         if !self.libs.is_empty() {
@@ -119,7 +170,7 @@ pub(crate) struct NativeBuildDraft {
     sources: Option<Vec<String>>,
     include_dirs: Vec<String>,
     defines: Vec<String>,
-    standard: CStandard,
+    standard: Option<NativeStandard>,
     libs: Vec<String>,
     platforms: Vec<TargetOs>,
 }
@@ -135,7 +186,7 @@ impl NativeBuildDraft {
             sources: None,
             include_dirs: Vec::new(),
             defines: Vec::new(),
-            standard: CStandard::default(),
+            standard: None,
             libs: Vec::new(),
             platforms: Vec::new(),
         }
@@ -159,8 +210,12 @@ impl NativeBuildDraft {
             "language" => {
                 self.language = Some(match string()?.as_str() {
                     "c" => NativeLanguage::C,
-                    "cpp" => return Err(at("\"cpp\" is not supported yet; use \"c\"".into())),
-                    other => return Err(at(format!("unknown value \"{other}\"; expected \"c\""))),
+                    "cpp" => NativeLanguage::Cpp,
+                    other => {
+                        return Err(at(format!(
+                            "unknown value \"{other}\"; expected \"c\" or \"cpp\""
+                        )));
+                    }
                 });
             }
             "kind" => {
@@ -179,7 +234,7 @@ impl NativeBuildDraft {
             "sources" => {
                 let sources = list()?;
                 if sources.is_empty() {
-                    return Err(at("at least one C source file is required".into()));
+                    return Err(at("at least one source file is required".into()));
                 }
                 for (index, source) in sources.iter().enumerate() {
                     check_source(source).map_err(at)?;
@@ -204,15 +259,13 @@ impl NativeBuildDraft {
                 }
             }
             "standard" => {
-                self.standard = match string()?.as_str() {
-                    "c11" => CStandard::C11,
-                    "c17" => CStandard::C17,
-                    other => {
-                        return Err(at(format!(
-                            "unknown value \"{other}\"; expected \"c11\" or \"c17\""
-                        )));
-                    }
-                };
+                let name = string()?;
+                let known = NativeStandard::ALL.into_iter().find(|s| s.name() == name);
+                self.standard = Some(known.ok_or_else(|| {
+                    at(format!(
+                        "unknown value \"{name}\"; expected \"c11\", \"c17\", \"c++17\" or \"c++20\""
+                    ))
+                })?);
             }
             "libs" => {
                 self.libs = list()?;
@@ -250,19 +303,43 @@ impl NativeBuildDraft {
         Ok(())
     }
 
-    /// Checks that the item is complete and adds it to `builds`.
+    /// Checks that the item is complete and consistent, and adds it to `builds`.
     pub(crate) fn finish(self, builds: &mut Vec<NativeBuildSpec>) -> Result<(), String> {
         let line = self.line;
         let missing =
             |key: &str| format!("line {line}: {BUILD_TABLE} is missing required key '{key}'");
+        let name = self.name.ok_or_else(|| missing("name"))?;
+        let language = self.language.ok_or_else(|| missing("language"))?;
+        let kind = self.kind.ok_or_else(|| missing("kind"))?;
+        let sources = self.sources.ok_or_else(|| missing("sources"))?;
+        // The keys may come in any order, so what depends on the language is checked here.
+        if language == NativeLanguage::C
+            && let Some(source) = sources
+                .iter()
+                .find(|s| NativeLanguage::of_source(s) == Some(NativeLanguage::Cpp))
+        {
+            return Err(format!(
+                "line {line}: {BUILD_TABLE} item '{name}' has the C++ source '{source}'; set language = \"cpp\""
+            ));
+        }
+        let standard = self
+            .standard
+            .unwrap_or(NativeStandard::default_for(language));
+        if standard.language() != language {
+            return Err(format!(
+                "line {line}: {BUILD_TABLE} item '{name}' has the standard \"{}\", which is not one of language \"{}\"",
+                standard.name(),
+                language.name()
+            ));
+        }
         let spec = NativeBuildSpec {
-            name: self.name.ok_or_else(|| missing("name"))?,
-            language: self.language.ok_or_else(|| missing("language"))?,
-            kind: self.kind.ok_or_else(|| missing("kind"))?,
-            sources: self.sources.ok_or_else(|| missing("sources"))?,
+            name,
+            language,
+            kind,
+            sources,
             include_dirs: self.include_dirs,
             defines: self.defines,
-            standard: self.standard,
+            standard,
             libs: self.libs,
             platforms: self.platforms,
         };
@@ -300,9 +377,10 @@ fn check_source(source: &str) -> Result<(), String> {
             "'{source}' looks like a pattern; list each source file"
         ));
     }
-    let name = source.rsplit(['/', '\\']).next().unwrap_or_default();
-    if name.len() <= 2 || !name.ends_with(".c") || source.contains(char::is_control) {
-        return Err(format!("'{source}' is not a '.c' file"));
+    if NativeLanguage::of_source(source).is_none() || source.contains(char::is_control) {
+        return Err(format!(
+            "'{source}' is not a '.c', '.cpp', '.cc' or '.cxx' file"
+        ));
     }
     Ok(())
 }

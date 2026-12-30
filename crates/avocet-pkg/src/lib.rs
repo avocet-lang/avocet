@@ -27,8 +27,8 @@ pub use file_lock::{FileLock, LockMode};
 use git_dependency::{GitDependencies, GitSource, lock_source};
 use native::{BUILD_TABLE, NativeBuildDraft};
 pub use native::{
-    BuiltLibrary, CStandard, NativeBuildSpec, NativeBuildUnit, NativeItem, NativeLanguage,
-    NativeLibraryKind, NativePlan, NativeSourceId, NativeSpec, NativeTable, TargetOs,
+    BuiltLibrary, NativeBuildSpec, NativeBuildUnit, NativeItem, NativeLanguage, NativeLibraryKind,
+    NativePlan, NativeSourceId, NativeSpec, NativeStandard, NativeTable, TargetOs,
     lexical_normalize, shared_library_file_name,
 };
 use snapshot::{SnapshotCache, StagedSnapshot};

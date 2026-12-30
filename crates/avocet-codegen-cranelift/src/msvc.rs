@@ -54,6 +54,11 @@ impl MsvcTools {
         Self { dir, version }
     }
 
+    /// Whether the version is `least` or newer. One that is not a number is not.
+    pub fn is_at_least(&self, least: &[u64]) -> bool {
+        parse_version(&self.version).is_some_and(|v| compare_versions(&v, least).is_ge())
+    }
+
     /// The path of a tool that runs on the host and targets it.
     pub fn tool(&self, exe: &str) -> PathBuf {
         self.dir.join("bin").join(HOST_DIR).join(ARCH).join(exe)
@@ -208,11 +213,7 @@ fn check_tools(tools: &MsvcTools) -> Result<(), String> {
             return Err(format!("'{}' does not exist; {WORKLOAD}", path.display()));
         }
     }
-    let version = parse_version(&tools.version);
-    if version
-        .as_deref()
-        .is_none_or(|v| compare_versions(v, &MIN_TOOLS_VERSION).is_lt())
-    {
+    if !tools.is_at_least(&MIN_TOOLS_VERSION) {
         return Err(format!(
             "MSVC {} at '{}' is too old, 14.28 or newer is required; {WORKLOAD}",
             tools.version,
@@ -554,6 +555,11 @@ mod tests {
         assert!(compare("10.0.9000.0", "10.0.10240.0").is_lt());
         assert!(compare("14.28", "14.28.0").is_eq());
         assert!(compare("14.3", "14.28").is_lt());
+        // 16.10 and 16.11 differ only in the last number; the latter has `/std:c++20`.
+        let tools = |version: &str| MsvcTools::new(PathBuf::from(version));
+        assert!(!tools("14.29.30037").is_at_least(&[14, 29, 30133]));
+        assert!(tools("14.29.30133").is_at_least(&[14, 29, 30133]));
+        assert!(!tools("preview").is_at_least(&[14]));
         assert_eq!(parse_version("wdf"), None);
     }
 }

@@ -282,7 +282,7 @@ pub(super) fn load_foreign_symbols(
     for built in &opts.built {
         let lib = open_library(&built.runtime_path).map_err(|err| {
             format!(
-                "cannot load native library '{}' built from C sources ('{}'): {err}",
+                "cannot load native library '{}' built from source ('{}'): {err}",
                 built.name,
                 built.runtime_path.display()
             )

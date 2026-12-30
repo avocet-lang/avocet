@@ -7,7 +7,9 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use avocet_pkg::{BuiltLibrary, NativeBuildUnit, TargetOs, resolve_workspace_offline};
+use avocet_pkg::{
+    BuiltLibrary, NativeBuildUnit, NativeLanguage, TargetOs, resolve_workspace_offline,
+};
 
 use super::cache::Fields;
 use super::headers::{parse_make_rule, parse_source_dependencies};
@@ -32,12 +34,18 @@ fn set_hook(hook: impl FnMut(&str) + 'static) {
     HOOK.with_borrow_mut(|slot| *slot = Some(Box::new(hook)));
 }
 
-/// Whether this host can build C sources. CI sets a variable that makes a missing compiler fail.
+/// Whether this host can build C sources.
 fn has_toolchain() -> bool {
+    has_compilers(&[NativeLanguage::C])
+}
+
+/// Whether this host can build sources of `languages`. CI sets a variable that makes a missing
+/// compiler fail.
+fn has_compilers(languages: &[NativeLanguage]) -> bool {
     if cfg!(target_os = "macos") {
         return false;
     }
-    match Toolchain::find() {
+    match Toolchain::find_languages(languages) {
         Ok(_) => true,
         Err(err) => {
             assert!(
@@ -111,7 +119,7 @@ impl Tree {
     fn builder(&self, release: bool) -> Builder {
         Builder {
             native_dir: self.app().join(".avocet/build/native"),
-            toolchain: Toolchain::find().unwrap(),
+            toolchain: Toolchain::find(&self.units()).unwrap(),
             release,
             notes: Notes::Messages,
         }
@@ -664,4 +672,129 @@ fn keys_separate_their_fields() {
     assert_eq!(key(&["ab", "c"]), key(&["ab", "c"]));
     assert_ne!(key(&["ab", "c"]), key(&["a", "bc"]));
     assert_ne!(key(&["ab"]), key(&["ab", ""]));
+}
+
+const CPP_HEADER: &str = "#ifdef _WIN32\n#define API __declspec(dllexport)\n#else\n#define API\n#endif\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nAPI int answer(void);\nint part(void);\n#ifdef __cplusplus\n}\n#endif\n";
+
+/// Turns the package `sys` into a C++ library with a C source. `answer()` adds 1 from a template
+/// in a header, 1 from the C source and 1 from an exception that is caught in the library.
+fn write_cpp(tree: &Tree, extra: &str) {
+    tree.write("sys/Avocet.toml", &format!("[package]\nname = \"sys\"\n\n[[native.build]]\nname = \"answer\"\nlanguage = \"cpp\"\nkind = \"shared\"\nsources = [\"c/answer.cpp\", \"c/more/answer.cc\", \"c/part.c\"]\n{extra}"));
+    tree.write("sys/c/answer.h", CPP_HEADER);
+    tree.write(
+        "sys/c/value.hpp",
+        "#pragma once\ntemplate <class T> T value() { return T(1); }\n",
+    );
+    tree.write(
+        "sys/c/answer.cpp",
+        "#include \"answer.h\"\n#include \"value.hpp\"\n#include <mutex>\n#include <stdexcept>\n#include <string>\n#include <vector>\nint thrown(const std::string &text);\nint answer(void) {\n    static std::mutex lock;\n    std::lock_guard<std::mutex> guard(lock);\n    std::vector<int> all{value<int>(), part()};\n    try { all.push_back(thrown(\"x\")); } catch (const std::runtime_error &e) { all.push_back(int(std::string(e.what()).size())); }\n    int sum = 0;\n    for (int one : all) sum += one;\n    return sum;\n}\n",
+    );
+    tree.write(
+        "sys/c/more/answer.cc",
+        "#include <stdexcept>\n#include <string>\nint thrown(const std::string &text) { throw std::runtime_error(text); }\n",
+    );
+    tree.write(
+        "sys/c/part.c",
+        "#ifdef __cplusplus\n#error compiled as C++\n#endif\n#if __STDC_VERSION__ != 201112L\n#error not C11\n#endif\n#include \"answer.h\"\nint part(void) { return 1; }\n",
+    );
+}
+
+#[test]
+fn a_cpp_library_takes_c_sources_and_is_tracked() {
+    if !has_compilers(&[NativeLanguage::C, NativeLanguage::Cpp]) {
+        return;
+    }
+    let tree = Tree::new("cpp");
+    write_cpp(&tree, "");
+    let before = tree.package_files();
+    let (built, reused) = tree.build().unwrap();
+    assert!(!reused);
+    assert_eq!(answer(&built), 3);
+    assert!(tree.reused());
+    let (release, _) = build_one(&tree.builder(true), &tree.units()[0]).unwrap();
+    assert_eq!(answer(&release), 3);
+    assert_eq!(tree.package_files(), before);
+
+    // The C++ runtime is a shared library, as the C runtime is.
+    let bytes = fs::read(&release.runtime_path).unwrap();
+    let runtime: &[u8] = if cfg!(windows) {
+        b"MSVCP140.dll"
+    } else {
+        b"libstdc++.so"
+    };
+    assert!(bytes.windows(runtime.len()).any(|part| part == runtime));
+
+    // A header of a C++ source, and the C source.
+    let header = fs::read_to_string(tree.root.join("sys/c/value.hpp")).unwrap();
+    tree.write("sys/c/value.hpp", &header.replace("T(1)", "T(5)"));
+    assert_eq!(answer(&tree.build().unwrap().0), 7);
+    let part = fs::read_to_string(tree.root.join("sys/c/part.c")).unwrap();
+    tree.write("sys/c/part.c", &part.replace("return 1", "return 10"));
+    assert_eq!(answer(&tree.build().unwrap().0), 16);
+    assert!(tree.reused());
+}
+
+#[test]
+fn cpp_sources_use_the_declared_standard() {
+    if !has_compilers(&[NativeLanguage::C, NativeLanguage::Cpp]) {
+        return;
+    }
+    let tree = Tree::new("cpp standard");
+    for (extra, version) in [
+        ("", "201703L"),
+        ("standard = \"c++17\"\n", "201703L"),
+        ("standard = \"c++20\"\n", "202002L"),
+    ] {
+        write_cpp(&tree, extra);
+        let source = fs::read_to_string(tree.root.join("sys/c/answer.cpp")).unwrap();
+        tree.write(
+            "sys/c/answer.cpp",
+            &format!("static_assert(__cplusplus == {version});\n{source}"),
+        );
+        assert_eq!(answer(&tree.build().unwrap().0), 3, "{extra}");
+    }
+    // Code that is not C++17 is an error for every compiler.
+    write_cpp(&tree, "");
+    tree.write(
+        "sys/c/more/answer.cc",
+        "template <class T> concept Any = true;\n",
+    );
+    let err = tree.build().unwrap_err();
+    assert!(err.starts_with("NATIVE_BUILD_FAILED"), "{err}");
+    assert!(err.contains("answer.cc"), "{err}");
+}
+
+#[test]
+fn a_cpp_item_does_not_change_the_key_of_a_c_library() {
+    if !has_compilers(&[NativeLanguage::C, NativeLanguage::Cpp]) {
+        return;
+    }
+    let tree = Tree::new("both languages");
+    assert!(!tree.build().unwrap().1);
+    let other = Tree::new("cpp beside c");
+    write_cpp(&other, "");
+    let mut units = tree.units();
+    units.extend(other.units());
+    let mut builder = tree.builder(false);
+    builder.toolchain = Toolchain::find(&units).unwrap();
+    assert!(build_one(&builder, &units[0]).unwrap().1);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_cpp_library_without_exports_says_how_to_export() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("cpp exports");
+    write_cpp(&tree, "");
+    tree.write(
+        "sys/c/answer.h",
+        &CPP_HEADER.replace("__declspec(dllexport)", ""),
+    );
+    let err = tree.build().unwrap_err();
+    assert!(
+        err.contains("`extern \"C\" __declspec(dllexport)`"),
+        "{err}"
+    );
 }

@@ -361,7 +361,7 @@ fn native_failure_note() {
     let mut libs: Vec<String> = plan
         .built
         .iter()
-        .map(|l| format!("{} ({}, built from C sources)", l.name, l.package))
+        .map(|l| format!("{} ({}, built from source)", l.name, l.package))
         .collect();
     libs.extend(
         plan.libs

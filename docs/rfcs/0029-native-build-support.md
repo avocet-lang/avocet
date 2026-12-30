@@ -6,13 +6,14 @@
 - **관련 구성 요소:** `avocet-pkg`, CLI, FFI, 네이티브 링커, 작업 공간 빌드 캐시
 - **관련 문서:** [ADR-0027](../adr/0027-declarative-native-builds.md), [네이티브 빌드 설계](../design/tooling/native-build.md), [RFC-0024](0024-package-resolution-and-update.md), [매니페스트 표준](../spec/package-manifest.ko.md), [패키지 관리자 설계](../design/tooling/package-manager.md), [작업 공간 빌드 캐시](../design/tooling/workspace-build-cache.md), [FFI 설계](../design/runtime/ffi.md)
 
-> **일부 변경됨 (2026-12-31):** 배포 전에 캐시 경로에서 해시를 빼고, 입력이 바뀌면 이전 결과를 교체하도록 바꿨다. 본문은 승인 당시의 기록으로 남기며, 다른 부분은 [네이티브 빌드 설계](../design/tooling/native-build.md)가 우선한다. 표에 없는 내용은 그대로 유효하다.
+> **일부 변경됨 (2026-12-31):** 배포 전에 캐시 경로에서 해시를 빼고, 입력이 바뀌면 이전 결과를 교체하도록 바꿨고, 3단계의 C++를 앞당겨 지원했다. 본문은 승인 당시의 기록으로 남기며, 다른 부분은 [네이티브 빌드 설계](../design/tooling/native-build.md)가 우선한다. 표에 없는 내용은 그대로 유효하다.
 >
 > | 이 문서의 내용 | 지금의 규칙 |
 > | --- | --- |
 > | `<빌드 키>/<결과 키>/` 디렉터리와 그 안의 `build-info.json` | [디스크 배치](../design/tooling/native-build.md#디스크-배치) |
 > | 빌드 키별 잠금, 디렉터리의 원자적 게시, 게시한 결과를 고치지 않는 규칙 | [빌드와 게시](../design/tooling/native-build.md#빌드와-게시), [잠금](../design/tooling/native-build.md#잠금) |
 > | 이전 결과를 정리하지 않는 규칙, `pkg update` 뒤 이전·새 커밋의 산출물 공존 | 라이브러리마다 마지막 결과 하나만 남긴다. |
+> | `language = "cpp"`의 거부와 3단계의 C++ | 지원한다. [ADR-0035](../adr/0035-cpp-in-native-builds.md), [매니페스트 표준](../spec/package-manifest.ko.md#6-nativebuild) |
 
 ## Summary
 
