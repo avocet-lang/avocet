@@ -2124,11 +2124,12 @@ fn package_c_import_dirs(package: &pkg::ResolvedPackage) -> Option<Vec<PathBuf>>
     collect_avo_sources(root, &mut files).ok()?;
     let mut dirs: Vec<PathBuf> = Vec::new();
     for path in files {
-        let source = fs::read_to_string(&path).ok()?;
-        if source.contains("use py ") {
+        let source = SourceFile::new("", fs::read_to_string(&path).ok()?);
+        let imports = avocet_parser::foreign_imports(&source);
+        if imports.contains(&avocet_parser::ForeignLang::Py) {
             return None;
         }
-        if source.contains("use c ")
+        if imports.contains(&avocet_parser::ForeignLang::C)
             && let Some(dir) = path.parent()
             && !dirs.iter().any(|d| d == dir)
         {

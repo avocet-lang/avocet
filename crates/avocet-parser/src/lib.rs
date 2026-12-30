@@ -46,6 +46,28 @@ pub fn parse(source: &SourceFile) -> ParseResult {
     }
 }
 
+/// The languages of the `use c "..."` and `use py "..."` declarations of `source`, found from
+/// its tokens as the parser recognizes them, without parsing the rest.
+pub fn foreign_imports(source: &SourceFile) -> Vec<ForeignLang> {
+    use avocet_lexer::TokenKind;
+    let tokens = avocet_lexer::lex(source).tokens;
+    tokens
+        .windows(3)
+        .filter_map(
+            |window| match [&window[0].kind, &window[1].kind, &window[2].kind] {
+                [
+                    TokenKind::Use,
+                    TokenKind::Ident(lang),
+                    TokenKind::StringLit(_),
+                ] => [ForeignLang::C, ForeignLang::Py]
+                    .into_iter()
+                    .find(|known| known.keyword() == lang),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

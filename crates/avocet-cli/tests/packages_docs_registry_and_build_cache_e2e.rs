@@ -363,6 +363,46 @@ fn repeated_manifest_build_reuses_cached_output_and_source_edits_invalidate_it()
     let _ = fs::remove_dir_all(root);
 }
 
+/// Only a `use py` declaration turns the build cache off, however it is spaced: the same text
+/// in a string or a comment does not.
+#[test]
+fn only_a_python_import_turns_the_build_cache_off() {
+    let root = temp_dir("python-text-cache");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let manifest = root.join("Avocet.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = \"app\"\nentry = \"src/main.avo\"\n",
+    )
+    .unwrap();
+    let build_twice = |source: &str| {
+        fs::write(root.join("src/main.avo"), source).unwrap();
+        [(); 2].map(|()| {
+            let output = cli()
+                .args(["build", "--manifest-path"])
+                .arg(&manifest)
+                .output()
+                .unwrap();
+            assert_success(&output);
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        })
+    };
+
+    let [first, second] = build_twice(
+        "// use py \"numpy\" and use c \"zlib.h\" are foreign imports.\n\
+         fn main() { println(\"use py \\\"math\\\" as math\") }\n",
+    );
+    assert!(first.contains("Built [debug]"), "{first}");
+    assert!(second.contains("Reused cached [debug]"), "{second}");
+
+    for import in ["use py \"math\" as math", "use  py\t\"math\" as math"] {
+        for output in build_twice(&format!("{import}\nfn main() {{ println(1) }}\n")) {
+            assert!(output.contains("Built [debug]"), "{import}: {output}");
+        }
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
 /// Offline resolution leaves verified package checksums empty (keeping any carried-over Git
 /// lock checksum separate), so the build cache hashes the files on disk: edits to the entry
 /// package, a path dependency, or a cached Git snapshot are misses, unchanged sources are hits,

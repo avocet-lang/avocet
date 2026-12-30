@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: complete
 since: v0.1.4
-last-reviewed: 2026-12-28
+last-reviewed: 2026-12-30
 related: [DESIGN-CG-001, DESIGN-FE-002, DESIGN-TOOL-001, ADR-0022]
 ---
 
@@ -19,7 +19,7 @@ related: [DESIGN-CG-001, DESIGN-FE-002, DESIGN-TOOL-001, ADR-0022]
 
 - 바뀐 것이 없는 빌드와 실행은 컴파일 없이 끝낸다.
 - 적중한 빌드도 처음 빌드와 같은 진단을 보고한다. 경고는 캐시 적중 여부와 관계없이 빠지지 않는다.
-- 단일 파일, WASM, `--emit-llvm-ir`, `use py`를 쓰는 작업 공간은 대상이 아니다. 함수·모듈 단위 재사용은 이 캐시가 아니라 아래 객체 캐시가 맡는다.
+- 단일 파일, WASM, `--emit-llvm-ir`, `use py`를 쓰는 작업 공간은 대상이 아니다. 패키지 폴더의 `.avo` 파일 하나라도 `use py`를 선언하면 작업 공간 전체가 제외된다. 스텁과 인터프리터를 입력 지문에 넣지 않기 때문이다. 함수·모듈 단위 재사용은 이 캐시가 아니라 아래 객체 캐시가 맡으며, `use py`가 있어도 동작한다.
 
 ## Invariants
 
@@ -47,6 +47,7 @@ related: [DESIGN-CG-001, DESIGN-FE-002, DESIGN-TOOL-001, ADR-0022]
 - 해석된 모든 패키지의 이름, 버전, 내용 체크섬(매니페스트와 `.avo` 파일). `--offline`과 `--frozen`의 해석은 검증된 내용 체크섬(`ResolvedPackage.checksum`)을 비워 두므로(기존 `Avocet.lock`에서 이어 쓴 Git 체크섬은 `locked_checksum`에만 보관해 Lockfile 보존에만 쓴다) 캐시가 디스크의 패키지·snapshot 파일로 직접 계산한다. 이 값은 지문에만 쓰고 Lockfile에는 쓰지 않는다. 계산할 수 없으면 캐시를 쓰지 않는다.
 - `[native]` 설정, FFI 옵션, `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`, 헤더·라이브러리 검색 위치와 runtime 파일의 크기와 수정 시각
 - 작업 공간 루트 경로. 저장한 경고는 소스를 절대 경로로 가리키므로 옮기거나 복사한 작업 공간은 적중하지 않는다.
+- `use c`와 `use py` 선언은 소스의 토큰에서 찾는다(`avocet_parser::foreign_imports`). 문자열과 주석의 글자는 선언이 아니다.
 - 진입 패키지, 출력 경로, 타깃, 프로필, 산출물 종류(`Executable`·`StaticLibrary`·`ObjectFile`), GPU 옵션
 - 실행 중인 `avocet` 실행 파일의 크기와 수정 시각
 
@@ -76,7 +77,7 @@ API 상태는 MIR, CLIF, LLVM IR에 들어가지 않는다([DESIGN-FE-002](../fr
 
 ## Performance Considerations
 
-적중 여부를 판단하려면 모든 패키지의 소스를 읽어 체크섬을 계산하고 출력 파일을 한 번 해시한다. 프런트엔드와 코드 생성은 실행하지 않는다. 표시 파일을 쓸 때도 출력 파일을 한 번 해시한다.
+적중 여부를 판단하려면 모든 패키지의 소스를 읽어 체크섬을 계산하고 출력 파일을 한 번 해시한다. 외부 import를 찾으려고 소스마다 토큰을 만든다. 구문 분석을 포함한 프런트엔드와 코드 생성은 실행하지 않는다. 표시 파일을 쓸 때도 출력 파일을 한 번 해시한다.
 
 ## Testing and Verification
 
@@ -87,6 +88,7 @@ API 상태는 MIR, CLIF, LLVM IR에 들어가지 않는다([DESIGN-FE-002](../fr
 | 상태만 바꾼 Release 빌드의 LLVM 객체 재사용 | `release_object_cache_reuses_objects_after_status_edit`, `release_object_cache_recompiles_module_when_inline_changes` ([`cli_attributes_e2e.rs`](../../../crates/avocet-cli/tests/cli_attributes_e2e.rs)) |
 | 라이브러리 패키지 Debug·Release 정적 아카이브 빌드 캐시 적중·경고 재출력·부분 객체 캐시 재사용 | `single_library_package_debug_build_archives_all_modules_and_updates_cache`, `single_library_package_release_build_uses_llvm_and_caches_objects` ([`packages_library_build_e2e.rs`](../../../crates/avocet-cli/tests/packages_library_build_e2e.rs)) |
 | `--offline` 빌드·실행이 진입 패키지, 경로 의존 패키지, Git snapshot의 소스 수정에 빗나가고, 수정이 없으면 적중하며, Lockfile을 바꾸지 않음 | `offline_builds_reuse_the_cache_until_a_package_source_changes` ([`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs)) |
+| 문자열·주석의 `use py`는 캐시를 끄지 않고, 선언은 띄어쓰기와 관계없이 끔 | `only_a_python_import_turns_the_build_cache_off` (같은 파일) |
 
 ## Implementation Status
 
