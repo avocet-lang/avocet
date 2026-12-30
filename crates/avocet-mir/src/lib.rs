@@ -47,6 +47,7 @@ pub use async_lower::{
 pub use avocet_hir::source_method_name;
 pub use capture_table::capture_table;
 pub use cfg::*;
+pub use cfg_builder::duration_unit_nanos;
 pub use contracts::{ClauseFn, MirContract};
 pub use control_flow::{ControlFlow, ControlFlowCache};
 pub use cross_module::{

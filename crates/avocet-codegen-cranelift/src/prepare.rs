@@ -11,10 +11,11 @@ use crate::support::{
     ownership as jit_ownership, project as jit_project, py as jit_py, task as jit_task,
 };
 
-/// Detects imports lowered directly by Cranelift instead of linked to a project module.
+/// Detects imports lowered by MIR or directly by Cranelift instead of linked to a project module.
 pub(crate) fn is_native_builtin_import(module: &str, name: &str) -> bool {
     let callee = format!("{module}.{name}");
-    jit_ownership::native_sys_call(&callee).is_some()
+    avocet_mir::duration_unit_nanos(module, name).is_some()
+        || jit_ownership::native_sys_call(&callee).is_some()
         || jit_ownership::pool_ctor(&callee).is_some()
         || jit_task::closure_call(&callee).is_some()
         || matches!(

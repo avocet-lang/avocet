@@ -60,6 +60,55 @@ async fn main() {
     assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "main.avo");
 }
 
+/// MIR turns `time.sec`, `time.ms`, `time.us` and `time.ns` into arithmetic, so a module object
+/// must not import them. A project module with functions of the same names is still linked.
+#[test]
+fn duration_units_in_a_module_link_in_each_native_profile() {
+    let root = temp_workspace_dir("duration_units");
+    write_file(
+        &root.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"main.avo\"\n",
+    );
+    write_file(
+        &root.join("clock.avo"),
+        "pub fn ns(x: i64) -> i64 { return x + 1 }\npub fn sec(x: i64) -> i64 { return x + 2 }\n",
+    );
+    write_file(
+        &root.join("worker.avo"),
+        r#"use std.time
+use clock
+
+pub fn show(x: i64) -> str { return time.ns(x).to_str() }
+pub fn wait(x: i64) { time.sleep(time.ns(x)) }
+pub fn total(x: i64) -> i64 {
+    return (time.sec(x) + time.ms(x) + time.us(x) + time.ns(x)).as_nanos()
+}
+pub fn own(x: i64) -> i64 { return clock.ns(x) * 100 + clock.sec(x) }
+"#,
+    );
+    write_file(
+        &root.join("main.avo"),
+        "use worker\n\nfn main() {\n    println(worker.show(42))\n    worker.wait(0)\n    \
+         println(worker.total(2))\n    println(worker.own(4))\n}\n",
+    );
+    let exe = root.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    for flags in [&[][..], &["--release"][..]] {
+        let build = Command::new(avocet_bin())
+            .current_dir(&root)
+            .arg("build")
+            .args(flags)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("build package");
+        assert!(build.status.success(), "{flags:?}: {build:?}");
+        let run = Command::new(&exe).output().expect("run executable");
+        assert!(run.status.success(), "{flags:?}: {run:?}");
+        let stdout = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+        assert_eq!(stdout, "42ns\n2002002002\n506\n", "{flags:?}");
+    }
+}
+
 /// A missing path must not fall back to the package of a parent directory.
 #[test]
 fn missing_paths_are_reported_instead_of_using_the_enclosing_package() {
