@@ -519,7 +519,8 @@ fn numeric_locations_match_jit_for_operations_and_conversions() {
             !diagnostic.status.success() && output.contains(code),
             "{output}"
         );
-        let marker = format!("{}:", path.display());
+        // Diagnostics write paths with `/` on every platform.
+        let marker = format!("{}:", path.to_string_lossy().replace('\\', "/"));
         let position = output
             .lines()
             .find_map(|line| line.split_once(&marker).map(|(_, pos)| pos.trim()))
