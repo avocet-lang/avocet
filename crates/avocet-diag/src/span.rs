@@ -9,23 +9,6 @@ pub struct ByteSpan {
     pub end: usize,
 }
 
-#[cfg(test)]
-mod operator_tests {
-    use super::{ByteSpan, SourceFile};
-
-    #[test]
-    fn operator_ignores_nested_and_line_comments() {
-        let text = "a /* << /* << */ */ // <<\n << b";
-        let source = SourceFile::new("test", text);
-        let right = text.rfind('b').unwrap();
-        let operator = text.rfind("<<").unwrap();
-        assert_eq!(
-            source.operator_span(ByteSpan::new(0, 1), ByteSpan::new(right, right + 1), "<<"),
-            Some(ByteSpan::new(operator, operator + 2)),
-        );
-    }
-}
-
 impl ByteSpan {
     pub const fn new(start: usize, end: usize) -> Self {
         Self { start, end }
@@ -249,5 +232,22 @@ impl SourceFile {
             col_end: end.col,
             replacement: replacement.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod operator_tests {
+    use super::{ByteSpan, SourceFile};
+
+    #[test]
+    fn operator_ignores_nested_and_line_comments() {
+        let text = "a /* << /* << */ */ // <<\n << b";
+        let source = SourceFile::new("test", text);
+        let right = text.rfind('b').unwrap();
+        let operator = text.rfind("<<").unwrap();
+        assert_eq!(
+            source.operator_span(ByteSpan::new(0, 1), ByteSpan::new(right, right + 1), "<<"),
+            Some(ByteSpan::new(operator, operator + 2)),
+        );
     }
 }
