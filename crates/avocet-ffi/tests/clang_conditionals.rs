@@ -596,6 +596,8 @@ fn complete_macro_vocabulary_and_option_variations_match_clang() {
             "-pthread",
             "-ffreestanding",
             arch_flag,
+            // Clang rejects or ignores it for the other targets.
+            "-mmacosx-version-min=11.0",
         ] {
             let Some(other) = dump(&[flag]) else { continue };
             for name in base.keys().chain(other.keys()) {
@@ -704,6 +706,46 @@ fn macros_that_depend_on_the_compiler_release_are_not_guessed() {
             "{target}: {source}"
         );
     }
+}
+
+#[test]
+fn macos_deployment_target_is_not_guessed() {
+    for target in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+        for name in [
+            "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__",
+            "__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__",
+        ] {
+            for (source, expected) in [
+                (format!("#ifdef {name}"), Some(1)),
+                (format!("#if {name} >= 101200"), None),
+                (format!("#if {name} == 1040"), None),
+                // The header's own definition wins.
+                (
+                    format!("#undef {name}\n#define {name} 110000\n#if {name} >= 101200"),
+                    Some(1),
+                ),
+            ] {
+                let full = format!("{source}\n#define R 1\n#else\n#define R 2\n#endif\n");
+                let h = avocet_ffi::parse_c_header_for_triple(&full, target);
+                assert_eq!(
+                    h.constant("R"),
+                    expected,
+                    "{target}: {source}: {:?}",
+                    h.scan_error
+                );
+                assert_eq!(
+                    h.scan_error.is_some(),
+                    expected.is_none(),
+                    "{target}: {source}"
+                );
+            }
+        }
+    }
+    let h = avocet_ffi::parse_c_header_for_triple(
+        "#ifdef __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__\n#define R 1\n#else\n#define R 2\n#endif\n",
+        "x86_64-unknown-linux-gnu",
+    );
+    assert_eq!(h.constant("R"), Some(2));
 }
 
 #[test]

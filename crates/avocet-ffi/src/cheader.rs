@@ -1057,6 +1057,16 @@ impl ScanState {
         ] {
             macros.insert(name.into(), MacroDef::Object(value.to_string()));
         }
+        if apple {
+            // The deployment target, from an option, `MACOSX_DEPLOYMENT_TARGET`, the SDK or the
+            // macOS version of the build host.
+            for name in [
+                "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__",
+                "__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__",
+            ] {
+                macros.insert(name.into(), MacroDef::Unknown);
+            }
+        }
         // 8 before clang 20, then 1.
         macros.insert("__BOOL_WIDTH__".into(), MacroDef::Unknown);
         if model.pointer_bits == 64 && !windows {
