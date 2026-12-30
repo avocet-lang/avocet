@@ -22,6 +22,7 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 14 | P2 | [Windows 신규 실행 파일 실패](2026-12-26-windows-new-exe-failures.md) | 갓 만든 실행 파일의 실행이나 덮어쓰기가 간헐적으로 실패. Windows CI에서도 발생 | 초안 |
 | 16 | P2 | [비동기 취소 테스트의 간헐 실패](2026-12-26-async-cancellation-test-flakiness.md) | 검증 | 초안 |
 | 19 | P2 | [릴리스 공개 심볼 비교](2026-12-26-release-symbol-comparison.md) | 검증 | 초안 |
+| 19a | P2 | [가이드 코드 블록 검사](2026-12-30-guide-code-block-check.md) | 검증. 가이드의 `avocet` 블록 23개를 자동으로 검사하지 않음 | 초안 |
 | 31 | P3 | [LLVM 교차 타깃과 오브젝트 방출](2026-12-26-llvm-cross-target-objects.md) | 컴파일러와 백엔드 | 초안 |
 | 34b | P4 | [편집 뒤 MCP 증분 검사가 느려짐](2026-12-27-mcp-incremental-check-latency.md) | 1만 줄 프로젝트의 증분 검사가 5.7 → 7.1ms. 상한 10ms 안 | 초안 |
 | 35 | P4 | [Cranelift Map 빌린 투영](2026-12-26-cranelift-map-borrowed-projection.md) | 성능 최적화 | 초안 |
@@ -31,6 +32,8 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 38a | P4 | [`scale_add`의 SIMD 처리량](2026-12-27-simd-scale-add-throughput.md) | C SIMD의 75% 수준이고 측정이 흔들림 | 초안 |
 | 38b | P4 | [레코드 재사용 갱신 성능](2026-12-27-fbip-tree-update-performance.md) | `tree_update`가 C의 76% 수준 | 초안 |
 | 38c | P4 | [문자열 캡처 클로저와 enum 풀의 작은 성능 저하](2026-12-27-closure-and-pool-small-slowdowns.md) | Linux `closure_make_str` +5%, Windows `pool_msg` +5% | 초안 |
+| 38d | P4 | [`parser_scan` 성능](2026-12-30-parser-scan-performance.md) | Windows에서 C의 85–88% 수준 | 초안 |
+| 38e | P4 | [CPU·WASM·GPU 비교 벤치마크 보고서](2026-12-30-benchmark-comparison-report.md) | 검증. C·Rust·Python 대비 결과와 미달 사유 공개(REL-2) | 초안 |
 | 39 | P4 | [Id 그래프 최대 메모리](2026-12-26-id-graph-peak-memory.md) | 검증 | 초안 |
 | 40 | P5 | [std.net 바이트 I/O와 UTF-8](2026-12-26-std-net-byte-io.md) | 표준 라이브러리 | 초안 |
 | 41 | P5 | [고유 임시 파일](2026-12-26-unique-temp-files.md) | 표준 라이브러리 | 초안 |
@@ -50,6 +53,8 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 55 | P5 | [가변 캡처 클로저](2026-12-26-mutable-closure-captures.md) | 언어 | 초안 |
 | 56 | P5 | [트레이트 객체](2026-12-26-trait-objects.md) | 언어 | 초안 |
 | 57 | P5 | [운영체제 스크립트 런처](2026-12-26-os-script-launcher.md) | 도구 | 초안 |
+| 58 | P5 | [릴리스 파일의 라이선스와 SBOM](2026-12-30-release-licenses-and-sbom.md) | 도구. 압축 파일에 `LICENSE`와 외부 라이선스 고지가 없음 | 초안 |
+| 59 | P5 | [Python·Rust·C 이전 가이드](2026-12-30-migration-guides.md) | 문서. 19a를 먼저 진행 | 초안 |
 | - | 보류 | [List Pool Closure 공통 값 저장](2026-12-26-shared-value-storage.md) | 성능 최적화. 선행 조건: RFC-0025 승인 | 초안 |
 | - | 보류 | [WebSocket API 위치와 구현](2026-12-26-websocket-api.md) | 표준 라이브러리. 선행 조건: 표준 라이브러리와 별도 패키지 중 위치 결정 | 초안 |
 | - | 보류 | [where 절](2026-12-26-where-clauses.md) | 언어. 선행 조건: 필요성 확인 | 초안 |
@@ -60,6 +65,10 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | - | 보류 | [Homebrew 배포](2026-12-26-homebrew-distribution.md) | 도구. 선행 조건: 배포 계정과 공개 승인 | 초안 |
 | - | 보류 | [Cargo 배포](2026-12-26-cargo-distribution.md) | 도구. 선행 조건: 배포 계정과 공개 승인 | 초안 |
 | - | 보류 | [WinGet 배포](2026-12-26-winget-distribution.md) | 도구. 선행 조건: 배포 계정과 공개 승인 | 초안 |
+| - | 보류 | [Docker 이미지](2026-12-30-docker-image.md) | 도구. 선행 조건: 배포 계정과 공개 승인 | 초안 |
+| - | 보류 | [에디터 확장 마켓플레이스 배포](2026-12-30-editor-extension-marketplace.md) | 도구. 선행 조건: 게시자 계정과 공개 승인 | 초안 |
+| - | 보류 | [릴리스 파일의 코드 서명](2026-12-30-release-code-signing.md) | 도구. 선행 조건: 인증서와 키 보관 방법 결정 | 초안 |
+| - | 보류 | [공식 웹사이트](2026-12-30-official-website.md) | 문서. 선행 조건: 공개와 운영 결정 | 초안 |
 
 | 등급 | 기준 |
 | --- | --- |

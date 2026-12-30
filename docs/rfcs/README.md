@@ -9,7 +9,7 @@
 | [RFC-0003](0003-backend-mlir-llvm.md) | MIR에서 CPU, WASM, GPU로 가는 백엔드 | Accepted | partial | 0.1.0 | [컴파일러 구조](../architecture/compiler.md) |
 | [RFC-0004](0004-zero-cost-ffi.md) | C와 Python 직접 호출, 메모리 고정 규칙 | Accepted | verified | 0.1.0 | [FFI 설계](../design/runtime/ffi.md) |
 | [RFC-0005](0005-avocet-hal-runtime.md) | 이기종 런타임과 Fat Binary | Accepted | partial | 0.1.0 | [이기종 실행 구조](../architecture/heterogeneous-computing.md) |
-| [RFC-0006](0006-self-hosting-compiler.md) | 셀프 호스팅 컴파일러 | Draft | not-started | 미정 | 없음 |
+| [RFC-0006](0006-self-hosting-compiler.md) | 셀프 호스팅 컴파일러 | Withdrawn | not-applicable | 없음 | 없음 |
 | [RFC-0007](0007-checked-integer-arithmetic.md) | 모든 정수 타입의 산술 오버플로 검사 | Accepted | verified | 0.1.2 | [정수 산술 ADR](../adr/0007-checked-integer-arithmetic.md) · [값 표현](../design/codegen/value-representation.md) |
 | [RFC-0008](0008-generic-map-value-storage.md) | 범용 Map 값 저장과 복합 자료형의 소유권 관리 | Accepted | complete | 0.1.5 | [ADR-0018](../adr/0018-generic-map-value-storage.md) · [설계](../design/memory/generic-map-value-storage.md) |
 | [RFC-0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 진단 | Accepted | verified | 0.1.3 | [ADR-0009](../adr/0009-list-index-out-of-bounds.md) |
