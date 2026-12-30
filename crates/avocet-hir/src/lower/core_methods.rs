@@ -1616,7 +1616,7 @@ impl BodyChecker<'_, '_> {
                     IterationAdapterKind::Fold,
                     input_ty,
                     acc_ty.clone(),
-                    Some(IterationClosureSummary::from_expression(&f)),
+                    Some(IterationClosureSummary::of(IterationAdapterKind::Fold, &f)),
                     b.span,
                 );
                 let mut output = b.block_expr(stmts, b.local(acc, &acc_ty));
@@ -1822,7 +1822,7 @@ impl BodyChecker<'_, '_> {
                     kind,
                     input_ty,
                     output_ty,
-                    Some(IterationClosureSummary::from_expression(f)),
+                    Some(IterationClosureSummary::of(kind, f)),
                     b.span,
                 );
                 let stmts = vec![b.let_(acc_ty, init), b.for_(x, elem, recv, body)];

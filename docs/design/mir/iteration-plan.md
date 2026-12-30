@@ -3,7 +3,7 @@ title: 공통 IterationPlan과 MIR 소유권 cleanup
 id: DESIGN-MIR-003
 type: design
 status: active
-implementation: partial
+implementation: complete
 since: v0.1.4
 last-reviewed: 2026-12-30
 related: [RFC-0018, ADR-0019, ADR-0032, RFC-0021, RFC-0008, RFC-0017, DESIGN-MIR-001, DESIGN-MEM-002]
@@ -13,7 +13,7 @@ related: [RFC-0018, ADR-0019, ADR-0032, RFC-0021, RFC-0008, RFC-0017, DESIGN-MIR
 
 ## Overview
 
-[RFC-0018](../../rfcs/0018-common-iteration-design.md)과 [ADR-0019](../../adr/0019-common-iteration-semantics.md)에 따라 source, item type, iteration order와 item access를 HIR/MIR의 typed plan으로 표현하고 MIR CFG에서 backend-independent하게 낮춘다. Effect Summary, adapter graph와 exit ownership contract의 완전한 모델은 아직 남아 있다.
+[RFC-0018](../../rfcs/0018-common-iteration-design.md)과 [ADR-0019](../../adr/0019-common-iteration-semantics.md)에 따라 source, item type, iteration order와 item access를 HIR/MIR의 typed plan으로 표현하고 MIR CFG에서 backend-independent하게 낮춘다. 어댑터의 클로저와 source가 할 수 있는 일은 [Effect Summary](#plan-model)로 기록한다. 새 융합 최적화는 별도 RFC에서 정한다([ADR-0032](../../adr/0032-sequential-collection-operations.md)).
 
 ## Goals and Non-goals
 
@@ -34,15 +34,27 @@ related: [RFC-0018, ADR-0019, ADR-0032, RFC-0021, RFC-0008, RFC-0017, DESIGN-MIR
 
 ## Plan Model
 
-현재 HIR `HirIterationPlan`과 MIR `MirIterationPlan`은 source(`Expression` 또는 `Range`), concrete item type, iteration order(`SourceDefined` 또는 `Unspecified`), item access(`ReadOnlyBorrow`) 및 source Effect Summary를 운반한다. Summary는 side effects, traps, evaluation order, termination, ownership 및 item dependencies 축마다 `Known` 또는 `Unknown`을 기록한다. Source 분석에서 증명한 사실은 source 1회 평가 순서, 유한 source 종료성 및 Range item의 cursor 의존성이다. 사용자 표현식의 side effects/traps와 실제 ownership/dependency는 `Unknown`으로 보수적으로 남긴다.
+현재 HIR `HirIterationPlan`과 MIR `MirIterationPlan`은 source(`Expression` 또는 `Range`), concrete item type, iteration order(`SourceDefined` 또는 `Unspecified`), item access(`ReadOnlyBorrow`) 및 source Effect Summary를 운반한다. Summary는 side effects, traps, evaluation order, termination, ownership 및 item dependencies 축마다 `Known` 또는 `Unknown`을 기록한다. 뒤의 네 축은 반복 계약이 정한다. Source는 한 번 평가되고 유한하며, 보유된 source에서 원소를 빌리고, 원소는 source의 위치로 정해진다. Side effects와 traps는 source 식을 분석해 채운다.
 
-Expanded `map`, `filter`, `count`, `fold`의 HIR 생성 loop에는 adapter graph를 함께 둔다. 각 node는 입력/출력 타입, source 순서, closure별 Effect Summary와 source span을 기록한다. 현재 callback 분석은 capture 없는 identity closure만 순수·무trap·유한·item-independent로 증명하고, 나머지는 축별로 보수적인 `Unknown`으로 둔다. `IterationAdapterGraph::permits_pure_fusion`은 모든 closure 요약이 알려진 경우에만 composition을 허용한다.
+`map`, `filter`, `count`, `fold`가 만드는 HIR loop에는 adapter graph를 함께 둔다. 각 node는 입력/출력 타입, 클로저의 Effect Summary와 source span을 기록한다. 노드의 span이 식의 span과 같을 때만 그 식의 graph로 본다. 다른 목적으로 어댑터를 실행하는 블록은 graph가 없다. `find`, `any`, `all`은 index loop로 낮아지므로 graph가 없다.
 
-MIR은 graph를 보존하고 CFG lowering 전에 실제 최적화 판정에 gate를 사용한다. 전체 graph gate가 열린 경우에만 same-type identity `map`의 materialized result block을 원본 source로 대체한다. Map/Filter 등 graph 안에 Unknown closure가 있으면 eager lowering을 유지한다. 이 범위는 순수 identity map 제거이며 일반 map/filter fusion, callback 재배치 또는 vectorization을 구현하지 않는다. Runtime adapter result가 eager list이어도 내부 allocation 자체를 요구하는 의미 계약으로 보지 않으며, 명시적으로 정의된 recoverable/observable failure는 보존한다.
+클로저와 source는 같은 분석([`iteration_effects.rs`](../../../crates/avocet-hir/src/iteration_effects.rs))을 쓴다. 분석은 아는 식에서만 효과가 없음을 증명하고, 나머지는 `Unknown`으로 둔다.
+
+| 축 | 없음 또는 확정 | 일어날 수 있음 | `Unknown` |
+| --- | --- | --- | --- |
+| Side effects | 읽기, 연산, 클로저가 선언한 변수의 변경, 순수 내장 메서드 | `print`, 바깥 변수의 변경 | 함수·메서드·함수 값 호출, `await` |
+| Traps | 비교, 논리·비트 연산, 실수 산술, 문자열 연결 | 정수 산술과 시프트, 인덱스, 정수로의 변환, `assert`, 0일 수 있는 범위 step | 호출, 내장 메서드, 구조체 생성(`invariant`), 구조적 비교 |
+| Termination | `while`과 호출이 없음 | 해당 없음 | `while`, 호출 |
+| Ownership | 빌린 원소나 스칼라 반환, 또는 새 값 반환(`OwnedResult`) | 해당 없음 | 부작용이 있는 스칼라 클로저 |
+| Item dependencies | 독립 | `fold`, 바깥 변수를 바꾸는 클로저 | 호출 |
+
+부작용이 없는 내장 메서드의 목록은 계약식 검사([RFC-0030](../../rfcs/0030-contract-clause-calls.md))와 함께 쓴다.
+
+MIR은 graph를 보존하고 CFG lowering 전에 `IterationAdapterGraph::permits_pure_fusion`으로 판정한다. 모든 클로저가 순수·무trap·유한·독립이고 빌린 원소나 스칼라만 반환할 때 열린다. 열린 graph에서는 same-type identity `map`의 결과 리스트를 만들지 않고 원본 source를 쓴다. `xs.map(|x| x).filter(|x| x > 0)`의 `map`은 제거되고, `filter(|x| f(x))` 앞에서는 남는다. 일반 map/filter fusion, callback 재배치와 vectorization은 구현하지 않으며 [ADR-0032](../../adr/0032-sequential-collection-operations.md)에 따라 별도 RFC에서 정한다. Runtime adapter result가 eager list이어도 내부 allocation 자체를 요구하는 의미 계약으로 보지 않으며, 명시적으로 정의된 recoverable/observable failure는 보존한다.
 
 List/String/Map collection source와 Range 모두 공통 plan을 사용하고, CFG builder는 source variant로 기존 정적 loop lowering을 선택한다.
 
-각 finite source는 방문 대상 sequence와 cursor `i`로 모델링한다. `0 <= i <= |S|`; 정상 item step은 `i`에서 `i+1`로 전진한다. `i == |S|`는 exhaustion이다. 기본 Map traversal은 snapshot의 각 entry를 한 번 방문하고 order를 정의하지 않는다. Map 기본 순회는 정렬 및 ordering scratch allocation 없이 구현할 수 있어야 한다. 명시적 sorted traversal의 별도 API가 결정적인 순서를 요구한다.
+각 finite source는 방문 대상 sequence와 cursor `i`로 모델링한다. `0 <= i <= |S|`; 정상 item step은 `i`에서 `i+1`로 전진한다. `i == |S|`는 exhaustion이다. 기본 Map traversal은 snapshot의 각 entry를 한 번 방문하고 order를 정의하지 않는다. Map 기본 순회는 정렬 및 ordering scratch allocation 없이 구현할 수 있어야 한다. 결정적인 순서가 필요하면 `m.keys().sorted()`를 순회하고 `m[key]`로 읽는다. 별도 API는 두지 않는다. WASM은 `sorted()`를 지원하지 않는다.
 
 ## Ownership and Snapshot
 
@@ -75,7 +87,7 @@ This uses the existing allocation-free runtime cursor and shared MIR exit paths.
 
 ### Range
 
-`start..end`는 half-open이며 `start..end by step`은 step을 지정한다. Start/end/step은 같은 concrete integer type이고 default step은 +1이다. Zero step은 static이면 type-check error, dynamic이면 iteration start trap이다. Positive step은 증가하며 `current < end`일 때 item, negative step은 signed type만 허용하고 `current > end`일 때 item이다. Wrong direction은 empty sequence다. 다음 candidate를 만들 필요가 없을 때는 advance하지 않는다. 표현 범위를 넘는 유효한 다음 candidate는 checked arithmetic trap이다.
+`start..end`는 half-open이며 `start..end by step`은 step을 지정한다. Start/end/step은 같은 concrete integer type이고 default step은 +1이다. Bound가 정수가 아니면 type-check error이고, 이후 pass에는 정수 Range plan만 간다. Zero step은 static이면 type-check error, dynamic이면 iteration start trap이다. Positive step은 증가하며 `current < end`일 때 item, negative step은 signed type만 허용하고 `current > end`일 때 item이다. Wrong direction은 empty sequence다. 다음 candidate를 만들 필요가 없을 때는 advance하지 않는다. 표현 범위를 넘는 유효한 다음 candidate는 checked arithmetic trap이다.
 
 ### Enumerate and adapters
 
@@ -107,11 +119,11 @@ Benchmark workloads separate list iteration, default Map traversal, any explicit
 
 ## Implementation Status
 
-Contract accepted. Map iteration uses a shared snapshot owner, pattern projections and exit cleanup. LLVM Release advances a [borrowed cursor](#native-llvm-map-cursor). Cranelift JIT and Debug AOT and WASM use a key list and keyed reads on the same snapshot. [Map traversal E2E](../../../crates/avocet-cli/tests/collections_map_borrowed_iteration_e2e.rs) checks the four execution paths and LLVM allocation scaling. The [hotfix record](../../hotfix/completed/2026-12-26-llvm-map-borrowed-iteration.md) has the commands, results and target limits.
+Complete. Map iteration uses a shared snapshot owner, pattern projections and exit cleanup. LLVM Release advances a [borrowed cursor](#native-llvm-map-cursor). Cranelift JIT and Debug AOT and WASM use a key list and keyed reads on the same snapshot. [Map traversal E2E](../../../crates/avocet-cli/tests/collections_map_borrowed_iteration_e2e.rs) checks the four execution paths and LLVM allocation scaling. The [hotfix record](../../hotfix/completed/2026-12-26-llvm-map-borrowed-iteration.md) has the commands, results and target limits.
 
 The earlier [map iteration fixtures](../../../tests/llvm_values/map_iteration_kinds.avo) cover key types, nested loops, empty maps, snapshot mutation and early return. [List mutation](../../../tests/llvm_values/list_mutation.avo) and the [LLVM collections E2E](../../../crates/avocet-cli/tests/llvm_pools_and_maps_e2e.rs) cover `pop`, `insert`, `remove`, `clear`, empty and `0..=len` boundaries, the out-of-range `insert` trap, COW snapshots and removed string ownership.
 
-LANG-5 has an initial implementation: direct half-open integer ranges lower to a cursor loop, and List, Range and native Map `enumerate()` eagerly build indexed pairs through HIR/CFG lowering. HIR/MIR share source summaries and composable graphs for expanded `map`, `filter`, `count`, and `fold` loop plans. The MIR CFG path consumes the conservative graph gate to remove only capture-free identity `map` stages whose whole graph is proven pure and non-trapping; Unknown closures preserve eager lowering. [`iteration_adapter_tests.rs`](../../../crates/avocet-mir/tests/iteration_adapter_tests.rs) pins graph composition, accepted identity-map elision, and Unknown rejection. [`iteration_identity_adapter.avo`](../../../tests/llvm_values/iteration_identity_adapter.avo) checks output and allocation behavior under JIT, Debug, and actual LLVM Release. This is not general eager-adapter fusion. [`range_iteration.avo`](../../../tests/llvm_values/range_iteration.avo) covers ascending/descending/wrong-direction/empty ranges, all eight integer widths including signed i64 and unsigned u64 boundary cases, List, `str.chars()`, Range and Map enumerate composition, single evaluation order, nested loops, return/`?` ownership and COW. The corresponding CLI E2E checks JIT with strict allocation audit, Cranelift Debug and actual LLVM Release; dynamic zero-step traps, checked enumerate index lowering, async cancellation cleanup and WASM execution of List/Range enumerate have regressions. An actual LLVM Release paired workload comparison is recorded in the [W6 baseline report](../../reports/benchmarks/0.1.4-w6-iteration-baseline.md). Broader adapter callback analysis and fusion are not implemented. [`language_list_evaluation_e2e.rs`](../../../crates/avocet-cli/tests/language_list_evaluation_e2e.rs) checks the evaluation contract and [`language_closure_return_e2e.rs`](../../../crates/avocet-cli/tests/language_closure_return_e2e.rs) checks `return` and `defer` in closures, on JIT, Debug, LLVM Release and WASM with strict allocation audit on the native targets. Map `enumerate()` runs on WASM too.
+LANG-5 has an initial implementation: direct half-open integer ranges lower to a cursor loop, and List, Range and native Map `enumerate()` eagerly build indexed pairs through HIR/CFG lowering. HIR/MIR share source summaries and composable graphs for expanded `map`, `filter`, `count`, and `fold` loop plans, as the [plan model](#plan-model) describes. [`iteration_adapter_tests.rs`](../../../crates/avocet-mir/tests/iteration_adapter_tests.rs) pins the effects of each kind of closure, graph composition, accepted identity-map elision, and Unknown rejection. [`iteration_identity_adapter.avo`](../../../tests/llvm_values/iteration_identity_adapter.avo) checks output and allocation behavior under JIT, Debug, and actual LLVM Release. This is not general eager-adapter fusion. [`range_iteration.avo`](../../../tests/llvm_values/range_iteration.avo) covers ascending/descending/wrong-direction/empty ranges, all eight integer widths including signed i64 and unsigned u64 boundary cases, List, `str.chars()`, Range and Map enumerate composition, single evaluation order, nested loops, return/`?` ownership and COW. The corresponding CLI E2E checks JIT with strict allocation audit, Cranelift Debug and actual LLVM Release; dynamic zero-step traps, checked enumerate index lowering, async cancellation cleanup and WASM execution of List/Range enumerate have regressions. An actual LLVM Release paired workload comparison is recorded in the [W6 baseline report](../../reports/benchmarks/0.1.4-w6-iteration-baseline.md). General adapter fusion is not implemented and needs its own RFC. [`language_iteration_contract_e2e.rs`](../../../crates/avocet-cli/tests/language_iteration_contract_e2e.rs) checks snapshots of lists, maps and nested values, escaping items, exits from nested loops, sources of other forms, `await`, cancellation, the type limits of every integer width and the order of a zero-step trap. [`language_list_evaluation_e2e.rs`](../../../crates/avocet-cli/tests/language_list_evaluation_e2e.rs) checks the evaluation contract and [`language_closure_return_e2e.rs`](../../../crates/avocet-cli/tests/language_closure_return_e2e.rs) checks `return` and `defer` in closures, on JIT, Debug, LLVM Release and WASM with strict allocation audit on the native targets. Map `enumerate()` runs on WASM too.
 
 ## Related Documents
 

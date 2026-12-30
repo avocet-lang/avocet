@@ -149,6 +149,30 @@ const LOCAL_MUTATION_INTERNAL: &[&str] = &[
     "[T].__remove",
 ];
 
+/// The name of the type that `ty` has in the lists above, for built-in types.
+fn builtin_owner(ty: &Ty) -> &str {
+    match ty {
+        Ty::Str => "str",
+        Ty::List(_) => "[T]",
+        Ty::Map { .. } => "{K: V}",
+        Ty::Named { name, .. } => name,
+        _ => "number",
+    }
+}
+
+/// Whether the result of the built-in `method` of `receiver` depends only on its arguments.
+pub(crate) fn is_pure_builtin(receiver: &Ty, method: &str) -> bool {
+    let api = format!("{}.{method}", builtin_owner(receiver));
+    PURE_BUILTINS.contains(&api.as_str()) || PURE_INTERNAL.contains(&api.as_str())
+}
+
+/// Whether the built-in `method` of `receiver` changes the receiver and nothing else.
+pub(crate) fn changes_only_receiver(receiver: &Ty, method: &str) -> bool {
+    let api = format!("{}.{method}", builtin_owner(receiver));
+    LOCAL_MUTATION_BUILTINS.contains(&api.as_str())
+        || LOCAL_MUTATION_INTERNAL.contains(&api.as_str())
+}
+
 const DEFAULT_VALUE: &str = "A default value used here cannot be evaluated in a contract clause.";
 const PURE_ONLY: &str = "contract clauses can only call functions without side effects";
 
@@ -697,10 +721,7 @@ impl<'a, 'b> Walk<'a, 'b> {
         trait_name: Option<&String>,
         span: ByteSpan,
     ) {
-        let owner = match &receiver.ty {
-            Ty::Str => "str",
-            Ty::List(_) => "[T]",
-            Ty::Map { .. } => "{K: V}",
+        match &receiver.ty {
             Ty::Named { name, .. } => {
                 let generic = |params: &[String]| params.contains(name);
                 if generic(&self.f.sig.generic_params) || generic(self.impl_generics) {
@@ -728,11 +749,11 @@ impl<'a, 'b> Walk<'a, 'b> {
                     };
                     return self.user_call(&format!("{name}.{method}"), blocker, span);
                 }
-                name
             }
             Ty::Error => return,
-            _ => "number",
-        };
+            _ => {}
+        }
+        let owner = builtin_owner(&receiver.ty);
         self.builtin(&format!("{owner}.{method}"), Some(receiver), span);
     }
 

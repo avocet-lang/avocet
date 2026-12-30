@@ -1017,6 +1017,39 @@ fn invalid_range_steps_are_compile_time_diagnostics() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Bounds that are not integers are reported once and do not reach the later passes.
+#[test]
+fn ranges_without_integer_bounds_are_compile_time_diagnostics() {
+    let dir = scratch("range_invalid_bounds");
+    let source = dir.join("main.avo");
+    for (range, code) in [
+        ("0.0..3.0", "E4001"),
+        ("0.0..3.0 by 1.0", "E4001"),
+        ("\"a\"..\"b\"", "E4001"),
+        ("missing..3", "E4002"),
+        ("0..missing", "E4002"),
+    ] {
+        for body in [
+            format!("for i in {range} {{ println(\"{{i}}\") }}"),
+            format!("for (n, i) in ({range}).enumerate() {{ println(\"{{n}} {{i}}\") }}"),
+        ] {
+            fs::write(&source, format!("fn main() {{ {body} }}\n")).unwrap();
+            let out = avocet()
+                .args(["check", "--error-format=ai-json"])
+                .arg(&source)
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{}", text(&out));
+            let report: serde_json::Value =
+                serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+            let codes: Vec<_> = report["diagnostics"].as_array().unwrap().iter().collect();
+            assert_eq!(codes.len(), 1, "{body}: {report}");
+            assert_eq!(codes[0]["code"], code, "{body}: {report}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn range_endpoints_remain_live_across_async_suspension() {
     let source = repo().join("tests/llvm_values/range_async_liveness.avo");

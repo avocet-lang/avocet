@@ -9,8 +9,8 @@ use crate::promote::{PromoteFnSpec, SpawnBoundaryPromotion};
 use avocet_diag::ByteSpan;
 use avocet_hir::{
     EnumId, FloatUnaryOp, FnId, FnSig, HirConst, HirEnum, HirLambdaParam, HirPattern, HirStruct,
-    HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
-    IterationEffectSummary, IterationOrder, LocalId, LocalInfo, StructId, TraitId, Ty,
+    HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationEffectSummary,
+    IterationOrder, LocalId, LocalInfo, StructId, TraitId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
@@ -331,10 +331,9 @@ impl MirIterationPlan {
         let MirIterationSource::Expression(expr) = &mut self.source else {
             return;
         };
-        let Some(graph) = &mut self.adapters else {
-            return;
-        };
-        *expr = optimize_adapter_expression(expr, graph);
+        if let Some(graph) = &mut self.adapters {
+            elide_identity_map(expr, graph);
+        }
     }
 
     /// Returns the normalized source consumed by CFG lowering after the MIR adapter pass.
@@ -357,119 +356,46 @@ impl MirIterationPlan {
     }
 }
 
-fn optimize_adapter_expression(expr: &MirExpr, graph: &mut IterationAdapterGraph) -> MirExpr {
-    if let MirExprKind::Block(block) = &expr.kind {
-        if !graph.permits_pure_fusion() {
-            return expr.clone();
-        }
-        let candidate = graph.nodes.iter().position(|node| {
-            node.span == expr.span
-                && node.kind == IterationAdapterKind::Map
-                && matches!(&node.input_type, Ty::List(_))
-                && node.input_type == node.output_type
-                && node.closure.as_ref().is_some_and(|closure| {
-                    closure.identity_parameter == Some(0)
-                        && closure.effects.permits_pure_fusion_with(&closure.effects)
-                })
-        });
-        if let Some(index) = candidate
-            && let Some(MirStmt::For { plan, .. }) = block
-                .stmts
-                .iter()
-                .find(|stmt| matches!(stmt, MirStmt::For { .. }))
-        {
-            graph.nodes[index].elided = true;
-            if let MirIterationSource::Expression(source) = &plan.source {
-                let optimized = optimize_adapter_expression(source, graph);
-                let identity_map_chain = graph.nodes.iter().all(|node| {
-                    node.kind == IterationAdapterKind::Map
-                        && node.input_type == node.output_type
-                        && node.closure.as_ref().is_some_and(|closure| {
-                            closure.identity_parameter == Some(0)
-                                && closure.effects.permits_pure_fusion_with(&closure.effects)
-                        })
-                });
-                if identity_map_chain
-                    && optimized.ty == graph.source_type
-                    && graph.permits_pure_fusion()
-                {
-                    for node in &mut graph.nodes {
-                        node.elided = true;
-                    }
-                }
-                return optimized;
-            }
-        }
-        let mut rewritten = block.clone();
-        for stmt in &mut rewritten.stmts {
-            if let MirStmt::For { plan, .. } = stmt
-                && let MirIterationSource::Expression(source) = &mut plan.source
-            {
-                *source = optimize_adapter_expression(source, graph);
-            }
-        }
-        return MirExpr {
-            kind: MirExprKind::Block(rewritten),
-            ty: expr.ty.clone(),
-            span: expr.span,
-        };
-    }
-
-    let MirExprKind::Call {
-        callee:
-            MirCallee::Method {
-                receiver,
-                method,
-                is_mut_self,
-            },
-        args,
-    } = &expr.kind
-    else {
-        return expr.clone();
+/// The loop that the adapter `expr` was expanded to, by its position in the block.
+fn adapter_loop(expr: &mut MirExpr) -> Option<(&mut MirBlock, usize)> {
+    let MirExprKind::Block(block) = &mut expr.kind else {
+        return None;
     };
+    let at = block
+        .stmts
+        .iter()
+        .position(|stmt| matches!(stmt, MirStmt::For { .. }))?;
+    Some((block, at))
+}
 
-    let receiver = optimize_adapter_expression(receiver, graph);
-    let graph_allows_fusion = graph.permits_pure_fusion();
-    let Some(node) = graph.nodes.iter_mut().find(|node| node.span == expr.span) else {
-        return MirExpr {
-            kind: MirExprKind::Call {
-                callee: MirCallee::Method {
-                    receiver: Box::new(receiver),
-                    method: method.clone(),
-                    is_mut_self: *is_mut_self,
-                },
-                args: args.clone(),
-            },
-            ty: expr.ty.clone(),
-            span: expr.span,
-        };
+/// Replaces `expr`, the source of a loop with the adapters `graph`, by the list it copies if it
+/// is an identity `map`. The loop retains that list as it would have retained the copy.
+///
+/// `expr` was lowered before, so the maps further inside are gone already.
+fn elide_identity_map(expr: &mut MirExpr, graph: &mut IterationAdapterGraph) {
+    let span = expr.span;
+    let may_elide = graph.permits_pure_fusion();
+    let Some(node) = graph.nodes.iter().position(|node| node.span == span) else {
+        return;
     };
-    let can_elide_identity_map = method == "map"
-        && node.kind == IterationAdapterKind::Map
-        && matches!(&node.input_type, Ty::List(_))
-        && node.input_type == node.output_type
-        && graph_allows_fusion
-        && node.closure.as_ref().is_some_and(|closure| {
-            closure.identity_parameter == Some(0)
-                && closure.effects.permits_pure_fusion_with(&closure.effects)
-        });
-    if can_elide_identity_map {
-        node.elided = true;
-        return receiver;
+    let Some((block, at)) = adapter_loop(expr) else {
+        return;
+    };
+    let MirStmt::For { plan, .. } = &block.stmts[at] else {
+        return;
+    };
+    let inner = plan.adapters.iter().flat_map(|graph| &graph.nodes);
+    for (node, inner) in graph.nodes.iter_mut().zip(inner) {
+        node.elided = inner.elided;
     }
-    node.elided = false;
-
-    MirExpr {
-        kind: MirExprKind::Call {
-            callee: MirCallee::Method {
-                receiver: Box::new(receiver),
-                method: method.clone(),
-                is_mut_self: *is_mut_self,
-            },
-            args: args.clone(),
-        },
-        ty: expr.ty.clone(),
-        span: expr.span,
+    if may_elide
+        && graph.nodes[node].is_identity_map()
+        && matches!(plan.source, MirIterationSource::Expression(_))
+        && let MirStmt::For { plan, .. } = block.stmts.swap_remove(at)
+        && let MirIterationSource::Expression(source) = plan.source
+    {
+        graph.nodes[node].elided = true;
+        *expr = source;
     }
 }
 

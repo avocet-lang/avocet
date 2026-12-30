@@ -1,3 +1,5 @@
+pub(crate) mod backends;
+
 #[allow(dead_code)]
 pub(crate) fn missing_dependency(reason: &str) {
     eprintln!("AVOCET_E2E_SKIP: {reason}");

@@ -3,6 +3,7 @@ use avocet_parser::{AssignOp, BinaryOp, ContractKind, UnaryOp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
+use crate::iteration_effects;
 use crate::ty::Ty;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -626,15 +627,8 @@ pub struct IterationAdapterGraph {
 pub enum IterationAdapterKind {
     Map,
     Filter,
-    Enumerate,
-    Any,
-    All,
     Count,
-    Find,
     Fold,
-    Reversed,
-    Sorted,
-    SortBy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -655,98 +649,39 @@ pub struct IterationClosureSummary {
     pub identity_parameter: Option<usize>,
 }
 
+impl IterationAdapterNode {
+    /// Whether the adapter only copies its list.
+    pub fn is_identity_map(&self) -> bool {
+        self.kind == IterationAdapterKind::Map
+            && self.input_type == self.output_type
+            && self
+                .closure
+                .as_ref()
+                .is_some_and(|closure| closure.identity_parameter == Some(0))
+    }
+}
+
 impl IterationAdapterGraph {
+    /// The adapters that compute the list `expr`: the graph of the loop that the innermost of
+    /// them was expanded to. The span of an expansion is that of its last adapter, which tells
+    /// it from a block that contains such a loop for another purpose.
     pub fn from_expression(expr: &HirExpr) -> Option<Self> {
-        fn adapter_kind(method: &str) -> Option<IterationAdapterKind> {
-            Some(match method {
-                "map" => IterationAdapterKind::Map,
-                "filter" => IterationAdapterKind::Filter,
-                "enumerate" => IterationAdapterKind::Enumerate,
-                "any" => IterationAdapterKind::Any,
-                "all" => IterationAdapterKind::All,
-                "count" => IterationAdapterKind::Count,
-                "find" => IterationAdapterKind::Find,
-                "fold" => IterationAdapterKind::Fold,
-                "reversed" => IterationAdapterKind::Reversed,
-                "sorted" => IterationAdapterKind::Sorted,
-                "sort_by" => IterationAdapterKind::SortBy,
-                _ => return None,
-            })
-        }
-
-        fn closure_summary(args: &[HirExpr]) -> Option<IterationClosureSummary> {
-            let HirExpr {
-                kind: HirExprKind::Lambda { params, body },
-                ..
-            } = args.first()?
-            else {
-                return None;
-            };
-            let identity_parameter = match (&params[..], &body.kind) {
-                ([param], HirExprKind::Local(local)) if *local == param.local_id => Some(0),
-                _ => None,
-            };
-            let effects = if identity_parameter.is_some() {
-                IterationEffectSummary::pure_item_callback()
-            } else {
-                IterationEffectSummary::unknown_callback()
-            };
-            Some(IterationClosureSummary {
-                effects,
-                identity_parameter,
-            })
-        }
-
-        fn collect(expr: &HirExpr, nodes: &mut Vec<IterationAdapterNode>) -> Option<Ty> {
-            if let HirExprKind::Block(block) = &expr.kind {
-                fn nested_graph(block: &HirBlock) -> Option<IterationAdapterGraph> {
-                    for stmt in block.stmts.iter().rev() {
-                        match stmt {
-                            HirStmt::For { plan, .. } => {
-                                if let Some(graph) = &plan.adapters {
-                                    return Some(graph.clone());
-                                }
-                            }
-                            HirStmt::While { body, .. } => {
-                                if let Some(graph) = nested_graph(body) {
-                                    return Some(graph);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    None
-                }
-                let graph = nested_graph(block)?;
-                nodes.extend(graph.nodes);
-                return Some(graph.source_type);
-            }
-            let HirExprKind::Call {
-                callee:
-                    HirCallee::Method {
-                        receiver, method, ..
-                    },
-                args,
-            } = &expr.kind
-            else {
-                return None;
-            };
-            let kind = adapter_kind(method)?;
-            let source_type = collect(receiver, nodes).unwrap_or_else(|| receiver.ty.clone());
-            nodes.push(IterationAdapterNode {
-                kind,
-                input_type: receiver.ty.clone(),
-                output_type: expr.ty.clone(),
-                closure: closure_summary(args),
-                span: expr.span,
-                elided: false,
-            });
-            Some(source_type)
-        }
-
-        let mut nodes = Vec::new();
-        let source_type = collect(expr, &mut nodes)?;
-        Some(Self { source_type, nodes })
+        let HirExprKind::Block(block) = &expr.kind else {
+            return None;
+        };
+        block.stmts.iter().find_map(|stmt| match stmt {
+            HirStmt::For { plan, .. } => plan
+                .adapters
+                .as_ref()
+                .filter(|graph| {
+                    graph
+                        .nodes
+                        .last()
+                        .is_some_and(|node| node.span == expr.span)
+                })
+                .cloned(),
+            _ => None,
+        })
     }
 
     pub fn empty(source_type: Ty) -> Self {
@@ -792,30 +727,6 @@ impl IterationAdapterGraph {
     }
 }
 
-impl IterationClosureSummary {
-    pub fn from_expression(expr: &HirExpr) -> Self {
-        let HirExprKind::Lambda { params, body } = &expr.kind else {
-            return Self {
-                effects: IterationEffectSummary::unknown_callback(),
-                identity_parameter: None,
-            };
-        };
-        let identity_parameter = match (&params[..], &body.kind) {
-            ([param], HirExprKind::Local(local)) if *local == param.local_id => Some(0),
-            _ => None,
-        };
-        let effects = if identity_parameter.is_some() {
-            IterationEffectSummary::pure_item_callback()
-        } else {
-            IterationEffectSummary::unknown_callback()
-        };
-        Self {
-            effects,
-            identity_parameter,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IterationEffectSummary {
     pub side_effects: IterationFact<IterationSideEffectSet>,
@@ -858,17 +769,25 @@ pub enum IterationTermination {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IterationOwnership {
+    /// Nothing heap-managed is involved.
+    Unmanaged,
+    /// The source is retained and its items are borrowed; a closure hands on nothing but the
+    /// borrowed item or an unmanaged value.
     SourceRetainedItemBorrowed,
+    /// The closure returns a value of its own.
+    OwnedResult,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IterationItemDependency {
     Independent,
     DependsOnSourcePosition,
+    /// The closure sees what it did for earlier items.
+    DependsOnEarlierItems,
 }
 
 impl IterationEffectSummary {
-    fn pure_item_callback() -> Self {
+    pub(crate) fn pure_item_callback() -> Self {
         Self {
             side_effects: IterationFact::Known(IterationSideEffectSet::None),
             traps: IterationFact::Known(IterationTrapSet::None),
@@ -881,7 +800,7 @@ impl IterationEffectSummary {
         }
     }
 
-    fn unknown_callback() -> Self {
+    pub(crate) fn unknown_callback() -> Self {
         Self {
             side_effects: IterationFact::Unknown,
             traps: IterationFact::Unknown,
@@ -894,6 +813,7 @@ impl IterationEffectSummary {
         }
     }
 
+    /// The iteration contract fixes everything but the evaluation of the source itself.
     pub fn for_expression_source() -> Self {
         Self {
             side_effects: IterationFact::Unknown,
@@ -902,21 +822,18 @@ impl IterationEffectSummary {
                 IterationEvaluationOrder::SourceOnceBeforeIteration,
             ),
             termination: IterationFact::Known(IterationTermination::Finite),
-            ownership: IterationFact::Unknown,
-            item_dependencies: IterationFact::Unknown,
+            ownership: IterationFact::Known(IterationOwnership::SourceRetainedItemBorrowed),
+            item_dependencies: IterationFact::Known(
+                IterationItemDependency::DependsOnSourcePosition,
+            ),
         }
     }
 
     pub fn for_range_source() -> Self {
         Self {
-            side_effects: IterationFact::Unknown,
-            traps: IterationFact::Unknown,
             evaluation_order: IterationFact::Known(IterationEvaluationOrder::RangeStartEndStep),
-            termination: IterationFact::Known(IterationTermination::Finite),
-            ownership: IterationFact::Unknown,
-            item_dependencies: IterationFact::Known(
-                IterationItemDependency::DependsOnSourcePosition,
-            ),
+            ownership: IterationFact::Known(IterationOwnership::Unmanaged),
+            ..Self::for_expression_source()
         }
     }
 
@@ -955,23 +872,39 @@ impl HirIterationPlan {
             IterationOrder::SourceDefined
         };
         let adapters = IterationAdapterGraph::from_expression(&source);
+        let mut effects = IterationEffectSummary::for_expression_source();
+        (effects.side_effects, effects.traps) = iteration_effects::of_source(&[&source]);
         Self {
             source: HirIterationSource::Expression(source),
             item_type,
             order,
             access: IterationAccess::ReadOnlyBorrow,
-            effects: IterationEffectSummary::for_expression_source(),
+            effects,
             adapters,
         }
     }
 
     pub fn range(range: HirRange) -> Self {
+        let mut effects = IterationEffectSummary::for_range_source();
+        let bounds: Vec<&HirExpr> = [&range.start, &range.end]
+            .into_iter()
+            .chain(&range.step)
+            .collect();
+        (effects.side_effects, effects.traps) = iteration_effects::of_source(&bounds);
+        // A step of zero traps when the iteration starts.
+        if range
+            .step
+            .as_ref()
+            .is_some_and(|step| !iteration_effects::is_nonzero_literal(step))
+        {
+            effects.traps = IterationFact::Known(IterationTrapSet::MayTrap);
+        }
         Self {
             item_type: range.ty.clone(),
             source: HirIterationSource::Range(range),
             order: IterationOrder::SourceDefined,
             access: IterationAccess::ReadOnlyBorrow,
-            effects: IterationEffectSummary::for_range_source(),
+            effects,
             adapters: None,
         }
     }
@@ -1236,8 +1169,14 @@ mod iteration_plan_tests {
         );
         assert_eq!(plan.effects.side_effects, IterationFact::Unknown);
         assert_eq!(plan.effects.traps, IterationFact::Unknown);
-        assert_eq!(plan.effects.ownership, IterationFact::Unknown);
-        assert_eq!(plan.effects.item_dependencies, IterationFact::Unknown);
+        assert_eq!(
+            plan.effects.ownership,
+            IterationFact::Known(IterationOwnership::SourceRetainedItemBorrowed)
+        );
+        assert_eq!(
+            plan.effects.item_dependencies,
+            IterationFact::Known(IterationItemDependency::DependsOnSourcePosition)
+        );
     }
 
     #[test]

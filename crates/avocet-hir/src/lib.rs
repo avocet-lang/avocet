@@ -7,6 +7,7 @@ pub mod hir;
 pub mod incremental;
 pub mod index;
 pub mod infer;
+mod iteration_effects;
 mod lower;
 pub mod modules;
 pub mod stdlib;
