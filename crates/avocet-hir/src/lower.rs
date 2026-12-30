@@ -673,6 +673,18 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Lowers and checks `program`, with what the lowering reported and read.
+    pub(crate) fn into_result(mut self, program: &ast::Program) -> crate::HirResult {
+        let program = self.lower_program(program);
+        crate::HirResult {
+            program,
+            diagnostics: self.diagnostics,
+            py_stubs: self
+                .py_stubs
+                .map_or_else(Vec::new, |stubs| stubs.searches().to_vec()),
+        }
+    }
+
     pub(crate) fn lower_program(&mut self, program: &ast::Program) -> HirProgram {
         self.collect_generic_scopes(program);
         self.collect_attributes(program);

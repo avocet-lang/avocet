@@ -237,7 +237,8 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 - 모든 패키지의 체크섬, 진입 패키지, 출력 경로, 타깃, 프로필, GPU 옵션, `avocet` 실행 파일이 같고, 출력 파일이 마지막 빌드 이후 바뀌지 않았을 때 재사용합니다.
 - `[native]` 설정과 `-I`·`-l`·`-L` 옵션, 환경 변수 `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`도 같아야 합니다. 헤더와 라이브러리는 체크섬에 들어가지 않으므로, 다음 파일의 크기와 수정 시각을 함께 비교합니다. 헤더 검색 위치(`use c`를 쓰는 소스의 디렉터리, `include-dirs`, `-I`, `AVOCET_C_INCLUDE_PATH`)의 하위 파일 전체, 라이브러리 디렉터리(`lib-dirs`, `-L`)의 파일, `runtime-files`입니다. 시스템 기본 경로의 라이브러리는 비교하지 않습니다.
 - `avocet run`도 작업 공간이면 같은 출력 위치와 캐시를 씁니다. 바뀐 것이 없으면 컴파일 없이 바로 실행하고, `run`이 만든 실행 파일은 다음 `build`가 재사용합니다.
-- 단일 파일 빌드, WASM, `--emit-llvm-ir`, `use py`를 쓰는 패키지가 있는 작업 공간은 캐시를 쓰지 않습니다.
+- `use py`를 쓰면 빌드가 찾은 `.pyi` 스텁의 위치와 내용도 비교합니다. 스텁을 고치거나 추가·삭제했을 때, 또는 `AVOCET_PY_STUB_PATH`나 Python 환경이 바뀌어 다른 스텁을 찾게 되면 다시 빌드합니다.
+- 단일 파일 빌드, WASM, `--emit-llvm-ir`는 캐시를 쓰지 않습니다.
 - 재사용할 때도 처음 빌드가 보고한 경고를 같은 형식으로 다시 출력합니다. 경고는 `<출력>.avocet-cache`에 저장되며, 소스를 다시 검사하지 않습니다. `@deprecated` 같은 API 상태만 바꿔도 소스가 바뀐 것이므로 다시 빌드해 새 경고를 보고합니다. 이때 코드 생성 결과는 아래 함수 캐시와 LLVM 오브젝트 캐시에서 재사용합니다.
 - 강제로 다시 빌드하려면 출력 파일이나 `<출력>.avocet-cache`를 지웁니다.
 

@@ -30,7 +30,7 @@ Python을 쓰지 않는 작업 공간도 문자열이나 주석에 `use py `라�
 
 ### 제외
 
-- [Python을 쓰는 작업 공간의 캐시 지원](../2026-12-30-python-workspace-build-cache.md).
+- [Python을 쓰는 작업 공간의 캐시 지원](2026-12-30-python-workspace-build-cache.md).
 - 소스가 바뀐 빌드의 시간 단축.
 - [`--verbose`를 켜거나 끄면 `llvm-cache`가 `2/55`로 떨어지는 문제](2026-12-30-llvm-object-cache-global-names.md).
 

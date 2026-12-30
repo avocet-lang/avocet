@@ -26,7 +26,6 @@ hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조
 | 19a | P2 | [가이드 코드 블록 검사](2026-12-30-guide-code-block-check.md) | 검증. 가이드의 `avocet` 블록 23개를 자동으로 검사하지 않음 | 초안 |
 | 31 | P3 | [LLVM 교차 타깃과 오브젝트 방출](2026-12-26-llvm-cross-target-objects.md) | 컴파일러와 백엔드 | 초안 |
 | 34b | P4 | [편집 뒤 MCP 증분 검사가 느려짐](2026-12-27-mcp-incremental-check-latency.md) | 1만 줄 프로젝트의 증분 검사가 5.7 → 7.1ms. 상한 10ms 안 | 초안 |
-| 34d | P4 | [`use py`가 하나라도 있으면 작업 공간 빌드 캐시를 쓰지 못함](2026-12-30-python-workspace-build-cache.md) | 바뀐 것이 없는 Python 작업 공간을 매번 다시 빌드함 | 초안 |
 | 35 | P4 | [Cranelift Map 빌린 투영](2026-12-26-cranelift-map-borrowed-projection.md) | 성능 최적화 | 초안 |
 | 36 | P4 | [Map 조회의 Some 상자 할당](2026-12-26-map-option-allocation.md) | 성능 최적화 | 초안 |
 | 37 | P4 | [Map 조회 오버헤드](2026-12-26-map-lookup-overhead.md) | 성능 최적화 | 초안 |
