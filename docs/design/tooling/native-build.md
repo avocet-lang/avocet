@@ -4,7 +4,7 @@ id: DESIGN-TOOL-006
 type: design
 status: active
 implementation: not-started
-since: v0.1.10
+since: v0.1.8
 last-reviewed: 2026-12-26
 related: [RFC-0024, RFC-0029, ADR-0027, DESIGN-TOOL-001, DESIGN-TOOL-005, DESIGN-RT-001]
 ---

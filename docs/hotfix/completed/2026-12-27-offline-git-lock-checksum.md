@@ -86,7 +86,7 @@ Git 의존성 `dep` 하나를 `branch = "main"`으로 선언한 패키지 `app`�
 
 ## 결과
 
-(가) 방식을 채택해 [`avocet-pkg`](../../../crates/avocet-pkg/src/lib.rs)의 `--offline`·`--frozen` 정책 해석을 수정하고 규칙을 [패키지 관리자 설계](../../design/tooling/package-manager.md#오프라인-잠금-체크섬)와 [작업 공간 빌드 캐시 설계](../../design/tooling/workspace-build-cache.md#algorithms)에 반영했다.
+(가) 방식을 채택해 [`avocet-pkg`](../../../crates/avocet-pkg/src/lib.rs)의 `--offline`·`--frozen` 정책 해석을 수정하고 규칙을 [패키지 관리자 설계](../../design/tooling/package-manager.md#git-의존성)와 [작업 공간 빌드 캐시 설계](../../design/tooling/workspace-build-cache.md#algorithms)에 반영했다.
 
 - `ResolvedPackage`에 `locked_checksum: Option<String>`을 분리해, 오프라인에서 이어 쓴 Git 체크섬을 `to_lockfile()` 보존용으로만 쓰고 검증된 내용 체크섬(`ResolvedPackage.checksum`)은 계속 비워 둔다. 이로써 작업 공간 빌드 캐시는 오프라인에서 디스크의 패키지·snapshot 파일을 직접 해시한다.
 - lock v2에서 `source`, `rev`, `version`, `declaration_fingerprint`가 일치하고 유효한 `sha256:`(소문자 16진수 64자) 체크섬이 있을 때만 이어 쓴다. 체크섬이 비어 있거나 형식이 잘못된 lockfile, lock v1의 Git 의존성, 매니페스트 지문 불일치는 빈 값이나 v1 체크섬을 조용히 쓰지 않고 `LOCK_OUT_OF_DATE`로 실패하며 lockfile을 수정하지 않는다.

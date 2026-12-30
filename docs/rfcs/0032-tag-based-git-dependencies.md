@@ -1,6 +1,6 @@
 # RFC-0032: 태그 기반 Git 의존성과 패키지 캐시 단순화
 
-- **상태:** Draft
+- **상태:** Accepted (2026-12-30)
 - **작성일:** 2026-12-30
 - **관련 구성 요소:** `avocet-pkg`, `avocet-cli`, LSP, MCP, 매니페스트 명세
 - **관련 문서:** [RFC-0024](0024-package-resolution-and-update.md), [RFC-0029](0029-native-build-support.md), [패키지 관리자 설계](../design/tooling/package-manager.md), [매니페스트 표준](../spec/package-manifest.ko.md), [패키지 CLI 안내](../guides/avocet-pkg.md)
@@ -117,7 +117,7 @@ Updated terminal v0.1.4
 │   │   └── terminal@v0.1.1/        읽기 전용 소스
 │   ├── staging/                    받아서 검증하는 임시 공간
 │   └── metadata/
-│       ├── terminal@v0.1.1.toml    출처, 커밋, 체크섬, 실행 파일 목록
+│       ├── terminal@v0.1.1.toml    출처, 커밋, 체크섬, 파일 목록
 │       └── terminal@v0.1.1.lock    스냅샷을 사용하는 프로세스 표시
 ├── transactions/
 └── workspace.lock
@@ -134,11 +134,12 @@ tag = "v0.1.1"
 rev = "2e0f74879d2514e44ceb8ce513f54045d1680863"
 checksum = "sha256:..."
 executables = ["native/build.sh"]
+files = ["<sha256> Avocet.toml", "<sha256> native/build.sh"]
 ```
 
 메타데이터는 이 컴퓨터에 있는 스냅샷을 설명할 뿐, 커밋을 선택하는 근거로 쓰지 않는다. `.avocet/`은 버전 관리에서 제외하므로 새 컴퓨터와 CI에는 메타데이터가 없다.
 
-`executables`는 Git에서 실행 권한이 있는 파일의 목록이다. Windows의 파일 시스템에서는 이 권한을 알 수 없지만 체크섬 계산에 필요하다.
+`executables`는 Git에서 실행 권한이 있는 파일의 목록이다. Windows의 파일 시스템에서는 이 권한을 알 수 없지만 체크섬 계산에 필요하다. `files`는 파일별 해시이며, 스냅샷이 달라졌을 때 어느 파일이 추가·변경·삭제되었는지 보여 주는 데만 쓴다. 무결성은 `checksum`으로 판정한다.
 
 ### 소스 받기
 
@@ -258,7 +259,7 @@ v2의 커밋은 조용히 바꾸지 않는다. 온라인 명령이 v2를 읽으�
 
 ## Unresolved Questions
 
-승인 전에 결정할 질문은 없다. 배타 잠금의 대기 시간은 구현할 때 LSP의 분석 시간을 측정해 정한다.
+남은 질문은 없다. 배타 잠금은 최대 5초 기다린다. LSP와 MCP는 분석하는 동안만 공유 잠금을 유지하고, 1만 8천 줄 프로그램의 `avocet check`는 최적화하지 않은 빌드로도 2.1초 걸렸다(2026-12-30, Windows). LSP의 분석 시간을 직접 잰 값은 아니다.
 
 ## Verification
 

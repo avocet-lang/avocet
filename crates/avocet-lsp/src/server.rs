@@ -72,6 +72,8 @@ struct DepsWalk {
     open: Vec<(VirtualFile, Vec<(String, VirtualFile)>)>,
     /// The manifest key of each directory looked up so far.
     manifests: HashMap<PathBuf, Option<String>>,
+    /// Keeps the Git dependencies of those manifests from being replaced during the walk.
+    snapshots: avocet_pkg::SnapshotGuards,
 }
 
 impl Default for LspServer {
@@ -146,7 +148,8 @@ impl LspServer {
             let manifest = avocet_pkg::discover_manifest(dir).ok();
             let manifest_key = manifest.as_deref().map(path_to_key);
             if let Some(manifest) = manifest {
-                self.sync_manifest(&manifest);
+                let guards = self.sync_manifest(&manifest);
+                walk.snapshots.extend(guards);
             }
             walk.manifests
                 .insert(dir.to_path_buf(), manifest_key.clone());
@@ -157,13 +160,18 @@ impl LspServer {
 
     /// Files each package entry of `manifest` under its package's module name, loading the
     /// dependencies from disk. A manifest that fails to resolve keeps path-based names and
-    /// logs why (shown in the extension's output channel).
-    fn sync_manifest(&mut self, manifest: &Path) {
+    /// logs why (shown in the extension's output channel). Returns the locks that keep the
+    /// sources of its Git dependencies unchanged; the server does not hold them while idle.
+    fn sync_manifest(&mut self, manifest: &Path) -> avocet_pkg::SnapshotGuards {
         let manifest_key = path_to_key(manifest);
-        if let Some(state) = self.manifests.get(&manifest_key)
-            && state.stamps.iter().all(|(p, t)| modified(p) == *t)
-        {
-            return;
+        if let Some(state) = self.manifests.get(&manifest_key) {
+            let snapshots = state.workspace.as_ref().map(|w| &w.snapshots);
+            let guards = snapshots.map(|s| s.lock()).unwrap_or_default();
+            if snapshots.is_none_or(avocet_pkg::SnapshotUse::are_current)
+                && state.stamps.iter().all(|(p, t)| modified(p) == *t)
+            {
+                return guards;
+            }
         }
         let previous = self
             .manifests
@@ -178,8 +186,11 @@ impl LspServer {
             .join(avocet_pkg::LOCKFILE_NAME);
         stamps.push((lockfile.clone(), modified(&lockfile)));
         let mut entries = Vec::new();
+        let mut guards = avocet_pkg::SnapshotGuards::default();
         let workspace = match avocet_pkg::resolve_workspace_offline(manifest) {
-            Ok(workspace) => {
+            Ok(mut workspace) => {
+                guards = workspace.snapshots.take_guards();
+                self.reload_snapshot_files(&workspace);
                 for pkg in &workspace.packages {
                     let pkg_manifest = &pkg.manifest_path;
                     if path_to_key(pkg_manifest) != manifest_key {
@@ -211,6 +222,29 @@ impl LspServer {
             if !entries.contains(&key) && !still_pinned {
                 self.pinned.remove(&key);
                 self.set_module(&key, module_name_from_path(&key));
+            }
+        }
+        guards
+    }
+
+    /// Reads the loaded files of Git dependencies again. A snapshot keeps its path when its tag
+    /// is accepted at another commit.
+    fn reload_snapshot_files(&mut self, workspace: &avocet_pkg::ResolvedWorkspace) {
+        let roots: Vec<String> = workspace
+            .packages
+            .iter()
+            .filter(|pkg| matches!(pkg.source, avocet_pkg::PackageSource::Git { .. }))
+            .filter_map(|pkg| Some(format!("{}/", path_to_key(pkg.manifest_path.parent()?))))
+            .collect();
+        let loaded: Vec<String> = self
+            .files
+            .keys()
+            .filter(|key| roots.iter().any(|root| key.starts_with(root)))
+            .cloned()
+            .collect();
+        for key in loaded {
+            if let Ok(text) = fs::read_to_string(&key) {
+                self.upsert_uri(&path_to_uri(Path::new(&key)), text);
             }
         }
     }

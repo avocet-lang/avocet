@@ -576,6 +576,7 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
         &["config", "user.name", "Avocet CI"],
         &["add", "."],
         &["commit", "--quiet", "-m", "first"],
+        &["tag", "v0.1.0"],
     ] {
         let git = Command::new("git")
             .args(args)
@@ -594,7 +595,7 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
     write(
         manifest.clone(),
         &format!(
-            "[package]\nname = \"app\"\nentry = \"src/main.avo\"\n\n[dependencies]\npathdep = {{ path = \"../pathdep\" }}\ngitdep = {{ git = \"{}\", branch = \"main\" }}\n",
+            "[package]\nname = \"app\"\nentry = \"src/main.avo\"\n\n[dependencies]\npathdep = {{ path = \"../pathdep\" }}\ngitdep = {{ git = \"{}\" }}\n",
             git_dep.to_string_lossy().replace('\\', "/")
         ),
     );
@@ -644,14 +645,8 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
     write(path_source.clone(), "pub fn value() -> i64 { return 20 }\n");
     assert_rebuilt("122");
 
-    let snapshots = app.join(".avocet/deps/snapshots/gitdep");
-    let snapshot = fs::read_dir(&snapshots)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let snapshot_source = snapshot.join("src/lib.avo");
+    // A changed snapshot is an error, not a new input.
+    let snapshot_source = app.join(".avocet/deps/snapshots/gitdep@v0.1.0/src/lib.avo");
     // Snapshots are read-only. On Unix that includes the directory that holds the file.
     for path in [snapshot_source.parent().unwrap(), &snapshot_source] {
         let mut permissions = fs::metadata(path).unwrap().permissions();
@@ -659,12 +654,26 @@ fn offline_builds_reuse_the_cache_until_a_package_source_changes() {
         permissions.set_readonly(false);
         fs::set_permissions(path, permissions).unwrap();
     }
-    write(snapshot_source, "pub fn value() -> i64 { return 200 }\n");
-    assert_rebuilt("222");
+    write(
+        snapshot_source.clone(),
+        "pub fn value() -> i64 { return 200 }\n",
+    );
+    let changed = cli()
+        .args(["build", "--offline", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(!changed.status.success());
+    let stderr = String::from_utf8_lossy(&changed.stderr);
+    assert!(stderr.contains("SOURCE_INTEGRITY"), "{stderr}");
+    assert!(stderr.contains("src/lib.avo"), "{stderr}");
+    write(snapshot_source, "pub fn value() -> i64 { return 100 }\n");
+    let restored = offline("build");
+    assert!(restored.contains("Reused cached [debug]"), "{restored}");
 
     // `run` alone also notices an edit.
     write(path_source, "pub fn value() -> i64 { return 30 }\n");
-    assert_eq!(offline("run").trim(), "232");
+    assert_eq!(offline("run").trim(), "132");
 
     assert_eq!(fs::read(app.join("Avocet.lock")).unwrap(), lock_before);
     let _ = fs::remove_dir_all(root);

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use avocet_diag::SourceFile;
 
-use crate::pkg::{PackageSource, ResolvedPackage, ResolvedWorkspace};
+use crate::pkg::{PackageSource, ResolvedPackage, ResolvedWorkspace, SnapshotUse};
 
 /// The module a `use` path names, unless it is a standard library or foreign import.
 fn module_path(decl: &avocet_parser::ast::UseDecl) -> Option<String> {
@@ -93,7 +93,6 @@ pub fn sibling_workspace(entry: &Path) -> Result<Option<ResolvedWorkspace>, Stri
                 has_main_entry: m.has_main,
                 source: PackageSource::Path(rel),
                 checksum: String::new(),
-                locked_checksum: None,
                 declaration_fingerprint: String::new(),
                 dependencies: m.dependencies,
                 is_workspace_member: is_entry,
@@ -107,6 +106,8 @@ pub fn sibling_workspace(entry: &Path) -> Result<Option<ResolvedWorkspace>, Stri
         workspace_members: vec![entry_name.clone()],
         default_member: Some(entry_name),
         packages,
+        warnings: Vec::new(),
+        snapshots: SnapshotUse::default(),
     }))
 }
 

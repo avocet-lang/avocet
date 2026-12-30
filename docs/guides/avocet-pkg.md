@@ -9,9 +9,9 @@
 | `pkg init` | 새 패키지의 매니페스트와 진입 파일을 만든다. | `Avocet.toml`, `src/main.avo` 또는 `src/lib.avo` |
 | `pkg add` | 의존성을 추가하거나 바꾸고 잠금 파일을 갱신한다. | `Avocet.toml`, `Avocet.lock` |
 | `pkg remove` | 직접 의존성을 제거하고 잠금 파일을 갱신한다. | `Avocet.toml`, `Avocet.lock` |
-| `pkg update` | 가변 Git 의존성을 모두 또는 선택해 갱신한다. | `Avocet.lock` |
+| `pkg update` | Git 의존성을 새 버전 태그로 갱신한다. | `Avocet.lock` |
 | `pkg lock` | 의존 그래프를 해석해 잠금 파일을 쓰거나 검사한다. | `Avocet.lock`(`--check`이면 없음) |
-| `pkg tree` | 해석한 의존 트리를 출력한다. | 없음(Git 의존성은 체크아웃할 수 있음) |
+| `pkg tree` | 해석한 의존 트리를 출력한다. | 없음(Git 의존성의 소스를 받을 수 있음) |
 | `pkg publish` | 로컬 디렉터리 레지스트리에 패키지 버전을 등록한다. | 레지스트리 디렉터리 |
 
 ## 매니페스트를 찾는 방법
@@ -66,16 +66,17 @@ pricing = { path = "../pricing" }
 ### Git 저장소
 
 ```sh
-avocet pkg add json --git https://example.com/json.git --tag v1.2.0
-avocet pkg add json --git https://example.com/json.git --rev 3f2a9c1
-avocet pkg add json --git ../json-repo --branch main
+avocet pkg add json --git https://example.com/json.git                # 가장 높은 정식 버전
+avocet pkg add json --git https://example.com/json.git --tag v1.2.0   # 지정한 버전
 ```
 
 - `git` 명령이 `PATH`에 있어야 합니다.
-- 저장소는 작업 공간 루트의 `.avocet/deps/<NAME>`에 체크아웃합니다. 이 디렉터리는 버전 관리에서 제외합니다.
-- 참조를 여러 개 주면 `rev`, `tag`, `branch` 순으로 우선합니다. 아무것도 주지 않으면 복제할 때의 기본 브랜치 커밋을 씁니다.
-- 원격 저장소는 처음에 한 번 복제합니다. 이후에는 지정한 참조가 체크아웃에 없을 때만 `git fetch`를 하고 그 참조를 체크아웃하므로, `branch`나 참조 없는 의존성은 원격의 새 커밋을 따라가지 않습니다. 최신 커밋을 받으려면 `.avocet/deps/<NAME>`을 지운 뒤 다시 해석하거나, `tag`·`rev`를 새 값으로 바꿉니다.
-- `--git`에 로컬 디렉터리를 주면 해석할 때마다 그 저장소를 다시 복사해 체크아웃합니다.
+- 저장소에는 `v1.2.0`이나 `1.2.0` 같은 버전 태그가 있어야 합니다. `v1.3.0-rc.1` 같은 시험판은 `--tag`로 지정했을 때만 씁니다. 자세한 형식은 [표준의 `[dependencies]` 절](../spec/package-manifest.ko.md#4-dependencies)에 있습니다.
+- 브랜치와 커밋은 지정할 수 없습니다. 배포하지 않은 변경은 `--path`로 연결하거나 시험판 태그를 만들어 씁니다.
+- 선택한 태그와 커밋을 `Avocet.lock`에 기록합니다. 이후의 빌드는 저장소에 묻지 않고 그 커밋을 씁니다.
+- 소스는 작업 공간 루트의 `.avocet/deps/snapshots/<이름>@<태그>/`에 읽기 전용으로 둡니다. `.avocet/`은 버전 관리에서 제외합니다. `.avocet/deps/`는 지워도 되며, 다음 온라인 명령이 잠긴 커밋을 다시 받습니다.
+- 이 폴더의 파일을 고치거나 폴더에 파일을 추가하면 다음 명령이 `SOURCE_INTEGRITY`로 실패합니다.
+- 태그의 버전이 패키지의 `version`과 다르면 소스를 받을 때 한 번 경고합니다.
 
 ### 로컬 레지스트리의 정확한 버전
 
@@ -104,13 +105,33 @@ pricing = { path = "C:\\work\\registry\\packages\\pricing\\0.1.0", version = "0.
 ## 의존성 업데이트하기: `pkg update`
 
 ```sh
-avocet pkg update                 # 모든 가변 Git 의존성
+avocet pkg update                 # 모든 Git 의존성
 avocet pkg update terminal        # 지정한 의존성
-avocet pkg update --dry-run       # lock을 쓰지 않고 후보 확인
+avocet pkg update --dry-run       # 잠금 파일을 쓰지 않고 결과만 확인
 ```
 
-`tag`, `rev`, path 의존성은 자동으로 바뀌지 않습니다. Git branch 또는 참조 없는 의존성은 원격 최신 커밋을 lock에 기록합니다. 각 Git commit은 `.avocet/deps/snapshots/<패키지명>/<커밋 12자>` 아래 별도 source snapshot으로 보관합니다.
-변경이 있으면 패키지별 이전/새 커밋의 짧은 SHA를 출력하고, 변경이 없으면 그 사실을 출력합니다. `--dry-run`은 같은 결과를 보여 주지만 lock을 쓰지 않습니다.
+| 상황 | `pkg update` | `pkg update terminal` |
+| --- | --- | --- |
+| 더 높은 정식 버전 태그가 생김 | 새 태그로 갱신 | 새 태그로 갱신 |
+| 잠긴 태그가 다른 커밋으로 옮겨짐 | 경고하고 잠긴 커밋 유지 | 새 커밋을 받아들임 |
+| 매니페스트에 `tag`를 적음 | 태그 유지 | 태그 유지 |
+
+경로 의존성은 바뀌지 않습니다. 다른 버전으로 고정하려면 매니페스트의 `tag`를 바꾸고 `avocet pkg lock`을 실행합니다.
+
+```text
+$ avocet pkg update
+Updated terminal v0.1.3 -> v0.1.4
+```
+
+바뀐 패키지가 없으면 `No package sources changed`를 출력합니다. `--dry-run`은 `Would update ...`로 표시합니다.
+
+태그가 옮겨졌다는 경고를 보면 이유를 확인한 뒤에 받아들입니다. 저장소를 탈취한 공격자도 태그를 옮길 수 있습니다.
+
+```text
+warning: tag 'v0.1.4' of 'terminal' moved
+  2e0f74879d25 -> a1b2c3d4e5f6
+  keeping the locked commit; run `avocet pkg update terminal` to accept the new one
+```
 
 ## 의존성 제거하기: `pkg remove`
 
@@ -125,13 +146,13 @@ avocet pkg remove pricing
 ```sh
 avocet pkg lock            # Avocet.lock을 만들거나 갱신
 avocet pkg lock --check                   # 네트워크 없이 구조와 선언 검사
-avocet pkg lock --check --verify-sources  # cache의 Git snapshot 무결성도 검사
+avocet pkg lock --check --verify-sources  # 캐시에 있는 Git 소스의 무결성도 검사
 ```
 
-`Avocet.lock`은 루트 `Avocet.toml` 옆에 생기며, 해석한 모든 패키지의 이름, 버전, 출처, Git 커밋, SHA-256 체크섬, 직접 의존성을 이름순으로 기록합니다. 패키지 checksum은 lockfile을 제외한 패키지 내 일반 파일의 상대 경로와 원본 바이트로 계산합니다. 바이너리 파일과 줄바꿈 차이를 보존합니다.
+`Avocet.lock`은 루트 `Avocet.toml` 옆에 생기며, 해석한 모든 패키지의 이름, 버전, 출처, Git 태그와 커밋, SHA-256 체크섬, 직접 의존성을 이름순으로 기록합니다. 패키지 checksum은 lockfile을 제외한 패키지 내 일반 파일의 상대 경로와 원본 바이트로 계산합니다. 바이너리 파일과 줄바꿈 차이를 보존합니다.
 
 ```toml
-lockfile_version = 2
+lockfile_version = 3
 
 [[package]]
 name = "pricing"
@@ -153,15 +174,30 @@ dependencies = []
 
 ### 잠금 파일이 바뀌는 시점
 
-`Avocet.lock`은 의존성 선택의 입력이다. 일반 `check`, `build`, `run`, `test`, `doc` 명령은 lock이 없거나 선언이 바뀌면 그래프를 조정하고 lock을 쓴다. 기존 유효 Git commit은 자동 최신화하지 않는다. Path 소스 파일 편집은 lock을 바꾸지 않으며 빌드 및 분석 캐시 입력만 바꾼다. 원격 Git의 새 commit을 반영하려면 `pkg update`를 실행한다.
+`Avocet.lock`은 의존성 선택의 입력이다. 일반 `check`, `build`, `run`, `test`, `doc` 명령은 lock이 없거나 선언이 바뀌면 그래프를 조정하고 lock을 쓴다. 잠긴 Git 커밋은 새 태그가 생기거나 태그가 옮겨져도 바꾸지 않는다. Path 소스 파일 편집은 lock을 바꾸지 않으며 빌드 및 분석 캐시 입력만 바꾼다. 새 버전을 반영하려면 `pkg update`를 실행한다.
 
-`--locked`는 현재 lock이 없거나 매니페스트에 맞지 않으면 실패하고 lock을 수정하지 않는다. `--offline`은 네트워크 접근을 막으며 필요한 잠금 SHA의 source snapshot이 캐시에 없으면 실패한다. `--frozen`은 `--locked --offline`과 동일하다.
+`--locked`는 현재 lock이 없거나 매니페스트에 맞지 않으면 실패하고 lock을 수정하지 않는다. `--offline`은 네트워크 접근을 막으며 잠긴 커밋의 소스가 캐시에 없으면 실패한다. `--frozen`은 `--locked --offline`과 동일하다.
 
 이 옵션은 workspace 의존성을 해석하는 `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에 적용된다. `pkg add/remove/update/init/publish`처럼 매니페스트나 lock을 바꾸는 명령과 `fmt`, `spec`, `emit-mlir`, `mcp`, `lsp`에는 적용되지 않으며, 해당 조합은 오류로 거부된다.
 
-의존성 해석 오류는 원인을 구분해 진단한다. `LOCK_INVALID`는 lock 구조 오류, `LOCK_OUT_OF_DATE`는 `--locked` 상태의 누락 또는 선언 불일치, `SOURCE_UNAVAILABLE`은 필요한 잠금 SHA의 snapshot cache miss, `SOURCE_INTEGRITY`는 검증된 Git 원본과 snapshot의 불일치, `TRANSACTION_INCOMPLETE`는 중단된 manifest/lock 트랜잭션 또는 복구 실패, `LOCK_V1_RECOVERY_REQUIRED`는 v1에 기록된 SHA 복구 불가를 나타낸다. 서로 다른 경로에서 동일 패키지 이름이 두 source로 해석되면 `conflicting package '<이름>'` 진단을 낸다.
+의존성 해석 오류는 원인을 구분해 진단한다. 한 패키지 이름이 서로 다른 출처나 태그로 해석되면 `conflicting package '<이름>'` 오류를 낸다.
 
-lock v1의 Git SHA를 복구할 수 없으면 `LOCK_V1_RECOVERY_REQUIRED`로 실패한다. branch 또는 기본 참조는 기존 SHA를 자동 대체하지 않는다. 현재 원격 커밋을 명시적으로 선택하려면 `avocet pkg update <NAME>`을 실행한다. 고정 tag/rev는 기록된 SHA를 복구하거나 `Avocet.toml`의 고정 참조를 명시적으로 바꾼 뒤 `avocet pkg lock`을 실행해야 한다. 이동한 tag나 다른 SHA를 자동으로 수용하지 않는다.
+| 진단 | 원인 | 해결 |
+| --- | --- | --- |
+| `GIT_REF_UNSUPPORTED` | `branch`나 `rev`를 썼다. | `tag`로 바꾼다. 배포하지 않은 변경은 `path` 의존성이나 시험판 태그로 쓴다. |
+| `TAG_INVALID` | `tag`가 버전 형식이 아니다. | `v1.2.0` 같은 태그를 저장소에 추가해 쓴다. |
+| `TAG_UNAVAILABLE` | 쓸 수 있는 태그가 없거나 하나로 정할 수 없다. | 오류에 나온 태그 중 하나를 `tag`에 적거나, 저장소에 버전 태그를 추가한다. |
+| `LOCK_OUT_OF_DATE` | 잠금 파일이 없거나 선언과 다르다. 이전 형식의 잠금 파일을 `--locked`나 `--offline`으로 읽어도 난다. | 온라인에서 `avocet pkg lock`을 실행한다. |
+| `LOCK_INVALID` | 잠금 파일의 형식이나 값이 잘못되었다. | 버전 관리에서 되돌린다. |
+| `SOURCE_UNAVAILABLE` | 잠긴 커밋을 캐시나 저장소에서 얻을 수 없다. | `--offline` 없이 실행한다. 저장소에서 커밋이 사라졌으면 `avocet pkg update <NAME>`으로 다른 버전을 고른다. |
+| `SOURCE_INTEGRITY` | 캐시의 파일이 추가·변경·삭제되었다. | 필요한 파일을 옮긴 뒤 오류에 나온 폴더를 지우고 다시 실행한다. |
+| `SNAPSHOT_IN_USE` | 교체할 소스를 다른 Avocet 프로세스가 쓰고 있다. | 그 프로세스를 끝내고 다시 실행한다. |
+| `TRANSACTION_INCOMPLETE` | 매니페스트와 잠금 파일을 바꾸던 명령이 중단되어 복구할 수 없다. | 오류의 안내를 따른다. |
+| `LOCK_V1_RECOVERY_REQUIRED` | 잠금 파일 v1에 기록된 커밋을 복구할 수 없다. | 저장소에 커밋을 되돌리거나 `avocet pkg update <NAME>`을 실행한다. |
+
+### 이전 버전의 잠금 파일
+
+0.1.7 이전의 잠금 파일(v1, v2)은 온라인 명령이 v3로 바꿉니다. 잠긴 커밋은 바꾸지 않고, 그 커밋을 가리키는 버전 태그를 찾아 함께 기록합니다. 그런 태그가 없으면 잠금 파일을 그대로 두고 `LOCK_OUT_OF_DATE`로 실패하므로 `avocet pkg update <NAME>`으로 버전을 고릅니다. v3는 이전 버전의 Avocet이 읽지 못합니다.
 
 ## 의존 트리 보기: `pkg tree`
 
@@ -171,7 +207,7 @@ checkout v0.1.0 (path:.)
 └── pricing v0.1.0 (path:../pricing)
 ```
 
-작업 공간 구성원마다 트리 하나를 출력합니다. 출처는 `path:<경로>` 또는 Git URL과 커밋 앞 8자리로 표시합니다. 트리를 만들려면 의존성을 해석해야 하므로 Git 의존성이 아직 없으면 체크아웃합니다.
+작업 공간 구성원마다 트리 하나를 출력합니다. 출처는 `path:<경로>` 또는 Git URL, 태그, 커밋 앞 8자리로 표시합니다. 트리를 만들려면 의존성을 해석해야 하므로 Git 의존성의 소스가 아직 없으면 받습니다.
 
 ## 로컬 레지스트리에 등록하기: `pkg publish`
 
@@ -221,7 +257,7 @@ avocet pkg lock --check --manifest-path checkout
 | `could not find Avocet.toml` | 현재 디렉터리 또는 `--manifest-path`가 패키지 안을 가리키는지 확인한다. |
 | `must specify either --path <dir> or --git <url>` | `pkg add`에 출처 옵션을 준다. |
 | `is a virtual workspace manifest` | 구성원 패키지의 `Avocet.toml`을 `--manifest-path`로 지정한다. |
-| `git clone failed` / `git checkout ... failed` | URL, 네트워크, 참조 이름을 확인한다. `.avocet/deps/<이름>`을 지우고 다시 실행할 수 있다. |
+| `GIT_REF_UNSUPPORTED`, `TAG_...`, `SOURCE_...`, `SNAPSHOT_IN_USE` | [잠금 파일이 바뀌는 시점](#잠금-파일이-바뀌는-시점)의 진단 표를 본다. |
 | `failed to read registry index` | `--registry`가 현재 디렉터리 기준 경로인지, `--version`이 등록된 버전인지 확인한다. |
 | `checksum mismatch` | 레지스트리의 패키지 스냅숏이 등록 후 바뀌었다. 새 버전으로 다시 등록한다. |
 | `is already published` | 버전을 올려 등록한다. |

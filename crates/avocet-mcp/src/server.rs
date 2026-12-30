@@ -170,6 +170,8 @@ pub struct McpServer {
     workspaces: HashMap<PathBuf, CachedWorkspace>,
     manifest_discoveries: HashMap<PathBuf, (u64, Option<PathBuf>)>,
     request_epoch: u64,
+    /// Keeps the Git dependencies in use from being replaced until the request ends.
+    snapshot_guards: avocet_pkg::SnapshotGuards,
     workspace_scan_generation: u64,
     next_workspace_generation: u64,
     graph_generation: u64,
@@ -204,6 +206,7 @@ impl McpServer {
             workspaces: HashMap::new(),
             manifest_discoveries: HashMap::new(),
             request_epoch: 0,
+            snapshot_guards: avocet_pkg::SnapshotGuards::default(),
             workspace_scan_generation: 0,
             next_workspace_generation: 1,
             graph_generation: 0,
@@ -373,6 +376,7 @@ impl McpServer {
         if aggregated.diagnostics.iter().any(|d| d.code == "W9001") {
             aggregated.escalation_recommended = Some(true);
         }
+        self.release_snapshots();
 
         json!({
             "uri": LIVE_DIAGNOSTICS_URI,
@@ -455,6 +459,12 @@ impl McpServer {
 
     fn begin_workspace_request(&mut self) {
         self.request_epoch = self.request_epoch.wrapping_add(1);
+        self.release_snapshots();
+    }
+
+    /// Lets other processes replace snapshots again. An idle server must not block them.
+    fn release_snapshots(&mut self) {
+        self.snapshot_guards = avocet_pkg::SnapshotGuards::default();
     }
 
     fn discover_manifest_cached(&mut self, path: &Path) -> Option<PathBuf> {
@@ -485,16 +495,21 @@ impl McpServer {
                 if cached.validation_epoch == self.request_epoch {
                     return Ok((Arc::clone(&cached.workspace), cached.generation));
                 }
-                if workspace_fingerprint(&cached.workspace)
-                    .is_ok_and(|fingerprint| fingerprint == cached.fingerprint)
-                {
+                // Locked before the check, so that a snapshot found current stays so.
+                let guards = cached.workspace.snapshots.lock();
+                if workspace_is_current(cached) {
                     cached.validation_epoch = self.request_epoch;
+                    self.snapshot_guards.extend(guards);
                     return Ok((Arc::clone(&cached.workspace), cached.generation));
                 }
             }
         }
 
-        let workspace = Arc::new(avocet_pkg::resolve_workspace_offline(&manifest_path)?);
+        let mut workspace = avocet_pkg::resolve_workspace_offline(&manifest_path)?;
+        self.snapshot_guards
+            .extend(workspace.snapshots.take_guards());
+        self.reload_snapshot_files(&workspace);
+        let workspace = Arc::new(workspace);
         let generation = self.next_workspace_generation;
         self.next_workspace_generation = self.next_workspace_generation.wrapping_add(1);
         if let Ok(fingerprint) = workspace_fingerprint(&workspace) {
@@ -510,6 +525,34 @@ impl McpServer {
             );
         }
         Ok((workspace, generation))
+    }
+
+    /// Reads the loaded files of Git dependencies again. A snapshot keeps its path when its tag
+    /// is accepted at another commit.
+    fn reload_snapshot_files(&mut self, workspace: &ResolvedWorkspace) {
+        let root = self.workspace_root.clone().unwrap_or_default();
+        let snapshots: Vec<PathBuf> = workspace
+            .packages
+            .iter()
+            .filter(|package| matches!(package.source, avocet_pkg::PackageSource::Git { .. }))
+            .filter_map(|package| fs::canonicalize(package.manifest_path.parent()?).ok())
+            .collect();
+        let loaded: Vec<(String, PathBuf)> = self
+            .resolver_loaded_files
+            .iter()
+            .filter_map(|key| Some((key.clone(), fs::canonicalize(root.join(key)).ok()?)))
+            .filter(|(_, path)| snapshots.iter().any(|dir| path.starts_with(dir)))
+            .collect();
+        for (key, path) in loaded {
+            if let Ok(text) = fs::read_to_string(&path)
+                && let Some(&file) = self.files.get(&key)
+                && file.text(&self.db) != &text
+            {
+                file.set_text(&mut self.db).to(text);
+                self.dirty_imports.insert(key);
+                self.index_dirty = true;
+            }
+        }
     }
 
     fn cache_prepared_package_deps(
@@ -569,11 +612,12 @@ impl McpServer {
             if cached.validation_epoch == self.request_epoch {
                 continue;
             }
-            match workspace_fingerprint(&cached.workspace) {
-                Ok(fingerprint) if fingerprint == cached.fingerprint => {
-                    cached.validation_epoch = self.request_epoch;
-                }
-                _ => workspace_changed = true,
+            let guards = cached.workspace.snapshots.lock();
+            if workspace_is_current(cached) {
+                cached.validation_epoch = self.request_epoch;
+                self.snapshot_guards.extend(guards);
+            } else {
+                workspace_changed = true;
             }
         }
         let module_deps_changed = self.package_deps_cache.iter().any(|(key, cached)| {
@@ -1118,6 +1162,12 @@ impl McpServer {
 
     /// Processes a parsed JSON-RPC 2.0 request/notification.
     pub fn handle_request(&mut self, req: &Value) -> Option<Value> {
+        let response = self.dispatch(req);
+        self.release_snapshots();
+        response
+    }
+
+    fn dispatch(&mut self, req: &Value) -> Option<Value> {
         let id = req.get("id").cloned();
         let Some(method) = req.get("method").and_then(Value::as_str) else {
             return id.map(|req_id| json_rpc_error(req_id, -32600, "Missing 'method' field"));
@@ -1793,6 +1843,12 @@ fn map_path_to_workspace_root(
         return workspace_root.join(relative);
     }
     path.to_path_buf()
+}
+
+fn workspace_is_current(cached: &CachedWorkspace) -> bool {
+    cached.workspace.snapshots.are_current()
+        && workspace_fingerprint(&cached.workspace)
+            .is_ok_and(|fingerprint| fingerprint == cached.fingerprint)
 }
 
 fn workspace_fingerprint(

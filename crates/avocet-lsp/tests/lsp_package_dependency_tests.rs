@@ -88,6 +88,7 @@ fn init_git_repo(repo: &Path) {
     run(&["config", "user.name", "Avocet CI"]);
     run(&["add", "."]);
     run(&["commit", "--quiet", "-m", "initial"]);
+    run(&["tag", "v0.1.0"]);
 }
 
 const SHARED: &str = "pub struct Acc {\n    pub hits: i64\n}\n\npub fn make(n: i64) -> Acc {\n    return Acc { hits: n }\n}\n";
@@ -217,10 +218,10 @@ fn dependencies_of_the_manifest_resolve_by_package_name() {
 
 #[test]
 fn unresolved_git_dependencies_remain_limited_and_read_only() {
-    for (case, manifest_branch, lock_branch) in [
-        ("missing", "main", None),
-        ("stale", "renamed", Some("main")),
-        ("cache_miss", "main", Some("main")),
+    for (case, manifest_tag, lock_tag) in [
+        ("missing", "v0.1.0", None),
+        ("stale", "v0.2.0", Some("v0.1.0")),
+        ("cache_miss", "v0.1.0", Some("v0.1.0")),
     ] {
         let dir = scratch(case);
         let repo = dir.join("shared-repo");
@@ -230,16 +231,16 @@ fn unresolved_git_dependencies_remain_limited_and_read_only() {
         write(
             &app.join("Avocet.toml"),
             &format!(
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{git_url}\", branch = \"{manifest_branch}\" }}\n"
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{git_url}\", tag = \"{manifest_tag}\" }}\n"
             ),
         );
         let main = app.join("src/main.avo");
         write(&main, "use shared\nfn main() { println(shared.value()) }\n");
-        if let Some(branch) = lock_branch {
+        if let Some(tag) = lock_tag {
             write(
                 &app.join("Avocet.lock"),
                 &format!(
-                    "lockfile_version = 2\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"path:.\"\nchecksum = \"sha256:root\"\ndeclaration_fingerprint = \"sha256:root\"\ndependencies = [\"shared\"]\n\n[[package]]\nname = \"shared\"\nversion = \"0.1.0\"\nsource = \"git:{git_url}#{branch}\"\nrev = \"{}\"\nchecksum = \"sha256:shared\"\ndeclaration_fingerprint = \"sha256:shared\"\ndependencies = []\n",
+                    "lockfile_version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"path:.\"\nchecksum = \"sha256:root\"\ndeclaration_fingerprint = \"sha256:root\"\ndependencies = [\"shared\"]\n\n[[package]]\nname = \"shared\"\nversion = \"0.1.0\"\nsource = \"git:{git_url}\"\ntag = \"{tag}\"\nrev = \"{}\"\nchecksum = \"sha256:shared\"\ndeclaration_fingerprint = \"sha256:shared\"\ndependencies = []\n",
                     "0".repeat(40)
                 ),
             );
@@ -280,7 +281,7 @@ fn lsp_refreshes_git_snapshot_on_the_next_request_after_lock_update() {
     write(
         &manifest_path,
         &format!(
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{}\", branch = \"main\" }}\n",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{}\" }}\n",
             repo.to_string_lossy().replace('\\', "/")
         ),
     );
@@ -318,6 +319,7 @@ fn lsp_refreshes_git_snapshot_on_the_next_request_after_lock_update() {
     };
     run_git(&["add", "."]);
     run_git(&["commit", "--quiet", "-m", "update API"]);
+    run_git(&["tag", "v0.2.0"]);
     avocet_pkg::update_dependencies(&manifest_path, &["shared".to_owned()], false).unwrap();
     let lock_after_update = fs::read(app.join("Avocet.lock")).unwrap();
 
@@ -338,6 +340,22 @@ fn lsp_refreshes_git_snapshot_on_the_next_request_after_lock_update() {
         lock_after_update
     );
     assert!(old_entry.is_file(), "the old session snapshot was removed");
+
+    // Accepting a moved tag replaces files that the server has loaded, at the same path.
+    write(
+        &repo.join("src/lib.avo"),
+        "// moved\npub fn value() -> i64 { return 7 }\n",
+    );
+    run_git(&["add", "."]);
+    run_git(&["commit", "--quiet", "-m", "restore API"]);
+    run_git(&["tag", "--force", "v0.2.0"]);
+    avocet_pkg::update_dependencies(&manifest_path, &["shared".to_owned()], false).unwrap();
+    let diagnostics = open(&mut server, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let moved_target = definition(&mut server, &main, 1, 32);
+    assert_eq!(moved_target["uri"], new_target["uri"]);
+    assert_eq!(moved_target["range"]["start"]["line"], 1, "{moved_target}");
+    drop(initial);
 }
 
 #[test]

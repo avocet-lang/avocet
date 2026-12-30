@@ -54,11 +54,15 @@ Each key is a dependency's package name. The value is a version string or an inl
 | Key | Type | Meaning |
 | :--- | :--- | :--- |
 | `path` | string | Package directory, relative to the declaring manifest's directory. |
-| `git` | string | Git repository URL. The checkout goes to `.avocet/deps/<name>` under the workspace root. |
-| `branch`, `tag`, `rev` | string | Git reference. `rev` takes precedence over `tag`, and `tag` over `branch`. |
+| `git` | string | Git repository URL. The package is the commit of a release tag. Its location in the cache is not part of this standard. |
+| `tag` | string | Release tag of the `git` repository. Without it, the highest stable release tag is selected when the dependency is first locked. |
 | `version` | string | Version requirement. A dependency with only a version is reserved for the central registry and is rejected until the registry is enabled. |
 
 A dependency needs `path` or `git`. The dependency's own manifest must declare the same package name as the key.
+
+A release tag is `MAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH-PRERELEASE`, optionally preceded by `v`: `v1.2.0`, `0.1.4`, `v0.1.5-rc.1`. The pre-release part uses lowercase ASCII letters, digits, `-` and `.`. Versions are ordered by [Semantic Versioning 2.0.0](https://semver.org/). Any other `tag` is an error. A pre-release is selected only by a `tag` that names it. If the highest version has both a `v1.2.0` and a `1.2.0` tag, `tag` must name one of them.
+
+`Avocet.lock` records the selected tag and its commit, and later builds use that commit even if the tag moves. A tag whose version differs from `[package].version` of its commit is a warning. The keys `branch` and `rev` are errors.
 
 ```toml
 [package]

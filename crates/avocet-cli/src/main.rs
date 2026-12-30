@@ -64,7 +64,39 @@ fn package_resolution_mode() -> (bool, bool) {
 
 fn resolve_workspace_cli(manifest: &Path) -> Result<pkg::ResolvedWorkspace, String> {
     let (locked, offline) = package_resolution_mode();
-    pkg::resolve_workspace_with_policy(manifest, locked, offline)
+    let workspace = pkg::resolve_workspace_with_policy(manifest, locked, offline)?;
+    print_package_warnings(&workspace);
+    Ok(workspace)
+}
+
+fn print_package_warnings(workspace: &pkg::ResolvedWorkspace) {
+    for warning in &workspace.warnings {
+        eprintln!("warning: {warning}");
+    }
+}
+
+/// One line of `pkg update` output, such as `Updated terminal v0.1.3 -> v0.1.4`.
+fn describe_package_update(change: &pkg::PackageUpdate, dry_run: bool) -> String {
+    let name = &change.name;
+    let label = |done: &'static str, planned: &'static str| if dry_run { planned } else { done };
+    // A path package has neither a tag nor a commit.
+    let release = |tag: &Option<String>, rev: &Option<String>| -> Option<String> {
+        tag.clone()
+            .or_else(|| rev.as_deref().map(|rev| short_rev(rev).to_owned()))
+    };
+    let old = release(&change.old_tag, &change.old_rev);
+    let new = release(&change.new_tag, &change.new_rev);
+    match (old, new) {
+        (Some(old), Some(new)) if old == new => {
+            format!("{} {name} {new}", label("Updated", "Would update"))
+        }
+        (Some(old), Some(new)) => {
+            format!("{} {name} {old} -> {new}", label("Updated", "Would update"))
+        }
+        (None, Some(new)) => format!("{} {name} {new}", label("Added", "Would add")),
+        (Some(old), None) => format!("{} {name} {old}", label("Removed", "Would remove")),
+        (None, None) => format!("{} {name}", label("Updated", "Would update")),
+    }
 }
 
 fn short_rev(rev: &str) -> &str {
@@ -293,22 +325,23 @@ enum PkgCommands {
         /// Git repository URL or local Git path.
         #[arg(long)]
         git: Option<String>,
-        /// Git branch to check out (requires `--git`).
-        #[arg(long)]
-        branch: Option<String>,
-        /// Git tag to check out (requires `--git`).
-        #[arg(long)]
+        /// Release tag of the Git repository, such as `v1.2.0` (default: the highest stable tag).
+        #[arg(long, requires = "git")]
         tag: Option<String>,
-        /// Git commit revision to check out (requires `--git`).
-        #[arg(long)]
+        /// Removed in 0.1.8. Accepted only to explain the replacement.
+        #[arg(long, hide = true)]
+        branch: Option<String>,
+        /// Removed in 0.1.8. Accepted only to explain the replacement.
+        #[arg(long, hide = true)]
         rev: Option<String>,
         /// Optional path to `Avocet.toml` (auto-discovered if omitted).
         #[arg(long)]
         manifest_path: Option<PathBuf>,
     },
-    /// Explicitly update all or selected mutable Git dependencies.
+    /// Update Git dependencies without a declared tag to their highest stable release.
     Update {
-        /// Optional package names to update (default: all reachable mutable Git dependencies).
+        /// Package names to update (default: all). Naming a package also accepts a tag that was
+        /// moved to another commit.
         names: Vec<String>,
         /// Resolve and display changes without replacing `Avocet.lock`.
         #[arg(long)]
@@ -333,7 +366,7 @@ enum PkgCommands {
         /// Verify that existing `Avocet.lock` is up to date without rewriting it.
         #[arg(long)]
         check: bool,
-        /// Verify cached immutable Git snapshots against their Git blobs (never accesses network).
+        /// Verify the files of cached Git snapshots against `Avocet.lock` (never accesses network).
         #[arg(long, requires = "check")]
         verify_sources: bool,
     },
@@ -867,6 +900,12 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             rev,
             manifest_path,
         } => {
+            for (key, value) in [("branch", &branch), ("rev", &rev)] {
+                if value.is_some() {
+                    eprintln!("error: {}", pkg::unsupported_git_ref(&name, key));
+                    return ExitCode::from(2);
+                }
+            }
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
             let manifest = match discover_cli_manifest(&start) {
                 Ok(m) => m,
@@ -897,12 +936,11 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
                 version,
                 path: resolved_path,
                 git,
-                branch,
                 tag,
-                rev,
             };
             match pkg::add_dependency(&manifest, &name, spec) {
                 Ok(resolved) => {
+                    print_package_warnings(&resolved);
                     println!(
                         "Added dependency '{name}' to {} (locked {} package(s))",
                         manifest.display(),
@@ -930,31 +968,16 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
                 }
             };
             match pkg::update_dependencies(&manifest, &names, dry_run) {
-                Ok((_resolved, changes)) => {
+                Ok((resolved, changes)) => {
+                    print_package_warnings(&resolved);
+                    for change in &changes {
+                        println!("{}", describe_package_update(change, dry_run));
+                    }
                     if changes.is_empty() {
-                        println!(
-                            "No package sources changed{}",
-                            if dry_run {
-                                " (dry-run; lock unchanged)"
-                            } else {
-                                ""
-                            }
-                        );
-                    } else {
-                        println!(
-                            "{} package source(s) changed{}:",
-                            changes.len(),
-                            if dry_run {
-                                " (dry-run; lock unchanged)"
-                            } else {
-                                ""
-                            }
-                        );
-                        for change in changes {
-                            let old = change.old_rev.as_deref().map(short_rev).unwrap_or("<none>");
-                            let new = change.new_rev.as_deref().map(short_rev).unwrap_or("<none>");
-                            println!("  {}: {} -> {}", change.name, old, new);
-                        }
+                        println!("No package sources changed");
+                    }
+                    if dry_run {
+                        println!("Dry run: {} is unchanged", pkg::LOCKFILE_NAME);
                     }
                     ExitCode::SUCCESS
                 }
@@ -978,6 +1001,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
             };
             match pkg::remove_dependency(&manifest, &name) {
                 Ok(resolved) => {
+                    print_package_warnings(&resolved);
                     println!(
                         "Removed dependency '{name}' from {} (locked {} package(s))",
                         manifest.display(),
@@ -1143,8 +1167,8 @@ fn run_doc(
                             }
                         }
                     }
-                    WorkspaceInput::Resolved(workspace) => workspace,
-                    WorkspaceInput::Siblings(_, workspace) => workspace,
+                    WorkspaceInput::Resolved(workspace)
+                    | WorkspaceInput::Siblings(_, workspace) => *workspace,
                 };
                 let modules = match workspace_modules::load(&workspace) {
                     Ok(modules) => modules,
@@ -1212,8 +1236,8 @@ enum TargetInput {
 /// modules its `use` declarations name (see `siblings`).
 enum WorkspaceInput {
     Manifest(PathBuf),
-    Resolved(pkg::ResolvedWorkspace),
-    Siblings(PathBuf, pkg::ResolvedWorkspace),
+    Resolved(Box<pkg::ResolvedWorkspace>),
+    Siblings(PathBuf, Box<pkg::ResolvedWorkspace>),
 }
 
 impl WorkspaceInput {
@@ -1255,7 +1279,7 @@ fn resolve_target_input(
             return match siblings::sibling_workspace(path) {
                 Ok(Some(workspace)) => Ok(TargetInput::Workspace(WorkspaceInput::Siblings(
                     path.to_path_buf(),
-                    workspace,
+                    Box::new(workspace),
                 ))),
                 Ok(None) => Ok(TargetInput::SingleFile(path.to_path_buf())),
                 Err(err) => {
@@ -1472,8 +1496,9 @@ fn compile_workspace_to_mir_stages(
             };
             Ok(workspace)
         }
-        WorkspaceInput::Resolved(workspace) => Ok(workspace.clone()),
-        WorkspaceInput::Siblings(_, workspace) => Ok(workspace.clone()),
+        WorkspaceInput::Resolved(workspace) | WorkspaceInput::Siblings(_, workspace) => {
+            Ok((**workspace).clone())
+        }
     })?;
 
     // NAT-1..2: the `[native]` settings of the target platform; wasm has none.
@@ -2112,9 +2137,8 @@ impl BuildCache {
     }
 }
 
-/// The verified checksum of a package's contents. Offline resolution leaves `checksum` empty
-/// (keeping any carried-over lockfile checksum separate in `locked_checksum`), so it is computed
-/// here from the files on disk. `None` when they cannot be hashed, which turns the build cache off.
+/// The verified checksum of a package's contents. Offline resolution does not hash path packages,
+/// so theirs is computed here. `None` when a file cannot be read, which turns the build cache off.
 fn package_content_checksum(package: &pkg::ResolvedPackage) -> Option<String> {
     if !package.checksum.is_empty() {
         return Some(package.checksum.clone());
@@ -2376,7 +2400,7 @@ fn run_build_dispatch(
                     }
                 }
                 WorkspaceInput::Resolved(workspace) | WorkspaceInput::Siblings(_, workspace) => {
-                    workspace.clone()
+                    (**workspace).clone()
                 }
             };
             let is_manifest_workspace = mp.single_file().is_none();
@@ -2423,11 +2447,13 @@ fn run_build_dispatch(
                 return ExitCode::SUCCESS;
             }
             let cache = cache.map(|(_, cache)| cache);
-            let compiled =
-                match compile_workspace_to_mir(&WorkspaceInput::Resolved(workspace), None) {
-                    Ok(c) => c,
-                    Err(failure) => return failure.report(error_format),
-                };
+            let compiled = match compile_workspace_to_mir(
+                &WorkspaceInput::Resolved(Box::new(workspace)),
+                None,
+            ) {
+                Ok(c) => c,
+                Err(failure) => return failure.report(error_format),
+            };
             let mut warnings = compiled.diagnostics.clone();
             let entry_pkg = match compiled.workspace.select_entry_package(package) {
                 Ok(p) => p,
@@ -2650,7 +2676,7 @@ fn run_aot_dispatch(
                     }
                 }
                 WorkspaceInput::Resolved(workspace) | WorkspaceInput::Siblings(_, workspace) => {
-                    workspace.clone()
+                    (**workspace).clone()
                 }
             };
             let is_manifest_workspace = mp.single_file().is_none();
@@ -2695,11 +2721,13 @@ fn run_aot_dispatch(
                 return run_exit_code(execute_built(&cached.output, args, true));
             }
             let cache = cache.map(|(_, cache)| cache);
-            let compiled =
-                match compile_workspace_to_mir(&WorkspaceInput::Resolved(workspace), None) {
-                    Ok(c) => c,
-                    Err(failure) => return failure.report(error_format),
-                };
+            let compiled = match compile_workspace_to_mir(
+                &WorkspaceInput::Resolved(Box::new(workspace)),
+                None,
+            ) {
+                Ok(c) => c,
+                Err(failure) => return failure.report(error_format),
+            };
             let mut warnings = compiled.diagnostics.clone();
             let selection = compiled.native_selection();
             if has_errors(&selection.diagnostics) {
