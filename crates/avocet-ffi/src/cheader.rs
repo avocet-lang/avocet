@@ -668,6 +668,9 @@ struct ScanState {
     missing_includes: Vec<String>,
     explicitly_undefined: BTreeSet<String>,
     uncertain_definitions: BTreeSet<String>,
+    /// Uncertain definitions that are 0 in every compiler release that has them, so an `#if`
+    /// reads 0 either way.
+    zero_if_defined: BTreeSet<String>,
     /// Clang replaces trigraphs in C17 mode except for MSVC targets.
     trigraphs: bool,
     char_unsigned: bool,
@@ -742,7 +745,6 @@ impl ScanState {
             ("__SCHAR_MAX__", "127"),
             ("__LONG_LONG_MAX__", "9223372036854775807LL"),
             ("__SIG_ATOMIC_MAX__", "2147483647"),
-            ("__SIG_ATOMIC_MIN__", "(-__SIG_ATOMIC_MAX__-1)"),
             ("__SIG_ATOMIC_WIDTH__", "32"),
         ] {
             insert_obj(&mut macros, name, value);
@@ -851,7 +853,6 @@ impl ScanState {
                     "__ARM_FP16_FORMAT_IEEE",
                     "__ARM_NEON",
                     "__ARM_PCS_AAPCS64",
-                    "__ARM_PREFETCH_RANGE",
                 ] {
                     insert_obj(&mut macros, name, "1");
                 }
@@ -1035,24 +1036,6 @@ impl ScanState {
                     "4294967295U"
                 },
             ),
-            (
-                "__WINT_MIN__",
-                if windows {
-                    "0"
-                } else if apple {
-                    "(-__WINT_MAX__-1)"
-                } else {
-                    "0U"
-                },
-            ),
-            (
-                "__WCHAR_MIN__",
-                if unsigned_wchar {
-                    "0"
-                } else {
-                    "(-__WCHAR_MAX__-1)"
-                },
-            ),
         ] {
             insert_obj(&mut macros, name, value);
         }
@@ -1062,7 +1045,6 @@ impl ScanState {
             ("__LLONG_WIDTH__", 64),
             ("__INTMAX_WIDTH__", 64),
             ("__UINTMAX_WIDTH__", 64),
-            ("__BOOL_WIDTH__", 1),
             ("__LONG_WIDTH__", model.long_bits),
             ("__POINTER_WIDTH__", model.pointer_bits),
             ("__SIZE_WIDTH__", model.pointer_bits),
@@ -1075,6 +1057,8 @@ impl ScanState {
         ] {
             macros.insert(name.into(), MacroDef::Object(value.to_string()));
         }
+        // 8 before clang 20, then 1.
+        macros.insert("__BOOL_WIDTH__".into(), MacroDef::Unknown);
         if model.pointer_bits == 64 && !windows {
             insert_obj(&mut macros, "__LP64__", "1");
             insert_obj(&mut macros, "_LP64", "1");
@@ -1090,7 +1074,15 @@ impl ScanState {
             ("riscv64" | "riscv64gc", _, true, _) => Some("riscv64gc-unknown-linux-gnu"),
             _ => None,
         };
-        let mut uncertain_definitions = BTreeSet::new();
+        // Only newer supported clang releases define these. The table lists them for its targets.
+        let mut uncertain_definitions: BTreeSet<String> =
+            ["__SIG_ATOMIC_MIN__", "__WCHAR_MIN__", "__WINT_MIN__"]
+                .map(String::from)
+                .into();
+        if matches!(arch, "aarch64" | "arm64") {
+            uncertain_definitions.insert("__ARM_PREFETCH_RANGE".into());
+        }
+        let mut zero_if_defined = BTreeSet::new();
         if let Some(target) = table_target {
             let entries: Vec<_> = include_str!("clang_predefined.txt")
                 .lines()
@@ -1125,11 +1117,14 @@ impl ScanState {
                 .collect();
             macros.clear();
             for (name, stability, value) in entries {
-                if stability == "P" {
+                if matches!(stability, "P" | "p") {
                     uncertain_definitions.insert(name.to_string());
+                    if stability == "p" && value == "0" {
+                        zero_if_defined.insert(name.to_string());
+                    }
                     continue;
                 }
-                let def = if stability == "V" {
+                let def = if matches!(stability, "V" | "v") {
                     MacroDef::Unknown
                 } else if value == "__avocet_function_macro__" {
                     MacroDef::FunctionUnknown
@@ -1213,6 +1208,7 @@ impl ScanState {
             missing_includes: Vec::new(),
             explicitly_undefined: BTreeSet::new(),
             uncertain_definitions,
+            zero_if_defined,
             trigraphs: !msvc,
             char_unsigned: unsigned_char,
             wchar_unsigned: unsigned_wchar,
@@ -1325,12 +1321,71 @@ fn unresolved_include(arg: &str, state: &mut ScanState) {
         }
         return;
     }
+    // C17 fixes every macro of these headers.
+    let fixed: &[(&str, &str)] = match name {
+        "stdbool.h" => &[
+            ("bool", "_Bool"),
+            ("true", "1"),
+            ("false", "0"),
+            ("__bool_true_false_are_defined", "1"),
+        ],
+        "stdalign.h" => &[
+            ("alignas", "_Alignas"),
+            ("alignof", "_Alignof"),
+            ("__alignas_is_defined", "1"),
+            ("__alignof_is_defined", "1"),
+        ],
+        "stdnoreturn.h" => &[("noreturn", "_Noreturn")],
+        "iso646.h" => &[
+            ("and", "&&"),
+            ("and_eq", "&="),
+            ("bitand", "&"),
+            ("bitor", "|"),
+            ("compl", "~"),
+            ("not", "!"),
+            ("not_eq", "!="),
+            ("or", "||"),
+            ("or_eq", "|="),
+            ("xor", "^"),
+            ("xor_eq", "^="),
+        ],
+        _ => &[],
+    };
+    if !fixed.is_empty() {
+        for (key, value) in fixed {
+            state
+                .macros
+                .insert((*key).into(), MacroDef::Object((*value).into()));
+        }
+        return;
+    }
     if name == "stddef.h" {
         state.macros.insert("NULL".into(), MacroDef::Unknown);
         state
             .macros
             .insert("offsetof".into(), MacroDef::FunctionUnknown);
         return;
+    }
+    if name == "TargetConditionals.h" && state.macros.contains_key("__APPLE__") {
+        // Every macOS SDK defines these. Clang predefines them only since version 18.
+        for (key, value) in [
+            ("TARGET_OS_MAC", "1"),
+            ("TARGET_OS_OSX", "1"),
+            ("TARGET_OS_IPHONE", "0"),
+            ("TARGET_OS_IOS", "0"),
+            ("TARGET_OS_WATCH", "0"),
+            ("TARGET_OS_TV", "0"),
+            ("TARGET_OS_SIMULATOR", "0"),
+            ("TARGET_OS_EMBEDDED", "0"),
+            ("TARGET_OS_UNIX", "0"),
+            ("TARGET_OS_WIN32", "0"),
+            ("TARGET_IPHONE_SIMULATOR", "0"),
+        ] {
+            state
+                .macros
+                .insert(key.into(), MacroDef::Object(value.into()));
+            state.uncertain_definitions.remove(key);
+        }
     }
     if !matches!(name, "stdint.h" | "limits.h" | "stddef.h") {
         state.add_missing_include(arg);
@@ -1347,6 +1402,13 @@ fn unresolved_include(arg: &str, state: &mut ScanState) {
     let wchar = match state.macros.get("__WCHAR_MAX__") {
         Some(MacroDef::Object(v)) => v.clone(),
         _ => "2147483647".into(),
+    };
+    // `__WINT_MIN__` and `__SIG_ATOMIC_MIN__` are newer than the header macros that need them.
+    let wint_min = match state.macros.get("__WINT_MAX__") {
+        Some(MacroDef::Object(v)) if v == "2147483647" => "(-WINT_MAX-1)",
+        Some(MacroDef::Object(v)) if v.ends_with('U') => "0U",
+        Some(MacroDef::Object(_)) => "0",
+        _ => "__avocet_unknown",
     };
     let char_min = if state.macros.contains_key("__CHAR_UNSIGNED__") {
         "0"
@@ -1446,9 +1508,9 @@ fn unresolved_include(arg: &str, state: &mut ScanState) {
             },
         ),
         ("WINT_MAX", "__WINT_MAX__"),
-        ("WINT_MIN", "__WINT_MIN__"),
+        ("WINT_MIN", wint_min),
         ("SIG_ATOMIC_MAX", "__SIG_ATOMIC_MAX__"),
-        ("SIG_ATOMIC_MIN", "__SIG_ATOMIC_MIN__"),
+        ("SIG_ATOMIC_MIN", "(-SIG_ATOMIC_MAX-1)"),
     ];
     for (key, value) in values {
         let limits = matches!(
@@ -2054,11 +2116,53 @@ fn uncertain_predefined(name: &str, state: &ScanState) -> bool {
     !state.explicitly_undefined.contains(name) && state.uncertain_definitions.contains(name)
 }
 
+/// Macros by which a compiler names itself and its target. `ScanState::for_triple` defines those
+/// of the target, and no header defines the others.
+fn identifies_compiler_or_target(name: &str) -> bool {
+    matches!(
+        name,
+        "_WIN32"
+            | "_WIN64"
+            | "__APPLE__"
+            | "__MACH__"
+            | "__linux__"
+            | "__linux"
+            | "__gnu_linux__"
+            | "__unix__"
+            | "__unix"
+            | "__FreeBSD__"
+            | "__NetBSD__"
+            | "__OpenBSD__"
+            | "__wasi__"
+            | "__wasm__"
+            | "__wasm32__"
+            | "__x86_64__"
+            | "__x86_64"
+            | "__amd64__"
+            | "__amd64"
+            | "__i386__"
+            | "__aarch64__"
+            | "__arm64__"
+            | "__arm64"
+            | "__arm__"
+            | "__riscv"
+            | "__riscv_xlen"
+            | "_M_X64"
+            | "_M_AMD64"
+            | "_M_IX86"
+            | "_M_ARM64"
+            | "_MSC_VER"
+            | "__GNUC__"
+            | "__clang__"
+    )
+}
+
 fn may_be_defined(name: &str, state: &ScanState) -> bool {
     // C17 6.10.8.3: a C compiler does not define `__cplusplus` and no header may define it.
     name != "__cplusplus"
         && !state.explicitly_undefined.contains(name)
-        && (!state.missing_includes.is_empty() || uncertain_predefined(name, state))
+        && (uncertain_predefined(name, state)
+            || !state.missing_includes.is_empty() && !identifies_compiler_or_target(name))
 }
 
 fn eval_pp_condition(expr: &str, state: &ScanState) -> Option<bool> {
@@ -2112,7 +2216,10 @@ fn eval_pp_condition(expr: &str, state: &ScanState) -> Option<bool> {
         .map(|(tok, _)| match tok {
             PpTok::Ident(name) if name.starts_with("__avocet_") => PpTok::Ident(name),
             PpTok::Ident(name) => {
-                if state.macros.contains_key(&name) || !may_be_defined(&name, state) {
+                if state.macros.contains_key(&name)
+                    || state.zero_if_defined.contains(&name)
+                    || !may_be_defined(&name, state)
+                {
                     PpTok::Number("0".into())
                 } else {
                     PpTok::Ident("__avocet_unknown".into())
@@ -4502,7 +4609,7 @@ mod tests {
                 }
                 let name = fields.next().unwrap();
                 let kind = fields.next().unwrap();
-                if kind == "P" {
+                if matches!(kind, "P" | "p") {
                     assert!(
                         ours.uncertain_definitions.contains(name),
                         "{triple}: {name}"
@@ -4539,7 +4646,10 @@ mod tests {
                         || name.ends_with("_MIN__")
                         || name.ends_with("_WIDTH__")))
                     || name.starts_with("__SIZEOF_");
-                if relevant && !ours.macros.contains_key(name) {
+                if relevant
+                    && !ours.macros.contains_key(name)
+                    && !ours.uncertain_definitions.contains(name)
+                {
                     differences.push(format!(
                         "{triple}: missing {name}={:?}",
                         clang_state.macros[name]

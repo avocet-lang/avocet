@@ -102,6 +102,17 @@ fn clang() -> Option<String> {
     None
 }
 
+/// The rows of the predefined macro table for `target`: name, stability and replacement.
+fn table_rows(target: &str) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    include_str!("../src/clang_predefined.txt")
+        .lines()
+        .filter_map(move |line| {
+            let mut fields = line.splitn(4, '\t');
+            (fields.next()? == target).then_some(())?;
+            Some((fields.next()?, fields.next()?, fields.next().unwrap_or("")))
+        })
+}
+
 #[test]
 fn reported_conditions_match_clang_for_each_target() {
     let Some(clang) = clang() else { return };
@@ -117,6 +128,10 @@ fn reported_conditions_match_clang_for_each_target() {
     let path = dir.join("condition.h");
     let mut differences = Vec::new();
     for target in targets {
+        let release_dependent: Vec<_> = table_rows(target)
+            .filter(|(_, kind, _)| matches!(*kind, "v" | "p"))
+            .map(|(name, _, _)| name)
+            .collect();
         for original in CONDITIONS {
             let (pre, c) = if let Some(c) = original.strip_prefix("INC ") {
                 ("#include <stdint.h>\n", c)
@@ -168,6 +183,8 @@ fn reported_conditions_match_clang_for_each_target() {
                 .unwrap();
             match actual {
                 Ok(header) if header.constant("R") == Some(expected) => {}
+                // The answer depends on the compiler release, so any answer would be a guess.
+                Err(_) if release_dependent.iter().any(|name| c.contains(name)) => {}
                 other => differences.push(format!(
                     "{target}: {original}: clang={expected}, avocet={other:?}"
                 )),
@@ -193,6 +210,116 @@ fn missing_includes_never_define_cplusplus_and_are_named() {
             && !error.contains("later.h"),
         "{error}"
     );
+}
+
+#[test]
+fn platform_macros_stay_known_after_a_missing_include() {
+    let targets = [
+        ("x86_64-pc-windows-msvc", 1),
+        ("aarch64-pc-windows-msvc", 1),
+        ("x86_64-unknown-linux-gnu", 2),
+        ("aarch64-unknown-linux-gnu", 2),
+        ("aarch64-apple-darwin", 2),
+        ("riscv64gc-unknown-linux-gnu", 2),
+        ("wasm32-wasip2", 2),
+    ];
+    let export = "#ifdef _WIN32\n#define API __declspec(dllexport)\n#define R 1\n#else\n#define API\n#define R 2\n#endif\nAPI int f(int x);\n";
+    for (target, expected) in targets {
+        for include in ["<stdbool.h>", "<stdio.h>", "\"config.h\""] {
+            let source = format!("#include {include}\n{export}");
+            let h = avocet_ffi::parse_c_header_for_triple(&source, target);
+            assert_eq!(
+                h.constant("R"),
+                Some(expected),
+                "{target}: {include}: {:?}",
+                h.scan_error
+            );
+            assert!(h.function("f").is_some(), "{target}: {include}");
+        }
+    }
+    let linux = "x86_64-unknown-linux-gnu";
+    let missing = "#include <missing.h>\n";
+    for (source, expected) in [
+        ("#if defined(_MSC_VER) && _MSC_VER >= 1900", Some(2)),
+        ("#if defined(__APPLE__) || defined(__aarch64__)", Some(2)),
+        ("#if __riscv_xlen == 64", Some(2)),
+        ("#if defined(__linux__) && defined(__GNUC__)", Some(1)),
+        // A header may define these.
+        ("#ifdef FEATURE", None),
+        ("#ifdef __GLIBC__", None),
+        ("#ifdef WIN32", None),
+        // The missing header does not change what depends on options.
+        ("#ifdef __AVX2__", None),
+        // A visible definition still counts.
+        ("#define _WIN32 1\n#ifdef _WIN32", Some(1)),
+    ] {
+        let full = format!("{missing}{source}\n#define R 1\n#else\n#define R 2\n#endif\n");
+        let h = avocet_ffi::parse_c_header_for_triple(&full, linux);
+        assert_eq!(h.constant("R"), expected, "{source}: {:?}", h.scan_error);
+        assert_eq!(h.scan_error.is_some(), expected.is_none(), "{source}");
+    }
+}
+
+#[test]
+fn headers_with_fixed_macros_match_clang() {
+    let cases = [
+        "#include <stdbool.h>\n#if defined(bool) && true && !false && __bool_true_false_are_defined",
+        "#include <stdbool.h>\n#ifdef FEATURE",
+        "#include <stdbool.h>\n#if bool",
+        "#include <stdalign.h>\n#if defined(alignas) && defined(alignof) && __alignas_is_defined && __alignof_is_defined",
+        "#include <stdnoreturn.h>\n#if defined(noreturn) && !defined(FEATURE)",
+        "#include <iso646.h>\n#if (1 and 0) or not 0 and (6 bitand 3) not_eq (6 bitor 3) and (6 xor 3) == 5 and compl 0 == -1",
+        "#include <iso646.h>\n#if defined(and_eq) && defined(or_eq) && defined(xor_eq) && !defined(FEATURE)",
+        // Without the header these are ordinary identifiers in C17.
+        "#if true || defined(bool)",
+    ];
+    let clang = clang();
+    for target in [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "riscv64gc-unknown-linux-gnu",
+    ] {
+        for (case, expected) in cases.iter().zip([1, 2, 2, 1, 1, 1, 1, 2]) {
+            let source = format!("{case}\n#define R 1\n#else\n#define R 2\n#endif\n");
+            let h = avocet_ffi::parse_c_header_for_triple(&source, target);
+            assert!(
+                h.scan_error.is_none(),
+                "{target}: {case}: {:?}",
+                h.scan_error
+            );
+            assert_eq!(h.constant("R"), Some(expected), "{target}: {case}");
+            let Some(clang) = &clang else { continue };
+            let mut child = Command::new(clang)
+                .args([
+                    "-target",
+                    &target.replace("riscv64gc", "riscv64"),
+                    "-std=c17",
+                    "-ffreestanding",
+                    "-w",
+                    "-x",
+                    "c",
+                    "-E",
+                    "-P",
+                    "-",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            write!(child.stdin.take().unwrap(), "{source}\nRES R\n").unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "clang {target}: {case}");
+            assert!(
+                String::from_utf8(output.stdout)
+                    .unwrap()
+                    .lines()
+                    .any(|line| line.trim() == format!("RES {expected}")),
+                "clang {target}: {case}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -363,11 +490,6 @@ fn translation_phases_chars_and_predefined_names() {
             "{target}: {condition}"
         );
     }
-    let result = avocet_ffi::parse_c_header_for_triple(
-        "#if defined(TARGET_OS_MAC)\n#define R 1\n#else\n#define R 2\n#endif\n",
-        "aarch64-apple-darwin",
-    );
-    assert_eq!(result.constant("R"), Some(1));
     let dir =
         std::env::temp_dir().join(format!("avocet_translation_phases_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -390,20 +512,9 @@ fn complete_macro_vocabulary_and_option_variations_match_clang() {
         "aarch64-apple-darwin",
         "riscv64gc-unknown-linux-gnu",
     ];
-    let table = include_str!("../src/clang_predefined.txt");
     for target in targets {
-        let expected: BTreeMap<_, _> = table
-            .lines()
-            .filter_map(|l| {
-                let mut fields = l.splitn(4, '\t');
-                if fields.next()? != target {
-                    return None;
-                }
-                Some((
-                    fields.next()?,
-                    (fields.next()?, fields.next().unwrap_or("")),
-                ))
-            })
+        let expected: BTreeMap<_, _> = table_rows(target)
+            .map(|(name, kind, value)| (name, (kind, value)))
             .collect();
         let dump = |flags: &[&str]| {
             let mut cmd = Command::new(&clang);
@@ -439,8 +550,11 @@ fn complete_macro_vocabulary_and_option_variations_match_clang() {
         };
         let base = dump(&[]).unwrap();
         for (name, (kind, _)) in &expected {
-            if *kind == "D" && !base.contains_key(*name) {
-                panic!("{target}: clang no longer defines recorded stable macro {name}");
+            if matches!(*kind, "D" | "v") {
+                assert!(
+                    base.contains_key(*name),
+                    "{target}: {name} is not defined by this clang, but the table marks it {kind}"
+                );
             }
         }
         for (name, value) in &base {
@@ -489,8 +603,8 @@ fn complete_macro_vocabulary_and_option_variations_match_clang() {
                     changed.insert(name.clone());
                     if let Some((kind, _)) = expected.get(name.as_str()) {
                         assert!(
-                            *kind == "P"
-                                || (*kind == "V"
+                            matches!(*kind, "P" | "p")
+                                || (matches!(*kind, "V" | "v")
                                     && base.contains_key(name)
                                     && other.contains_key(name)),
                             "{target}: {flag} changes {name} but table marks {kind}"
@@ -514,6 +628,81 @@ fn complete_macro_vocabulary_and_option_variations_match_clang() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn macros_that_depend_on_the_compiler_release_are_not_guessed() {
+    let msvc = "x86_64-pc-windows-msvc";
+    let linux = "x86_64-unknown-linux-gnu";
+    let apple = "aarch64-apple-darwin";
+    let riscv = "riscv64gc-unknown-linux-gnu";
+    for (target, source, expected) in [
+        // Defined only by some clang releases, or only for some MSVC releases.
+        (msvc, "#ifdef __STDC_NO_THREADS__", None),
+        (msvc, "#ifdef _MSVC_TRADITIONAL", None),
+        (linux, "#ifdef __WCHAR_MIN__", None),
+        (linux, "#ifdef __INT64_C", None),
+        ("aarch64-pc-windows-msvc", "#ifdef __WINT_MIN__", None),
+        ("wasm32-wasip2", "#ifdef __SIG_ATOMIC_MIN__", None),
+        // Always defined, with a value that changed.
+        (linux, "#ifdef __BOOL_WIDTH__", Some(1)),
+        (linux, "#if __BOOL_WIDTH__ == 1", None),
+        ("wasm32-wasip2", "#if __BOOL_WIDTH__ == 1", None),
+        (riscv, "#if __BITINT_MAXWIDTH__ > 128", None),
+        (linux, "#if __BITINT_MAXWIDTH__ > 128", Some(1)),
+        // The header's own definition wins.
+        (linux, "#undef __WCHAR_MIN__\n#ifdef __WCHAR_MIN__", Some(2)),
+        (
+            linux,
+            "#define __WCHAR_MIN__ 3\n#if __WCHAR_MIN__ == 3",
+            Some(1),
+        ),
+        // Zero whether or not the release defines it.
+        (apple, "#if TARGET_OS_IPHONE", Some(2)),
+        (
+            apple,
+            "#include <Missing/Missing.h>\n#if TARGET_OS_IPHONE",
+            Some(2),
+        ),
+        (apple, "#ifdef TARGET_OS_IPHONE", None),
+        (apple, "#if TARGET_OS_MAC", None),
+        // The SDK header defines them for every release.
+        (
+            apple,
+            "#include <TargetConditionals.h>\n#if TARGET_OS_MAC && TARGET_OS_OSX && defined(TARGET_OS_IPHONE) && !TARGET_OS_IPHONE",
+            Some(1),
+        ),
+        // The standard header limits do not need the newer predefined macros.
+        (
+            linux,
+            "#include <stdint.h>\n#if WINT_MIN == 0 && WCHAR_MIN < 0 && SIG_ATOMIC_MIN < 0",
+            Some(1),
+        ),
+        (
+            apple,
+            "#include <stdint.h>\n#if WINT_MIN < 0 && SIG_ATOMIC_MIN + 1 == -SIG_ATOMIC_MAX",
+            Some(1),
+        ),
+        (
+            msvc,
+            "#include <stdint.h>\n#if WINT_MIN == 0 && WINT_MIN - 1 < 0 && WCHAR_MIN == 0",
+            Some(1),
+        ),
+    ] {
+        let full = format!("{source}\n#define R 1\n#else\n#define R 2\n#endif\n");
+        let h = avocet_ffi::parse_c_header_for_triple(&full, target);
+        assert_eq!(
+            h.constant("R"),
+            expected,
+            "{target}: {source}: {:?}",
+            h.scan_error
+        );
+        assert_eq!(
+            h.scan_error.is_some(),
+            expected.is_none(),
+            "{target}: {source}"
+        );
     }
 }
 
