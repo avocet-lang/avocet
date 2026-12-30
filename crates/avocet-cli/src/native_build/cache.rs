@@ -1,20 +1,19 @@
-//! Published results: `build-info.json`, checking a result before use, and publishing one.
+//! Published libraries: the record beside each one, checking a library before use, and replacing
+//! it. The caller holds the lock of the library's directory: a shared one to check and use the
+//! library, the exclusive one to replace it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use avocet_pkg::{BuiltLibrary, NativeBuildUnit};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{FORMAT, LibraryFiles, Stamp, short};
-
-const INFO_FILE: &str = "build-info.json";
+use super::{FORMAT, LibraryFiles, Stamp, fault};
 
 /// SHA-256 over fields that are each preceded by their length, so that no two different lists of
 /// fields hash the same bytes.
@@ -100,7 +99,7 @@ pub(super) struct Artifact {
     pub(super) digest: String,
 }
 
-/// The contents of `build-info.json`.
+/// The contents of `<library>.build-info.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BuildInfo {
     pub(super) build_key: String,
@@ -215,130 +214,74 @@ impl BuildInfo {
     }
 }
 
-/// What [`probe`] found under one build key.
-pub(super) struct Probe {
-    pub(super) hit: Option<BuiltLibrary>,
-    /// Results that can never be used again.
-    pub(super) damaged: Vec<PathBuf>,
-}
-
-enum State {
-    Usable(BuiltLibrary),
-    /// Intact, but made with headers that are not the current ones.
-    OtherHeaders,
-    Damaged,
-}
-
-/// Looks for a result of `key` that matches the current headers.
+/// The library in `dir`, if it was made for `key` with the current headers and is intact.
 pub(super) fn probe(
-    results: &Path,
+    dir: &Path,
     unit: &NativeBuildUnit,
     files: &LibraryFiles,
     key: &str,
-) -> Probe {
-    let mut probe = Probe {
-        hit: None,
-        damaged: Vec::new(),
-    };
-    let Ok(entries) = fs::read_dir(results) else {
-        return probe;
-    };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    dirs.sort();
-    for dir in dirs {
-        match inspect(&dir, unit, files, key) {
-            State::Usable(library) => {
-                probe.hit = Some(library);
-                break;
-            }
-            State::OtherHeaders => {}
-            State::Damaged => probe.damaged.push(dir),
-        }
-    }
-    probe
-}
-
-fn inspect(dir: &Path, unit: &NativeBuildUnit, files: &LibraryFiles, key: &str) -> State {
-    let info = fs::read(dir.join(INFO_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .and_then(|value| BuildInfo::from_json(&value));
-    let Some(info) = info else {
-        return State::Damaged;
-    };
-    let complete = files.roles().all(|(role, file)| {
-        info.artifacts
+) -> Option<BuiltLibrary> {
+    let bytes = fs::read(dir.join(&files.info)).ok()?;
+    let info = BuildInfo::from_json(&serde_json::from_slice(&bytes).ok()?)?;
+    let complete = info.artifacts.len() == files.roles().count()
+        && files.roles().all(|(role, file)| {
+            info.artifacts
+                .iter()
+                .any(|a| a.role == role && a.file == file)
+        });
+    let current = |path: &Path, digest: &str| file_digest(path).is_ok_and(|now| now == digest);
+    let usable = info.build_key == key
+        && complete
+        && info
+            .package_headers
             .iter()
-            .any(|a| a.role == role && a.file == file)
-    });
-    if info.build_key != key || !complete || info.artifacts.len() != files.roles().count() {
-        return State::Damaged;
-    }
-    let current = info.package_headers.iter().all(|(path, digest)| {
-        file_digest(&unit.package_root.join(path)).is_ok_and(|now| now == *digest)
-    }) && info
-        .system_headers
-        .iter()
-        .all(|(path, stamp)| Stamp::of(Path::new(path)).is_ok_and(|now| now == *stamp));
-    if !current {
-        return State::OtherHeaders;
-    }
-    let intact = info
-        .artifacts
-        .iter()
-        .all(|a| file_digest(&dir.join(&a.file)).is_ok_and(|now| now == a.digest));
-    if intact {
-        State::Usable(info.library(dir, files))
-    } else {
-        State::Damaged
-    }
+            .all(|(path, digest)| current(&unit.package_root.join(path), digest))
+        && info
+            .system_headers
+            .iter()
+            .all(|(path, stamp)| Stamp::of(Path::new(path)).is_ok_and(|now| now == *stamp))
+        && info
+            .artifacts
+            .iter()
+            .all(|a| current(&dir.join(&a.file), &a.digest));
+    usable.then(|| info.library(dir, files))
 }
 
-/// Moves a damaged result out of the way, so that a new one can take its name.
-pub(super) fn set_aside(native_dir: &Path, damaged: &Path) -> Result<(), String> {
-    let staging = Staging::create(native_dir)?;
-    rename_dir(damaged, &staging.dir.join("damaged")).map_err(|e| {
-        format!(
-            "the native library in '{}' is damaged and cannot be replaced: {e}; close the programs that use it, delete that directory and run the command again",
-            damaged.display()
-        )
-    })
-}
-
-/// A private directory for one build, removed when the build ends. A killed process leaves it
-/// behind; nothing reads it again.
+/// A directory for one build, removed when the build ends.
 pub(super) struct Staging {
     dir: PathBuf,
     /// The working directory of the tools.
     pub(super) work: PathBuf,
-    /// Becomes the result. It is not the working directory because Windows does not rename a
-    /// directory while a helper process that a tool started still runs in it.
-    pub(super) out: PathBuf,
+    /// Where the files of the previous library go.
+    old: PathBuf,
 }
 
 impl Staging {
-    pub(super) fn create(native_dir: &Path) -> Result<Self, String> {
-        static SEQ: AtomicU64 = AtomicU64::new(1);
-        let parent = native_dir.join("staging");
+    /// Creates a directory in `parent`, which only the holder of the exclusive lock uses. What
+    /// earlier builds left there is removed first: a killed process leaves its directory, and
+    /// Windows keeps a replaced library until the programs that loaded it end.
+    pub(super) fn create(parent: &Path) -> Result<Self, String> {
         let create = || -> io::Result<Self> {
-            fs::create_dir_all(&parent)?;
-            loop {
-                let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-                let dir = parent.join(format!("{}-{seq}", std::process::id()));
-                match fs::create_dir(&dir) {
-                    // Left by a killed process that had the same ID.
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    other => other?,
-                }
-                let staging = Self {
-                    work: dir.join("work"),
-                    out: dir.join("out"),
-                    dir,
-                };
-                fs::create_dir(&staging.work)?;
-                fs::create_dir(&staging.out)?;
-                return Ok(staging);
+            fs::create_dir_all(parent)?;
+            for left in fs::read_dir(parent)? {
+                let _ = fs::remove_dir_all(left?.path());
             }
+            let mut number = 1;
+            let dir = loop {
+                let dir = parent.join(number.to_string());
+                match fs::create_dir(&dir) {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                    other => break other.map(|()| dir)?,
+                }
+            };
+            let staging = Self {
+                work: dir.join("work"),
+                old: dir.join("old"),
+                dir,
+            };
+            fs::create_dir(&staging.work)?;
+            fs::create_dir(&staging.old)?;
+            Ok(staging)
         };
         create().map_err(|e| {
             format!(
@@ -348,39 +291,41 @@ impl Staging {
         })
     }
 
-    /// Writes `info` and gives the finished directory its final name in one step.
+    /// Replaces the library in `dir` with the one in the working directory. The record is taken
+    /// away first and written last, so that a library whose replacement was cut short has none.
+    /// The old files are moved, not overwritten: a program that loaded them keeps them.
     pub(super) fn publish(
         &self,
-        native_dir: &Path,
-        results: &Path,
+        dir: &Path,
         info: &BuildInfo,
-        unit: &NativeBuildUnit,
         files: &LibraryFiles,
-    ) -> Result<PathBuf, String> {
-        let target = results.join(short(&info.result_key()));
-        // The headers may have returned to a state that already has a result.
-        if target.exists() {
-            if let State::Usable(_) = inspect(&target, unit, files, &info.build_key) {
-                return Ok(target);
-            }
-            set_aside(native_dir, &target)?;
-        }
+    ) -> Result<(), String> {
+        let names = || files.roles().map(|(_, file)| file);
         let publish = || -> io::Result<()> {
-            let path = self.out.join(INFO_FILE);
+            let record = self.work.join(&files.info);
             let text = serde_json::to_string_pretty(&info.to_json())?;
-            fs::write(&path, text + "\n")?;
-            sync_file(&path)?;
-            fs::create_dir_all(results)?;
-            rename_dir(&self.out, &target)?;
-            sync_dir(results)
+            fs::write(&record, text + "\n")?;
+            sync_file(&record)?;
+            fs::create_dir_all(dir)?;
+            for name in [files.info.as_str()].into_iter().chain(names()) {
+                match rename(&dir.join(name), &self.old.join(name)) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    other => other?,
+                }
+            }
+            for name in names() {
+                fault("replace");
+                rename(&self.work.join(name), &dir.join(name))?;
+            }
+            rename(&record, &dir.join(&files.info))?;
+            sync_dir(dir)
         };
         publish().map_err(|e| {
             format!(
-                "cannot save the native library in '{}': {e}",
-                target.display()
+                "cannot save the native library in '{}': {e}; close the programs that use its files and run the command again",
+                dir.display()
             )
-        })?;
-        Ok(target)
+        })
     }
 }
 
@@ -390,14 +335,16 @@ impl Drop for Staging {
     }
 }
 
-/// Renames a directory. On Windows a virus scanner may hold a new file open for a moment.
-fn rename_dir(from: &Path, to: &Path) -> io::Result<()> {
+/// Renames a file. On Windows a virus scanner may hold a new file open for a moment.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
     let started = Instant::now();
     loop {
         match fs::rename(from, to) {
             Err(e)
                 if cfg!(windows)
-                    && e.kind() == io::ErrorKind::PermissionDenied
+                    && (e.kind() == io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
                     && started.elapsed() < Duration::from_secs(2) =>
             {
                 std::thread::sleep(Duration::from_millis(20));

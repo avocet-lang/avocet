@@ -112,6 +112,10 @@ fn ffi_config() -> &'static FfiCliConfig {
 /// `compile_workspace_to_mir`, empty for a single file.
 static NATIVE_PLAN: std::sync::Mutex<Option<pkg::NativePlan>> = std::sync::Mutex::new(None);
 
+/// Keeps other processes from replacing the libraries of `NATIVE_PLAN` that were built from C
+/// sources. A test run holds it to its end, `build` and `run` until they have copied them.
+static NATIVE_LOCK: std::sync::Mutex<Option<pkg::FileLock>> = std::sync::Mutex::new(None);
+
 /// What a command does with `[[native.build]]` items (RFC-0029).
 enum NativeBuilds {
     /// Checks the declarations and runs no compiler: `check` and `build --emit-obj`.
@@ -145,14 +149,20 @@ fn resolve_native_plan(
         && !units.is_empty()
     {
         native_build::check_target(&units, cross.as_deref())?;
-        plan.built = profile::stage("native build", || {
-            native_build::build_native_libraries(
-                &workspace.root_dir,
-                &units,
-                release,
-                VERBOSE.load(Ordering::Relaxed),
-            )
+        let notes = if REPORT_ON_STDERR.load(Ordering::Relaxed) {
+            native_build::Notes::Quiet
+        } else if VERBOSE.load(Ordering::Relaxed) {
+            native_build::Notes::Verbose
+        } else {
+            native_build::Notes::Messages
+        };
+        let built = profile::stage("native build", || {
+            native_build::build_native_libraries(&workspace.root_dir, &units, release, notes)
         })?;
+        plan.built = built.libraries;
+        if let Ok(mut lock) = NATIVE_LOCK.lock() {
+            *lock = built.lock;
+        }
     }
     Ok(plan)
 }
@@ -162,6 +172,8 @@ static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// `build`/`run --verbose`: list every function a Release build leaves to Cranelift and print
 /// the time of each build stage.
 static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `run --error-format ai-json`, whose report is the first line of standard error.
+static REPORT_ON_STDERR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// `build --verbose` with human output: the only output that has the `MLIR->LLVM` summary line,
 /// and so the only one that needs the MLIR analysis behind it.
 static ANALYSIS_SUMMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -277,7 +289,8 @@ fn add_native_search_path(cmd: &mut Command) {
 }
 
 /// Copies the `[native] runtime-files` and the libraries built from C sources next to a built
-/// executable (NAT-3).
+/// executable (NAT-3). The program then uses those copies, so other processes may replace the
+/// built libraries.
 fn copy_runtime_files(output: &Path) -> Result<(), String> {
     let dir = output.parent().unwrap_or(Path::new("."));
     let plan = native_plan();
@@ -306,6 +319,16 @@ fn copy_runtime_files(output: &Path) -> Result<(), String> {
                 dest.display()
             )
         })?;
+    }
+    if let Ok(mut plan) = NATIVE_PLAN.lock() {
+        for lib in plan.iter_mut().flat_map(|plan| &mut plan.built) {
+            if let Some(name) = lib.runtime_path.file_name() {
+                lib.runtime_path = dir.join(name);
+            }
+        }
+    }
+    if let Ok(mut lock) = NATIVE_LOCK.lock() {
+        *lock = None;
     }
     Ok(())
 }
@@ -769,6 +792,13 @@ fn run_command() -> ExitCode {
         &cli.command
     {
         VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if let Commands::Run {
+        error_format: ErrorFormat::AiJson,
+        ..
+    } = &cli.command
+    {
+        REPORT_ON_STDERR.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if let Commands::Build {
         verbose: true,

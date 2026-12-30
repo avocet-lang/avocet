@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LockMode {
+pub enum LockMode {
     Shared,
     Exclusive,
 }
@@ -20,19 +20,15 @@ pub struct FileLock {
 }
 
 impl FileLock {
-    /// Creates the file if needed and waits for an exclusive lock as long as it takes.
-    pub fn wait_exclusive(path: &Path) -> io::Result<Self> {
+    /// Creates the file if needed and waits for the lock as long as it takes.
+    pub fn wait(path: &Path, mode: LockMode) -> io::Result<Self> {
         let file = create(path)?;
-        lock(&file, LockMode::Exclusive, true)?;
+        lock(&file, mode, true)?;
         Ok(Self { file })
     }
 
     /// Creates the file if needed. `None` when another process keeps the lock longer than `limit`.
-    pub(crate) fn create_within(
-        path: &Path,
-        mode: LockMode,
-        limit: Duration,
-    ) -> io::Result<Option<Self>> {
+    pub fn create_within(path: &Path, mode: LockMode, limit: Duration) -> io::Result<Option<Self>> {
         Self::within(create(path)?, mode, limit)
     }
 

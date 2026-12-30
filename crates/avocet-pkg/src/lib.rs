@@ -23,7 +23,7 @@ mod native;
 mod snapshot;
 mod version_tag;
 
-pub use file_lock::FileLock;
+pub use file_lock::{FileLock, LockMode};
 use git_dependency::{GitDependencies, GitSource, lock_source};
 use native::{BUILD_TABLE, NativeBuildDraft};
 pub use native::{
@@ -52,7 +52,7 @@ struct WorkspaceLock {
 impl WorkspaceLock {
     fn acquire(root: &Path) -> Result<Self, String> {
         let path = root.join(".avocet").join("workspace.lock");
-        let lock = FileLock::wait_exclusive(&path).map_err(|error| {
+        let lock = FileLock::wait(&path, LockMode::Exclusive).map_err(|error| {
             format!(
                 "failed to acquire workspace lock '{}': {error}",
                 path.display()

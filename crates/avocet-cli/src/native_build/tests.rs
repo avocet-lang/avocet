@@ -3,14 +3,15 @@
 
 use std::cell::RefCell;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use avocet_pkg::{NativeBuildUnit, TargetOs, resolve_workspace_offline};
+use avocet_pkg::{BuiltLibrary, NativeBuildUnit, TargetOs, resolve_workspace_offline};
 
 use super::cache::Fields;
 use super::headers::{parse_make_rule, parse_source_dependencies};
-use super::{Builder, LibraryFiles, Toolchain, build_native_libraries, check_target};
+use super::{Builder, LibraryFiles, Notes, Toolchain, build_native_libraries, check_target};
 
 type Hook = Box<dyn FnMut(&str)>;
 
@@ -112,12 +113,13 @@ impl Tree {
             native_dir: self.app().join(".avocet/build/native"),
             toolchain: Toolchain::find().unwrap(),
             release,
+            notes: Notes::Messages,
         }
     }
 
-    /// Builds the library and says whether an existing result was used.
-    fn build(&self) -> Result<(avocet_pkg::BuiltLibrary, bool), String> {
-        self.builder(false).build(&self.units()[0])
+    /// Builds the library and says whether the existing one was used.
+    fn build(&self) -> Result<(BuiltLibrary, bool), String> {
+        build_one(&self.builder(false), &self.units()[0])
     }
 
     fn reused(&self) -> bool {
@@ -125,8 +127,12 @@ impl Tree {
     }
 
     fn staging(&self) -> usize {
-        fs::read_dir(self.root.join("app/.avocet/build/native/staging"))
-            .map_or(0, |entries| entries.count())
+        let staging = self.root.join("app/.avocet/build/native/staging");
+        let mut count = 0;
+        for variant in fs::read_dir(staging).into_iter().flatten().flatten() {
+            count += fs::read_dir(variant.path()).unwrap().count();
+        }
+        count
     }
 
     /// Every file of the package with its contents.
@@ -150,9 +156,14 @@ impl Drop for Tree {
     }
 }
 
+fn build_one(builder: &Builder, unit: &NativeBuildUnit) -> Result<(BuiltLibrary, bool), String> {
+    let (mut built, times) = builder.build(std::slice::from_ref(unit))?;
+    Ok((built.libraries.remove(0), times[0].is_none()))
+}
+
 /// Loads the library and calls `answer`.
 #[allow(unsafe_code)]
-fn answer(library: &avocet_pkg::BuiltLibrary) -> i32 {
+fn answer(library: &BuiltLibrary) -> i32 {
     // SAFETY: the library was built from this file's C sources, which declare `int answer(void)`
     // and have no initializers.
     unsafe {
@@ -173,23 +184,21 @@ fn a_library_is_built_outside_the_package_and_reused() {
     let (built, reused) = tree.build().unwrap();
     assert!(!reused);
     assert_eq!(answer(&built), 2);
-    assert!(
-        built
-            .runtime_path
-            .starts_with(tree.root.join("app/.avocet/build/native/sys"))
-    );
+    let dir = tree.root.join("app/.avocet/build/native/sys");
+    let variant = format!("{}-debug", super::host_triple());
+    let file = LibraryFiles::new("answer", false).runtime;
+    assert_eq!(built.runtime_path, dir.join(variant).join(file));
     assert!(built.link_path.is_file());
     let (again, reused) = tree.build().unwrap();
     assert!(reused);
     assert_eq!(again, built);
     // Release is a separate library; the debugger's file belongs to Debug.
-    let (release, reused) = tree.builder(true).build(&tree.units()[0]).unwrap();
+    let (release, reused) = build_one(&tree.builder(true), &tree.units()[0]).unwrap();
     assert!(!reused);
     assert_ne!(release.result_key, built.result_key);
     assert_eq!(answer(&release), 2);
-    let symbols = |library: &avocet_pkg::BuiltLibrary| {
-        library.runtime_path.with_file_name("answer.pdb").exists()
-    };
+    let symbols =
+        |library: &BuiltLibrary| library.runtime_path.with_file_name("answer.pdb").exists();
     assert_eq!((symbols(&built), symbols(&release)), (cfg!(windows), false));
 
     assert_eq!(tree.package_files(), before);
@@ -208,11 +217,18 @@ fn every_input_change_builds_again() {
     // A header that another header includes.
     tree.write("sys/c/value.h", "#define VALUE 5\n");
     assert_eq!(answer(&tree.build().unwrap().0), 6);
-    // Going back finds the first result again.
+    // Only the last library is kept, so going back builds it again, at the same path.
+    let files = |library: &BuiltLibrary| {
+        fs::read_dir(library.runtime_path.parent().unwrap())
+            .unwrap()
+            .count()
+    };
+    let count = files(&tree.build().unwrap().0);
     tree.write("sys/c/value.h", "#define VALUE 1\n");
     let (first, reused) = tree.build().unwrap();
-    assert!(reused);
+    assert!(!reused);
     assert_eq!(answer(&first), 2);
+    assert_eq!(files(&first), count);
 
     tree.write("sys/c/answer.h", &format!("{HEADER}/* changed */\n"));
     assert!(!tree.reused());
@@ -255,10 +271,10 @@ fn dependencies_may_not_include_files_of_other_directories() {
     let mut unit = tree.units().remove(0);
     unit.confined = false;
     let builder = tree.builder(false);
-    assert_eq!(answer(&builder.build(&unit).unwrap().0), 8);
-    assert!(builder.build(&unit).unwrap().1);
+    assert_eq!(answer(&build_one(&builder, &unit).unwrap().0), 8);
+    assert!(build_one(&builder, &unit).unwrap().1);
     tree.write("shared.h", "#define VALUE 8\n");
-    assert_eq!(answer(&builder.build(&unit).unwrap().0), 9);
+    assert_eq!(answer(&build_one(&builder, &unit).unwrap().0), 9);
 }
 
 #[test]
@@ -268,7 +284,7 @@ fn damaged_results_are_built_again() {
     }
     let tree = Tree::new("damage");
     let (built, _) = tree.build().unwrap();
-    let info = built.runtime_path.with_file_name("build-info.json");
+    let info = built.runtime_path.with_file_name("answer.build-info.json");
     let intact = fs::read_to_string(&info).unwrap();
     let edited = intact.replace(&built.result_key, &"0".repeat(64));
     assert_ne!(edited, intact);
@@ -336,7 +352,7 @@ fn inputs_that_change_during_the_build_are_not_published() {
             let old = fs::read_to_string(&path).unwrap_or_default();
             fs::write(&path, format!("{old}/* again */\n")).unwrap();
         });
-        let err = tree.builder(false).build(&unit).unwrap_err();
+        let err = build_one(&tree.builder(false), &unit).unwrap_err();
         HOOK.with_borrow_mut(Option::take);
         assert!(err.starts_with("SOURCE_INTEGRITY"), "{file}: {err}");
     }
@@ -450,7 +466,12 @@ fn a_build_that_was_cut_short_does_not_affect_the_next_one() {
     if !has_toolchain() {
         return;
     }
-    for (stop, published) in [("compile", false), ("publish", false), ("published", true)] {
+    for (stop, published) in [
+        ("compile", false),
+        ("publish", false),
+        ("replace", false),
+        ("published", true),
+    ] {
         let tree = Tree::new(&format!("cut {stop}"));
         let output = child(&tree, Some(stop)).output().unwrap();
         assert_eq!(output.status.code(), Some(77), "{stop}: {output:?}");
@@ -459,7 +480,82 @@ fn a_build_that_was_cut_short_does_not_affect_the_next_one() {
         let (library, reused) = tree.build().unwrap();
         assert_eq!(reused, published, "{stop}");
         assert_eq!(answer(&library), 2, "{stop}");
+
+        // The same while an earlier library is replaced.
+        tree.write("sys/c/value.h", "#define VALUE 5\n");
+        assert_eq!(answer(&tree.build().unwrap().0), 6, "{stop}");
+        tree.write("sys/c/value.h", "#define VALUE 1\n");
+        let output = child(&tree, Some(stop)).output().unwrap();
+        assert_eq!(output.status.code(), Some(77), "{stop}: {output:?}");
+        let (library, reused) = tree.build().unwrap();
+        assert_eq!(reused, published, "{stop}");
+        assert_eq!(answer(&library), 2, "{stop}");
+        // A build removes what the ended ones left.
+        tree.write("sys/c/value.h", "#define VALUE 5\n");
+        assert_eq!(answer(&tree.build().unwrap().0), 6, "{stop}");
+        assert_eq!(tree.staging(), 0, "{stop}");
     }
+}
+
+/// A command that uses a library keeps it; another one that has to replace it waits and says so.
+#[test]
+fn a_library_is_not_replaced_while_a_command_uses_it() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("waiting");
+    let builder = tree.builder(false);
+    let (used, _) = builder.build(&tree.units()).unwrap();
+    let digest = |library: &BuiltLibrary| super::cache::file_digest(&library.runtime_path).unwrap();
+    let before = digest(&used.libraries[0]);
+    // Commands that need no change use it at the same time.
+    let output = child(&tree, None).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    tree.write("sys/c/answer.h", &format!("{HEADER}/* changed */\n"));
+    let mut waiting = child(&tree, None).spawn().unwrap();
+    let mut said = String::new();
+    BufReader::new(waiting.stderr.as_mut().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    assert!(
+        said.starts_with("note: waiting for another avocet"),
+        "{said}"
+    );
+    assert_eq!(digest(&used.libraries[0]), before);
+    assert!(waiting.try_wait().unwrap().is_none());
+    drop(used);
+    let output = waiting.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("child: built"), "{output:?}");
+    assert!(tree.reused());
+}
+
+/// A program that loaded a library from this directory does not stop a build.
+#[test]
+#[allow(unsafe_code)]
+fn a_loaded_library_is_moved_aside() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("loaded");
+    let (library, _) = tree.build().unwrap();
+    // SAFETY: as in `answer`.
+    let loaded = unsafe { libloading::Library::new(&library.runtime_path) }.unwrap();
+    tree.write("sys/c/value.h", "#define VALUE 5\n");
+    assert!(!tree.reused());
+    // SAFETY: as in `answer`.
+    let old = unsafe {
+        let function: libloading::Symbol<unsafe extern "C" fn() -> i32> =
+            loaded.get(b"answer\0").unwrap();
+        function()
+    };
+    assert_eq!(old, 2);
+    drop(loaded);
+    assert_eq!(answer(&tree.build().unwrap().0), 6);
+    tree.write("sys/c/value.h", "#define VALUE 1\n");
+    assert_eq!(answer(&tree.build().unwrap().0), 2);
+    assert_eq!(tree.staging(), 0);
 }
 
 #[test]
@@ -491,7 +587,7 @@ fn option_variables_do_not_reach_the_tools() {
         }
     }
     // With the variables set, a process gets the result of one without them.
-    let (built, _) = builder.build(&unit).unwrap();
+    let (built, _) = build_one(&builder, &unit).unwrap();
     let output = child(&tree, None)
         .env("CL", "/DVALUE=9")
         .env("_CL_", "/DVALUE=9")
@@ -522,10 +618,8 @@ fn unsupported_targets_are_reported_only_when_an_item_applies() {
     let host = check_target(&units, None);
     assert_eq!(host.is_err(), cfg!(target_os = "macos"), "{host:?}");
     // Without items no tool is looked for.
-    assert_eq!(
-        build_native_libraries(&tree.root, &[], false, false),
-        Ok(Vec::new())
-    );
+    let none = build_native_libraries(&tree.root, &[], false, Notes::Messages).unwrap();
+    assert!(none.libraries.is_empty() && none.lock.is_none());
 }
 
 #[test]

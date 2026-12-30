@@ -1,11 +1,15 @@
 //! Builds the `[[native.build]]` items of a dependency graph into shared libraries (RFC-0029,
 //! DESIGN-TOOL-006). Only `avocet build`, `run` and `test` call this.
 //!
-//! A library is published in the workspace's `.avocet/build/native`, never in a package's own
-//! directory. Two keys name it. The build key covers what is known before compiling: the
-//! declaration, the sources, the names of the files a header could come from, and the tools. The
-//! result key adds the headers that the compiler reported. Before a result is used, its headers
-//! and files are compared with what `build-info.json` recorded.
+//! A library is published in the workspace's `.avocet/build/native/<package>/<target>-<profile>`,
+//! never in a package's own directory, and replaces the one made from earlier inputs. The record
+//! beside it, `<library>.build-info.json`, holds two keys. The build key covers what is known
+//! before compiling: the declaration, the sources, the names of the files a header could come
+//! from, and the tools. The result key adds the headers that the compiler reported. Before a
+//! library is used, its inputs and files are compared with the record.
+//!
+//! One lock covers the libraries of a target and profile. A command holds it shared while it uses
+//! them and exclusively while it builds.
 
 mod cache;
 mod headers;
@@ -16,56 +20,79 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use avocet_pkg::{
-    BuiltLibrary, FileLock, NativeBuildUnit, NativeSourceId, TargetOs, shared_library_file_name,
+    BuiltLibrary, FileLock, LockMode, NativeBuildUnit, NativeSourceId, TargetOs,
+    shared_library_file_name,
 };
 
 use cache::{Artifact, BuildInfo, Role, Staging};
 use tools::{ToolInvocation, Toolchain};
 
-/// The version of the cache layout and of the keys.
+/// The version of the record and of the keys.
 const FORMAT: u64 = 1;
+/// How long a command waits for a lock before it says so.
+const QUIET_WAIT: Duration = Duration::from_secs(1);
 
-/// Builds `units` in order for the host, reusing published results. `root` is the workspace's
-/// directory.
+/// How much a build says on standard error besides its error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Notes {
+    /// Nothing: a tool reads the command's report there.
+    Quiet,
+    /// The C compiler's messages, and what a command waits for.
+    Messages,
+    /// Also the tools, and what was built or reused.
+    Verbose,
+}
+
+/// The libraries of a command, which no other process replaces while `lock` is held.
+#[derive(Debug, Default)]
+pub(crate) struct BuiltLibraries {
+    pub(crate) libraries: Vec<BuiltLibrary>,
+    pub(crate) lock: Option<FileLock>,
+}
+
+/// Builds `units` in order for the host, reusing the libraries whose inputs are the same. `root`
+/// is the workspace's directory.
 pub(crate) fn build_native_libraries(
     root: &Path,
     units: &[NativeBuildUnit],
     release: bool,
-    verbose: bool,
-) -> Result<Vec<BuiltLibrary>, String> {
+    notes: Notes,
+) -> Result<BuiltLibraries, String> {
     if units.is_empty() {
-        return Ok(Vec::new());
+        return Ok(BuiltLibraries::default());
     }
     let toolchain = Toolchain::find()?;
-    if verbose {
+    if notes == Notes::Verbose {
         eprintln!("native: using {}", toolchain.summary);
     }
     let builder = Builder {
         native_dir: root.join(".avocet").join("build").join("native"),
         toolchain,
         release,
+        notes,
     };
-    units
-        .iter()
-        .map(|unit| {
-            let started = Instant::now();
-            let (library, reused) = builder.build(unit)?;
-            if verbose {
-                eprintln!(
-                    "native: {} '{}' of package '{}' in {:.0} ms: {}",
-                    if reused { "reused" } else { "built" },
-                    library.name,
-                    library.package,
-                    started.elapsed().as_secs_f64() * 1000.0,
-                    library.runtime_path.display()
-                );
-            }
-            Ok(library)
-        })
-        .collect()
+    let (built, times) = builder.build(units)?;
+    if notes == Notes::Verbose {
+        for (library, time) in built.libraries.iter().zip(times) {
+            let (what, took) = match time {
+                Some(time) => (
+                    "built",
+                    format!(" in {:.0} ms", time.as_secs_f64() * 1000.0),
+                ),
+                None => ("reused", String::new()),
+            };
+            eprintln!(
+                "native: {what} '{}' of package '{}'{took}: {}",
+                library.name,
+                library.package,
+                library.runtime_path.display()
+            );
+        }
+    }
+    Ok(built)
 }
 
 /// Reports items that apply to a target this toolchain cannot build C for.
@@ -108,6 +135,8 @@ struct LibraryFiles {
     import: Option<String>,
     /// The debugger's symbol file, for a Debug build on Windows.
     symbols: Option<String>,
+    /// The record of the build. It is not one of the library's own files.
+    info: String,
 }
 
 impl LibraryFiles {
@@ -118,6 +147,7 @@ impl LibraryFiles {
             runtime: shared_library_file_name(os, name),
             import: windows.then(|| format!("{name}.lib")),
             symbols: (windows && !release).then(|| format!("{name}.pdb")),
+            info: format!("{name}.build-info.json"),
         }
     }
 
@@ -140,6 +170,7 @@ struct Builder {
     native_dir: PathBuf,
     toolchain: Toolchain,
     release: bool,
+    notes: Notes,
 }
 
 /// The tool runs of one item. Their arguments name the outputs relative to the working
@@ -180,40 +211,74 @@ impl Builder {
         }
     }
 
-    /// Returns the library and whether it was already built.
-    fn build(&self, unit: &NativeBuildUnit) -> Result<(BuiltLibrary, bool), String> {
-        let files = LibraryFiles::new(&unit.spec.name, self.release);
-        let plan = self.plan(unit, &files);
+    /// Returns the libraries of `units` and how long each took that this call built.
+    fn build(
+        &self,
+        units: &[NativeBuildUnit],
+    ) -> Result<(BuiltLibraries, Vec<Option<Duration>>), String> {
+        let mut times = vec![None; units.len()];
         loop {
-            let key = self.build_key(unit, &plan)?;
-            let results = self.results_dir(unit, &key);
-            if let Some(library) = cache::probe(&results, unit, &files, &key).hit {
-                return Ok((library, true));
+            let shared = self.lock(LockMode::Shared)?;
+            let found: Option<Vec<_>> = units
+                .iter()
+                .map(|unit| self.find(unit))
+                .collect::<Result<_, _>>()?;
+            if let Some(libraries) = found {
+                let lock = Some(shared);
+                return Ok((BuiltLibraries { libraries, lock }, times));
             }
-            let lock = self
-                .native_dir
-                .join("locks")
-                .join(format!("{}.lock", short(&key)));
-            let _lock = FileLock::wait_exclusive(&lock).map_err(|e| {
-                format!("failed to lock the native build '{}': {e}", lock.display())
-            })?;
-            // Another process may have built it, and the sources may have changed, while this
-            // one waited.
-            if self.build_key(unit, &plan)? != key {
-                continue;
+            drop(shared);
+            let _exclusive = self.lock(LockMode::Exclusive)?;
+            for (unit, time) in units.iter().zip(&mut times) {
+                // Another process may have built it while this one waited.
+                if self.find(unit)?.is_none() {
+                    let started = Instant::now();
+                    self.compile(unit)?;
+                    *time = Some(started.elapsed());
+                }
             }
-            let probe = cache::probe(&results, unit, &files, &key);
-            if let Some(library) = probe.hit {
-                return Ok((library, true));
-            }
-            for damaged in &probe.damaged {
-                cache::set_aside(&self.native_dir, damaged)?;
-            }
-            return Ok((self.compile(unit, &files, &plan, &key, &results)?, false));
+            // Between the two locks another process may replace a library again, so the next
+            // round checks all of them.
         }
     }
 
-    fn results_dir(&self, unit: &NativeBuildUnit, key: &str) -> PathBuf {
+    fn lock(&self, mode: LockMode) -> Result<FileLock, String> {
+        let path = self
+            .native_dir
+            .join("locks")
+            .join(format!("{}.lock", self.variant()));
+        let lock = match FileLock::create_within(&path, mode, QUIET_WAIT) {
+            Ok(Some(lock)) => Ok(lock),
+            Ok(None) => {
+                if self.notes != Notes::Quiet {
+                    eprintln!(
+                        "note: waiting for another avocet command that uses the libraries in '{}'",
+                        self.native_dir.display()
+                    );
+                }
+                FileLock::wait(&path, mode)
+            }
+            Err(e) => Err(e),
+        };
+        lock.map_err(|e| format!("failed to lock the native build '{}': {e}", path.display()))
+    }
+
+    /// The published library of `unit`, if it is current.
+    fn find(&self, unit: &NativeBuildUnit) -> Result<Option<BuiltLibrary>, String> {
+        let files = LibraryFiles::new(&unit.spec.name, self.release);
+        let key = self.build_key(unit, &self.plan(unit, &files))?;
+        Ok(cache::probe(&self.library_dir(unit), unit, &files, &key))
+    }
+
+    /// The target and profile, as they name a directory and its lock.
+    fn variant(&self) -> String {
+        let profile = if self.release { "release" } else { "debug" };
+        format!("{}-{profile}", host_triple())
+    }
+
+    /// Libraries of different items may share this directory: no two of a graph have the same
+    /// file name.
+    fn library_dir(&self, unit: &NativeBuildUnit) -> PathBuf {
         let package: String = unit
             .package
             .chars()
@@ -225,11 +290,7 @@ impl Builder {
                 }
             })
             .collect();
-        let profile = if self.release { "release" } else { "debug" };
-        self.native_dir
-            .join(package)
-            .join(format!("{}-{profile}", host_triple()))
-            .join(short(key))
+        self.native_dir.join(package).join(self.variant())
     }
 
     /// The key of everything that is known before the compiler runs.
@@ -296,16 +357,13 @@ impl Builder {
         Ok(out)
     }
 
-    /// Compiles, links and publishes `unit`. The caller holds the lock of `key`.
-    fn compile(
-        &self,
-        unit: &NativeBuildUnit,
-        files: &LibraryFiles,
-        plan: &Plan,
-        key: &str,
-        results: &Path,
-    ) -> Result<BuiltLibrary, String> {
+    /// Compiles, links and publishes `unit`. The caller holds the exclusive lock.
+    fn compile(&self, unit: &NativeBuildUnit) -> Result<(), String> {
+        let files = &LibraryFiles::new(&unit.spec.name, self.release);
+        let plan = &self.plan(unit, files);
+        let key = &self.build_key(unit, plan)?;
         let started = SystemTime::now();
+        let staging = Staging::create(&self.native_dir.join("staging").join(self.variant()))?;
         // Headers are hashed after the compiler read them. Comparing these stamps afterwards
         // shows whether one changed in between.
         let before: HashMap<OsString, Stamp> = self
@@ -316,7 +374,6 @@ impl Builder {
                 Some((headers::path_id(&path), stamp))
             })
             .collect();
-        let staging = Staging::create(&self.native_dir)?;
         let work = &staging.work;
 
         let mut included = Vec::new();
@@ -352,13 +409,8 @@ impl Builder {
         let mut artifacts = Vec::new();
         for (role, file) in files.roles() {
             let from = work.join(file);
-            let publish = || -> io::Result<String> {
-                let to = staging.out.join(file);
-                fs::rename(&from, &to)?;
-                cache::sync_file(&to)?;
-                cache::file_digest(&to)
-            };
-            let digest = publish()
+            let digest = cache::sync_file(&from)
+                .and_then(|()| cache::file_digest(&from))
                 .map_err(|e| failed(unit, &format!("cannot save '{}': {e}", from.display())))?;
             artifacts.push(Artifact {
                 role,
@@ -380,9 +432,9 @@ impl Builder {
             artifacts,
         };
         fault("publish");
-        let dir = staging.publish(&self.native_dir, results, &info, unit, files)?;
+        staging.publish(&self.library_dir(unit), &info, files)?;
         fault("published");
-        if !messages.trim().is_empty() {
+        if self.notes != Notes::Quiet && !messages.trim().is_empty() {
             eprintln!(
                 "warning: C compiler messages for library '{}' of package '{}':\n{}",
                 unit.spec.name,
@@ -390,7 +442,7 @@ impl Builder {
                 messages.trim_end()
             );
         }
-        Ok(info.library(&dir, files))
+        Ok(())
     }
 
     /// Runs a tool on `subject` and returns the messages of a successful run.
@@ -463,11 +515,6 @@ impl Builder {
             ),
         })
     }
-}
-
-/// The part of a key used in a directory name; `build-info.json` holds all of it.
-fn short(key: &str) -> &str {
-    &key[..16]
 }
 
 fn failed(unit: &NativeBuildUnit, detail: &str) -> String {

@@ -3,6 +3,7 @@
 
 use std::{
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::OnceLock,
@@ -128,7 +129,7 @@ impl Tree {
     fn results(&self) -> Vec<PathBuf> {
         let mut found = Vec::new();
         for file in files_below(&self.native_dir()) {
-            if file.ends_with("build-info.json") {
+            if file.to_string_lossy().ends_with(".build-info.json") {
                 found.push(file.parent().unwrap().to_path_buf());
             }
         }
@@ -363,14 +364,17 @@ fn a_git_package_is_built_outside_its_snapshot() {
     assert_eq!(contents_below(&deps), snapshots);
     assert_eq!(fs::read(tree.0.join("app/Avocet.lock")).unwrap(), lock);
 
-    // The library of the previous release stays for programs that still use it.
+    // The library of the new release replaces the previous one.
     let before = tree.results().len();
+    let built = || contents_below(&tree.native_dir());
+    let libraries = built();
     release(&tree, "v0.2.0", 8);
     tree.write_app(&dependency("v0.2.0"), 8);
     tree.ok(&["pkg", "update"]);
-    assert_eq!(tree.results().len(), before, "pkg update must not build");
+    assert_eq!(built(), libraries, "pkg update must not build");
     assert_eq!(stdout(&tree.ok(&["run"])), "8");
-    assert_eq!(tree.results().len(), before + 1);
+    assert_ne!(built(), libraries);
+    assert_eq!(tree.results().len(), before);
 
     // A changed snapshot is refused before anything is built from it.
     let source = files_below(&deps)
@@ -382,8 +386,9 @@ fn a_git_package_is_built_outside_its_snapshot() {
     make_writable(&mut permissions);
     fs::set_permissions(&source, permissions).unwrap();
     fs::write(&source, "int broken;\n").unwrap();
+    let libraries = built();
     tree.fails(&["build"], "SOURCE_INTEGRITY");
-    assert_eq!(tree.results().len(), before + 1);
+    assert_eq!(built(), libraries);
 }
 
 #[test]
@@ -521,7 +526,7 @@ fn another_compiler_builds_again() {
                 text(&out)
             );
         }
-        assert_eq!(tree.results().len(), version);
+        assert_eq!(tree.results().len(), 1);
     }
 }
 
@@ -633,12 +638,19 @@ fn a_running_program_keeps_its_library() {
     );
     tree.ok(&["build"]);
     let output = tree.0.join("app/target/debug");
-    let running = Command::new(output.join(format!("calc{}", std::env::consts::EXE_SUFFIX)))
+    let mut running = tree
+        .command(&["run"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut shown = BufReader::new(running.stdout.take().unwrap());
+    let mut first = String::new();
+    shown.read_line(&mut first).unwrap();
     tree.write_sys("sys", 2);
+    // The program uses the copy beside it, so nobody waits for it to end.
+    let tested = tree.ok(&["test"]);
+    assert!(!stderr(&tested).contains("waiting"), "{}", text(&tested));
     let out = tree.run(&["build"]);
     if cfg!(windows) {
         // Windows does not replace files in use, and the command says so.
@@ -647,9 +659,10 @@ fn a_running_program_keeps_its_library() {
         assert!(out.status.success(), "{}", text(&out));
     }
     // This closes the program's standard input, which it waits for.
-    let finished = running.wait_with_output().unwrap();
-    assert!(finished.status.success(), "{finished:?}");
-    assert_eq!(stdout(&finished).lines().collect::<Vec<_>>(), ["1", "1"]);
+    assert!(running.wait().unwrap().success());
+    let mut second = String::new();
+    shown.read_line(&mut second).unwrap();
+    assert_eq!((first.trim(), second.trim()), ("1", "1"));
     tree.ok(&["build"]);
     let left = files_below(&output)
         .into_iter()
@@ -659,6 +672,25 @@ fn a_running_program_keeps_its_library() {
         })
         .count();
     assert_eq!(left, 0);
+}
+
+/// `run --error-format ai-json` starts standard error with its report, not with the messages of
+/// the C compiler.
+#[test]
+fn compiler_messages_do_not_precede_the_report_of_run() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("messages");
+    let message = "#pragma message(\"note from C\")\n";
+    tree.write_sys("sys", 1);
+    tree.write_app("{ path = \"../sys\" }", 1);
+    tree.write("sys/native/part.h", &format!("{message}#define PART 0\n"));
+    let run = tree.ok(&["run", "--error-format", "ai-json"]);
+    assert!(stderr(&run).starts_with('{'), "{}", text(&run));
+    tree.write("sys/native/part.h", &format!("{message}#define PART 1\n"));
+    let run = tree.ok(&["run"]);
+    assert!(stderr(&run).contains("note from C"), "{}", text(&run));
 }
 
 /// These commands succeed on a machine without a C toolchain, so they do not run one.
