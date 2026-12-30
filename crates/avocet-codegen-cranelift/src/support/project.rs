@@ -8,9 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use avocet_diag::{Diagnostic, SourceFile};
+use avocet_diag::{ByteSpan, Diagnostic, SourceFile};
 use avocet_hir::{HirEnum, HirStruct, Ty};
-use avocet_mir::{MirFn, MirProgram};
+use avocet_mir::{MirBlock, MirCfgBody, MirFn, MirProgram};
 use cranelift_module::FuncId;
 
 use crate::cfg::{contracted_fbip_general, use_fbip_cfg_path};
@@ -48,30 +48,102 @@ pub fn native_codegen_selection(modules: &[(&str, &SourceFile, &MirProgram)]) ->
         .zip(&prepared)
         .map(|((name, source, _), mir)| (*name, *source, mir))
         .collect();
-    let selection = native_project_selection(&prepared_modules, &HashMap::new());
+    let selection = native_project_selection(&prepared_modules);
     NativeSelection {
         diagnostics: selection.diagnostics,
         exports: selection.module_exports.into_iter().flatten().collect(),
     }
 }
 
-/// Selects native bodies from already prepared, dependency-first project MIR.
-///
-/// The caller may memoize preparation per module. The MIR must have gone through
-/// [`crate::prepare_native_mir`].
-pub fn native_codegen_diagnostics_prepared(
+/// The bodies of each module that the host cannot compile natively, for dependency-first modules
+/// whose MIR has already gone through [`crate::prepare_native_mir`].
+pub fn native_prepared_diagnostics(
     modules: &[(&str, &SourceFile, &MirProgram)],
-    prepared: &[&MirProgram],
-) -> Vec<Diagnostic> {
-    if modules.len() != prepared.len() {
-        return native_codegen_diagnostics(modules);
+) -> Vec<Vec<Diagnostic>> {
+    native_project_selection(modules).module_diagnostics
+}
+
+/// What the native selection of a module reads from another module besides its
+/// [`NativeExport`]s: type definitions and the signatures of functions and methods. It holds no
+/// bodies and no source positions, so an edit that changes only those leaves it equal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeInterface(MirProgram);
+
+impl NativeInterface {
+    /// The interface of a module's prepared MIR ([`crate::prepare_native_mir`]).
+    pub fn new(prepared: &MirProgram) -> Self {
+        let function = |f: &MirFn| {
+            let mut sig = f.sig.clone();
+            sig.strip_spans();
+            MirFn {
+                sig,
+                locals: Vec::new(),
+                contracts: Vec::new(),
+                body: MirBlock {
+                    stmts: Vec::new(),
+                    tail_expr: None,
+                    ty: Ty::Unit,
+                    span: ByteSpan::default(),
+                },
+                cfg: MirCfgBody {
+                    name: f.cfg.name.clone(),
+                    params: f.cfg.params.clone(),
+                    locals: Default::default(),
+                    return_type: f.cfg.return_type.clone(),
+                    temps: Vec::new(),
+                    blocks: Vec::new(),
+                    elided_rc_pairs: 0,
+                    control_flow: Default::default(),
+                },
+                async_sm: None,
+            }
+        };
+        let structure = |s: &HirStruct| {
+            let mut s = s.clone();
+            s.strip_spans();
+            s.invariants.clear();
+            for field in &mut s.fields {
+                field.default = None;
+            }
+            s
+        };
+        let enumeration = |e: &HirEnum| {
+            let mut e = e.clone();
+            e.strip_spans();
+            e
+        };
+        let runtime = prepared.imported_structs.iter();
+        let runtime = runtime.filter(|s| is_runtime_record(&s.name));
+        Self(MirProgram {
+            structs: prepared.structs.iter().map(structure).collect(),
+            enums: prepared.enums.iter().map(enumeration).collect(),
+            imported_structs: runtime.map(structure).collect(),
+            functions: prepared.functions.iter().map(function).collect(),
+            impls: prepared
+                .impls
+                .iter()
+                .map(|imp| avocet_mir::MirImpl {
+                    methods: imp.methods.iter().map(function).collect(),
+                    span: ByteSpan::default(),
+                    ..imp.clone()
+                })
+                .collect(),
+            ..Default::default()
+        })
     }
-    let prepared_modules: Vec<_> = modules
-        .iter()
-        .zip(prepared)
-        .map(|((name, source, _), mir)| (*name, *source, *mir))
-        .collect();
-    native_project_selection(&prepared_modules, &HashMap::new()).diagnostics
+
+    /// Whether the module declares generic bodies. An importer can make such a module call the
+    /// importer's own functions, so a project with one is selected as a whole
+    /// ([`native_prepared_diagnostics`]), not module by module.
+    pub fn has_generic_bodies(&self) -> bool {
+        has_generic_bodies(&self.0)
+    }
+}
+
+fn has_generic_bodies(mir: &MirProgram) -> bool {
+    let generic_fn = |f: &MirFn| !f.sig.generic_params.is_empty();
+    mir.functions.iter().any(generic_fn)
+        || mir.impls.iter().any(|imp| !imp.generic_params.is_empty())
 }
 
 /// Selects modules in dependency-first order. Generic bodies can be instantiated in an importer
@@ -102,23 +174,14 @@ struct ModuleSelection {
 
 fn native_project_selection(
     modules: &[(&str, &SourceFile, &MirProgram)],
-    dependency_exports: &HashMap<String, NativeExport>,
 ) -> NativeProjectSelection {
-    let has_generic_bodies = modules.iter().any(|(_, _, mir)| {
-        mir.functions
-            .iter()
-            .any(|function| !function.sig.generic_params.is_empty())
-            || mir
-                .impls
-                .iter()
-                .any(|implementation| !implementation.generic_params.is_empty())
-    });
+    let has_generic_bodies = modules.iter().any(|(_, _, mir)| has_generic_bodies(mir));
     let project: Vec<_> = modules.iter().map(|(name, _, mir)| (*name, *mir)).collect();
     let mut ids = (0..).map(FuncId::from_u32);
     let mut imported_fns = HashMap::new();
     let mut method_ids = HashMap::new();
     let mut fn_id_cache: HashMap<(usize, usize), FuncId> = HashMap::new();
-    let mut available = dependency_exports.clone();
+    let mut available: HashMap<String, NativeExport> = HashMap::new();
     let mut final_module_exports = Vec::new();
     let mut final_module_diagnostics = Vec::new();
     let mut final_diagnostics = Vec::new();
@@ -309,47 +372,29 @@ fn native_project_selection(
     }
 }
 
-/// Selects one module using cached exports from its dependency-first project prefix.
-/// Returns the current module's span-bearing diagnostics and span-free native exports separately.
+/// Selects the native bodies of `module` from what selection reads of the modules it reaches
+/// through `use`: their interfaces, dependencies first, and their native exports. Neither the
+/// module nor `dependencies` may have generic bodies
+/// ([`NativeInterface::has_generic_bodies`]). Returns the module's native exports, which hold no
+/// source positions, and the diagnostics of the bodies the host cannot compile.
 pub fn native_module_selection(
-    modules: &[(&str, &SourceFile, &MirProgram)],
+    dependencies: &[(&str, &NativeInterface)],
     dependency_exports: &HashMap<String, NativeExport>,
+    (name, source, mir): (&str, &SourceFile, &MirProgram),
 ) -> (HashMap<String, NativeExport>, Vec<Diagnostic>) {
-    if modules.iter().any(|(_, _, mir)| {
-        mir.functions
-            .iter()
-            .any(|function| !function.sig.generic_params.is_empty())
-            || mir
-                .impls
-                .iter()
-                .any(|implementation| !implementation.generic_params.is_empty())
-    }) {
-        let selection = native_project_selection(modules, dependency_exports);
-        return selection
-            .module_exports
-            .last()
-            .cloned()
-            .zip(selection.module_diagnostics.last().cloned())
-            .unwrap_or_default();
-    }
-    native_module_selection_once(modules, dependency_exports)
-}
-
-fn native_module_selection_once(
-    modules: &[(&str, &SourceFile, &MirProgram)],
-    dependency_exports: &HashMap<String, NativeExport>,
-) -> (HashMap<String, NativeExport>, Vec<Diagnostic>) {
-    let Some((name, source, mir)) = modules.last().copied() else {
-        return (HashMap::new(), Vec::new());
-    };
-    let project: Vec<_> = modules.iter().map(|(name, _, mir)| (*name, *mir)).collect();
-    let own = modules.len() - 1;
+    let project: Vec<(&str, &MirProgram)> = dependencies
+        .iter()
+        .map(|(name, interface)| (*name, &interface.0))
+        .chain([(name, mir)])
+        .collect();
+    debug_assert!(!project.iter().any(|(_, mir)| has_generic_bodies(mir)));
+    let own = project.len() - 1;
     let mut ids = (0..).map(FuncId::from_u32);
     let mut imported_fns = HashMap::new();
     let mut method_ids = HashMap::new();
     let mut own_fn_ids = Vec::with_capacity(mir.functions.len());
 
-    for (index, (module, _, program)) in modules.iter().enumerate() {
+    for (index, (module, program)) in project.iter().enumerate() {
         for (imp_idx, imp) in program.impls.iter().enumerate() {
             if imp.generic_params.is_empty() {
                 for (meth_idx, method) in imp.methods.iter().enumerate() {

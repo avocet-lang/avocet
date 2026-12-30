@@ -323,7 +323,9 @@ pub fn compute_24_00(x: i64, y: i64) -> i64
     reported_check_samples.sort_by(f64::total_cmp);
     let reported_check_ms = reported_check_samples[reported_check_samples.len() / 2];
     eprintln!(
-        "[MCP W7] 10k incremental avocet_check p50 wall={check_ms:.2}ms server={reported_check_ms:.2}ms"
+        "[MCP W7] 10k incremental avocet_check p50 wall={check_ms:.2}ms (range {:.2}-{:.2}ms) server={reported_check_ms:.2}ms",
+        check_samples[0],
+        check_samples[check_samples.len() - 1]
     );
     assert!(
         inc_slice["context_code"]

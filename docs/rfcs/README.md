@@ -18,7 +18,7 @@
 | [RFC-0012](0012-llvm-list-alias-metadata.md) | LLVM 리스트 헤더와 원소 저장소의 별칭 메타데이터 | Accepted | verified | 0.1.3 | [ADR-0012](../adr/0012-llvm-list-tbaa.md) · [LLVM 백엔드](../design/codegen/llvm.md) |
 | [RFC-0013](0013-sort-merge-element-moves.md) | `sort_by` 병합의 참조 카운트 없는 원소 이동 | Accepted | partial | 0.1.3 | [ADR-0013](../adr/0013-sort-merge-element-moves.md) · [설계](../design/mir/sort-merge-element-moves.md) |
 | [RFC-0014](0014-list-index-write-bounds.md) | 리스트 인덱스 쓰기의 범위 검사 | Accepted | verified | 0.1.3 | [ADR-0014](../adr/0014-list-index-write-bounds.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
-| [RFC-0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 네이티브 선택 분석 재사용 | Accepted | partial | 0.1.3 | [ADR-0015](../adr/0015-incremental-mcp-native-selection.md) · [설계](../design/tooling/incremental-native-selection.md) |
+| [RFC-0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 네이티브 선택 분석 재사용 | Accepted | complete | 0.1.3 | [ADR-0015](../adr/0015-incremental-mcp-native-selection.md) · [설계](../design/tooling/incremental-native-selection.md) |
 | [RFC-0016](0016-incremental-mcp-project-index.md) | 증분 MCP 프로젝트 인덱스 재구성 비용 줄이기 | Accepted | complete | 0.1.3 | [ADR-0016](../adr/0016-mcp-project-index-cache.md) · [설계](../design/tooling/incremental-project-index.md) |
 | [RFC-0017](0017-functional-iteration-and-early-termination.md) | 함수형 반복 연산과 조기 종료 | Draft | not-started | 미정 | [ADR-0017 검토안](../adr/0017-defer-lang-2-until-iteration-rfc-review.md) |
 | [RFC-0018](0018-common-iteration-design.md) | 반복 연산의 공통 설계 | Accepted | partial | 0.1.4 | [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
@@ -45,7 +45,6 @@
 | RFC-0003 | 호스트가 아닌 타깃과 `--emit-obj`의 LLVM 코드 생성 | [타깃 지원표](../reference/target-support.md#실행-방식) |
 | RFC-0005 | CUDA에서 PyTorch DLPack 왕복 검증 | [이기종 실행 구조](../architecture/heterogeneous-computing.md#현재-범위) |
 | RFC-0013 | WASM의 `sort_by` 지원, 취소되는 비교자의 메모리 검증, 전체 릴리스 비교 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
-| RFC-0015 | 전체 계산과의 차등 검증, Linux ASAN과 LSAN 검증 | [설계](../design/tooling/incremental-native-selection.md#implementation-status) |
 | RFC-0018 | 일반 어댑터의 콜백 분석과 융합 | [IterationPlan 설계](../design/mir/iteration-plan.md#implementation-status) |
 | RFC-0022 | WASM의 `f32`, `f64`, `u64` 문자열 변환 | [기술 부채](../roadmap/technical-debt.md) |
 | RFC-0024 | SSH와 TLS 검증, LSP와 MCP의 잠금 원인 진단, Windows CI 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#status) |

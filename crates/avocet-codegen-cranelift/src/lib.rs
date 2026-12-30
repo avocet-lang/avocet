@@ -34,8 +34,8 @@ pub use linker::{
 pub use support::ffi::FfiLinkOptions;
 pub use support::project::native_codegen_diagnostics as memory_coverage_diagnostics;
 pub use support::project::{
-    NativeSelection, native_codegen_diagnostics, native_codegen_diagnostics_prepared,
-    native_codegen_selection, native_module_selection,
+    NativeInterface, NativeSelection, native_codegen_diagnostics, native_codegen_selection,
+    native_module_selection, native_prepared_diagnostics,
 };
 
 use std::fmt::Write;

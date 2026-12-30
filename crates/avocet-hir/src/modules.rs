@@ -3,7 +3,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use avocet_diag::{ByteSpan, Diagnostic, Severity};
 
 use crate::const_eval::{const_literal, eval_consts};
-use crate::hir::{FnSig, HirConst, HirEnum, HirExprKind, HirProgram, HirStruct, HirTrait};
+use crate::hir::{
+    FnSig, HirConst, HirEnum, HirEnumVariantKind, HirExprKind, HirProgram, HirStruct, HirTrait,
+};
 use crate::ty::Ty;
 
 /// Exported method metadata attached to a type in a module.
@@ -232,22 +234,16 @@ impl ModuleExport {
                 c.span = z;
             }
             for (_, e) in self.enums.values_mut() {
-                e.span = z;
-                for v in &mut e.variants {
-                    v.span = z;
-                }
+                e.strip_spans();
             }
         }
         for (_, s) in self.structs.values_mut() {
             // `s.invariants` stay as they are: an importer checks them where it builds or
             // changes a record, and a violation names the clause by its span.
             if !keep_definitions {
-                s.span = z;
+                s.strip_spans();
             }
             for f in &mut s.fields {
-                if !keep_definitions {
-                    f.span = z;
-                }
                 // Importers only need to know that a default exists: they call the function
                 // the defining module exports for it.
                 if f.default.is_some() {
@@ -280,6 +276,39 @@ impl ModuleExport {
                 normalize_fn_sig_spans(&mut m.sig, keep_definitions);
             }
         }
+    }
+}
+
+impl HirStruct {
+    /// Clears the source positions of the declaration and its fields. The spans of its
+    /// invariants stay: a violation names the clause by them.
+    pub fn strip_spans(&mut self) {
+        self.span = ByteSpan::default();
+        for field in &mut self.fields {
+            field.span = ByteSpan::default();
+        }
+    }
+}
+
+impl HirEnum {
+    /// Clears the source positions of the declaration, its variants and their fields.
+    pub fn strip_spans(&mut self) {
+        self.span = ByteSpan::default();
+        for variant in &mut self.variants {
+            variant.span = ByteSpan::default();
+            if let HirEnumVariantKind::Struct(fields) = &mut variant.kind {
+                for field in fields {
+                    field.span = ByteSpan::default();
+                }
+            }
+        }
+    }
+}
+
+impl FnSig {
+    /// Clears the source positions of the declaration and its parameters.
+    pub fn strip_spans(&mut self) {
+        normalize_fn_sig_spans(self, false);
     }
 }
 

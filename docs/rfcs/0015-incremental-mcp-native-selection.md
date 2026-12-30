@@ -97,3 +97,11 @@ Salsa 입력 변경을 시작점으로 삼되, 입력 변경 자체만으로 모
 4. 안정 식별자가 모듈 처리 순서 및 파일 경로와 무관하고 정규 모듈·선언 이름에 따라 일관되는지 검사한다. 같은 이름의 서로 다른 모듈, 메서드의 대상 타입 및 특수화 타입 인자를 구별한다. 매 경우 MCP·LSP·CLI에서 같은 진단과 패치를 확인한다. 캐시 초기화, 동일 입력 재검사, 여러 번 수정, 오류가 있는 의존성, target/config 변경, 소스 위치가 이동한 변경에서도 오래된 요약·진단을 사용하지 않는다.
 5. 단독 반복 측정과 CI 전체 실행에서 Debug의 100ms, Release의 10ms 10k MCP gate를 통과한다. 10k 편집의 p50 및 샘플 범위를 보고서에 남기고, self-healing 첫 `avocet_check`의 10ms gate도 통과한다. `cargo test --release`에서만 통과하는 것으로는 Debug CI gate를 완료 처리하지 않는다.
 6. 전체 `native_codegen_diagnostics` 결과와 네이티브 지원 진단 회귀, strict allocation audit 및 CI의 Linux ASAN/LSAN을 통과한다. 성능 측정 중 계측 출력은 기본 실행에 포함하지 않는다.
+
+## Implementation Notes
+
+2026-12-30에 구현과 검증을 마쳤다. 현재 구조는 [설계 문서](../design/tooling/incremental-native-selection.md)에, 항목별 결과는 [검증 보고서](../reports/release-validation/rfc-0015-incremental-native-selection.md)에 있다. 구현하면서 제안과 달라진 점은 다음과 같다.
+
+- **진단이 바뀌는 경우가 있다.** 차등 검증에서 MCP와 LSP가 다른 모듈의 제네릭 함수와 소유 매개변수를 쓰는 올바른 프로그램을 `E4017`로 거부하는 결함이 드러났다. MIR 하강을 CLI의 프로젝트 빌드와 같게 고쳤으므로 이런 입력의 진단은 바뀐다.
+- **불일치 폴백이 없다.** 필요한 관계를 모두 Salsa 질의로 표현해, 요약이 없거나 순서가 어긋난 상태가 생기지 않는다. 전체 계산은 제네릭 본문이 있는 프로그램의 선택과 테스트의 비교 기준으로 쓴다.
+- **Cranelift target은 입력이 아니다.** 검사는 항상 호스트를 대상으로 하므로 세션 안에서 바뀌지 않는다.

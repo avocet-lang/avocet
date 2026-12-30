@@ -16,7 +16,7 @@ use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 
 /// Mid-level IR program ready for MVS verification and backend code generation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirProgram {
     pub imports: Vec<HirUse>,
     pub consts: Vec<HirConst>,

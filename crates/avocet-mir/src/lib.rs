@@ -49,7 +49,9 @@ pub use capture_table::capture_table;
 pub use cfg::*;
 pub use contracts::{ClauseFn, MirContract};
 pub use control_flow::{ControlFlow, ControlFlowCache};
-pub use cross_module::{CrossModuleGenerics, GenericInstance};
+pub use cross_module::{
+    CrossModuleGenerics, GenericInstance, ImportedModes, MAX_GENERIC_ROUNDS, export_param_modes,
+};
 pub use dominators::Dominators;
 pub use escape::{
     MAX_STACK_LIST_ELEMS, RELEASE_MAX_STACK_LIST_ELEMS, run_escape_analysis_pass,
@@ -127,7 +129,7 @@ struct LoweredMir {
 fn lower_with_imports(
     source: &SourceFile,
     hir: &HirProgram,
-    imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
+    imported_modes: &ImportedModes,
     for_codegen: bool,
     generics: &CrossModuleGenerics,
     imported_kernels: &ImportedKernelFns,
@@ -311,7 +313,7 @@ pub fn lower_and_check_for_codegen(source: &SourceFile, hir: &HirProgram) -> Mir
 pub fn lower_module_for_codegen(
     source: &SourceFile,
     hir: &HirProgram,
-    imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
+    imported_modes: &ImportedModes,
 ) -> MirResult {
     lower_module_with_generics(source, hir, imported_modes, &CrossModuleGenerics::default()).0
 }
@@ -339,7 +341,7 @@ pub fn lower_and_check_with_kernels(
 pub fn lower_module_with_generics(
     source: &SourceFile,
     hir: &HirProgram,
-    imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
+    imported_modes: &ImportedModes,
     generics: &CrossModuleGenerics,
 ) -> (MirResult, Vec<GenericInstance>) {
     lower_module_with_generics_and_kernels(
@@ -356,7 +358,7 @@ pub fn lower_module_with_generics(
 pub fn lower_module_with_generics_and_kernels(
     source: &SourceFile,
     hir: &HirProgram,
-    imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
+    imported_modes: &ImportedModes,
     generics: &CrossModuleGenerics,
     imported_kernels: &ImportedKernelFns,
 ) -> (MirResult, Vec<GenericInstance>) {
