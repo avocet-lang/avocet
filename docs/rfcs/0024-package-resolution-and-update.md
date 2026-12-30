@@ -3,7 +3,18 @@
 - **상태:** Accepted
 - **작성일:** 2026-12-22
 - **관련 구성 요소:** `avocet-pkg`, CLI, 컴파일러, LSP, MCP
-- **관련 문서:** [패키지 관리자 설계](../design/tooling/package-manager.md), [매니페스트 표준](../spec/package-manifest.ko.md), [패키지 CLI 안내](../guides/avocet-pkg.md)
+- **관련 문서:** [패키지 관리자 설계](../design/tooling/package-manager.md), [매니페스트 표준](../spec/package-manifest.ko.md), [패키지 CLI 안내](../guides/avocet-pkg.md), [RFC-0032](0032-tag-based-git-dependencies.md)
+
+> **일부 대체됨 (2026-12-30):** [RFC-0032](0032-tag-based-git-dependencies.md)가 아래 내용을 바꿨다. 본문은 승인 당시의 기록으로 남기며, 다른 부분은 RFC-0032가 우선한다. 표에 없는 내용은 그대로 유효하다.
+>
+> | 이 문서의 내용 | 지금의 규칙 |
+> | --- | --- |
+> | `branch`, `rev`, 기본 브랜치의 사용과 갱신. 기존 매니페스트 문법 유지 | [선언](0032-tag-based-git-dependencies.md#선언), [태그 형식](0032-tag-based-git-dependencies.md#태그-형식) |
+> | `pkg update`가 고르는 커밋, 옮겨진 태그의 처리, 갱신 결과의 표시 | [명령별 동작](0032-tag-based-git-dependencies.md#명령별-동작) |
+> | lock v2의 형식과 v1의 이행 | [잠금 파일](0032-tag-based-git-dependencies.md#잠금-파일), [잠금 파일 이행](0032-tag-based-git-dependencies.md#잠금-파일-이행) |
+> | `repositories/`와 커밋별 스냅샷 경로 | [캐시 구조](0032-tag-based-git-dependencies.md#캐시-구조) |
+> | 스냅샷을 Git 원본과 대조하는 검증, LSP와 MCP의 스냅샷 검증 | [스냅샷 확인](0032-tag-based-git-dependencies.md#스냅샷-확인) |
+> | 이전 커밋과 새 커밋의 스냅샷 공존, 잠금 없이 스냅샷을 읽는 빌드 | [스냅샷 교체](0032-tag-based-git-dependencies.md#스냅샷-교체) |
 
 ## Summary
 

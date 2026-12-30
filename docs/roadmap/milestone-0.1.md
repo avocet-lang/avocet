@@ -156,7 +156,7 @@
 | TOOL-2 | 0.1.8 | 작은 파일의 Debug 빌드 링크 시간이 150 ms 이하가 되도록 개선한다. |
 | TOOL-3 | 0.1.8 | 일반 CI에서 배포 패키지 스모크 검사를 수행한다. |
 | TOOL-5 | 0.1.8 | Rust가 없거나 다른 `rustc` 버전이어도 Windows 패키지로 네이티브 빌드가 된다. |
-| PKG-1 | 0.1.8 | RFC-0024의 lock v2·공통 resolver·일반 CLI lock 조정 계약을 구현한다. 유효한 잠금 SHA를 빌드 중 최신화하지 않고 `--locked`, `--offline`, `--frozen`의 조합과 실패를 회귀 검증한다. Git 의존성이 있어도 `--frozen`이 유효한 lockfile을 받아들이고 `--offline`이 체크섬을 바꾸지 않는다. |
+| PKG-1 | 0.1.8 | RFC-0024의 잠금 파일 기반 공통 resolver와 일반 CLI lock 조정 계약을 구현한다. 잠금 파일 형식과 Git 참조는 `PKG-11`을 따른다. 유효한 잠금 SHA를 빌드 중 최신화하지 않고 `--locked`, `--offline`, `--frozen`의 조합과 실패를 회귀 검증한다. Git 의존성이 있어도 `--frozen`이 유효한 lockfile을 받아들이고 `--offline`이 체크섬을 바꾸지 않는다. |
 | PKG-2 | 0.1.8 | Git source digest와 실제 immutable snapshot을 각각 검증한다. 프로세스 간 workspace lock, journal 영속성, 원자 교체 및 강제 종료 복구가 기존 또는 새 lock pair를 보존하고, 사용 중 snapshot은 변경·삭제되지 않는다. |
 | PKG-3 | 0.1.8 | 전체·선택 업데이트가 최소 변경 규칙, 동일 저장소/ref 후보 SHA 고정, dry-run 불변 및 명확한 업데이트 결과 보고를 만족한다. `pkg add/remove/tree`의 정상 오류와 중단 복구를 검증한다. |
 | PKG-4 | 0.1.8 | LSP/MCP는 lock/cache만 읽으며 lock 누락·오래됨·cache miss에서 미확정 외부 의존성을 선택하지 않고 제한 분석 및 진단을 제공한다. 진단은 세 원인을 구분하고 해결 명령을 안내한다. |

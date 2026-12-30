@@ -12,7 +12,7 @@
 3. 원격 태그가 다른 커밋으로 옮겨져도 빌드는 잠긴 커밋을 쓴다. `avocet pkg update <NAME>`을 실행했을 때만 새 커밋을 받아들인다.
 4. `.avocet/deps/repositories/`를 없앤다. 소스는 `.avocet/deps/snapshots/<이름>@<태그>/`에 두고, 출처와 커밋은 `.avocet/deps/metadata/`에 기록한다.
 
-[RFC-0024](0024-package-resolution-and-update.md)의 Git 참조 정책, 캐시 구조, 소스 검증 방법을 바꾼다. 잠금 우선 해석, 매니페스트와 잠금 파일의 트랜잭션, Git 보안 정책은 그대로 둔다.
+[RFC-0024](0024-package-resolution-and-update.md)의 Git 참조와 갱신 정책, 잠금 파일 형식, 캐시 구조, 소스 검증 방법, 스냅샷의 수명 규칙을 바꾼다. 대체한 부분은 RFC-0024의 첫머리에 표시했다. 잠금 우선 해석, 매니페스트와 잠금 파일의 트랜잭션, Git 보안 정책은 그대로 둔다.
 
 ## Motivation
 
