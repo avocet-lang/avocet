@@ -100,4 +100,4 @@ fn main() {{
 - 런타임에 `avocet_cow_layout`을 추가했다. 관리 참조의 바이트 오프셋 표를 받으므로 필드 수와 크기에 제한이 없다. LLVM IR과 MLIR `llvm` 방언 출력이 이 표를 모듈 상수로 내보내고, 지원 판정이 `rc_offsets`를 허용한다. 64워드 이하는 기존 마스크 경로를 그대로 쓴다. 설계는 [쓰기 시 복사](../../design/memory/copy-on-write.md#레코드와-튜플의-복사-함수)에 있다.
 - `avocet_cow_record`와 `avocet_cow_bytes`는 복사 중 다른 스레드의 소유자가 원본을 놓으면 원본을 해제하지 않아 누수되었다. 세 함수가 한 구현을 쓰게 하고 마지막 참조이면 원본을 해제한다.
 - 회귀 테스트는 `records_and_tuples_of_more_than_64_words_are_copied_on_every_backend`, `wide_records_are_copied_by_their_heap_field_offsets`, `rt_copy_on_write_tests`, `rt_pin_release_tests`와 `alloc.rs`의 단위 테스트다. 누수 수정을 되돌리면 단위 테스트와 스레드 테스트가 실패한다.
-- 남은 제한: `avocet_cow_list`에도 같은 누수가 있다. [리스트 누수 hotfix](../2026-12-30-shared-list-cow-leak.md)에서 다룬다. MLIR 방언 출력은 `mlir-opt`가 없어 로컬에서 검증하지 못했다.
+- 남은 제한: `avocet_cow_list`에도 같은 누수가 있다. [리스트 누수 hotfix](2026-12-30-shared-list-cow-leak.md)에서 다룬다. MLIR 방언 출력은 `mlir-opt`가 없어 로컬에서 검증하지 못했다.

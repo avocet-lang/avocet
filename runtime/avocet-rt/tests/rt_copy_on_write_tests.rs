@@ -11,8 +11,8 @@ use avocet_rt::{
     ARENA_OK, ValueDescriptorV1, avocet_alloc, avocet_arena_cow_owned_v1, avocet_arena_drop,
     avocet_arena_insert_owned_v1, avocet_arena_len, avocet_arena_new_v1, avocet_cow_layout,
     avocet_cow_list, avocet_cow_record, avocet_drop, avocet_drop_with_dtor, avocet_dup,
-    avocet_header_raw, avocet_is_unique, avocet_list_drop, avocet_list_get, avocet_list_len,
-    avocet_list_new, avocet_list_push, avocet_promote_atomic,
+    avocet_header_raw, avocet_is_unique, avocet_list_drop, avocet_list_drop_boxed, avocet_list_get,
+    avocet_list_len, avocet_list_new, avocet_list_push, avocet_promote_atomic,
 };
 
 #[test]
@@ -235,5 +235,58 @@ fn a_record_released_by_another_thread_during_the_copy_is_not_leaked() {
     assert_eq!(
         failures, 0,
         "a leaked original keeps references to its children"
+    );
+}
+
+/// As above for a list: whoever releases last frees the original with its buffer, and its
+/// elements stay with the copy.
+#[test]
+fn a_list_released_by_another_thread_during_the_copy_is_not_leaked() {
+    const ROUNDS: usize = 20_000;
+    let mut failures = 0;
+    let shared = AtomicPtr::new(std::ptr::null_mut::<u8>());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 0..ROUNDS {
+                let list = loop {
+                    let list = shared.load(Ordering::Acquire);
+                    if !list.is_null() {
+                        break list;
+                    }
+                    std::thread::yield_now();
+                };
+                // Reach a different point of the copy in each round.
+                for _ in 0..round % 64 {
+                    std::hint::spin_loop();
+                }
+                unsafe { avocet_list_drop_boxed(list, 8, None) };
+                shared.store(std::ptr::null_mut(), Ordering::Release);
+            }
+        });
+        for _ in 0..ROUNDS {
+            unsafe {
+                let elem = avocet_alloc(8, 8);
+                let list = avocet_list_new(0);
+                avocet_list_push(list, elem as i64);
+                avocet_dup(elem);
+                avocet_promote_atomic(elem);
+                avocet_promote_atomic(list);
+                avocet_dup(list);
+                shared.store(list, Ordering::Release);
+                let copy = avocet_cow_list(list, 1);
+                while !shared.load(Ordering::Acquire).is_null() {
+                    std::thread::yield_now();
+                }
+                // Our own reference and that of the one list left. A failure is reported
+                // after both threads end, as the other one waits for the next list.
+                let sole_owner = avocet_is_unique(copy) && !avocet_drop(elem, 8, 8);
+                failures += usize::from(!sole_owner || !avocet_drop(elem, 8, 8));
+                avocet_list_drop(copy);
+            }
+        }
+    });
+    assert_eq!(
+        failures, 0,
+        "a leaked original keeps references to its elements"
     );
 }
