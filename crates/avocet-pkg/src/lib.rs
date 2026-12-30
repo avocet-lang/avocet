@@ -23,9 +23,14 @@ mod native;
 mod snapshot;
 mod version_tag;
 
-use file_lock::FileLock;
+pub use file_lock::FileLock;
 use git_dependency::{GitDependencies, GitSource, lock_source};
-pub use native::{NativeItem, NativePlan, NativeSpec, NativeTable, TargetOs};
+use native::{BUILD_TABLE, NativeBuildDraft};
+pub use native::{
+    BuiltLibrary, CStandard, NativeBuildSpec, NativeBuildUnit, NativeItem, NativeLanguage,
+    NativeLibraryKind, NativePlan, NativeSourceId, NativeSpec, NativeTable, TargetOs,
+    lexical_normalize, shared_library_file_name,
+};
 use snapshot::{SnapshotCache, StagedSnapshot};
 pub use snapshot::{SnapshotGuards, SnapshotUse};
 use version_tag::validate_tag;
@@ -218,6 +223,13 @@ pub struct PackageUpdate {
     pub new_tag: Option<String>,
     pub old_rev: Option<String>,
     pub new_rev: Option<String>,
+}
+
+impl ResolvedPackage {
+    /// The directory of the package's manifest.
+    pub fn root(&self) -> &Path {
+        self.manifest_path.parent().unwrap_or(Path::new("."))
+    }
 }
 
 impl ResolvedWorkspace {
@@ -719,7 +731,7 @@ impl Lockfile {
         let mut packages: Vec<LockedPackage> = Vec::new();
         let mut current: Option<LockedPackage> = None;
 
-        for (line_no, raw) in logical_toml_lines(input).into_iter().enumerate() {
+        for (line_no, raw) in logical_toml_lines(input) {
             let line = raw.trim();
             if line.is_empty() {
                 continue;
@@ -740,9 +752,8 @@ impl Lockfile {
                 });
                 continue;
             }
-            let (key, val_raw) = split_key_value(line).ok_or_else(|| {
-                format!("Avocet.lock line {}: expected `key = value`", line_no + 1)
-            })?;
+            let (key, val_raw) = split_key_value(line)
+                .ok_or_else(|| format!("Avocet.lock line {line_no}: expected `key = value`"))?;
             if let Some(pkg) = &mut current {
                 match key {
                     "name" => pkg.name = parse_toml_string(val_raw)?,
@@ -757,17 +768,13 @@ impl Lockfile {
                     "dependencies" => pkg.dependencies = parse_toml_string_array(val_raw)?,
                     other => {
                         return Err(format!(
-                            "Avocet.lock line {}: unknown package field '{other}'",
-                            line_no + 1
+                            "Avocet.lock line {line_no}: unknown package field '{other}'"
                         ));
                     }
                 }
             } else if key == "lockfile_version" {
                 lockfile_version = val_raw.trim().parse::<u32>().map_err(|_| {
-                    format!(
-                        "Avocet.lock line {}: invalid lockfile_version '{val_raw}'",
-                        line_no + 1
-                    )
+                    format!("Avocet.lock line {line_no}: invalid lockfile_version '{val_raw}'")
                 })?;
             }
         }
@@ -799,19 +806,33 @@ impl Manifest {
             Dependencies,
             DependencySubtable(String),
             Native(Option<TargetOs>),
+            NativeBuild,
         }
 
         let mut manifest = Manifest::default();
         let mut section = Section::Root;
+        // The `[[native.build]]` item being read.
+        let mut build: Option<NativeBuildDraft> = None;
 
-        for (idx, raw) in logical_toml_lines(input).into_iter().enumerate() {
+        for (line_no, raw) in logical_toml_lines(input) {
             let line = raw.trim();
             if line.is_empty() {
                 continue;
             }
             if line.starts_with('[') && line.ends_with(']') {
+                if let Some(done) = build.take() {
+                    done.finish(&mut manifest.native.builds)?;
+                }
                 let header = line[1..line.len() - 1].trim();
                 section = match header {
+                    h if h
+                        .strip_prefix('[')
+                        .and_then(|h| h.strip_suffix(']'))
+                        .is_some_and(|h| h.trim() == "native.build") =>
+                    {
+                        build = Some(NativeBuildDraft::new(line_no));
+                        Section::NativeBuild
+                    }
                     "package" => {
                         manifest.package.get_or_insert_with(PackageMeta::default);
                         Section::Package
@@ -826,7 +847,7 @@ impl Manifest {
                     h if h.starts_with("dependencies.") => {
                         let dep_name = h.trim_start_matches("dependencies.").trim().to_string();
                         if dep_name.is_empty() {
-                            return Err(format!("line {}: empty dependency table name", idx + 1));
+                            return Err(format!("line {line_no}: empty dependency table name"));
                         }
                         manifest.dependencies.entry(dep_name.clone()).or_default();
                         Section::DependencySubtable(dep_name)
@@ -834,24 +855,23 @@ impl Manifest {
                     h if NativeSpec::section(h).is_some() => {
                         let os = NativeSpec::section(h)
                             .unwrap()
-                            .map_err(|e| format!("line {}: {e}", idx + 1))?;
+                            .map_err(|e| format!("line {line_no}: {e}"))?;
                         Section::Native(os)
                     }
                     other => {
-                        return Err(format!("line {}: unsupported section '[{other}]'", idx + 1));
+                        return Err(format!("line {line_no}: unsupported section '[{other}]'"));
                     }
                 };
                 continue;
             }
 
             let (key, val_raw) = split_key_value(line)
-                .ok_or_else(|| format!("line {}: expected `key = value`", idx + 1))?;
+                .ok_or_else(|| format!("line {line_no}: expected `key = value`"))?;
 
             match &section {
                 Section::Root => {
                     return Err(format!(
-                        "line {}: unexpected top-level key '{key}' outside a section",
-                        idx + 1
+                        "line {line_no}: unexpected top-level key '{key}' outside a section"
                     ));
                 }
                 Section::Package => {
@@ -863,10 +883,7 @@ impl Manifest {
                         "entry" => pkg.entry = Some(parse_toml_string(val_raw)?),
                         "exports" => pkg.exports = parse_toml_string_array(val_raw)?,
                         other => {
-                            return Err(format!(
-                                "line {}: unknown [package] key '{other}'",
-                                idx + 1
-                            ));
+                            return Err(format!("line {line_no}: unknown [package] key '{other}'"));
                         }
                     }
                 }
@@ -881,8 +898,7 @@ impl Manifest {
                         }
                         other => {
                             return Err(format!(
-                                "line {}: unknown [workspace] key '{other}'",
-                                idx + 1
+                                "line {line_no}: unknown [workspace] key '{other}'"
                             ));
                         }
                     }
@@ -904,9 +920,17 @@ impl Manifest {
                         .native
                         .table_mut(*os)
                         .apply(&table, key, val_raw)
-                        .map_err(|e| format!("line {}: {e}", idx + 1))?;
+                        .map_err(|e| format!("line {line_no}: {e}"))?;
+                }
+                Section::NativeBuild => {
+                    let item = build.as_mut().expect("the section starts an item");
+                    item.apply(key, val_raw)
+                        .map_err(|e| format!("line {line_no}: {e}"))?;
                 }
             }
+        }
+        if let Some(done) = build {
+            done.finish(&mut manifest.native.builds)?;
         }
 
         if let Some(pkg) = &manifest.package
@@ -924,9 +948,14 @@ impl Manifest {
             }
         }
         if manifest.package.is_none() && !manifest.native.is_empty() {
-            return Err(
-                "[native] describes a package and requires a `[package]` section".to_string(),
-            );
+            let table = if manifest.native.builds.is_empty() {
+                "[native]"
+            } else {
+                BUILD_TABLE
+            };
+            return Err(format!(
+                "{table} describes a package and requires a `[package]` section"
+            ));
         }
         if manifest.package.is_none() && manifest.workspace.is_none() {
             return Err("manifest must define `[package]` and/or `[workspace]`".to_string());
@@ -1193,7 +1222,7 @@ pub fn resolve_local_registry_package(
     let mut indexed_version = None;
     let mut expected_checksum = None;
     let mut package_rel = None;
-    for line in logical_toml_lines(&index) {
+    for (_, line) in logical_toml_lines(&index) {
         let Some((key, raw)) = split_key_value(&line) else {
             continue;
         };
@@ -2476,19 +2505,23 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
-/// Joins multi-line `[...]` and `{...}` TOML values into single logical lines.
-fn logical_toml_lines(input: &str) -> Vec<String> {
+/// Joins multi-line `[...]` and `{...}` TOML values into single logical lines, each with the
+/// number of its first line. Blank and comment lines are left out.
+fn logical_toml_lines(input: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
+    let mut start = 0;
     let mut acc = String::new();
     let mut bracket_depth: i32 = 0;
     let mut brace_depth: i32 = 0;
 
-    for raw in input.lines() {
+    for (idx, raw) in input.lines().enumerate() {
         let cleaned = strip_toml_comment(raw).trim();
         if cleaned.is_empty() && bracket_depth == 0 && brace_depth == 0 {
             continue;
         }
-        if !acc.is_empty() {
+        if acc.is_empty() {
+            start = idx + 1;
+        } else {
             acc.push(' ');
         }
         acc.push_str(cleaned);
@@ -2519,12 +2552,12 @@ fn logical_toml_lines(input: &str) -> Vec<String> {
         if bracket_depth <= 0 && brace_depth <= 0 {
             bracket_depth = 0;
             brace_depth = 0;
-            out.push(std::mem::take(&mut acc));
+            out.push((start, std::mem::take(&mut acc)));
         }
     }
 
     if !acc.is_empty() {
-        out.push(acc);
+        out.push((start, acc));
     }
     out
 }

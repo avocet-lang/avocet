@@ -126,13 +126,13 @@ avocet test --error-format ai-json
 | --- | --- |
 | 0 | 실행한 테스트가 모두 통과함(실행한 테스트가 없을 때 포함) |
 | 1 | 실패한 테스트가 있음, 또는 테스트 밖의 컴파일 오류로 실행하지 못함 |
-| 2 | 파일·매니페스트 오류, 없는 `--package`, JIT 컴파일이나 네이티브 라이브러리 로드 실패 |
+| 2 | 파일·매니페스트 오류, 없는 `--package`, C 소스 빌드 실패, JIT 컴파일이나 네이티브 라이브러리 로드 실패 |
 
 ## 네이티브 라이브러리를 쓰는 테스트
 
 `use c`로 C 라이브러리를 호출하는 코드도 테스트할 수 있습니다. JIT는 실행 중에 라이브러리를 읽으므로 라이브러리 위치를 알아야 합니다.
 
-- 패키지: 매니페스트의 [`[native]`](../spec/package-manifest.ko.md#5-native)에 `libs`, `lib-dirs`, `runtime-files`를 선언합니다. 의존 패키지의 설정도 자동으로 모입니다.
+- 패키지: 매니페스트의 [`[native]`](../spec/package-manifest.ko.md#5-native)에 `libs`, `lib-dirs`, `runtime-files`를 선언합니다. 의존 패키지의 설정도 자동으로 모입니다. [`[[native.build]]`](avocet-build.md#c-소스-빌드)에 선언한 C 소스는 테스트 전에 자동으로 빌드합니다.
 - 단일 파일: `-I <DIR>`, `-l <LIB>`, `-L <DIR>`을 줍니다.
 
 ```sh

@@ -57,6 +57,8 @@ Copy-Item -LiteralPath @('.\avocet.exe', '.\avocet-runtime') -Destination $avoce
 
 Windows에서 Avocet 소스를 네이티브 실행 파일로 만드는 계정에는 PATH에서 접근할 수 있는 `rustc`와 MSVC 링커 및 SDK가 필요합니다. `avocet-runtime\rustc-version.txt`의 Rust 컴파일러와 일치하는 툴체인을 사용하세요. 런타임을 별도 위치에 보관하려면 `AVOCET_RT_DIR`에 해당 디렉터리의 절대 경로를 지정합니다. 설치를 업데이트할 때는 같은 빌드에서 나온 CLI와 런타임을 함께 교체합니다.
 
+C 소스가 있는 패키지를 쓰려면 Visual Studio 2019 16.8 이상의 C++ 도구와 Windows SDK도 필요합니다. 만든 프로그램을 다른 PC에 배포하는 방법은 [C 소스 빌드](avocet-build.md#c-소스-빌드)에 있습니다.
+
 ## Linux 및 macOS에서 소스 빌드
 
 안정판 Rust와 Cargo, 호스트의 C 컴파일러와 링커를 준비합니다. macOS에서는 Xcode Command Line Tools가 해당 도구를 제공합니다. 저장소 루트에서 실행하세요.

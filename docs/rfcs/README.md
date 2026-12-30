@@ -32,7 +32,7 @@
 | [RFC-0026](0026-avocet-stdlib-and-builtin-bindings.md) | Avocet 표준 라이브러리와 내장 구현 연결 | Draft | not-started | 미정 | 없음 |
 | [RFC-0027](0027-pool64.md) | Compact Pool과 `Pool64<T>` 도입 | Draft | not-started | 미정 | 없음 |
 | [RFC-0028](0028-struct-field-visibility.md) | 구조체 필드의 공개 범위 | Accepted | verified | 0.1.8 | [ADR-0031](../adr/0031-struct-field-visibility.md) · [설계](../design/frontend/struct-field-visibility.md) |
-| [RFC-0029](0029-native-build-support.md) | 패키지의 C 소스 빌드 | Accepted | not-started | 0.1.8 | [ADR-0027](../adr/0027-declarative-native-builds.md) · [설계](../design/tooling/native-build.md) |
+| [RFC-0029](0029-native-build-support.md) | 패키지의 C 소스 빌드 | Accepted | partial | 0.1.8 | [ADR-0027](../adr/0027-declarative-native-builds.md) · [설계](../design/tooling/native-build.md) |
 | [RFC-0030](0030-contract-clause-calls.md) | 계약식에서 허용할 호출 | Accepted | complete | 0.1.8 | [ADR-0028](../adr/0028-contract-clause-calls.md) |
 | [RFC-0031](0031-native-tensor-abi.md) | 패키지 C 커널의 텐서 접근과 런타임 함수 테이블 | Proposed | not-started | 0.1.9 | 없음 |
 | [RFC-0032](0032-tag-based-git-dependencies.md) | 태그 기반 Git 의존성과 패키지 캐시 단순화 | Accepted | partial | 0.1.8 | [ADR-0034](../adr/0034-tag-based-git-dependencies.md) · [설계](../design/tooling/package-manager.md#git-의존성) |
@@ -48,7 +48,8 @@
 | RFC-0013 | WASM의 `sort_by` 지원, 취소되는 비교자의 메모리 검증, 전체 릴리스 비교 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
 | RFC-0022 | `avocet run`과 네이티브·WASM 실행 파일의 수치 트랩 메시지에 소스 위치 표시 | [hotfix](../hotfix/2026-12-30-numeric-trap-source-location.md) |
 | RFC-0024 | SSH와 TLS 검증, LSP와 MCP의 잠금 원인 진단, Windows CI 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#status) |
-| RFC-0032 | macOS 확인, `todo`에서 C 소스를 빌드한 뒤의 스냅샷 확인(RFC-0029 필요) | [0.1.8 일정](../roadmap/schedule-0.1.8.md#018-w14--태그-기반-git-의존성-pkg-11) |
+| RFC-0029 | `terminal`과 `todo`의 두 플랫폼 실행과 측정 보고서, macOS의 오류 확인. 2·3단계(정적 라이브러리, C++, macOS)는 일정 없음 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#018-w22--terminal-이전과-릴리스-검증-pkg-10) |
+| RFC-0032 | macOS 확인, `todo`에서 C 소스를 빌드한 뒤의 스냅샷 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#018-w14--태그-기반-git-의존성-pkg-11) |
 
 ## 작성
 

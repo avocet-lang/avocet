@@ -15,13 +15,13 @@ pub(crate) enum LockMode {
 
 /// A held lock, released on drop.
 #[derive(Debug)]
-pub(crate) struct FileLock {
+pub struct FileLock {
     file: fs::File,
 }
 
 impl FileLock {
     /// Creates the file if needed and waits for an exclusive lock as long as it takes.
-    pub(crate) fn wait_exclusive(path: &Path) -> io::Result<Self> {
+    pub fn wait_exclusive(path: &Path) -> io::Result<Self> {
         let file = create(path)?;
         lock(&file, LockMode::Exclusive, true)?;
         Ok(Self { file })

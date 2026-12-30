@@ -31,11 +31,13 @@ avocet-rt.workspace = true
 clap.workspace = true
 pulldown-cmark.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0.12"
 
 [dev-dependencies]
+libloading.workspace = true
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
 proptest.workspace = true
 

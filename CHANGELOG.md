@@ -5,10 +5,11 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [0.1.8] - Unreleased
 
-Release 0.1.8 allows function calls in contract clauses, checks the contracts of trait methods and every change of a record with an `invariant`, and fixes many programs that `check` or a backend rejected or compiled wrongly. The compact language specification is `v0.4.23`.
+Release 0.1.8 builds the C sources of packages, selects Git dependencies by release tag, allows function calls in contract clauses, checks the contracts of trait methods and every change of a record with an `invariant`, and fixes many programs that `check` or a backend rejected or compiled wrongly. The compact language specification is `v0.4.23`.
 
 ### Added
 
+- **C sources in packages ([RFC-0029](docs/rfcs/0029-native-build-support.md)).** A package declares C sources in `[[native.build]]` of `Avocet.toml`, and `avocet build`, `run` and `test` compile them into a shared library and link it, also in Git dependencies. This needs Visual Studio 2019 16.8 or later on Windows, or GCC or Clang on Linux; macOS, cross-compilation, C++ and static libraries are not supported yet. Unchanged sources are not compiled again. Earlier releases reject a manifest with this table. See the [build guide](docs/guides/avocet-build.md#c-소스-빌드).
 - **Function calls in contract clauses ([RFC-0030](docs/rfcs/0030-contract-clause-calls.md)).** `requires` and `ensures` can call built-in operations and functions without side effects, such as `requires s.starts_with("a")` or `requires positive(n)`, with the same result on every backend. Such clauses passed `check` and then failed to build. Indexing, bitwise operators, `??`, `if`, `match`, enum values with a payload and string interpolation also work. A call that is not allowed reports `E4030` at the call and at its cause.
 - **`return` in closures passed to built-in methods ([RFC-0017](docs/rfcs/0017-functional-iteration-and-early-termination.md)).** A `return` in a closure written inline in `map`, `filter`, `count`, `fold`, `find`, `any`, `all`, `sort_by` or `map_err` ends that call of the closure, as it does in a closure value. It was `E4015`; `?` still is.
 - **Text of every number type in WebAssembly.** `f32`, `f64` and `u64` values can be printed, interpolated and converted with `to_str`, and `to_fixed` works, with the same text as on native targets. These were build errors. A format spec such as `"{x:.2}"` is still `E4017`.
@@ -33,6 +34,9 @@ Release 0.1.8 allows function calls in contract clauses, checks the contracts of
 
 ### Fixed
 
+- **Line numbers of manifest and lockfile errors.** Errors in `Avocet.toml` and `Avocet.lock` name the right line in files with comments or blank lines, which were not counted.
+- **Rebuilds while the program runs.** On Linux and macOS, `avocet build` replaces a library beside the executable instead of overwriting it, which could crash a program that was using it.
+- **Choice of Visual Studio tools for static libraries.** Avocet finds `lib.exe` with the installed Visual Studio's default tools instead of comparing version folders as text.
 - **Numeric trap locations.** Runtime messages for `E3020`, `E3021`, `E3024` and `E3025` include the source line and column; shift errors point to the operator.
 
 - **Duration units in workspaces.** A workspace module that calls `time.sec`, `time.ms`, `time.us` or `time.ns` links again. Debug and Release builds failed with an unresolved `avocet_mod_..._fn_ns` symbol.

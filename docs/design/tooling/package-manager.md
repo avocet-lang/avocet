@@ -90,7 +90,7 @@ related: [RFC-0024, RFC-0032, ADR-0034, DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOO
 3. 의존하는 패키지를 의존 대상보다 앞에 두고, 중복은 처음 위치만 남긴다.
 4. CLI의 `-I`, `-l`, `-L`을 뒤에 붙인다. 같은 이름은 CLI가 우선한다.
 
-`run`과 `test`는 모은 라이브러리 경로를 실행할 때의 탐색 경로에 추가한다. `build`는 `runtime-files`를 산출물 옆에 복사하고, 이름이 같고 내용이 다른 파일이 있으면 오류로 끝낸다.
+`run`과 `test`는 모은 라이브러리 경로를 실행할 때의 탐색 경로에 추가한다. `build`는 `runtime-files`를 산출물 옆에 복사하고, 이름이 같고 내용이 다른 파일이 있으면 오류로 끝낸다. `[[native.build]]`의 파싱과 경로 검증도 이 크레이트가 맡지만 컴파일러는 실행하지 않는다. C 소스의 빌드는 [네이티브 빌드](native-build.md)에 있다.
 
 ## Testing and Verification
 
@@ -115,4 +115,4 @@ related: [RFC-0024, RFC-0032, ADR-0034, DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOO
 
 ## Related Documents
 
-[네이티브 빌드(미구현)](native-build.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md) · [다중 파일 모듈의 설계 비교](../../archive/historical-plans/multi-file-package-modules-plan.md)
+[네이티브 빌드](native-build.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md) · [다중 파일 모듈의 설계 비교](../../archive/historical-plans/multi-file-package-modules-plan.md)

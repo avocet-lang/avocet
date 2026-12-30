@@ -96,7 +96,7 @@ impl Metadata {
     /// `None` for a damaged file or another format version. The snapshot is then fetched again.
     fn parse(text: &str) -> Option<Self> {
         let mut fields = BTreeMap::new();
-        for line in logical_toml_lines(text) {
+        for (_, line) in logical_toml_lines(text) {
             let (key, value) = split_key_value(&line)?;
             fields.insert(key.to_owned(), value.to_owned());
         }

@@ -8,7 +8,15 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::{ResolvedWorkspace, escape_toml_str, parse_toml_string_array};
+use crate::{ResolvedPackage, ResolvedWorkspace, escape_toml_str, parse_toml_string_array};
+
+mod build;
+
+pub(crate) use build::{BUILD_TABLE, NativeBuildDraft};
+pub use build::{
+    BuiltLibrary, CStandard, NativeBuildSpec, NativeBuildUnit, NativeLanguage, NativeLibraryKind,
+    NativeSourceId, shared_library_file_name,
+};
 
 /// A platform that has its own `[native.<name>]` table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,15 +131,8 @@ impl NativeTable {
             out.push('\n');
         }
         let _ = writeln!(out, "[{header}]");
-        let list = |items: &[String]| {
-            items
-                .iter()
-                .map(|item| format!("\"{}\"", escape_toml_str(item)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
         if let Some(libs) = &self.libs {
-            let _ = writeln!(out, "libs = [{}]", list(libs));
+            let _ = writeln!(out, "libs = [{}]", toml_list(libs));
         }
         for (key, items) in [
             ("lib-dirs", &self.lib_dirs),
@@ -139,24 +140,36 @@ impl NativeTable {
             ("runtime-files", &self.runtime_files),
         ] {
             if !items.is_empty() {
-                let _ = writeln!(out, "{key} = [{}]", list(items));
+                let _ = writeln!(out, "{key} = [{}]", toml_list(items));
             }
         }
     }
 }
 
-/// The `[native]` table and its platform tables.
+fn toml_list(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| format!("\"{}\"", escape_toml_str(item)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The `[native]` table, its platform tables and the `[[native.build]]` items.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeSpec {
     pub common: NativeTable,
     pub windows: NativeTable,
     pub linux: NativeTable,
     pub macos: NativeTable,
+    /// The libraries the package builds from C sources (RFC-0029).
+    pub builds: Vec<NativeBuildSpec>,
 }
 
 impl NativeSpec {
     pub fn is_empty(&self) -> bool {
-        self.common.is_empty() && TargetOs::ALL.iter().all(|os| self.table(*os).is_empty())
+        self.common.is_empty()
+            && TargetOs::ALL.iter().all(|os| self.table(*os).is_empty())
+            && self.builds.is_empty()
     }
 
     pub fn table(&self, os: TargetOs) -> &NativeTable {
@@ -182,6 +195,11 @@ impl NativeSpec {
             return Some(Ok(None));
         }
         let platform = header.strip_prefix("native.")?.trim();
+        if platform == "build" {
+            return Some(Err(format!(
+                "'[native.build]' is a list of items; write '{BUILD_TABLE}'"
+            )));
+        }
         Some(TargetOs::from_table_name(platform).map(Some).ok_or_else(|| {
             format!(
                 "unknown platform table '[native.{platform}]' (expected windows, linux or macos)"
@@ -222,6 +240,12 @@ impl NativeSpec {
             self.table(os)
                 .write_toml(out, &format!("native.{}", os.table_name()));
         }
+        for build in &self.builds {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&build.to_toml_string());
+        }
     }
 }
 
@@ -242,6 +266,9 @@ pub struct NativePlan {
     pub runtime_files: Vec<NativeItem<PathBuf>>,
     /// Packages whose `libs` replace the libraries their `use c` headers imply.
     pub replaces_header_libs: Vec<String>,
+    /// The libraries built from `[[native.build]]` items. [`ResolvedWorkspace::native_plan`]
+    /// leaves this empty; the command that builds them fills it in.
+    pub built: Vec<BuiltLibrary>,
 }
 
 impl NativePlan {
@@ -251,6 +278,7 @@ impl NativePlan {
             && self.include_dirs.is_empty()
             && self.runtime_files.is_empty()
             && self.replaces_header_libs.is_empty()
+            && self.built.is_empty()
     }
 
     /// Directories `run`, `test` and the JIT load native libraries from: the `lib-dirs`, then
@@ -290,32 +318,8 @@ impl ResolvedWorkspace {
                 continue;
             }
             let table = package.native.merged(os);
-            let manifest = package.manifest_path.display();
-            let dir = package
-                .manifest_path
-                .parent()
-                .ok_or_else(|| format!("invalid manifest path '{manifest}'"))?;
-            let resolve = |key: &str, raw: &str, want_dir: bool| -> Result<PathBuf, String> {
-                let path = lexical_normalize(&dir.join(raw));
-                if !package.is_workspace_member && !path.starts_with(dir) {
-                    return Err(format!(
-                        "invalid manifest '{manifest}': [native] {key} entry '{raw}' points outside package '{}'; a dependency may only name paths inside its own directory",
-                        package.name
-                    ));
-                }
-                let exists = if want_dir {
-                    path.is_dir()
-                } else {
-                    path.is_file()
-                };
-                if !exists {
-                    let what = if want_dir { "directory" } else { "file" };
-                    return Err(format!(
-                        "invalid manifest '{manifest}': [native] {key} entry '{raw}' is not an existing {what} ('{}')",
-                        path.display()
-                    ));
-                }
-                Ok(path)
+            let resolve = |key: &str, raw: &str, want_dir: bool| {
+                resolve_native_path(package, &format!("[native] {key}"), raw, want_dir)
             };
             if let Some(libs) = &table.libs {
                 plan.replaces_header_libs.push(package.name.clone());
@@ -379,6 +383,38 @@ impl ResolvedWorkspace {
     }
 }
 
+/// Resolves the manifest path `raw`, named by `what` in errors, against its package's directory.
+/// It must exist, and a package that is not a workspace member may only name its own files.
+fn resolve_native_path(
+    package: &ResolvedPackage,
+    what: &str,
+    raw: &str,
+    want_dir: bool,
+) -> Result<PathBuf, String> {
+    let manifest = package.manifest_path.display();
+    let dir = package.root();
+    let path = lexical_normalize(&dir.join(raw));
+    if !package.is_workspace_member && !path.starts_with(dir) {
+        return Err(format!(
+            "invalid manifest '{manifest}': {what} entry '{raw}' points outside package '{}'; a dependency may only name paths inside its own directory",
+            package.name
+        ));
+    }
+    let exists = if want_dir {
+        path.is_dir()
+    } else {
+        path.is_file()
+    };
+    if !exists {
+        let kind = if want_dir { "directory" } else { "file" };
+        return Err(format!(
+            "invalid manifest '{manifest}': {what} entry '{raw}' is not an existing {kind} ('{}')",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
 fn push_item<T: PartialEq>(items: &mut Vec<NativeItem<T>>, value: T, package: &str) {
     if !items.iter().any(|item| item.value == value) {
         items.push(NativeItem {
@@ -394,7 +430,7 @@ fn same_contents(a: &Path, b: &Path) -> bool {
 
 /// Resolves `.` and `..` without touching the file system, so the containment check works
 /// for paths that do not exist.
-fn lexical_normalize(path: &Path) -> PathBuf {
+pub fn lexical_normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
@@ -658,6 +694,214 @@ mod tests {
         let err = tree.plan(Some(TargetOs::Windows)).unwrap_err();
         assert!(err.contains("runtime file 'x.dll' of package"), "{err}");
         assert!(err.contains("'a'") && err.contains("'b'"), "{err}");
+    }
+
+    const BUILD: &str = "[[native.build]]\nname = \"x\"\nlanguage = \"c\"\nkind = \"shared\"\nsources = [\"x.c\"]\n";
+
+    #[test]
+    fn native_build_items_parse_and_round_trip() {
+        let src = "[package]\nname = \"sys\"\n\n[native]\ninclude-dirs = [\"native\"]\n\n[[native.build]]\nname = \"sys_native\"\nlanguage = \"c\"\nkind = \"shared\"\nplatforms = [\"windows\"]\nsources = [\n    \"native/a.c\", # first\n    \"native/b.c\",\n]\ninclude-dirs = [\"native/inc\"]\ndefines = [\"A\", \"B=\\\"#1\\\"\"]\nstandard = \"c17\"\nlibs = [\"user32\"]\n\n[[ native.build ]]\nname = \"sys_native\"\nlanguage = \"c\"\nkind = \"shared\"\nplatforms = [\"linux\", \"macos\"]\nsources = [\"native/a.c\"]\n\n[dependencies]\n";
+        let manifest = Manifest::parse(src).unwrap();
+        let [windows, unix] = &manifest.native.builds[..] else {
+            panic!("{:?}", manifest.native.builds);
+        };
+        assert_eq!(windows.name, "sys_native");
+        assert_eq!(windows.sources, ["native/a.c", "native/b.c"]);
+        assert_eq!(windows.include_dirs, ["native/inc"]);
+        assert_eq!(windows.defines, ["A", "B=\"#1\""]);
+        assert_eq!(windows.standard, CStandard::C17);
+        assert_eq!(windows.libs, ["user32"]);
+        assert!(windows.applies_to(Some(TargetOs::Windows)) && !windows.applies_to(None));
+        assert_eq!(unix.standard, CStandard::C11);
+        assert_eq!(unix.platforms, [TargetOs::Linux, TargetOs::Macos]);
+        assert!(!manifest.native.is_empty());
+        let again = Manifest::parse(&manifest.to_toml_string()).unwrap();
+        assert_eq!(again.native, manifest.native);
+        // Spelling out a default does not change the declaration.
+        let spelled = Manifest::parse(&format!(
+            "[package]\nname = \"p\"\n{BUILD}standard = \"c11\"\nlibs = []\n"
+        ));
+        let implied = Manifest::parse(&format!("[package]\nname = \"p\"\n{BUILD}"));
+        assert_eq!(
+            spelled.unwrap().to_toml_string(),
+            implied.unwrap().to_toml_string()
+        );
+    }
+
+    /// Locks written before RFC-0029 hold this fingerprint; it must not change for a manifest
+    /// without `[[native.build]]`.
+    #[test]
+    fn manifests_without_native_builds_keep_their_serialization() {
+        let manifest = Manifest::parse(
+            "[package]\nname = \"p\"\nversion = \"1.0.0\"\nedition = \"2026\"\n\n[native]\nlibs = [\"z\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.to_toml_string(),
+            "[package]\nname = \"p\"\nversion = \"1.0.0\"\nedition = \"2026\"\n\n[dependencies]\n\n[native]\nlibs = [\"z\"]\n"
+        );
+    }
+
+    #[test]
+    fn native_build_errors_name_the_line_and_key() {
+        // A comment and a blank line: errors count the lines of the file.
+        let pkg = "# head\n\n[package]\nname = \"p\"\n";
+        let with = |from: &str, to: &str| {
+            let item = BUILD.replace(from, to);
+            assert_ne!(item, BUILD);
+            parse_err(&format!("{pkg}{item}"))
+        };
+        for (from, to, expected) in [
+            (
+                "name = \"x\"\n",
+                "",
+                "line 5: [[native.build]] is missing required key 'name'",
+            ),
+            (
+                "language = \"c\"\n",
+                "",
+                "line 5: [[native.build]] is missing required key 'language'",
+            ),
+            ("kind = \"shared\"\n", "", "missing required key 'kind'"),
+            (
+                "sources = [\"x.c\"]\n",
+                "",
+                "missing required key 'sources'",
+            ),
+            (
+                "\"x\"",
+                "\"1x\"",
+                "line 6: [[native.build]] key 'name': invalid library name '1x'",
+            ),
+            ("\"x\"", "\"a/b\"", "invalid library name 'a/b'"),
+            ("\"x\"", "\"\"", "invalid library name ''"),
+            (
+                "\"c\"",
+                "\"cpp\"",
+                "line 7: [[native.build]] key 'language': \"cpp\" is not supported yet",
+            ),
+            ("\"c\"", "\"rust\"", "unknown value \"rust\""),
+            (
+                "\"shared\"",
+                "\"static\"",
+                "line 8: [[native.build]] key 'kind': \"static\" is not supported yet",
+            ),
+            ("\"shared\"", "\"dylib\"", "unknown value \"dylib\""),
+            ("[\"x.c\"]", "[]", "at least one C source file"),
+            ("[\"x.c\"]", "[\"src/*.c\"]", "looks like a pattern"),
+            ("[\"x.c\"]", "[\"x.cpp\"]", "'x.cpp' is not a '.c' file"),
+            ("[\"x.c\"]", "[\"dir/.c\"]", "is not a '.c' file"),
+            ("[\"x.c\"]", "[\"x.c\", \"x.c\"]", "listed twice"),
+            ("[\"x.c\"]", "\"x.c\"", "expected array"),
+        ] {
+            let err = with(from, to);
+            assert!(err.contains(expected), "{to}: {err}");
+        }
+        for (line, expected) in [
+            (
+                "flags = [\"-O3\"]",
+                "line 10: unknown [[native.build]] key 'flags'",
+            ),
+            ("include_dirs = [\"i\"]", "did you mean 'include-dirs'?"),
+            ("include-dirs = [\"\"]", "an entry is empty"),
+            ("name = \"y\"", "key 'name' is set twice"),
+            ("standard = \"c99\"", "unknown value \"c99\""),
+            ("defines = [\"1A\"]", "invalid macro '1A'"),
+            ("defines = [\"A B\"]", "invalid macro 'A B'"),
+            ("defines = [\"=1\"]", "invalid macro '=1'"),
+            ("libs = [\"lib/z\"]", "library name 'lib/z'"),
+            ("libs = [\"-out:z\"]", "library name '-out:z'"),
+            ("libs = [\"@z\"]", "library name '@z'"),
+            ("platforms = [\"bsd\"]", "unknown platform \"bsd\""),
+            ("platforms = []", "the list is empty"),
+            ("platforms = [\"linux\", \"linux\"]", "listed twice"),
+        ] {
+            let err = parse_err(&format!("{pkg}{BUILD}{line}\n"));
+            assert!(err.contains(expected), "{line}: {err}");
+        }
+        let err = parse_err(&format!("{pkg}{BUILD}{BUILD}"));
+        assert!(
+            err.starts_with("line 10: more than one [[native.build]] item named 'x'"),
+            "{err}"
+        );
+        assert!(parse_err(&format!("{pkg}[native.build]\n")).contains("write '[[native.build]]'"));
+        assert!(parse_err(&format!("{pkg}[[native]]\n")).contains("unsupported section"));
+        assert!(
+            parse_err(&format!("[workspace]\nmembers = []\n\n{BUILD}"))
+                .contains("[[native.build]] describes a package and requires a `[package]`")
+        );
+    }
+
+    #[test]
+    fn native_builds_select_the_platform_and_check_paths() {
+        let build = |name: &str, extra: &str| {
+            format!(
+                "{}{extra}\n",
+                BUILD.replace("\"x\"", &format!("\"{name}\""))
+            )
+        };
+        let tree = Tree::new("builds");
+        let units = |os| {
+            resolve_workspace_offline(&tree.0.join("app/Avocet.toml"))
+                .unwrap()
+                .native_builds(os)
+        };
+        let app = |native: &str| {
+            tree.package("app", "app", "sys = { path = \"../sys\" }", native);
+        };
+        let sys = |native: &str| {
+            tree.package("sys", "sys", "", native);
+        };
+        app(&build("app_c", "platforms = [\"windows\", \"linux\"]"));
+        sys(&build("sys_c", "include-dirs = [\"inc\"]"));
+        tree.file("app/x.c", "").file("sys/x.c", "");
+        let err = units(Some(TargetOs::Linux)).unwrap_err();
+        assert!(
+            err.contains(
+                "[[native.build]] 'sys_c' include-dirs entry 'inc' is not an existing directory"
+            ),
+            "{err}"
+        );
+        tree.file("sys/inc/x.h", "");
+        let found = units(Some(TargetOs::Linux)).unwrap();
+        let names: Vec<_> = found.iter().map(|u| u.spec.name.as_str()).collect();
+        assert_eq!(names, ["app_c", "sys_c"]);
+        assert!(!found[0].confined && found[1].confined);
+        assert_eq!(found[1].sources, [found[1].package_root.join("x.c")]);
+        assert_eq!(found[1].include_dirs, [found[1].package_root.join("inc")]);
+        assert_eq!(
+            found[1].source_id,
+            NativeSourceId::Path {
+                root: found[1].package_root.clone()
+            }
+        );
+        assert_eq!(units(Some(TargetOs::Macos)).unwrap().len(), 1);
+        assert_eq!(units(None).unwrap().len(), 1);
+
+        // A dependency may not compile a file of another directory.
+        sys(&build("sys_c", "").replace("x.c", "../app/x.c"));
+        let err = units(Some(TargetOs::Linux)).unwrap_err();
+        assert!(err.contains("points outside package 'sys'"), "{err}");
+
+        // File names are compared as the platform does.
+        sys(&build("APP_C", ""));
+        assert_eq!(units(Some(TargetOs::Linux)).unwrap().len(), 2);
+        let err = units(Some(TargetOs::Windows)).unwrap_err();
+        assert!(err.starts_with("NATIVE_NAME_CONFLICT"), "{err}");
+        assert!(err.contains("'app'") && err.contains("'sys'"), "{err}");
+
+        // A prebuilt runtime file of the same name conflicts too.
+        app("");
+        sys(&format!(
+            "[native]\nruntime-files = [\"bin/libsys_c.so\"]\n\n{}",
+            build("sys_c", "")
+        ));
+        let err = units(Some(TargetOs::Linux)).unwrap_err();
+        assert!(
+            err.contains("'libsys_c.so': package 'sys' provides it twice"),
+            "{err}"
+        );
+        assert_eq!(units(Some(TargetOs::Windows)).unwrap().len(), 1);
     }
 
     /// NAT-0: every `toml` example of the standard is a manifest the parser accepts.

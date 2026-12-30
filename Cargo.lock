@@ -160,10 +160,12 @@ dependencies = [
  "avocet-rt",
  "clap",
  "embed-resource",
+ "libloading",
  "object",
  "proptest",
  "pulldown-cmark",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

@@ -1,0 +1,573 @@
+//! The native build with the host's own C compiler: keys, checks before reuse, publishing,
+//! several processes, and processes that end in the middle of a build.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use avocet_pkg::{NativeBuildUnit, TargetOs, resolve_workspace_offline};
+
+use super::cache::Fields;
+use super::headers::{parse_make_rule, parse_source_dependencies};
+use super::{Builder, LibraryFiles, Toolchain, build_native_libraries, check_target};
+
+type Hook = Box<dyn FnMut(&str)>;
+
+thread_local! {
+    static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+}
+
+/// Calls the hook of this thread's test.
+pub(super) fn fault(point: &str) {
+    let hook = HOOK.with_borrow_mut(Option::take);
+    if let Some(mut hook) = hook {
+        hook(point);
+        HOOK.with_borrow_mut(|slot| *slot = Some(hook));
+    }
+}
+
+fn set_hook(hook: impl FnMut(&str) + 'static) {
+    HOOK.with_borrow_mut(|slot| *slot = Some(Box::new(hook)));
+}
+
+/// Whether this host can build C sources. CI sets a variable that makes a missing compiler fail.
+fn has_toolchain() -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    match Toolchain::find() {
+        Ok(_) => true,
+        Err(err) => {
+            assert!(
+                std::env::var_os("AVOCET_TEST_REQUIRE_NATIVE").is_none(),
+                "{err}"
+            );
+            false
+        }
+    }
+}
+
+const HEADER: &str = "#include \"value.h\"\n#ifdef _WIN32\n#define API __declspec(dllexport)\n#else\n#define API\n#endif\nAPI int answer(void);\n";
+
+/// A workspace whose member `app` depends on the package `sys`, in a directory with a space and
+/// non-ASCII letters.
+struct Tree {
+    root: PathBuf,
+}
+
+impl Tree {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir()
+            .join(format!("avocet native {name} {}", std::process::id()))
+            .join("한글");
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+        let tree = Self { root };
+        tree.write(
+            "app/Avocet.toml",
+            "[package]\nname = \"app\"\n\n[dependencies]\nsys = { path = \"../sys\" }\n",
+        );
+        for package in ["app", "sys"] {
+            tree.write(
+                &format!("{package}/src/lib.avo"),
+                "pub fn f() -> i64 {\n    return 1\n}\n",
+            );
+        }
+        tree.declare("");
+        tree.write("sys/c/answer.h", HEADER);
+        tree.write("sys/c/value.h", "#define VALUE 1\n");
+        tree.write(
+            "sys/c/answer.c",
+            "#include <stdio.h>\n#include \"answer.h\"\nint more(void);\nint answer(void) { return VALUE + more() + (int)(sizeof(FILE) - sizeof(FILE)); }\n",
+        );
+        // The same file name in another directory.
+        tree.write("sys/c/more/answer.c", "int more(void) { return 1; }\n");
+        tree
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn declare(&self, extra: &str) {
+        self.write("sys/Avocet.toml", &format!("[package]\nname = \"sys\"\n\n[[native.build]]\nname = \"answer\"\nlanguage = \"c\"\nkind = \"shared\"\nsources = [\"c/answer.c\", \"c/more/answer.c\"]\n{extra}"));
+    }
+
+    fn units(&self) -> Vec<NativeBuildUnit> {
+        resolve_workspace_offline(&self.root.join("app/Avocet.toml"))
+            .unwrap()
+            .native_builds(TargetOs::host())
+            .unwrap()
+    }
+
+    fn app(&self) -> PathBuf {
+        self.units();
+        self.root.join("app")
+    }
+
+    fn builder(&self, release: bool) -> Builder {
+        Builder {
+            native_dir: self.app().join(".avocet/build/native"),
+            toolchain: Toolchain::find().unwrap(),
+            release,
+        }
+    }
+
+    /// Builds the library and says whether an existing result was used.
+    fn build(&self) -> Result<(avocet_pkg::BuiltLibrary, bool), String> {
+        self.builder(false).build(&self.units()[0])
+    }
+
+    fn reused(&self) -> bool {
+        self.build().unwrap().1
+    }
+
+    fn staging(&self) -> usize {
+        fs::read_dir(self.root.join("app/.avocet/build/native/staging"))
+            .map_or(0, |entries| entries.count())
+    }
+
+    /// Every file of the package with its contents.
+    fn package_files(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut names = Vec::new();
+        super::headers::list_files(&self.root.join("sys"), &mut names).unwrap();
+        names.sort();
+        names
+            .into_iter()
+            .map(|name| {
+                let bytes = fs::read(self.root.join("sys").join(&name)).unwrap();
+                (name, bytes)
+            })
+            .collect()
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.root.parent().unwrap());
+    }
+}
+
+/// Loads the library and calls `answer`.
+#[allow(unsafe_code)]
+fn answer(library: &avocet_pkg::BuiltLibrary) -> i32 {
+    // SAFETY: the library was built from this file's C sources, which declare `int answer(void)`
+    // and have no initializers.
+    unsafe {
+        let library = libloading::Library::new(&library.runtime_path).unwrap();
+        let function: libloading::Symbol<unsafe extern "C" fn() -> i32> =
+            library.get(b"answer\0").unwrap();
+        function()
+    }
+}
+
+#[test]
+fn a_library_is_built_outside_the_package_and_reused() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("reuse");
+    let before = tree.package_files();
+    let (built, reused) = tree.build().unwrap();
+    assert!(!reused);
+    assert_eq!(answer(&built), 2);
+    assert!(
+        built
+            .runtime_path
+            .starts_with(tree.root.join("app/.avocet/build/native/sys"))
+    );
+    assert!(built.link_path.is_file());
+    let (again, reused) = tree.build().unwrap();
+    assert!(reused);
+    assert_eq!(again, built);
+    // Release is a separate library; the debugger's file belongs to Debug.
+    let (release, reused) = tree.builder(true).build(&tree.units()[0]).unwrap();
+    assert!(!reused);
+    assert_ne!(release.result_key, built.result_key);
+    assert_eq!(answer(&release), 2);
+    let symbols = |library: &avocet_pkg::BuiltLibrary| {
+        library.runtime_path.with_file_name("answer.pdb").exists()
+    };
+    assert_eq!((symbols(&built), symbols(&release)), (cfg!(windows), false));
+
+    assert_eq!(tree.package_files(), before);
+    assert_eq!(tree.staging(), 0);
+}
+
+#[test]
+fn every_input_change_builds_again() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("inputs");
+    assert_eq!(answer(&tree.build().unwrap().0), 2);
+    let source = fs::read_to_string(tree.root.join("sys/c/answer.c")).unwrap();
+
+    // A header that another header includes.
+    tree.write("sys/c/value.h", "#define VALUE 5\n");
+    assert_eq!(answer(&tree.build().unwrap().0), 6);
+    // Going back finds the first result again.
+    tree.write("sys/c/value.h", "#define VALUE 1\n");
+    let (first, reused) = tree.build().unwrap();
+    assert!(reused);
+    assert_eq!(answer(&first), 2);
+
+    tree.write("sys/c/answer.h", &format!("{HEADER}/* changed */\n"));
+    assert!(!tree.reused());
+    tree.write("sys/c/answer.c", &source.replace("VALUE +", "10 * VALUE +"));
+    assert_eq!(answer(&tree.build().unwrap().0), 11);
+
+    tree.declare("defines = [\"UNUSED\"]\n");
+    assert!(!tree.reused());
+    tree.declare("standard = \"c17\"\n");
+    assert!(!tree.reused());
+
+    // A new header that the compiler finds before the one it used.
+    tree.write("sys/late/value.h", "#define VALUE 1\n");
+    tree.write("sys/early/unrelated.h", "");
+    tree.write(
+        "sys/c/answer.h",
+        &HEADER.replace("\"value.h\"", "<value.h>"),
+    );
+    tree.declare("include-dirs = [\"early\", \"late\"]\n");
+    assert_eq!(answer(&tree.build().unwrap().0), 11);
+    assert!(tree.reused());
+    tree.write("sys/early/value.h", "#define VALUE 2\n");
+    assert_eq!(answer(&tree.build().unwrap().0), 21);
+}
+
+#[test]
+fn dependencies_may_not_include_files_of_other_directories() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("outside");
+    tree.write("shared.h", "#define VALUE 7\n");
+    tree.write("sys/c/value.h", "#include \"../../shared.h\"\n");
+    let err = tree.build().unwrap_err();
+    assert!(err.starts_with("NATIVE_INPUT_OUTSIDE_PACKAGE"), "{err}");
+    assert!(err.contains("'sys'") && err.contains("shared.h"), "{err}");
+    assert_eq!(tree.staging(), 0);
+
+    // A workspace member may, and the file is tracked.
+    let mut unit = tree.units().remove(0);
+    unit.confined = false;
+    let builder = tree.builder(false);
+    assert_eq!(answer(&builder.build(&unit).unwrap().0), 8);
+    assert!(builder.build(&unit).unwrap().1);
+    tree.write("shared.h", "#define VALUE 8\n");
+    assert_eq!(answer(&builder.build(&unit).unwrap().0), 9);
+}
+
+#[test]
+fn damaged_results_are_built_again() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("damage");
+    let (built, _) = tree.build().unwrap();
+    let info = built.runtime_path.with_file_name("build-info.json");
+    let intact = fs::read_to_string(&info).unwrap();
+    let edited = intact.replace(&built.result_key, &"0".repeat(64));
+    assert_ne!(edited, intact);
+    let damage: [(&str, &dyn Fn()); 5] = [
+        ("library contents", &|| {
+            fs::write(&built.runtime_path, "x").unwrap();
+        }),
+        ("no library", &|| {
+            fs::remove_file(&built.link_path).unwrap();
+        }),
+        ("cut info", &|| {
+            fs::write(&info, &intact[..intact.len() / 2]).unwrap();
+        }),
+        ("edited info", &|| {
+            fs::write(&info, &edited).unwrap();
+        }),
+        ("no info", &|| {
+            fs::remove_file(&info).unwrap();
+        }),
+    ];
+    for (what, apply) in damage {
+        apply();
+        let (again, reused) = tree.build().unwrap();
+        assert!(!reused, "{what}");
+        assert_eq!(again.runtime_path, built.runtime_path, "{what}");
+        assert_eq!(answer(&again), 2, "{what}");
+        assert!(tree.reused(), "{what}");
+    }
+    assert_eq!(tree.staging(), 0);
+}
+
+#[test]
+fn inputs_that_change_during_the_build_are_not_published() {
+    if !has_toolchain() {
+        return;
+    }
+    for file in ["sys/c/answer.c", "sys/c/value.h", "sys/c/new.h"] {
+        let tree = Tree::new("changing");
+        let path = tree.root.join(file);
+        let changed = path.clone();
+        let mut calls = 0;
+        set_hook(move |point| {
+            calls += 1;
+            if point == "compile" && calls == 1 {
+                let old = fs::read_to_string(&changed).unwrap_or_default();
+                fs::write(&changed, format!("{old}/* edited */\n")).unwrap();
+            }
+        });
+        let err = tree.build().unwrap_err();
+        HOOK.with_borrow_mut(Option::take);
+        assert!(err.starts_with("NATIVE_INPUT_CHANGED"), "{file}: {err}");
+        assert!(err.contains("package 'sys'"), "{file}: {err}");
+        assert!(!tree.reused(), "{file}");
+
+        // The files of a Git dependency never change. A new file counts only when it appears.
+        if file.ends_with("new.h") {
+            fs::remove_file(&path).unwrap();
+        }
+        let mut unit = tree.units().remove(0);
+        unit.source_id = avocet_pkg::NativeSourceId::Git {
+            url: "https://example.com/sys".into(),
+            rev: "0".repeat(40),
+        };
+        set_hook(move |_| {
+            let old = fs::read_to_string(&path).unwrap_or_default();
+            fs::write(&path, format!("{old}/* again */\n")).unwrap();
+        });
+        let err = tree.builder(false).build(&unit).unwrap_err();
+        HOOK.with_borrow_mut(Option::take);
+        assert!(err.starts_with("SOURCE_INTEGRITY"), "{file}: {err}");
+    }
+}
+
+#[test]
+fn tool_failures_show_the_tool_output() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("failures");
+    let expect = |parts: &[&str]| {
+        let err = tree.build().unwrap_err();
+        assert!(
+            err.starts_with("NATIVE_BUILD_FAILED: library 'answer' of package 'sys'"),
+            "{err}"
+        );
+        for part in parts {
+            assert!(err.contains(part), "{part}: {err}");
+        }
+        assert_eq!(tree.staging(), 0);
+    };
+    tree.write(
+        "sys/c/more/answer.c",
+        "int more(void) { return missing; }\n",
+    );
+    expect(&["missing", "한글"]);
+    tree.write(
+        "sys/c/more/answer.c",
+        "int elsewhere(void);\nint more(void) { return elsewhere(); }\n",
+    );
+    expect(&["elsewhere"]);
+    tree.write("sys/c/more/answer.c", "int more(void) { return 1; }\n");
+    tree.declare("libs = [\"no_such_library_rfc29\"]\n");
+    expect(&["no_such_library_rfc29"]);
+    tree.declare("");
+    if cfg!(windows) {
+        tree.write(
+            "sys/c/answer.h",
+            &HEADER.replace("__declspec(dllexport)", ""),
+        );
+        expect(&["exports no symbols", "__declspec(dllexport)"]);
+        tree.write("sys/c/answer.h", HEADER);
+    }
+    assert!(!tree.reused());
+}
+
+/// Not a test of its own: the processes of the tests below run it with the variables set.
+#[test]
+fn child_process() {
+    let Some(root) = std::env::var_os("AVOCET_TEST_NATIVE_CHILD") else {
+        return;
+    };
+    if let Ok(stop) = std::env::var("AVOCET_TEST_NATIVE_STOP") {
+        set_hook(move |point| {
+            if point == stop {
+                std::process::exit(77);
+            }
+        });
+    }
+    // `Tree` removes its files when dropped, which only the parent may do.
+    let tree = std::mem::ManuallyDrop::new(Tree {
+        root: PathBuf::from(root),
+    });
+    let (library, reused) = tree.build().unwrap();
+    assert_eq!(answer(&library), 2);
+    println!("child: {}", if reused { "reused" } else { "built" });
+}
+
+fn child(tree: &Tree, stop: Option<&str>) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "native_build::tests::child_process",
+            "--nocapture",
+        ])
+        .env("AVOCET_TEST_NATIVE_CHILD", &tree.root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(stop) = stop {
+        command.env("AVOCET_TEST_NATIVE_STOP", stop);
+    }
+    command
+}
+
+#[test]
+fn processes_building_the_same_library_share_one_result() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("processes");
+    let children: Vec<_> = (0..4)
+        .map(|_| child(&tree, None).spawn().unwrap())
+        .collect();
+    let mut built = 0;
+    for running in children {
+        let output = running.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(text.contains("child: "), "{text}");
+        built += usize::from(text.contains("child: built"));
+    }
+    assert_eq!(built, 1);
+    assert!(tree.reused());
+    assert_eq!(tree.staging(), 0);
+}
+
+#[test]
+fn a_build_that_was_cut_short_does_not_affect_the_next_one() {
+    if !has_toolchain() {
+        return;
+    }
+    for (stop, published) in [("compile", false), ("publish", false), ("published", true)] {
+        let tree = Tree::new(&format!("cut {stop}"));
+        let output = child(&tree, Some(stop)).output().unwrap();
+        assert_eq!(output.status.code(), Some(77), "{stop}: {output:?}");
+        // `exit` runs no destructors: the directory stays, as after a kill.
+        assert_eq!(tree.staging(), 1, "{stop}");
+        let (library, reused) = tree.build().unwrap();
+        assert_eq!(reused, published, "{stop}");
+        assert_eq!(answer(&library), 2, "{stop}");
+    }
+}
+
+#[test]
+fn option_variables_do_not_reach_the_tools() {
+    if !has_toolchain() {
+        return;
+    }
+    let tree = Tree::new("environment");
+    let unit = tree.units().remove(0);
+    let builder = tree.builder(false);
+    let plan = builder.plan(&unit, &LibraryFiles::new("answer", false));
+    for run in plan.compiles.iter().chain([&plan.link]) {
+        let command = run.command(Path::new("/"));
+        for name in [
+            "CL",
+            "_CL_",
+            "LINK",
+            "_LINK_",
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "LIBRARY_PATH",
+        ] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == name && value.is_none()),
+                "{name}"
+            );
+        }
+    }
+    // With the variables set, a process gets the result of one without them.
+    let (built, _) = builder.build(&unit).unwrap();
+    let output = child(&tree, None)
+        .env("CL", "/DVALUE=9")
+        .env("_CL_", "/DVALUE=9")
+        .env("LINK", "/NOENTRY")
+        .env("CPATH", tree.root.join("sys/c"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("child: reused"), "{output:?}");
+    fs::remove_dir_all(built.runtime_path.parent().unwrap()).unwrap();
+    let output = child(&tree, None)
+        .env("CL", "/DVALUE=9")
+        .env("LINK", "/NOENTRY")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("child: built"), "{output:?}");
+}
+
+#[test]
+fn unsupported_targets_are_reported_only_when_an_item_applies() {
+    let tree = Tree::new("targets");
+    let units = tree.units();
+    check_target(&[], Some("riscv64gc-unknown-linux-gnu")).unwrap();
+    let err = check_target(&units, Some("riscv64gc-unknown-linux-gnu")).unwrap_err();
+    assert!(err.starts_with("NATIVE_TARGET_UNSUPPORTED"), "{err}");
+    assert!(err.contains("'sys'") && err.contains("riscv64gc"), "{err}");
+    let host = check_target(&units, None);
+    assert_eq!(host.is_err(), cfg!(target_os = "macos"), "{host:?}");
+    // Without items no tool is looked for.
+    assert_eq!(
+        build_native_libraries(&tree.root, &[], false, false),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn make_rules_are_read_with_their_escapes() {
+    let parse = |rule: &str| parse_make_rule(rule.as_bytes());
+    assert_eq!(
+        parse("0.o: /src/a\\ b.c /inc/x\\ y.h \\\n /inc/cash$$.h /inc/h\\#.h \\\r\n  /inc/back\\slash.h /inc/two\\\\\\ .h\n\n/inc/phony.h:\n").unwrap(),
+        [
+            "/inc/x y.h",
+            "/inc/cash$.h",
+            "/inc/h#.h",
+            "/inc/back\\slash.h",
+            "/inc/two\\ .h"
+        ]
+        .map(PathBuf::from)
+    );
+    assert_eq!(parse("0.o: a.c").unwrap(), Vec::<PathBuf>::new());
+    assert!(parse("").is_err());
+    assert!(parse("0.o: \n").is_err());
+}
+
+#[test]
+fn msvc_dependency_files_are_read() {
+    let text = "\u{feff}{\"Version\":\"1.2\",\"Data\":{\"Source\":\"c:\\\\a.c\",\"Includes\":[\"c:\\\\한글\\\\x.h\"]}}";
+    assert_eq!(
+        parse_source_dependencies(text.as_bytes()).unwrap(),
+        [PathBuf::from("c:\\한글\\x.h")]
+    );
+    assert!(parse_source_dependencies(b"{\"Data\":{}}").is_err());
+    assert!(parse_source_dependencies(b"not json").is_err());
+}
+
+#[test]
+fn keys_separate_their_fields() {
+    let key = |fields: &[&str]| {
+        let mut hash = Fields::new("test");
+        for field in fields {
+            hash.add(field);
+        }
+        hash.finish()
+    };
+    assert_eq!(key(&["ab", "c"]), key(&["ab", "c"]));
+    assert_ne!(key(&["ab", "c"]), key(&["a", "bc"]));
+    assert_ne!(key(&["ab"]), key(&["ab", ""]));
+}

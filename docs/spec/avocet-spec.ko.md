@@ -54,13 +54,15 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 
 ### 패키지·워크스페이스 매니페스트
 
-`Avocet.toml`은 제한된 TOML을 쓴다: 테이블·점 테이블, 따옴표 문자열, 문자열 배열, 의존성 inline table, `#` 주석을 허용한다. 숫자·불리언·단일 따옴표 문자열·테이블 배열·테이블 밖 키는 허용하지 않는다. `[package]`, `[workspace]` 중 하나 이상이 필요하며 `[dependencies]`, `[native]`만 추가로 쓸 수 있다. `[native]`는 `[package]`가 필요하므로 workspace만 있는 매니페스트에는 둘 수 없다.
+`Avocet.toml`은 제한된 TOML을 쓴다: 테이블·점 테이블, 따옴표 문자열, 문자열 배열, 의존성 inline table, `#` 주석을 허용한다. 숫자·불리언·단일 따옴표 문자열·`[[native.build]]` 외의 테이블 배열·테이블 밖 키는 허용하지 않는다. `[package]`, `[workspace]` 중 하나 이상이 필요하며 `[dependencies]`, `[native]`, `[[native.build]]`만 추가로 쓸 수 있다. 네이티브 테이블은 `[package]`가 필요하므로 workspace만 있는 매니페스트에는 둘 수 없다.
 
 `[package]`에서 `name`은 필수이고 `version`은 `"0.1.0"`, `edition`은 `"2026"`, `entry`는 `src/main.avo`가 없으면 `src/lib.avo`, `exports`는 `[]`가 기본값이다. 패키지 모듈 이름에서 `-`는 `_`로 바뀐다. `[workspace].members`는 매니페스트 기준 패키지 디렉토리 배열이고 각 회원은 자신의 `[package]`를 갖는다. `default-member`(`default_member` 동일시)는 `--package` 생략 시 `build`·`run`의 기본 회원을 정한다. 루트가 두 테이블을 모두 갖으면 루트 자체도 회원이다. `check`·`test`는 모든 회원을 처리하고 의존 패키지는 회원으로 포함하지 않는다.
 
 `[dependencies]`의 값은 버전 문자열 또는 `path`를 갖거나 `git`과 선택 항목 `tag`를 갖는 테이블이다. `path`나 `git` 중 하나는 필요하고 의존 패키지의 `name`은 키와 같아야 한다. Git 의존성은 버전 태그가 가리키는 커밋이다. 버전 태그는 `MAJOR.MINOR.PATCH`이며 앞에 `v`, 뒤에 시험판 표기를 붙일 수 있다. `tag`를 생략하면 처음 잠글 때 가장 높은 정식 버전 태그를 고르고, `branch`와 `rev`는 오류다. registry가 활성화되기 전에는 버전만 지정한 의존성을 거부한다. 경로는 선언 매니페스트 디렉토리 기준이다. `Avocet.lock`은 Git 패키지의 태그와 커밋을 기록한다.
 
 `[native]`와 `[native.windows]`, `[native.linux]`, `[native.macos]`는 `libs`, `lib-dirs`, `include-dirs`, `runtime-files`를 받는다. 각 경로는 선언 매니페스트를 기준으로 하며 타겟이 Windows·Linux·macOS이면 타겟 테이블을 선택한다(`check --target <TRIPLE>`과 `build --target <TRIPLE>`은 지정 타겟, `--target` 없는 `check`·`test`·`run`은 host 타겟). 목록은 기본 테이블 뒤에 플랫폼 테이블 순서로 붙으며 중복은 처음 위치를 유지한다. `libs`를 지정하면 C 헤더에서 추론한 라이브러리 이름을 대체한다. 각 패키지의 설정은 전이적으로 합성되고 정적 링크를 위해 의존 패키지 순서를 따른다. `-l`, `-L`, `-I` 명령줄 옵션은 매니페스트 설정 뒤에 더해지고 `-l`은 헤더 기본값도 대체한다. `build`는 runtime 파일을 출력 옆에 복사하고 `run`·JIT는 설정된 라이브러리 경로에서 찾는다. 의존 패키지 외로 나가는 native 경로는 금지하고 활성 타겟 경로는 존재해야 한다. 다른 패키지가 같은 runtime 파일 이름을 제공하면 내용이 같아야 한다. WASM은 native linking과 C import를 지원하지 않는다. 잘못된 키·타입·패키지 이름·없는 경로·충돌하는 동일 이름 runtime 파일은 진단 오류다.
+
+`[[native.build]]` 항목 하나는 `build`, `run`, `test`가 패키지의 C 소스로 만드는 공유 라이브러리 하나다. `name`, `language = "c"`, `kind = "shared"`, `sources`는 필수이고 `include-dirs`, `defines`, `standard`(`"c11"` 또는 `"c17"`), `libs`, `platforms`는 선택이다. 다른 설정이 없어도 프로그램이 이 라이브러리를 링크하고 `build`가 출력 옆에 복사한다. Windows에서는 MSVC, Linux에서는 GNU 도구 체인으로 호스트용만 빌드한다. `check`, `doc`, `pkg`, `build --emit-obj`, 언어 서버, MCP 서버는 컴파일러를 실행하지 않는다. 키와 규칙은 [매니페스트 표준](package-manifest.ko.md#6-nativebuild)에 있다.
 
 ### 문서 주석
 

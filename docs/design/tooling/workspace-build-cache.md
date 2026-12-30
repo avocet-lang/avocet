@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: complete
 since: v0.1.4
-last-reviewed: 2026-12-30
+last-reviewed: 2026-12-31
 related: [DESIGN-CG-001, DESIGN-FE-002, DESIGN-TOOL-001, ADR-0022]
 ---
 
@@ -44,9 +44,10 @@ related: [DESIGN-CG-001, DESIGN-FE-002, DESIGN-TOOL-001, ADR-0022]
 
 입력 지문은 다음을 해시한다.
 
-- 형식 문자열 `avocet-cli-build-cache-v10-py-stubs`
+- 형식 문자열 `avocet-cli-build-cache-v11-native-builds`
 - 해석된 모든 패키지의 이름, 버전, 내용 체크섬(패키지 폴더의 모든 파일. `Avocet.lock`과 빌드 산출물 폴더는 제외). Git 패키지는 해석할 때 스냅샷을 검증하며 계산한 체크섬(`ResolvedPackage.checksum`)을 쓴다. `--offline`과 `--frozen`의 해석은 경로 패키지의 체크섬을 비워 두므로 캐시가 디스크의 파일로 직접 계산한다. 이 값은 지문에만 쓰고 Lockfile에는 쓰지 않는다. 계산할 수 없으면 캐시를 쓰지 않는다.
 - `[native]` 설정, FFI 옵션, `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`, 헤더·라이브러리 검색 위치와 runtime 파일의 크기와 수정 시각
+- C 소스에서 만든 라이브러리마다 패키지, 이름, 결과 키와 파일의 해시. [네이티브 빌드](native-build.md#작업-공간-빌드)는 이 캐시보다 먼저 끝난다.
 - 작업 공간 루트 경로. 저장한 경고는 소스를 절대 경로로 가리키므로 옮기거나 복사한 작업 공간은 적중하지 않는다.
 - 헤더 검색 위치를 정하는 `use c` 선언은 소스의 토큰에서 찾는다(`avocet_parser::foreign_imports`). 문자열과 주석의 글자는 선언이 아니다.
 - 진입 패키지, 출력 경로, 타깃, 프로필, 산출물 종류(`Executable`·`StaticLibrary`·`ObjectFile`), GPU 옵션
@@ -101,6 +102,7 @@ API 상태는 MIR, CLIF, LLVM IR에 들어가지 않는다([DESIGN-FE-002](../fr
 | 라이브러리 패키지 Debug·Release 정적 아카이브 빌드 캐시 적중·경고 재출력·부분 객체 캐시 재사용 | `single_library_package_debug_build_archives_all_modules_and_updates_cache`, `single_library_package_release_build_uses_llvm_and_caches_objects` ([`packages_library_build_e2e.rs`](../../../crates/avocet-cli/tests/packages_library_build_e2e.rs)) |
 | `--offline` 빌드·실행이 진입 패키지와 경로 의존 패키지의 소스 수정에 빗나가고, Git 스냅샷의 수정은 `SOURCE_INTEGRITY`로 거부하며, 수정이 없으면 적중하고, Lockfile을 바꾸지 않음 | `offline_builds_reuse_the_cache_until_a_package_source_changes` ([`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs)) |
 | `use py`가 있는 작업 공간의 적중. 스텁과 재내보내기한 스텁의 수정, 더 앞선 스텁의 추가와 삭제, `AVOCET_PY_STUB_PATH`와 `AVOCET_PYTHON` 변경에 빗나가고 새 진단을 보고함. 빌드에 없는 파일의 `use py`는 영향이 없음 | `python_builds_are_reused_until_a_stub_search_changes`, `python_stubs_of_the_host_interpreter_are_checked`, `python_imports_outside_the_build_do_not_matter` (같은 파일) |
+| C 소스나 헤더만 바꿔도 빗나가고, 바뀐 것이 없으면 적중 | `the_workspace_build_follows_c_changes` ([`native_build_e2e.rs`](../../../crates/avocet-cli/tests/native_build_e2e.rs)) |
 
 ## Implementation Status
 
@@ -112,4 +114,4 @@ API 상태는 MIR, CLIF, LLVM IR에 들어가지 않는다([DESIGN-FE-002](../fr
 
 ## Related Documents
 
-[네이티브 빌드(미구현)](native-build.md#작업-공간-빌드) · [Cranelift 백엔드](../codegen/cranelift.md) · [Language Attribute](../frontend/language-attributes.md) · [빌드 가이드](../../guides/avocet-build.md#작업-공간-빌드-캐시)
+[네이티브 빌드](native-build.md#작업-공간-빌드) · [Cranelift 백엔드](../codegen/cranelift.md) · [Language Attribute](../frontend/language-attributes.md) · [빌드 가이드](../../guides/avocet-build.md#작업-공간-빌드-캐시)

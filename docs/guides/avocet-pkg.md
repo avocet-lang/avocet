@@ -75,7 +75,7 @@ avocet pkg add json --git https://example.com/json.git --tag v1.2.0   # 지정�
 - 브랜치와 커밋은 지정할 수 없습니다. 배포하지 않은 변경은 `--path`로 연결하거나 시험판 태그를 만들어 씁니다.
 - 선택한 태그와 커밋을 `Avocet.lock`에 기록합니다. 이후의 빌드는 저장소에 묻지 않고 그 커밋을 씁니다.
 - 소스는 작업 공간 루트의 `.avocet/deps/snapshots/<이름>@<태그>/`에 읽기 전용으로 둡니다. `.avocet/`은 버전 관리에서 제외합니다. `.avocet/deps/`는 지워도 되며, 다음 온라인 명령이 잠긴 커밋을 다시 받습니다.
-- 이 폴더의 파일을 고치거나 폴더에 파일을 추가하면 다음 명령이 `SOURCE_INTEGRITY`로 실패합니다.
+- 이 폴더의 파일을 고치거나 폴더에 파일을 추가하면 다음 명령이 `SOURCE_INTEGRITY`로 실패합니다. 이 폴더에서 C 라이브러리를 만들지 마세요. 패키지가 [`[[native.build]]`](avocet-build.md#c-소스-빌드)에 C 소스를 선언하면 Avocet이 폴더 밖에서 빌드합니다.
 - 태그의 버전이 패키지의 `version`과 다르면 소스를 받을 때 한 번 경고합니다.
 
 ### 로컬 레지스트리의 정확한 버전
@@ -262,4 +262,4 @@ avocet pkg lock --check --manifest-path checkout
 | `checksum mismatch` | 레지스트리의 패키지 스냅숏이 등록 후 바뀌었다. 새 버전으로 다시 등록한다. |
 | `is already published` | 버전을 올려 등록한다. |
 
-매니페스트 키와 값에 관한 오류는 [표준의 오류 절](../spec/package-manifest.ko.md#6-오류)을 봅니다.
+매니페스트 키와 값에 관한 오류는 [표준의 오류 절](../spec/package-manifest.ko.md#7-오류)을 봅니다.

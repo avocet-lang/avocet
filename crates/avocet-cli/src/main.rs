@@ -1,4 +1,5 @@
 mod docgen;
+mod native_build;
 mod profile;
 mod siblings;
 mod test_isolation;
@@ -111,6 +112,51 @@ fn ffi_config() -> &'static FfiCliConfig {
 /// `compile_workspace_to_mir`, empty for a single file.
 static NATIVE_PLAN: std::sync::Mutex<Option<pkg::NativePlan>> = std::sync::Mutex::new(None);
 
+/// What a command does with `[[native.build]]` items (RFC-0029).
+enum NativeBuilds {
+    /// Checks the declarations and runs no compiler: `check` and `build --emit-obj`.
+    CheckOnly,
+    /// Builds the libraries, or reuses them.
+    Build { release: bool },
+    /// The command has already done one of the above.
+    Done(pkg::NativePlan),
+}
+
+/// The native settings of `workspace` for the target of this command, with the libraries of its
+/// `[[native.build]]` items when `builds` asks for them. WASM has no native settings.
+fn resolve_native_plan(
+    workspace: &pkg::ResolvedWorkspace,
+    builds: NativeBuilds,
+) -> Result<pkg::NativePlan, String> {
+    let target = BUILD_TARGET.get().map(String::as_str);
+    if is_wasm_target(target) {
+        return Ok(pkg::NativePlan::default());
+    }
+    if let NativeBuilds::Done(plan) = builds {
+        return Ok(plan);
+    }
+    let cross = parse_native_target_triple(target)?;
+    let os = cross
+        .as_deref()
+        .map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
+    let mut plan = workspace.native_plan(os)?;
+    let units = workspace.native_builds(os)?;
+    if let NativeBuilds::Build { release } = builds
+        && !units.is_empty()
+    {
+        native_build::check_target(&units, cross.as_deref())?;
+        plan.built = profile::stage("native build", || {
+            native_build::build_native_libraries(
+                &workspace.root_dir,
+                &units,
+                release,
+                VERBOSE.load(Ordering::Relaxed),
+            )
+        })?;
+    }
+    Ok(plan)
+}
+
 /// `build --target`, which picks the `[native]` platform table.
 static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// `build`/`run --verbose`: list every function a Release build leaves to Cranelift and print
@@ -186,6 +232,15 @@ fn ffi_link_options() -> avocet_codegen_cranelift::FfiLinkOptions {
         lib_dirs: merge_with_cli(manifest_dirs, &cli.lib_dirs),
         runtime_dirs: plan.runtime_dirs(),
         runtime_files: plan.runtime_files.iter().map(|f| f.value.clone()).collect(),
+        built: plan
+            .built
+            .iter()
+            .map(|lib| avocet_codegen_cranelift::NativeLibraryFiles {
+                name: lib.name.clone(),
+                link_path: lib.link_path.clone(),
+                runtime_path: lib.runtime_path.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -193,9 +248,14 @@ fn ffi_link_options() -> avocet_codegen_cranelift::FfiLinkOptions {
 fn add_native_search_path(cmd: &mut Command) {
     let opts = ffi_link_options();
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for dir in opts.lib_dirs.iter().chain(&opts.runtime_dirs) {
-        if !dirs.contains(dir) {
-            dirs.push(dir.clone());
+    let built = opts
+        .built
+        .iter()
+        .filter_map(|lib| lib.runtime_path.parent());
+    let declared = opts.lib_dirs.iter().chain(&opts.runtime_dirs);
+    for dir in built.chain(declared.map(PathBuf::as_path)) {
+        if !dirs.iter().any(|d| d == dir) {
+            dirs.push(dir.to_path_buf());
         }
     }
     if dirs.is_empty() {
@@ -216,22 +276,33 @@ fn add_native_search_path(cmd: &mut Command) {
     }
 }
 
-/// Copies the `[native] runtime-files` next to a built executable (NAT-3).
+/// Copies the `[native] runtime-files` and the libraries built from C sources next to a built
+/// executable (NAT-3).
 fn copy_runtime_files(output: &Path) -> Result<(), String> {
     let dir = output.parent().unwrap_or(Path::new("."));
-    for file in native_plan().runtime_files {
-        let Some(name) = file.value.file_name() else {
+    let plan = native_plan();
+    let declared = plan.runtime_files.iter().map(|f| (&f.value, &f.package));
+    let built = plan.built.iter().map(|l| (&l.runtime_path, &l.package));
+    for (file, package) in declared.chain(built) {
+        let Some(name) = file.file_name() else {
             continue;
         };
         let dest = dir.join(name);
-        if dest == file.value || fs::read(&dest).ok() == fs::read(&file.value).ok() {
+        if dest == *file || fs::read(&dest).ok() == fs::read(file).ok() {
             continue;
         }
-        fs::copy(&file.value, &dest).map_err(|err| {
+        // A running program may use the old file, so it is replaced and never written to.
+        let temp = dir.join(format!(
+            ".{}-{}",
+            std::process::id(),
+            name.to_string_lossy()
+        ));
+        let copied = fs::copy(file, &temp).and_then(|_| fs::rename(&temp, &dest));
+        copied.map_err(|err| {
+            let _ = fs::remove_file(&temp);
             format!(
-                "cannot copy runtime file '{}' of package '{}' to '{}': {err}",
-                file.value.display(),
-                file.package,
+                "cannot copy runtime file '{}' of package '{package}' to '{}': {err}",
+                file.display(),
                 dest.display()
             )
         })?;
@@ -239,20 +310,42 @@ fn copy_runtime_files(output: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The summary lines naming the libraries built from C sources. A library package prints them
+/// because nothing is copied beside its archive.
+fn built_library_lines(artifact_kind: BuildArtifactKind) -> Vec<SummaryLine> {
+    if artifact_kind != BuildArtifactKind::StaticLibrary {
+        return Vec::new();
+    }
+    let line = |lib: &pkg::BuiltLibrary| {
+        let path = lib.runtime_path.display();
+        ("native", format!("{} ({}): {path}", lib.name, lib.package))
+    };
+    native_plan().built.iter().map(line).collect()
+}
+
 /// After a failed link or load, names the native libraries and where they came from (NAT-4).
 fn native_failure_note() {
     let opts = ffi_link_options();
     let plan = native_plan();
-    if plan.libs.is_empty() && opts.libs.is_none() && opts.lib_dirs.is_empty() {
+    if plan.libs.is_empty()
+        && plan.built.is_empty()
+        && opts.libs.is_none()
+        && opts.lib_dirs.is_empty()
+    {
         return;
     }
     let cli_libs = ffi_config().link.libs.as_deref().unwrap_or_default();
     let mut libs: Vec<String> = plan
-        .libs
+        .built
         .iter()
-        .filter(|l| !cli_libs.contains(&l.value))
-        .map(|l| format!("{} ({})", l.value, l.package))
+        .map(|l| format!("{} ({}, built from C sources)", l.name, l.package))
         .collect();
+    libs.extend(
+        plan.libs
+            .iter()
+            .filter(|l| !cli_libs.contains(&l.value))
+            .map(|l| format!("{} ({})", l.value, l.package)),
+    );
     libs.extend(cli_libs.iter().map(|l| format!("{l} (--link)")));
     let dirs: Vec<String> = opts
         .lib_dirs
@@ -1477,13 +1570,17 @@ fn report_failure(
 fn compile_workspace_to_mir(
     input: &WorkspaceInput,
     tests: Option<TestSelection<'_>>,
+    builds: NativeBuilds,
 ) -> Result<CompiledWorkspace, CompileFailure> {
-    profile::stage("frontend", || compile_workspace_to_mir_stages(input, tests))
+    profile::stage("frontend", || {
+        compile_workspace_to_mir_stages(input, tests, builds)
+    })
 }
 
 fn compile_workspace_to_mir_stages(
     input: &WorkspaceInput,
     tests: Option<TestSelection<'_>>,
+    builds: NativeBuilds,
 ) -> Result<CompiledWorkspace, CompileFailure> {
     let workspace = profile::stage("resolve packages", || match input {
         WorkspaceInput::Manifest(manifest_path) => {
@@ -1501,21 +1598,20 @@ fn compile_workspace_to_mir_stages(
         }
     })?;
 
-    // NAT-1..2: the `[native]` settings of the target platform; wasm has none.
-    let target = BUILD_TARGET.get().map(String::as_str);
-    let plan = if is_wasm_target(target) {
-        pkg::NativePlan::default()
-    } else {
-        let os = target.map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
-        match workspace.native_plan(os) {
-            Ok(plan) => plan,
-            Err(err) => {
-                eprintln!("error: {err}");
-                return Err(CompileFailure::Exit(ExitCode::from(2)));
-            }
+    // NAT-1..2: the `[native]` settings of the target platform.
+    let plan = match resolve_native_plan(&workspace, builds) {
+        Ok(plan) => plan,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return Err(CompileFailure::Exit(ExitCode::from(2)));
         }
     };
     let replaces_header_libs = plan.replaces_header_libs.clone();
+    let built: Vec<(String, String)> = plan
+        .built
+        .iter()
+        .map(|lib| (lib.package.clone(), lib.name.clone()))
+        .collect();
     if let Ok(mut slot) = NATIVE_PLAN.lock() {
         *slot = Some(plan);
     }
@@ -1580,13 +1676,17 @@ fn compile_workspace_to_mir_stages(
         return Err(CompileFailure::Diagnostics(diagnostics));
     }
 
-    // A package's `[native] libs` replace the libraries its `use c` headers imply.
+    // A package's `[native] libs` replace the libraries its `use c` headers imply, and a library
+    // it builds from C sources is linked by path instead of by the name its header implies.
     for (input, mir) in inputs.iter().zip(mir_programs.iter_mut()) {
-        if replaces_header_libs.contains(&input.package.name) {
-            for import in &mut mir.imports {
-                if let Some(foreign) = &mut import.foreign {
-                    foreign.link = None;
-                }
+        let package = &input.package.name;
+        let replaced = replaces_header_libs.contains(package);
+        for import in &mut mir.imports {
+            if let Some(foreign) = &mut import.foreign
+                && let Some(link) = &foreign.link
+                && (replaced || built.iter().any(|(p, name)| p == package && name == link))
+            {
+                foreign.link = None;
             }
         }
     }
@@ -1791,7 +1891,7 @@ fn run_check_dispatch(
     match resolve_target_input(file, manifest_path) {
         Ok(TargetInput::SingleFile(p)) => run_check(&p, wasm, error_format, dump_mir),
         Ok(TargetInput::Workspace(mp)) => {
-            let compiled = match compile_workspace_to_mir(&mp, None) {
+            let compiled = match compile_workspace_to_mir(&mp, None, NativeBuilds::CheckOnly) {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
             };
@@ -1935,7 +2035,8 @@ fn run_test_dispatch(
         Ok(TargetInput::SingleFile(p)) => run_test(&p, filter, error_format),
         Ok(TargetInput::Workspace(mp)) => {
             let selection = TestSelection { package, filter };
-            let mut compiled = match compile_workspace_to_mir(&mp, Some(selection)) {
+            let native = NativeBuilds::Build { release: false };
+            let mut compiled = match compile_workspace_to_mir(&mp, Some(selection), native) {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
             };
@@ -2060,6 +2161,7 @@ struct BuildCache {
 #[allow(clippy::too_many_arguments)]
 fn workspace_build_cache(
     workspace: &pkg::ResolvedWorkspace,
+    plan: &pkg::NativePlan,
     package: Option<&str>,
     output: Option<&Path>,
     target: Option<&str>,
@@ -2068,8 +2170,6 @@ fn workspace_build_cache(
     is_manifest_workspace: bool,
     gpu: GpuBuild,
 ) -> Option<BuildCache> {
-    let os = target.map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
-    let plan = workspace.native_plan(os).ok()?;
     let mut c_dirs = Vec::new();
     for package in &workspace.packages {
         c_dirs.extend(package_c_import_dirs(package)?);
@@ -2099,7 +2199,7 @@ fn workspace_build_cache(
             Some(format!("{}:{}:{checksum}", resolved.name, resolved.version))
         })
         .collect::<Option<Vec<_>>>()?;
-    inputs.extend(native_build_inputs(&plan, &c_dirs));
+    inputs.extend(native_build_inputs(plan, &c_dirs));
     // The stored warnings name source files by absolute path, and checksums do not cover
     // where a package lives: a moved or copied workspace is a miss.
     inputs.push(format!("root={}", workspace.root_dir.display()));
@@ -2113,7 +2213,7 @@ fn workspace_build_cache(
         gpu,
     )?;
     Some(BuildCache {
-        plan,
+        plan: plan.clone(),
         output,
         fingerprint,
         artifact_kind,
@@ -2166,7 +2266,8 @@ fn package_c_import_dirs(package: &pkg::ResolvedPackage) -> Option<Vec<PathBuf>>
 }
 
 /// What a workspace build reads besides the packages' manifests and `.avo` files (their
-/// checksums): the `[native]` settings, the C FFI options, the environment variables that
+/// checksums): the `[native]` settings with the keys of the libraries built from C sources, the
+/// C FFI options, the environment variables that
 /// choose tools and search paths, and the size and modification time of every file a `use c`
 /// header or the linker can find. Headers are searched recursively under the directories of
 /// the sources that import them, the include directories and `AVOCET_C_INCLUDE_PATH`;
@@ -2257,7 +2358,7 @@ fn build_cache_fingerprint(
     let executable = std::env::current_exe().ok()?;
     let metadata = fs::metadata(executable).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "avocet-cli-build-cache-v10-py-stubs".hash(&mut hasher);
+    "avocet-cli-build-cache-v11-native-builds".hash(&mut hasher);
     inputs.hash(&mut hasher);
     package.hash(&mut hasher);
     output.hash(&mut hasher);
@@ -2404,10 +2505,23 @@ fn run_build_dispatch(
                 }
             };
             let is_manifest_workspace = mp.single_file().is_none();
+            let builds = if emit_obj {
+                NativeBuilds::CheckOnly
+            } else {
+                NativeBuilds::Build { release }
+            };
+            let plan = match resolve_native_plan(&workspace, builds) {
+                Ok(plan) => plan,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(2);
+                }
+            };
             let cache = if !is_wasm_target(target) && emit_llvm_ir.is_none() {
                 profile::stage("build cache", || {
                     workspace_build_cache(
                         &workspace,
+                        &plan,
                         package,
                         output,
                         target,
@@ -2440,6 +2554,7 @@ fn run_build_dispatch(
                             if release { "release" } else { "debug" },
                             cached.output.display()
                         );
+                        print_summary_lines(&built_library_lines(cached.artifact_kind));
                         print_profile();
                     }
                     ErrorFormat::AiJson => report_built(diagnostics, error_format),
@@ -2450,6 +2565,7 @@ fn run_build_dispatch(
             let compiled = match compile_workspace_to_mir(
                 &WorkspaceInput::Resolved(Box::new(workspace)),
                 None,
+                NativeBuilds::Done(plan),
             ) {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
@@ -2600,7 +2716,8 @@ fn run_build_dispatch(
                 )
             });
             match build {
-                Ok((report, backend)) => {
+                Ok((report, mut backend)) => {
+                    backend.extend(built_library_lines(artifact_kind));
                     if artifact_kind == BuildArtifactKind::Executable
                         && let Err(err) = profile::stage("copy runtime files", || {
                             copy_runtime_files(&report.output_path)
@@ -2694,9 +2811,17 @@ fn run_aot_dispatch(
                 );
                 return ExitCode::from(2);
             }
+            let plan = match resolve_native_plan(&workspace, NativeBuilds::Build { release }) {
+                Ok(plan) => plan,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(2);
+                }
+            };
             let cache = profile::stage("build cache", || {
                 workspace_build_cache(
                     &workspace,
+                    &plan,
                     package,
                     None,
                     None,
@@ -2724,6 +2849,7 @@ fn run_aot_dispatch(
             let compiled = match compile_workspace_to_mir(
                 &WorkspaceInput::Resolved(Box::new(workspace)),
                 None,
+                NativeBuilds::Done(plan),
             ) {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
@@ -2838,6 +2964,15 @@ fn run_aot_dispatch(
                     execute_built(&cached.output, args, true)
                 }
                 None => {
+                    // Next to the output of an earlier build, the program would load the
+                    // libraries of that build.
+                    if cache.is_some()
+                        && let Err(err) = copy_runtime_files(&tmp_exe)
+                    {
+                        let _ = fs::remove_file(&tmp_exe);
+                        eprintln!("error: {err}");
+                        return ExitCode::from(2);
+                    }
                     if let Err(code) = report_run_warnings(warnings, error_format) {
                         let _ = fs::remove_file(&tmp_exe);
                         return code;

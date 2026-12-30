@@ -54,6 +54,19 @@ pub struct FfiLinkOptions {
     /// Files a build copies beside its output. On Linux and macOS the executable then also
     /// searches its own directory for libraries.
     pub runtime_files: Vec<PathBuf>,
+    /// The libraries built from `[[native.build]]` items (RFC-0029). They are linked and loaded
+    /// by these paths, never searched by name, and `libs` does not replace them.
+    pub built: Vec<NativeLibraryFiles>,
+}
+
+/// The files of a shared library that the build made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeLibraryFiles {
+    pub name: String,
+    /// What the linker reads: the import library on Windows, the shared library elsewhere.
+    pub link_path: PathBuf,
+    /// The shared library a program loads.
+    pub runtime_path: PathBuf,
 }
 
 impl FfiLinkOptions {

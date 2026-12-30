@@ -4,6 +4,7 @@
 //! into standalone native executables on Linux, macOS, and Windows.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use avocet_mir::MirProgram;
 
 use crate::aot::{ObjectOptions, compile_module_object, compile_to_object};
 use crate::meta::{NativeExport, target_type_name};
+use crate::msvc::find_msvc_lib_exe;
 use crate::prepare::prepare_program;
 use crate::support::ffi::FfiLinkOptions;
 use crate::support::project as jit_project;
@@ -81,8 +83,10 @@ pub struct BuildOptions {
 struct NativeLibs {
     libs: Vec<String>,
     dirs: Vec<PathBuf>,
-    /// The build ships `[native] runtime-files` beside the executable, so on Linux and macOS
-    /// it searches its own directory for libraries.
+    /// Libraries given to the linker as files, whatever `libs` says.
+    files: Vec<PathBuf>,
+    /// The build ships shared libraries beside the executable, so on Linux and macOS it searches
+    /// its own directory for them.
     origin_rpath: bool,
 }
 
@@ -102,7 +106,8 @@ impl NativeLibs {
         Self {
             libs,
             dirs: opts.ffi.lib_dirs.clone(),
-            origin_rpath: !opts.ffi.runtime_files.is_empty(),
+            files: opts.ffi.built.iter().map(|l| l.link_path.clone()).collect(),
+            origin_rpath: !opts.ffi.runtime_files.is_empty() || !opts.ffi.built.is_empty(),
         }
     }
 
@@ -114,15 +119,16 @@ impl NativeLibs {
         })
     }
 
-    /// `-L dir -l lib` arguments for a `cc`-style driver.
-    fn cc_args(&self) -> Vec<String> {
-        let mut args: Vec<String> = self
-            .dirs
-            .iter()
-            .map(|d| format!("-L{}", d.display()))
-            .collect();
-        args.extend(self.libs.iter().map(|l| format!("-l{l}")));
-        args.extend(self.rpath_arg(cfg!(target_os = "macos")));
+    /// Library files and `-L dir -l lib` arguments for a `cc`-style driver.
+    fn cc_args(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = self.files.iter().map(Into::into).collect();
+        for dir in &self.dirs {
+            let mut arg = OsString::from("-L");
+            arg.push(dir);
+            args.push(arg);
+        }
+        args.extend(self.libs.iter().map(|l| format!("-l{l}").into()));
+        args.extend(self.rpath_arg(cfg!(target_os = "macos")).map(Into::into));
         args
     }
 }
@@ -842,61 +848,6 @@ fn find_llvm_bin_tool(tool_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_msvc_lib_exe() -> Option<PathBuf> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let arch = if cfg!(target_arch = "aarch64") {
-        ("Hostarm64", "arm64")
-    } else {
-        ("Hostx64", "x64")
-    };
-    if let Some(vc_tools) = std::env::var_os("VCToolsInstallDir") {
-        let candidate = Path::new(&vc_tools)
-            .join("bin")
-            .join(arch.0)
-            .join(arch.1)
-            .join("lib.exe");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    for var in ["ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"] {
-        let Some(root) = std::env::var_os(var) else {
-            continue;
-        };
-        let vs_root = Path::new(&root).join("Microsoft Visual Studio");
-        let Ok(years) = fs::read_dir(&vs_root) else {
-            continue;
-        };
-        for year in years.flatten() {
-            let Ok(editions) = fs::read_dir(year.path()) else {
-                continue;
-            };
-            for edition in editions.flatten() {
-                let msvc_dir = edition.path().join("VC").join("Tools").join("MSVC");
-                let Ok(versions) = fs::read_dir(&msvc_dir) else {
-                    continue;
-                };
-                for ver in versions.flatten() {
-                    let lib_exe = ver
-                        .path()
-                        .join("bin")
-                        .join(arch.0)
-                        .join(arch.1)
-                        .join("lib.exe");
-                    if lib_exe.is_file() {
-                        found.push((ver.file_name().to_string_lossy().into_owned(), lib_exe));
-                    }
-                }
-            }
-        }
-    }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    found.pop().map(|(_, path)| path)
-}
-
 fn find_archiver(target_triple: Option<&str>) -> Result<ArchiverTool, String> {
     if let Ok(explicit) = std::env::var("AVOCET_AR")
         && !explicit.trim().is_empty()
@@ -1125,7 +1076,8 @@ fn archive_static_library(
     Ok(archiver.label)
 }
 
-fn host_cc() -> std::ffi::OsString {
+/// The C compiler driver of a Unix host: `AVOCET_CC`, or `cc`.
+pub fn host_cc() -> std::ffi::OsString {
     std::env::var_os("AVOCET_CC").unwrap_or_else(|| "cc".into())
 }
 
@@ -1245,6 +1197,9 @@ fn main() {
         )
     })?;
     cmd.arg(format!("@{}", argfile_path.display()));
+    for file in &native.files {
+        cmd.arg("-C").arg(format!("link-arg={}", file.display()));
+    }
     // `use c` libraries (RFC-0004): `-l sqlite3` → `sqlite3.lib` (MSVC) / `-lsqlite3`.
     for dir in &native.dirs {
         cmd.arg("-L").arg(format!("native={}", dir.display()));

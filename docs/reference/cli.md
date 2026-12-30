@@ -7,9 +7,9 @@
 | 명령 | 동작 |
 | --- | --- |
 | `avocet check [FILE]` | 문법, 타입, 값 의미론을 검사한다. |
-| `avocet test [FILE]` | 인라인 `test` 블록을 JIT로 실행한다. |
+| `avocet test [FILE]` | 인라인 `test` 블록을 JIT로 실행한다. 패키지의 C 소스를 Debug 프로필로 [빌드한다](#네이티브-빌드). |
 | `avocet run [FILE] [-- ARGS]` | 네이티브 실행 파일을 만들어 바로 실행한다. 작업 공간이면 `build`와 같은 위치(`target/<프로필>/`)에 만들고 [빌드 캐시](../guides/avocet-build.md#작업-공간-빌드-캐시)를 함께 쓴다. |
-| `avocet build [FILE]` | 실행 파일, 정적 라이브러리, 오브젝트, WASM 컴포넌트를 만든다. |
+| `avocet build [FILE]` | 실행 파일, 정적 라이브러리, 오브젝트, WASM 컴포넌트를 만든다. 패키지의 C 소스도 [빌드한다](#네이티브-빌드). |
 | `avocet fmt <PATHS>...` | 소스를 표준 형식으로 고친다. |
 | `avocet doc [FILE]` | API의 HTML과 `llms.txt`를 만든다. |
 | `avocet spec` | 내장된 압축 명세를 출력한다. |
@@ -34,7 +34,7 @@
 | `--manifest-path <PATH>` | 사용할 `Avocet.toml`. `check`, `test`, `build`, `run`, `doc`과 `pkg`의 의존성 명령에서 쓴다. |
 | `-p, --package <NAME>` | 작업 공간의 패키지 선택. `test`, `build`, `run`에서 쓴다. |
 
-패키지가 쓰는 C 라이브러리는 `-I`, `-l`, `-L` 대신 매니페스트의 [`[native]`](../spec/package-manifest.ko.md)에 선언할 수 있다.
+패키지가 쓰는 C 라이브러리는 `-I`, `-l`, `-L` 대신 매니페스트의 [`[native]`](../spec/package-manifest.ko.md#5-native)에 선언할 수 있다. C 소스로 만드는 라이브러리는 [`[[native.build]]`](../spec/package-manifest.ko.md#6-nativebuild)에 선언한다.
 
 이 옵션은 package-resolving `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에 적용한다. `pkg update`, `pkg add`, `pkg remove`와는 함께 사용할 수 없다. `--locked`만 사용하면 잠긴 커밋을 가져올 수 있지만 lock을 갱신하지 않는다. `--offline`만 사용하면 cache source로 선언 변경을 반영해 lock을 쓸 수 있다.
 
@@ -68,6 +68,33 @@
 | `--emit-obj` | `build` | 링크하지 않고 오브젝트만 만든다. |
 | `--emit-llvm-ir <PATH>` | `build` | LLVM이 컴파일한 함수의 IR을 저장한다. |
 | `--emit-wit <PATH>` | `build` | WASM 컴포넌트의 WIT를 저장한다. |
+
+## 네이티브 빌드
+
+매니페스트의 [`[[native.build]]`](../spec/package-manifest.ko.md#6-nativebuild)에 선언한 C 소스를 명령마다 다음과 같이 처리한다. 의존 그래프에서 대상 플랫폼에 적용되는 모든 항목이 대상이다.
+
+| 명령 | C 소스 |
+| --- | --- |
+| `build`(실행 패키지), `run` | 선택한 프로필로 빌드해 프로그램에 링크하고, 공유 라이브러리를 실행 파일 옆에 복사한다. |
+| `build`(라이브러리 패키지) | 선택한 프로필로 빌드하고 결과 줄 아래의 `native` 줄에 라이브러리의 이름, 패키지, 경로를 출력한다. 정적 아카이브에는 넣지 않는다. |
+| `test` | Debug 프로필로 빌드하고 JIT가 읽는다. |
+| `build --emit-obj`, `check` | 빌드하지 않고 선언과 경로를 검사한다. |
+| `doc`, `pkg`, `lsp`, `mcp`, WASM 대상 | 빌드하지 않는다. |
+
+입력이 같으면 이전 결과를 다시 쓴다. `--offline`, `--locked`, `--frozen`에서도 빌드한다. `build --verbose`와 `run --verbose`는 사용한 도구와, 항목마다 새로 빌드했는지 재사용했는지를 표준 오류로 출력한다. C 컴파일러의 경고는 빌드할 때 표준 오류로 나오며, 재사용할 때는 나오지 않는다.
+
+다음 오류는 종료 코드 2로 끝난다.
+
+| 코드 | 원인 |
+| --- | --- |
+| `NATIVE_TOOLCHAIN_UNAVAILABLE` | 컴파일러, 링커, Windows SDK가 없거나 버전이나 아키텍처가 맞지 않는다. |
+| `NATIVE_TARGET_UNSUPPORTED` | 항목이 호스트가 아닌 대상이나 macOS에 적용된다. |
+| `NATIVE_BUILD_FAILED` | 컴파일이나 링크에 실패했다. 도구의 출력을 함께 보여 준다. |
+| `NATIVE_INPUT_CHANGED` | 빌드하는 동안 소스나 헤더가 바뀌었다. 다시 실행한다. |
+| `NATIVE_INPUT_OUTSIDE_PACKAGE` | 의존 패키지가 자기 디렉터리 밖의 헤더를 포함했다. |
+| `NATIVE_NAME_CONFLICT` | 라이브러리 파일 이름이 다른 라이브러리나 `runtime-files`와 같다. |
+
+필요한 도구와 배포 방법은 [빌드 가이드](../guides/avocet-build.md#c-소스-빌드)에 있다.
 
 ## check, test, fmt, doc
 
