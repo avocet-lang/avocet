@@ -272,12 +272,12 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 
 - 적중한 빌드도 소스와 패키지 헤더를 해시하고 시스템 헤더의 메타데이터를 확인한다. `windows.h`를 쓰는 `terminal`은 의존 헤더가 132개였다(MSVC 14.52, SDK 10.0.26100.0).
 - `[[native.build]]`가 없는 작업 공간에는 도구 탐색이나 파일 검사를 추가하지 않는다.
-- `terminal`의 라이브러리 하나를 최적화하지 않은 개발용 `avocet`으로 잰 시간이다. Release로 만든 `avocet`의 측정과 보고서는 [0.1.8-w22](../../roadmap/schedule-0.1.8.md#018-w22--terminal-이전과-릴리스-검증-pkg-10)에 남아 있다.
+- `terminal`의 라이브러리 하나를 배포 패키지로 Debug 빌드한 시간이다. 전체 빌드 시간과 측정 방법은 [보고서](../../reports/release-validation/0.1.8-w22-terminal-and-todo.md)에 있다.
 
 | 플랫폼 | 처음 빌드 | 적중 |
 | --- | --- | --- |
-| Windows 11, MSVC 14.52, SDK 10.0.26100 | 415 ms | 66 ms |
-| Linux(WSL), GCC 13.3 | 257 ms | 11 ms |
+| Windows 11, MSVC 14.52 | 351 ms | 48 ms |
+| Linux(WSL), GCC 13.3 | 235 ms | 5 ms |
 
 ## Testing and Verification
 
@@ -295,9 +295,8 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 
 ## Implementation Status
 
-RFC-0029의 1단계와 3단계의 C++를 구현했다. Windows x86-64(MSVC 14.52)와 Linux x86-64(GCC 13.3)에서 위 테스트가 통과했고, `native_build/tests.rs`는 Linux의 Clang에서도 통과했다. macOS의 `NATIVE_TARGET_UNSUPPORTED`는 CI에서 확인했다. 다음은 아직 확인하지 않았다.
+RFC-0029의 1단계와 3단계의 C++를 구현했다. Windows x86-64(MSVC 14.52)와 Linux x86-64(GCC 13.3)에서 위 테스트가 통과했고, `native_build/tests.rs`는 Linux의 Clang에서도 통과했다. macOS의 `NATIVE_TARGET_UNSUPPORTED`는 CI에서 확인했다. `terminal`을 Git 의존성으로 쓰는 `todo`도 두 플랫폼에서 [실행했다](../../reports/release-validation/0.1.8-w22-terminal-and-todo.md). 다음은 아직 확인하지 않았다.
 
-- 배포한 `terminal`을 Git 의존성으로 쓰는 `todo`의 실행([0.1.8-w22](../../roadmap/schedule-0.1.8.md#018-w22--terminal-이전과-릴리스-검증-pkg-10))
 - ARM64 Windows와 Linux 호스트
 - C++20을 지원하지 않는 이전 MSVC에서의 실제 거부. 버전 비교만 단위 테스트로 확인했다.
 

@@ -129,7 +129,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 - [x] 매니페스트 표준의 영문·한국어판, CLI 레퍼런스와 안내서를 갱신한다.
   - 선행 조건: w10. 배포는 w15~w21과 함께 한다.
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli --test packages_workspace_e2e --test packages_docs_registry_and_build_cache_e2e`; `cargo test -p avocet-lsp --test lsp_package_dependency_tests`; `cargo test -p avocet-mcp --test mcp_native_deps_tests`
-  - 결과: 위 테스트가 Windows와 Linux(WSL)에서 통과했다. `8c8a92e`의 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서는 LSP와 MCP 테스트를 포함해 Windows, Linux, macOS에서 통과했다. `todo`에서 C 소스를 빌드한 뒤의 스냅샷 확인은 w22에서 한다.
+  - 결과: 위 테스트가 Windows와 Linux(WSL)에서 통과했다. `8c8a92e`의 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서는 LSP와 MCP 테스트를 포함해 Windows, Linux, macOS에서 통과했다. `todo`에서 C 소스를 빌드한 뒤에도 스냅샷이 바뀌지 않는 것은 w22에서 확인했다.
 
 ### w15~w22의 순서
 
@@ -210,12 +210,13 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 ### 0.1.8-w22 — `terminal` 이전과 릴리스 검증 (PKG-10)
 
-- [ ] `terminal`의 별도 브랜치에서 새 선언으로 옮기고 `build`와 `test`를 통과한다. 이 커밋에 시험판 태그를 만든다. 최소 Avocet 버전을 `README.md`에 적는다.
-- [ ] `todo`가 시험판 태그를 Git 의존성으로 사용해 `build`, `run`, `test`를 수동 빌드 단계 없이 통과한다. TUI의 화면, 키 입력과 클립보드도 확인한다.
-- [ ] `terminal`의 처음 빌드와 캐시 적중 시간, 선언이 없는 작업 공간의 빌드 시간 변화를 측정한다.
-- [ ] 결과를 보고서에 남기고 설계 문서의 구현 상태를 근거에 맞게 갱신한다.
-- [ ] Avocet 0.1.8을 배포한 뒤 `terminal`의 기본 브랜치에 병합하고 정식 버전 태그를 만든다. 이전 Avocet은 새 선언을 읽지 못하므로 먼저 병합하지 않는다.
-  - 진행: 2026-12-31에 `terminal`을 새 선언으로 옮겨 기본 브랜치와 `v0.1.2` 태그로 푸시하고, `todo`가 이 태그를 쓰게 했다. 최소 Avocet 버전은 `README.md`에 적었다. 시험판 태그와 별도 브랜치를 거치지 않아 위 순서보다 앞섰으므로, 0.1.8이 배포되기 전에는 0.1.7 이하가 현재 `terminal`을 읽지 못한다. 두 플랫폼의 실행, TUI 확인, 시간 측정과 보고서가 남아 있다.
+- [x] `terminal`의 별도 브랜치에서 새 선언으로 옮기고 `build`와 `test`를 통과한다. 이 커밋에 시험판 태그를 만든다. 최소 Avocet 버전을 `README.md`에 적는다.
+- [x] `todo`가 시험판 태그를 Git 의존성으로 사용해 `build`, `run`, `test`를 수동 빌드 단계 없이 통과한다. TUI의 화면, 키 입력과 클립보드도 확인한다.
+- [x] `terminal`의 처음 빌드와 캐시 적중 시간, 선언이 없는 작업 공간의 빌드 시간 변화를 측정한다.
+- [x] 결과를 보고서에 남기고 설계 문서의 구현 상태를 근거에 맞게 갱신한다.
+- [x] Avocet 0.1.8을 배포한 뒤 `terminal`의 기본 브랜치에 병합하고 정식 버전 태그를 만든다. 이전 Avocet은 새 선언을 읽지 못하므로 먼저 병합하지 않는다.
+  - 결과: 두 플랫폼에서 배포 패키지로 `terminal`의 `build`·`test`와 `todo`의 `build`·`run`·`test`가 통과했고, TUI의 화면·키 입력·클립보드를 가상 터미널에서 확인했다. 시간과 미확인 항목은 [보고서](../reports/release-validation/0.1.8-w22-terminal-and-todo.md)에 있다. 최소 Avocet 버전은 `terminal`의 `README.md`에 적었다.
+  - 계획과 다른 점: 별도 브랜치와 시험판 태그를 거치지 않고 2026-12-31에 `terminal`의 기본 브랜치와 `v0.1.2` 태그로 먼저 푸시했다. 2027-01-01에 `v0.1.8`을 배포했고, 이 배포본으로 `todo`가 빌드되고 테스트를 통과하는 것을 확인했다. 0.1.7 이하는 `terminal` `v0.1.2`를 읽지 못한다.
   - 검증: 공통 릴리스 기준의 전체 테스트; 실제 Git 의존성으로 두 플랫폼에서 실행
 
 ### 0.1.8-w23 — C++ 소스 빌드 (PKG-12)
@@ -245,11 +246,10 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 ## Status
 
-진행 중이다. w1~w3, w5~w12, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
+진행 중이다. w1~w3, w5~w12, w14~w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
 
 - w4: 인증서·host key 자동 테스트의 CI 통과
 - w13: 일반 CI에서 배포 패키지 스모크의 통과 확인
-- w22: `terminal`과 `todo`의 두 플랫폼 검증과 측정
 - w24: 릴리스 검증
 
 2027-01-01에 다른 프로젝트에서 먼저 쓸 수 있게 위 작업을 남긴 채 `8c8a92e`에 `v0.1.8` 태그를 만들었다. 태그 이후에 끝낸 작업은 이 태그의 배포본에 들어 있지 않다. 환경에서 실행할 수 없는 항목은 해당 주차에 사유를 기록한다.

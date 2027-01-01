@@ -95,7 +95,7 @@
 - [x] Git 의존성이 있는 패키지에서 [오프라인 잠금 체크섬 결함](../hotfix/completed/2026-12-27-offline-git-lock-checksum.md)을 고친다(`PKG-1`).
 - [x] LSP/MCP가 lock 누락·오래됨·cache miss의 원인을 구분해 진단한다(`PKG-4`).
 - [ ] [RFC-0032](../rfcs/0032-tag-based-git-dependencies.md)에 따라 Git 의존성을 버전 태그로 고르고, 패키지 캐시를 스냅샷 하나로 줄인다(`PKG-11`).
-- [ ] [RFC-0029](../rfcs/0029-native-build-support.md)의 1단계를 구현해 패키지의 C 소스를 공유 라이브러리로 빌드한다(`PKG-6`~`PKG-10`). Windows MSVC와 Linux GNU 호스트가 범위이며, 정적 라이브러리, macOS와 크로스 컴파일은 포함하지 않는다.
+- [x] [RFC-0029](../rfcs/0029-native-build-support.md)의 1단계를 구현해 패키지의 C 소스를 공유 라이브러리로 빌드한다(`PKG-6`~`PKG-10`). Windows MSVC와 Linux GNU 호스트가 범위이며, 정적 라이브러리, macOS와 크로스 컴파일은 포함하지 않는다.
 - [x] 같은 방식으로 C++ 소스를 [빌드한다](../adr/0035-cpp-in-native-builds.md)(`PKG-12`).
 - [x] 개발 트리의 링커가 빌드 프로필로 런타임을 고른다(`TOOL-1`·`TOOL-2` 측정의 선행 작업).
 - [x] [RFC-0030](../rfcs/0030-contract-clause-calls.md)에 따라 계약식에서 순수한 내장 연산과 부작용 없는 함수의 호출을 [지원한다](../hotfix/completed/2026-12-26-contract-clause-calls.md).

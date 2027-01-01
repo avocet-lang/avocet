@@ -48,7 +48,7 @@
 | RFC-0013 | WASM의 `sort_by` 지원, 취소되는 비교자의 메모리 검증, 전체 릴리스 비교 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
 | RFC-0022 | `avocet run`과 네이티브·WASM 실행 파일의 수치 트랩 메시지에 소스 위치 표시 | [hotfix](../hotfix/2026-12-30-numeric-trap-source-location.md) |
 | RFC-0024 | SSH와 TLS 검증, LSP와 MCP의 잠금 원인 진단, Windows CI 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#status) |
-| RFC-0029 | `terminal`과 `todo`의 두 플랫폼 실행과 측정 보고서, macOS의 오류 확인. 2·3단계(정적 라이브러리, C++, macOS)는 일정 없음 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#018-w22--terminal-이전과-릴리스-검증-pkg-10) |
+| RFC-0029 | 2·3단계의 정적 라이브러리와 macOS는 일정 없음 | [설계](../design/tooling/native-build.md#implementation-status) |
 | RFC-0032 | macOS 확인, `todo`에서 C 소스를 빌드한 뒤의 스냅샷 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#018-w14--태그-기반-git-의존성-pkg-11) |
 
 ## 작성
