@@ -54,7 +54,7 @@ Copy-Item -LiteralPath @('.\avocet.exe', '.\avocet-runtime') -Destination $avoce
 
 관리자 PowerShell에서 `$avocetInstallDir`을 실행해 설치 디렉터리의 절대 경로를 확인하고, 그 경로를 Windows의 **환경 변수 → 시스템 변수 → Path**에 추가하세요. 새 PowerShell에서 `Get-Command avocet`을 실행하면 실제로 선택된 실행 파일의 경로를 확인할 수 있습니다. 관리자 권한 없이 별도 폴더에 설치하려면 위 명령의 설치 경로를 `Join-Path $env:LOCALAPPDATA 'Avocet'`으로 바꾸고, 그 경로를 사용자 Path에 추가하세요.
 
-Windows에서 Avocet 소스를 네이티브 실행 파일로 만들려면 MSVC 링커와 Windows SDK가 필요합니다. 배포 패키지에는 정적 런타임이 포함되어 있으므로 프로그램을 빌드할 때 Rust는 필요하지 않습니다. 런타임을 별도 위치에 보관하려면 `AVOCET_RT_DIR`에 해당 디렉터리의 절대 경로를 지정합니다. 설치를 업데이트할 때는 같은 빌드에서 나온 CLI와 런타임을 함께 교체합니다.
+Windows에서 Avocet 소스를 네이티브 실행 파일로 만들려면 MSVC 링커와 Windows SDK가 필요합니다. 배포 패키지에는 정적 런타임이 포함되어 있으므로 프로그램을 빌드할 때 Rust는 필요하지 않습니다. LLVM이 설치되어 있으면 MSVC 링커 대신 더 빠른 `lld-link`를 쓰며, 이때도 Windows SDK와 MSVC 라이브러리는 필요합니다. 런타임을 별도 위치에 보관하려면 `AVOCET_RT_DIR`에 해당 디렉터리의 절대 경로를 지정합니다. 설치를 업데이트할 때는 같은 빌드에서 나온 CLI와 런타임을 함께 교체합니다.
 
 개발 트리에서는 프로그램의 Debug·Release 프로필과 같은 런타임을 먼저 찾고, 없으면 같은 Cargo 타깃 디렉터리의 다른 프로필을 사용합니다. `avocet build --verbose`로 선택한 경로와 대체 여부를 확인하세요. `AVOCET_RT_DIR`을 설정했다면 그곳만 찾으며, 배포 패키지는 두 프로필에 동봉된 Release 런타임을 사용합니다. 자세한 우선순위는 [런타임 선택 설계](../design/codegen/cranelift.md)를 따릅니다.
 

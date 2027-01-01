@@ -87,8 +87,9 @@
 
 ### 0.1.8 — 빌드와 배포 도구
 
-- [ ] Windows 네이티브 빌드의 `rustc` 버전 의존성을 제거한다.
-- [ ] 사용하지 않는 런타임 링크 제외, 링크 시간 단축과 일반 CI 패키지 스모크를 검증한다.
+- [x] Windows 네이티브 빌드의 `rustc` 버전 의존성을 [제거했다](schedule-0.1.8.md#018-w11--rust-없는-windows-네이티브-빌드-tool-5)(`TOOL-5`).
+- [x] 사용하지 않는 런타임의 링크 제외와 링크 시간 단축을 [측정했다](../reports/benchmarks/0.1.8-w12-native-link.md)(`TOOL-1`, `TOOL-2`).
+- [ ] 일반 CI에서 배포 패키지 스모크를 검증한다(`TOOL-3`).
 - [ ] [RFC-0024](../rfcs/0024-package-resolution-and-update.md)의 lock 기반 의존성 해석 및 업데이트 정책을 구현한다. journal 복구, 프로세스 간 snapshot 수명, Git 보안, Windows lock/원자 교체를 먼저 검증하고 CLI 모드·선택 업데이트·LSP/MCP 제한 분석을 완성한다.
 - [ ] resolver, CLI, compiler, test runner, doc, LSP, MCP가 같은 잠금 그래프와 immutable source snapshot 계약을 사용하며 변경·실패 경계 회귀를 통과한다.
 - [x] Git 의존성이 있는 패키지에서 [오프라인 잠금 체크섬 결함](../hotfix/completed/2026-12-27-offline-git-lock-checksum.md)을 고친다(`PKG-1`).

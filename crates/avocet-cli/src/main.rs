@@ -2324,6 +2324,7 @@ fn native_build_inputs(plan: &pkg::NativePlan, c_dirs: &[PathBuf]) -> Vec<String
     for var in [
         "AVOCET_AR",
         "AVOCET_CC",
+        "AVOCET_LINKER",
         "AVOCET_LLVM_CLANG",
         "AVOCET_RT_DIR",
         "AVOCET_C_INCLUDE_PATH",

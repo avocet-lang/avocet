@@ -1243,7 +1243,41 @@ fn msvc_native_args(native: &NativeLibs) -> Vec<OsString> {
     args
 }
 
-/// Links the same static runtime in a development tree and an extracted release package.
+/// The linker that `AVOCET_LINKER` asks for on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowsLinker {
+    /// LLVM `lld-link` when it is installed, otherwise MSVC `link.exe`.
+    Auto,
+    Msvc,
+    Lld,
+}
+
+impl WindowsLinker {
+    fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value.map(str::trim) {
+            None | Some("") => Ok(Self::Auto),
+            Some("msvc") => Ok(Self::Msvc),
+            Some("lld") => Ok(Self::Lld),
+            Some(other) => Err(format!(
+                "AVOCET_LINKER is '{other}', but it must be 'msvc' or 'lld'"
+            )),
+        }
+    }
+
+    /// The `lld-link` to use, or `None` for `link.exe`. `find` is called only when it matters.
+    fn lld_link(self, find: impl FnOnce() -> Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+        match self {
+            Self::Msvc => Ok(None),
+            Self::Auto => Ok(find()),
+            Self::Lld => find().map(Some).ok_or_else(|| {
+                "AVOCET_LINKER is 'lld', but lld-link.exe was not found on PATH, beside AVOCET_LLVM_CLANG or in the default LLVM directory".to_string()
+            }),
+        }
+    }
+}
+
+/// Links the same static runtime in a development tree and an extracted release package. Both
+/// linkers take the same arguments and the libraries of the MSVC tools and the Windows SDK.
 fn link_with_msvc(
     objects: &[PathBuf],
     runtime: Option<&Path>,
@@ -1253,9 +1287,16 @@ fn link_with_msvc(
     let runtime = runtime.ok_or_else(|| "could not locate `avocet_rt.lib`; build `avocet-rt` (`cargo build -p avocet-rt`) or set AVOCET_RT_DIR".to_string())?;
     let started = Instant::now();
     let tools = find_msvc_toolchain()?;
+    let choice = std::env::var("AVOCET_LINKER").ok();
+    let lld =
+        WindowsLinker::parse(choice.as_deref())?.lld_link(|| find_llvm_bin_tool("lld-link"))?;
+    let (linker, name) = match lld {
+        Some(path) => (path, "LLVM lld-link"),
+        None => (tools.linker(), "MSVC link.exe"),
+    };
     let toolchain_ms = started.elapsed().as_secs_f64() * 1000.0;
     let response_started = Instant::now();
-    let mut command = Command::new(tools.linker());
+    let mut command = Command::new(&linker);
     command.env("LIB", &tools.lib);
     let mut args: Vec<OsString> = vec![
         "/NOLOGO".into(),
@@ -1323,21 +1364,17 @@ fn link_with_msvc(
     let cleanup_started = Instant::now();
     let _ = fs::remove_file(&rsp);
     let cleanup_ms = cleanup_started.elapsed().as_secs_f64() * 1000.0;
-    let result = result.map_err(|e| {
-        format!(
-            "failed to invoke MSVC linker '{}': {e}",
-            tools.linker().display()
-        )
-    })?;
+    let result =
+        result.map_err(|e| format!("failed to invoke {name} '{}': {e}", linker.display()))?;
     if !result.status.success() {
         return Err(format!(
-            "MSVC linker failed:\n{}{}",
+            "{name} failed:\n{}{}",
             String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)
         ));
     }
     Ok((
-        "MSVC link.exe (staticlib)".into(),
+        format!("{name} (staticlib)"),
         LinkTimings {
             toolchain_ms,
             response_ms,
@@ -1375,6 +1412,12 @@ fn link_with_cc(
         cmd.arg(obj);
     }
     cmd.arg(staticlib).arg("-o").arg(output_path);
+    // The runtime also holds HTTP, TLS and GPU code that most programs never call.
+    cmd.arg(if cfg!(target_os = "macos") {
+        "-Wl,-dead_strip"
+    } else {
+        "-Wl,--gc-sections"
+    });
     cmd.args(native.cc_args());
     if cfg!(target_os = "macos") {
         cmd.args(["-lpthread", "-lm", "-liconv"]);
@@ -1890,6 +1933,7 @@ fn build_cross_native(
         .arg(&rt_staticlib)
         .arg("-o")
         .arg(&opts.output_path)
+        .arg("-Wl,--gc-sections")
         .args(NativeLibs::for_programs(opts, [mir]).cc_args())
         .args(["-lpthread", "-ldl", "-lm"]);
     let out = cmd
@@ -2110,6 +2154,22 @@ mod tests {
         let rt = select_rt_artifacts(false, None, Some(&exe), None, Some(&cwd)).unwrap();
         assert_eq!(rt.staticlib.unwrap(), cwd.join("target/debug").join(name));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn windows_linker_choice_is_explicit_or_automatic() {
+        use super::WindowsLinker::{self, Auto, Lld, Msvc};
+        let lld = || Some(std::path::PathBuf::from("lld-link.exe"));
+        assert_eq!(WindowsLinker::parse(None), Ok(Auto));
+        assert_eq!(WindowsLinker::parse(Some("")), Ok(Auto));
+        assert_eq!(WindowsLinker::parse(Some("msvc")), Ok(Msvc));
+        assert_eq!(WindowsLinker::parse(Some("lld")), Ok(Lld));
+        assert!(WindowsLinker::parse(Some("gold")).is_err());
+        assert_eq!(Auto.lld_link(lld), Ok(lld()));
+        assert_eq!(Auto.lld_link(|| None), Ok(None));
+        assert_eq!(Msvc.lld_link(|| panic!("not searched")), Ok(None));
+        assert_eq!(Lld.lld_link(lld), Ok(lld()));
+        assert!(Lld.lld_link(|| None).is_err());
     }
 
     #[test]

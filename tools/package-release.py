@@ -47,11 +47,10 @@ def host_triple():
 def build(target, offline):
     flags = ["--locked", "--offline"] if offline else ["--locked"]
     target_flags = [] if target == host_triple() else ["--target", target]
-    artifacts = {}
     executable = None
     command = [
         "cargo", "build", *flags, "--release", *target_flags,
-        "-p", "avocet-cli", "-p", "avocet-rt", "--message-format=json-render-diagnostics",
+        "-p", "avocet-cli", "--message-format=json-render-diagnostics",
     ]
     with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, encoding="utf-8") as cargo:
         for line in cargo.stdout:
@@ -63,34 +62,44 @@ def build(target, offline):
             name = event["target"]["name"]
             if name == "avocet" and event["executable"]:
                 executable = Path(event["executable"])
-            if {"lib", "rlib", "proc-macro"}.intersection(event["target"]["kind"]):
-                artifacts.setdefault(name, set()).update(map(Path, event["filenames"]))
         if cargo.wait():
             raise RuntimeError("release cargo build failed")
     if executable is None:
         raise RuntimeError("cargo did not report the avocet executable")
-    return executable, artifacts
+    return executable
 
 
-def copy_runtime(runtime, executable, artifacts, target, offline):
+def package_runtime(runtime, executable, target, offline):
+    """Build the static runtime with the `package-runtime` profile into the package."""
     windows = target.endswith("windows-msvc")
     runtime.mkdir()
-    if not windows:
-        shutil.copy2(executable.parent / "libavocet_rt.a", runtime)
-        return
-
     flags = ["--locked", "--offline"] if offline else ["--locked"]
     target_flags = [] if target == host_triple() else ["--target", target]
     probe = subprocess.run(
-        ["cargo", "rustc", *flags, "--release", *target_flags, "-p", "avocet-rt", "--lib", "--", "--print", "native-static-libs"],
-        cwd=ROOT, text=True, encoding="utf-8", capture_output=True, check=True,
+        ["cargo", "rustc", *flags, "--profile", "package-runtime", *target_flags, "-p", "avocet-rt",
+         "--lib", "--crate-type", "staticlib", "--", "--print", "native-static-libs"],
+        cwd=ROOT, text=True, encoding="utf-8", capture_output=True,
     )
+    if probe.returncode:
+        raise RuntimeError(f"building the packaged runtime failed:\n{probe.stderr}")
+    built = executable.parent.parent / "package-runtime"
+    if not windows:
+        archive = runtime / "libavocet_rt.a"
+        shutil.copy2(built / archive.name, archive)
+        if "linux" in target:
+            # The debug information of the Rust libraries would be most of a small program.
+            # Function names stay, and the code that Avocet generates has no debug information.
+            arch = target.split("-", 1)[0].replace("riscv64gc", "riscv64")
+            strip = "strip" if target == host_triple() else f"{arch}-linux-gnu-strip"
+            subprocess.run([strip, "--strip-debug", archive], check=True)
+        return
+
     marker = "native-static-libs:"
     lines = [line.split(marker, 1)[1].split() for line in probe.stderr.splitlines() if marker in line]
     expected = (ROOT / "crates/avocet-codegen-cranelift/src/windows-native-static-libs.txt").read_text(encoding="utf-8").split()
     if len(lines) != 1 or lines[0] != expected:
         raise RuntimeError(f"runtime native-static-libs changed: expected {expected}, got {lines}; update the linker and verify its CRT")
-    shutil.copy2(executable.parent / "avocet_rt.lib", runtime)
+    shutil.copy2(built / "avocet_rt.lib", runtime)
 
 
 def create_archive(directory, windows, staging):
@@ -181,6 +190,16 @@ def smoke_test(archive, package, executable_name, version):
         if not banner.endswith(f" {version}"):
             raise RuntimeError(f"unexpected package version: {banner}")
         run(cli, "test", ROOT / "tests/ui/pass/bank_ok.avo")
+        # The size gate uses the packaged Release runtime in both program profiles.
+        size_source = location / "size-probe.avo"
+        size_source.write_text('fn main() { println("hello") }\n', encoding="utf-8")
+        for profile in ("debug", "release"):
+            size_program = location / (f"size-{profile}" + (".exe" if cli.suffix == ".exe" else ""))
+            options = ["--release"] if profile == "release" else []
+            run(cli, "build", size_source, *options, "-o", size_program)
+            output = run(size_program)
+            if output.stdout.strip() != "hello" or size_program.stat().st_size > 1_000_000:
+                raise RuntimeError(f"{profile} size gate failed: {size_program.stat().st_size} bytes, {output.stdout!r}")
         example = ROOT / "examples/gpu/scale_add.avo"
         program = location / ("scale_add.exe" if cli.suffix == ".exe" else "scale_add")
         run(cli, "build", "--release", "--fat", example, "-o", program)
@@ -284,13 +303,13 @@ def main():
         parser.error(f"tag {args.tag!r} does not match workspace version {tag}")
     package = f"avocet-{tag}-{args.target}"
     args.output.mkdir(parents=True, exist_ok=True)
-    binary, artifacts = build(args.target, args.offline)
+    binary = build(args.target, args.offline)
     with tempfile.TemporaryDirectory(prefix=".avocet-package-", dir=args.output.resolve()) as temporary:
         staging = Path(temporary)
         directory = staging / package
         (directory / "stdlib/std").mkdir(parents=True)
         shutil.copy2(binary, directory)
-        copy_runtime(directory / "avocet-runtime", binary, artifacts, args.target, args.offline)
+        package_runtime(directory / "avocet-runtime", binary, args.target, args.offline)
         for source in DOCS:
             shutil.copy2(ROOT / source, directory)
         for source in sorted((ROOT / "stdlib/std").glob("*.avo")):

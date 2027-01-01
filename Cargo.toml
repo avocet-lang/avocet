@@ -65,3 +65,11 @@ unsafe_code = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# The static runtime of release packages. Every program links it, so it is built as small as
+# the linker can read it. `tools/package-release.py` builds only the static library with it:
+# Cargo does not apply LTO to a crate that it also builds as an rlib.
+[profile.package-runtime]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

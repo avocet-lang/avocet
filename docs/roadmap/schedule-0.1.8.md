@@ -100,10 +100,10 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 ### 0.1.8-w12 — 실행 파일 크기와 링크 시간 (TOOL-1, TOOL-2)
 
 - [x] 개발 트리의 링커가 런타임을 수정 시각이 아니라 빌드 프로필로 고르게 한다. 측정값이 달라지므로 아래 두 항목보다 먼저 고친다. Debug와 Release 런타임의 수정 순서를 바꿔도 선택이 같은지 회귀 테스트로 확인하고, [기술 부채](technical-debt.md)를 갱신한다.
-- [ ] 사용하지 않는 런타임을 링크에서 제외해 `println`만 쓰는 실행 파일을 1 MB 이하로 만든다.
-- [ ] 작은 파일의 Debug 링크 시간을 150 ms 이하로 줄인다.
-- [ ] 측정 환경과 결과를 보고서에 남긴다.
-  - 진행: 런타임 선택을 끝냈고 Windows와 Linux(WSL)의 관련 테스트가 통과했다. 크기 목표는 Windows에서만 달성했다. Release 런타임을 링크한 `println` 실행 파일이 Windows에서는 450,560바이트, Linux에서는 약 19 MB(디버그 정보를 빼도 약 9 MB)다. Windows의 Debug 링크 시간은 배포 패키지로 11회 잰 중앙값이 191.65 ms로 목표에 못 미친다. 그중 `link.exe` 실행이 150.48 ms, 도구 탐색이 40.05 ms다.
+- [x] 사용하지 않는 런타임을 링크에서 제외해 `println`만 쓰는 실행 파일을 1 MB 이하로 만든다.
+- [x] 작은 파일의 Debug 링크 시간을 150 ms 이하로 줄인다.
+- [x] 측정 환경과 결과를 보고서에 남긴다.
+  - 결과: 배포 패키지로 만든 `println` 실행 파일은 Windows에서 435,712바이트, Linux에서 625,400바이트다. Debug 링크 시간의 중앙값은 Windows `link.exe` 117.1 ms, `lld-link` 104.4 ms, Linux `ld.lld` 120.3 ms, GNU ld 147.2 ms다([보고서](../reports/benchmarks/0.1.8-w12-native-link.md)). 관련 테스트는 Windows에서 두 링커로 각각 160개, Linux(WSL)에서 127개가 통과했다. 크기는 배포 패키지 스모크가 계속 검사한다. macOS는 CI에서 확인하지 않았다.
   - 선행 조건: w11. 링크 방식이 바뀌면 크기와 시간을 다시 재야 한다.
   - 검증: `cargo test -p avocet-codegen-cranelift`; 실행 파일 크기와 링크 시간의 측정 보고서; 네이티브 빌드 회귀
 
@@ -241,10 +241,10 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 ## Status
 
-진행 중이다. w1~w3, w5~w11, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
+진행 중이다. w1~w3, w5~w12, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
 
 - w4: 실제 SSH host key 검증과 Windows 기본 Schannel의 HTTPS 인증서 검증
-- w12~w13: 실행 파일 크기와 링크 시간, 일반 CI의 배포 패키지 스모크
+- w13: 일반 CI의 배포 패키지 스모크
 - w22: `terminal`과 `todo`의 두 플랫폼 검증과 측정
 - w24: 릴리스 검증
 

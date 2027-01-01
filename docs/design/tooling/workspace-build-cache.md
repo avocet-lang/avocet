@@ -46,7 +46,7 @@ related: [DESIGN-CG-001, DESIGN-FE-002, DESIGN-TOOL-001, ADR-0022]
 
 - 형식 문자열 `avocet-cli-build-cache-v11-native-builds`
 - 해석된 모든 패키지의 이름, 버전, 내용 체크섬(패키지 폴더의 모든 파일. `Avocet.lock`과 빌드 산출물 폴더는 제외). Git 패키지는 해석할 때 스냅샷을 검증하며 계산한 체크섬(`ResolvedPackage.checksum`)을 쓴다. `--offline`과 `--frozen`의 해석은 경로 패키지의 체크섬을 비워 두므로 캐시가 디스크의 파일로 직접 계산한다. 이 값은 지문에만 쓰고 Lockfile에는 쓰지 않는다. 계산할 수 없으면 캐시를 쓰지 않는다.
-- `[native]` 설정, FFI 옵션, `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`, 헤더·라이브러리 검색 위치와 runtime 파일의 크기와 수정 시각. 호스트 실행 파일은 [선택한 정적 런타임](../codegen/cranelift.md)의 경로·프로필과 파일 상태도 포함한다.
+- `[native]` 설정, FFI 옵션, `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LINKER`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`, 헤더·라이브러리 검색 위치와 runtime 파일의 크기와 수정 시각. 호스트 실행 파일은 [선택한 정적 런타임](../codegen/cranelift.md)의 경로·프로필과 파일 상태도 포함한다.
 - C 소스에서 만든 라이브러리마다 패키지, 이름, 결과 키와 파일의 해시. [네이티브 빌드](native-build.md#작업-공간-빌드)는 이 캐시보다 먼저 끝난다.
 - 작업 공간 루트 경로. 저장한 경고는 소스를 절대 경로로 가리키므로 옮기거나 복사한 작업 공간은 적중하지 않는다.
 - 헤더 검색 위치를 정하는 `use c` 선언은 소스의 토큰에서 찾는다(`avocet_parser::foreign_imports`). 문자열과 주석의 글자는 선언이 아니다.
