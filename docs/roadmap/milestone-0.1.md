@@ -92,7 +92,7 @@
 - [ ] [RFC-0024](../rfcs/0024-package-resolution-and-update.md)의 lock 기반 의존성 해석 및 업데이트 정책을 구현한다. journal 복구, 프로세스 간 snapshot 수명, Git 보안, Windows lock/원자 교체를 먼저 검증하고 CLI 모드·선택 업데이트·LSP/MCP 제한 분석을 완성한다.
 - [ ] resolver, CLI, compiler, test runner, doc, LSP, MCP가 같은 잠금 그래프와 immutable source snapshot 계약을 사용하며 변경·실패 경계 회귀를 통과한다.
 - [x] Git 의존성이 있는 패키지에서 [오프라인 잠금 체크섬 결함](../hotfix/completed/2026-12-27-offline-git-lock-checksum.md)을 고친다(`PKG-1`).
-- [ ] LSP/MCP가 lock 누락·오래됨·cache miss의 원인을 구분해 진단한다(`PKG-4`).
+- [x] LSP/MCP가 lock 누락·오래됨·cache miss의 원인을 구분해 진단한다(`PKG-4`).
 - [ ] [RFC-0032](../rfcs/0032-tag-based-git-dependencies.md)에 따라 Git 의존성을 버전 태그로 고르고, 패키지 캐시를 스냅샷 하나로 줄인다(`PKG-11`).
 - [ ] [RFC-0029](../rfcs/0029-native-build-support.md)의 1단계를 구현해 패키지의 C 소스를 공유 라이브러리로 빌드한다(`PKG-6`~`PKG-10`). Windows MSVC와 Linux GNU 호스트가 범위이며, 정적 라이브러리, macOS와 크로스 컴파일은 포함하지 않는다.
 - [x] 같은 방식으로 C++ 소스를 [빌드한다](../adr/0035-cpp-in-native-builds.md)(`PKG-12`).

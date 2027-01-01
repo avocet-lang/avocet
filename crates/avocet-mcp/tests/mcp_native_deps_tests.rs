@@ -146,6 +146,7 @@ fn unresolved_git_dependencies_remain_limited_and_read_only() {
         ("missing", "v0.1.0", None),
         ("stale", "v0.2.0", Some("v0.1.0")),
         ("cache_miss", "v0.1.0", Some("v0.1.0")),
+        ("legacy", "", Some("v0.1.0")),
     ] {
         let dir =
             std::env::temp_dir().join(format!("avocet_mcp_pkg_{case}_{}", std::process::id()));
@@ -153,27 +154,77 @@ fn unresolved_git_dependencies_remain_limited_and_read_only() {
         let app = dir.join("app");
         let repo = dir.join("shared-repo");
         init_git_dependency(&repo);
+        assert!(
+            Command::new("git")
+                .args(["tag", "v0.2.0"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        if case == "legacy" {
+            write(
+                &repo.join("src/lib.avo"),
+                "pub fn value() -> i64 { return 43 }\n",
+            );
+            for args in [
+                &["add", "."][..],
+                &["commit", "--quiet", "-m", "untagged"][..],
+            ] {
+                assert!(
+                    Command::new("git")
+                        .args(args)
+                        .current_dir(&repo)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+        }
+        let revision = String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
         let git_url = repo.to_string_lossy().replace('\\', "/");
+        let tag_field = if manifest_tag.is_empty() {
+            String::new()
+        } else {
+            format!(", tag = \"{manifest_tag}\"")
+        };
         write(
             &app.join("Avocet.toml"),
             &format!(
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{git_url}\", tag = \"{manifest_tag}\" }}\n"
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{git_url}\"{tag_field} }}\n"
             ),
         );
-        let source = "use shared\nfn main() { println(shared.value()) }\n";
+        let source = "use shared\nuse absent\nfn main() { println(shared.value()) }\n";
         let main = app.join("src/main.avo");
         write(&main, source);
         if let Some(tag) = lock_tag {
+            let version = if case == "legacy" { 2 } else { 3 };
+            let tag_line = if case == "legacy" {
+                String::new()
+            } else {
+                format!("tag = \"{tag}\"\n")
+            };
             write(
                 &app.join("Avocet.lock"),
                 &format!(
-                    "lockfile_version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"path:.\"\nchecksum = \"sha256:root\"\ndeclaration_fingerprint = \"sha256:root\"\ndependencies = [\"shared\"]\n\n[[package]]\nname = \"shared\"\nversion = \"0.1.0\"\nsource = \"git:{git_url}\"\ntag = \"{tag}\"\nrev = \"{}\"\nchecksum = \"sha256:shared\"\ndeclaration_fingerprint = \"sha256:shared\"\ndependencies = []\n",
-                    "0".repeat(40)
+                    "lockfile_version = {version}\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"path:.\"\nchecksum = \"sha256:root\"\ndeclaration_fingerprint = \"sha256:root\"\ndependencies = [\"shared\"]\n\n[[package]]\nname = \"shared\"\nversion = \"0.1.0\"\nsource = \"git:{git_url}\"\n{tag_line}rev = \"{revision}\"\nchecksum = \"sha256:{}\"\ndeclaration_fingerprint = \"sha256:shared\"\ndependencies = []\n",
+                    "0".repeat(64)
                 ),
             );
         }
         let manifest_before = fs::read(app.join("Avocet.toml")).unwrap();
         let lock_before = fs::read(app.join("Avocet.lock")).ok();
+        let source_before = fs::read(&main).unwrap();
 
         let mut server = McpServer::new();
         server.load_workspace_dir(&app).unwrap();
@@ -181,6 +232,33 @@ fn unresolved_git_dependencies_remain_limited_and_read_only() {
             .tool_check(json!({"files": [{"path": "src/main.avo", "content": source}]}))
             .unwrap();
         assert_eq!(check["status"], "error", "{case}: {check}");
+        let code = match case {
+            "missing" => "E4033",
+            "stale" | "legacy" => "E4034",
+            _ => "E4035",
+        };
+        let diagnostics = check["diagnostics"].as_array().unwrap();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d["code"] == code
+                    && d["message"].as_str().unwrap().contains("avocet pkg lock")),
+            "{case}: {check}"
+        );
+        let message = diagnostics.iter().find(|d| d["code"] == code).unwrap()["message"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !message.contains(code),
+            "code must not be part of the message: {message}"
+        );
+        if case == "legacy" {
+            assert!(message.contains("avocet pkg update shared"), "{message}");
+        }
+        assert!(
+            diagnostics.iter().any(|d| d["code"] == "E4002"),
+            "unrelated imports must still be checked: {check}"
+        );
         assert!(
             check["diagnostics"]
                 .as_array()
@@ -193,10 +271,82 @@ fn unresolved_git_dependencies_remain_limited_and_read_only() {
         );
         assert_eq!(fs::read(app.join("Avocet.toml")).unwrap(), manifest_before);
         assert_eq!(fs::read(app.join("Avocet.lock")).ok(), lock_before);
+        assert_eq!(fs::read(&main).unwrap(), source_before);
         assert!(
             !app.join(".avocet").exists(),
             "{case}: MCP must not create package cache or choose an external source"
         );
+        if case == "cache_miss" {
+            fs::remove_file(app.join("Avocet.lock")).unwrap();
+        }
+        let resolved = if case == "legacy" {
+            let error = avocet_pkg::resolve_workspace(&app.join("Avocet.toml")).unwrap_err();
+            assert!(error.contains("avocet pkg update shared"), "{error}");
+            assert_eq!(fs::read(app.join("Avocet.lock")).ok(), lock_before);
+            avocet_pkg::update_dependencies(&app.join("Avocet.toml"), &["shared".to_owned()], false)
+                .unwrap()
+                .0
+        } else {
+            avocet_pkg::resolve_workspace(&app.join("Avocet.toml")).unwrap()
+        };
+        let snapshot = resolved
+            .package_by_name("shared")
+            .unwrap()
+            .entry_file
+            .clone();
+        drop(resolved);
+        let lock_after = fs::read(app.join("Avocet.lock")).unwrap();
+        assert_eq!(fs::read(app.join("Avocet.toml")).unwrap(), manifest_before);
+        if case == "stale" || case == "legacy" {
+            assert_ne!(Some(&lock_after), lock_before.as_ref());
+        }
+        let snapshot_before = fs::read(&snapshot).unwrap();
+        let check = server
+            .tool_check(json!({"files": [{"path": "src/main.avo", "content": source}]}))
+            .unwrap();
+        let diagnostics = check["diagnostics"].as_array().unwrap();
+        assert!(
+            !diagnostics.iter().any(|d| d["code"] == code),
+            "{case}: {check}"
+        );
+        assert!(diagnostics.iter().any(|d| d["code"] == "E4002"), "{check}");
+        assert_eq!(fs::read(app.join("Avocet.lock")).unwrap(), lock_after);
+        assert_eq!(fs::read(&snapshot).unwrap(), snapshot_before);
+        assert_eq!(fs::read(&main).unwrap(), source_before);
+        if case == "cache_miss" {
+            // The public MCP request boundary releases snapshot locks when the request ends.
+            server.handle_request(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "avocet_check", "arguments": {"files": [{"path": "src/main.avo", "content": source}]}}})).unwrap();
+            let cache = app.join(".avocet");
+            let saved = dir.join("saved-cache");
+            fs::rename(&cache, &saved).unwrap();
+            let check = server
+                .tool_check(json!({"files": [{"path": "src/main.avo", "content": source}]}))
+                .unwrap();
+            assert!(
+                check["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|d| d["code"] == "E4035"),
+                "{check}"
+            );
+            assert_eq!(fs::read(app.join("Avocet.lock")).unwrap(), lock_after);
+            assert!(!cache.exists());
+            fs::rename(&saved, &cache).unwrap();
+            let check = server
+                .tool_check(json!({"files": [{"path": "src/main.avo", "content": source}]}))
+                .unwrap();
+            assert!(
+                !check["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|d| d["code"] == "E4035"),
+                "{check}"
+            );
+            assert_eq!(fs::read(app.join("Avocet.lock")).unwrap(), lock_after);
+            assert_eq!(fs::read(&snapshot).unwrap(), snapshot_before);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

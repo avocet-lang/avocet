@@ -6,7 +6,8 @@ use std::sync::Arc;
 use avocet_codegen_cranelift::{NativeExport, NativeInterface, TestRunReport};
 use avocet_diag::{Diagnostic, ErrorCode, Severity, SourceFile};
 use avocet_hir::{
-    Definition, HirProgram, ModuleExport, ModuleIndex, ModuleRegistry, build_module_index,
+    Definition, HirProgram, ImportError, ModuleExport, ModuleIndex, ModuleRegistry,
+    build_module_index,
 };
 use avocet_mir::{
     CrossModuleGenerics, GenericInstance, ImportedKernelFns, ImportedModes, MAX_GENERIC_ROUNDS,
@@ -34,7 +35,7 @@ pub struct VirtualDeps {
     #[return_ref]
     pub imports: Vec<VirtualImport>,
     #[return_ref]
-    pub errors: Vec<(String, String)>,
+    pub errors: Vec<(String, ImportError)>,
     /// `[native] include-dirs` of the file's workspace, searched for `use c` headers (NAT-4).
     #[return_ref]
     pub c_include_dirs: Vec<std::path::PathBuf>,
@@ -57,7 +58,7 @@ pub fn update_virtual_deps(
     cache: &mut HashMap<String, VirtualDeps>,
     file: VirtualFile,
     imports: Vec<VirtualImport>,
-    errors: Vec<(String, String)>,
+    errors: Vec<(String, ImportError)>,
     c_include_dirs: Vec<std::path::PathBuf>,
 ) -> VirtualDeps {
     let key = file.path(db);
@@ -107,7 +108,7 @@ pub fn prepare_package_deps_all(
     struct OpenModule {
         file: VirtualFile,
         imports: Vec<(String, VirtualFile)>,
-        errors: Vec<(String, String)>,
+        errors: Vec<(String, ImportError)>,
     }
 
     struct Project<'a, 'c, F> {
@@ -177,7 +178,7 @@ pub fn prepare_package_deps_all(
                             });
                         } else {
                             let reason = format!("Cyclic import of module '{written}'.");
-                            member_errors.push((written, reason));
+                            member_errors.push((written, reason.into()));
                         }
                     }
                     let deps = update_virtual_deps(
@@ -200,15 +201,30 @@ pub fn prepare_package_deps_all(
             db: &mut salsa::DatabaseImpl,
             owner: &ResolvedPackage,
             written: &str,
-        ) -> Result<Option<(&'a ResolvedPackage, VirtualFile)>, String> {
-            let Some(module) = self.workspace.resolve_import(owner, written)? else {
+        ) -> Result<Option<(&'a ResolvedPackage, VirtualFile)>, ImportError> {
+            if let Some(issue) = self.workspace.offline_issue_for_import(owner, written) {
+                let code = match issue.cause {
+                    avocet_pkg::OfflineDependencyCause::MissingLock => ErrorCode::E4033,
+                    avocet_pkg::OfflineDependencyCause::StaleLock => ErrorCode::E4034,
+                    avocet_pkg::OfflineDependencyCause::MissingSnapshot => ErrorCode::E4035,
+                };
+                return Err(ImportError {
+                    code,
+                    message: issue.message(),
+                });
+            }
+            let Some(module) = self
+                .workspace
+                .resolve_import(owner, written)
+                .map_err(ImportError::from)?
+            else {
                 return Ok(None);
             };
             let package = self
                 .workspace
                 .package_by_name(&module.package)
                 .expect("resolved module belongs to the workspace");
-            let file = (self.load)(db, module)?;
+            let file = (self.load)(db, module).map_err(ImportError::from)?;
             Ok(Some((package, file)))
         }
     }

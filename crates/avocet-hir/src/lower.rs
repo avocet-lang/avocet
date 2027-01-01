@@ -740,8 +740,8 @@ impl<'a> Lowerer<'a> {
                 if let Some(reg) = self.registry {
                     if let Some(reason) = reg.import_error(&written_path) {
                         self.emit_error(
-                            ErrorCode::E4002,
-                            reason.to_string(),
+                            reason.code,
+                            reason.message.clone(),
                             u.path.span,
                             format!("cannot import '{written_path}'"),
                         );

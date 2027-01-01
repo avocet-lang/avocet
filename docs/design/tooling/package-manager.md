@@ -25,7 +25,7 @@ related: [RFC-0024, RFC-0032, ADR-0034, DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOO
 - 사용 중인 스냅샷은 교체하지 않는다. 해석 결과(`ResolvedWorkspace`)가 살아 있는 동안 공유 잠금을 유지한다.
 - 실패한 해석은 잠금 파일과 게시된 스냅샷을 바꾸지 않는다.
 - 작업 공간 잠금은 CLI의 해석, `add`, `remove`, `update`에서 그래프 처리와 잠금 파일 게시를 보호한다.
-- LSP와 MCP는 같은 해석기로 잠금 파일과 캐시만 읽는다. 파일을 쓰거나 네트워크에 접근하지 않으며, 잠금 항목이나 스냅샷이 없을 때 Git 의존성을 임의로 고르지 않는다. `use`가 unresolved 상태로 남아 일반 import 진단에 나타나며, lock/cache 원인을 별도 진단 코드로 표시하는 기능은 남아 있다.
+- LSP와 MCP는 같은 해석기로 잠금 파일과 캐시만 읽는다. 파일을 쓰거나 네트워크에 접근하지 않으며, 잠금 항목이나 스냅샷이 없을 때 Git 의존성을 임의로 고르지 않는다. 해석기는 선언한 패키지와 의존성별로 원인을 남기고 두 서버가 `use` 위치에 같은 진단을 낸다. 잠금 파일 누락은 `E4033`, 선언과 다른 잠금은 `E4034`, 사용할 스냅샷이 없으면 `E4035`다. 다음 분석에서 잠금 파일과 스냅샷 메타데이터의 변경을 반영한다.
 - Git 실행은 system/global 설정, `GIT_*` 설정 주입, credential helper, hook 및 미지원 transport를 제한한다. Git LFS와 symlink를 거부한다. Git 실행의 모든 플랫폼 보안 회귀 검증은 진행 중이다.
 - Git tree 경로는 package root 밖을 가리킬 수 없으며 Windows에서는 대체 데이터 스트림을 가리키는 콜론 경로도 거부한다. Windows의 대소문자를 구분하지 않는 환경 변수 이름을 고려해 `GIT_*` 주입을 제거한다.
 - 의존 패키지의 `[native]` 경로는 자기 디렉터리 밖을 가리킬 수 없다.
@@ -60,7 +60,7 @@ related: [RFC-0024, RFC-0032, ADR-0034, DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOO
 | `--offline` | 없음 | 예 | `SOURCE_UNAVAILABLE` |
 | `--frozen` | 없음 | 예 | `LOCK_OUT_OF_DATE` |
 | `pkg lock --check` | 없음 | `--verify-sources`일 때 | 오류 또는 종료 코드 1 |
-| LSP, MCP | 없음 | 아니요 | 의존성을 해석하지 않은 상태로 둠 |
+| LSP, MCP | 없음 | 아니요 | 의존성을 해석하지 않고 원인과 복구 명령을 진단 |
 
 **받기.** `staging/`의 임시 저장소에 커밋 ID로 그 커밋 하나를 받는다. 서버가 거부하면 그 커밋을 가리키는 것으로 확인된 태그를, 그래도 없으면 모든 ref를 받는다. 파일은 체크아웃하지 않고 `git cat-file --batch`로 꺼내므로 필터와 hook이 실행되지 않는다. 로컬 경로의 저장소도 파일을 복사하지 않고 `git fetch`로 받는다. 다른 Git 프로세스가 원본의 `.git`을 바꾸는 중일 수 있기 때문이다.
 

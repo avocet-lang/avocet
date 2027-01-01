@@ -67,7 +67,8 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 ### 0.1.8-w8 — LSP/MCP 제한 분석
 
 - [x] LSP/MCP에서 lock 누락·오래됨·필요 snapshot cache miss 상태의 Git 의존성은 고르지 않고 import 진단으로 제한 분석한다. lock·매니페스트를 바꾸지 않으며, lock 갱신은 다음 요청 경계에서 새 immutable snapshot으로 반영한다.
-- [ ] LSP/MCP가 lock 누락, lock 오래됨, snapshot cache miss를 일반 import 오류와 구분해 원인과 해결 명령을 진단한다(PKG-4). 원인이 해소되면 다음 분석에서 진단이 사라지는 것도 확인한다.
+- [x] LSP/MCP가 lock 누락, lock 오래됨, snapshot cache miss를 일반 import 오류와 구분해 원인과 해결 명령을 진단한다(PKG-4). 원인이 해소되면 다음 분석에서 진단이 사라지는 것도 확인한다.
+  - 결과: Windows에서 두 서버의 각 상태와 복구 후 재분석, lock·소스 불변을 확인했다. 캐시만 복구할 때도 같은 lock으로 진단이 사라진다. Linux와 macOS의 이번 변경은 아직 실행하지 않았다.
   - 검증: 각 백엔드의 Git package fixture에서 세 제한 상태, lock/source 불변, 업데이트 후 다음 분석 요청의 old/new snapshot 선택을 확인했다.
   - 검증: `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`
 
@@ -221,7 +222,7 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 ### 0.1.8-w24 — 릴리스 검증
 
 - [x] 인라인 클로저의 `return`(LANG-9)을 구현하고 리스트 연산의 평가 계약 회귀(LANG-8)를 추가해 통과한다. 근거: [RFC-0017의 검증](../rfcs/0017-functional-iteration-and-early-termination.md#verification)
-- [ ] w4, w8의 남은 항목을 포함해 앞 주차의 완료 근거를 확인하고 공통 릴리스 기준을 통과한다.
+- [ ] w4의 남은 항목을 포함해 앞 주차의 완료 근거를 확인하고 공통 릴리스 기준을 통과한다.
 - [x] 현재 Linux 환경에서 `avocet-pkg`, CLI package E2E, LSP, MCP 테스트와 CLI check를 실행했다. Windows와 TOOL-1~3·TOOL-5 검증은 완료하지 않았다.
   - 선행 조건: w1~w23
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli -- --test-threads=1`; `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`; `cargo check -p avocet-cli`; `python tools/check-docs.py`
@@ -237,10 +238,9 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 ## Status
 
-진행 중이다. w1~w3, w5~w7, w9, w10, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
+진행 중이다. w1~w3, w5~w10, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
 
 - w4: 실제 SSH host key 검증과 Windows 기본 Schannel의 HTTPS 인증서 검증
-- w8: LSP/MCP의 lock 원인별 진단
 - w11~w13: Rust 없는 Windows 네이티브 빌드, 실행 파일 크기와 링크 시간, 일반 CI의 배포 패키지 스모크
 - w22: `terminal`과 `todo`의 두 플랫폼 검증과 측정
 - w24: 릴리스 검증

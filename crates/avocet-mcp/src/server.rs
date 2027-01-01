@@ -798,7 +798,7 @@ impl McpServer {
                         });
                     } else {
                         let reason = format!("Cyclic import of module '{written}'.");
-                        errors.push((written, reason));
+                        errors.push((written, reason.into()));
                     }
                 }
                 let deps = update_virtual_deps(
@@ -834,7 +834,7 @@ impl McpServer {
                         .imports
                         .into_iter()
                         .filter(|path| path != "std" && !path.starts_with("std."))
-                        .map(|path| (path, reason.clone()))
+                        .map(|path| (path, reason.clone().into()))
                         .collect();
                     return update_virtual_deps(
                         &mut self.db,

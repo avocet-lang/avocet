@@ -633,7 +633,7 @@ impl LspServer {
                         });
                     } else {
                         let reason = format!("Cyclic import of module '{written}'.");
-                        errors.push((written, reason));
+                        errors.push((written, reason.into()));
                     }
                 }
                 let deps = update_virtual_deps(

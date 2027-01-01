@@ -64,6 +64,26 @@ struct LockedCommit {
 }
 
 impl GitDependencies {
+    pub(crate) fn offline_cause(
+        &self,
+        name: &str,
+        spec: &DependencySpec,
+        url: &str,
+    ) -> crate::OfflineDependencyCause {
+        if !self.lock_path.is_file() {
+            crate::OfflineDependencyCause::MissingLock
+        } else if self
+            .select_locked(name, spec.tag.as_deref(), url)
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            crate::OfflineDependencyCause::StaleLock
+        } else {
+            crate::OfflineDependencyCause::MissingSnapshot
+        }
+    }
+
     pub(crate) fn new(
         workspace_root: &Path,
         mode: Resolve,
@@ -345,7 +365,8 @@ impl GitDependencies {
             None => Err(format!(
                 "SOURCE_UNAVAILABLE: '{lock}' has no locked commit for the declared source of '{name}'; run `avocet pkg lock` online"
             )),
-            Some(LockedCommit { checksum: None, .. }) if !editor => Err(format!(
+            Some(LockedCommit { checksum: None, .. }) if editor => Ok(None),
+            Some(LockedCommit { checksum: None, .. }) => Err(format!(
                 "LOCK_OUT_OF_DATE: '{lock}' is missing a valid checksum for Git dependency '{name}'; run `avocet pkg lock` online"
             )),
             Some(LockedCommit { tag, rev, checksum }) => Ok(tag.map(|tag| Selection {

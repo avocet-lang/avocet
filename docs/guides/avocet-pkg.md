@@ -180,6 +180,8 @@ dependencies = []
 
 이 옵션은 workspace 의존성을 해석하는 `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에 적용된다. `pkg add/remove/update/init/publish`처럼 매니페스트나 lock을 바꾸는 명령과 `fmt`, `spec`, `emit-mlir`, `mcp`, `lsp`에는 적용되지 않으며, 해당 조합은 오류로 거부된다.
 
+LSP와 MCP는 Git 의존성을 오프라인으로 읽는다. 잠금 파일 누락(`E4033`), 선언과 다른 잠금(`E4034`), 캐시에 없는 스냅샷(`E4035`)은 `use` 위치에 표시한다. 작업 공간에서 온라인으로 `avocet pkg lock`을 실행해 해결한 뒤 다시 분석하면 진단이 사라진다. 이전 잠금 파일의 커밋을 복구할 수 없거나 그 커밋에 릴리스 태그가 없어 이 명령이 실패하면 오류를 확인하고 `avocet pkg update <NAME>`으로 버전을 선택한다. 이 명령은 잠긴 커밋을 바꿀 수 있다. 편집기 분석 자체는 네트워크에 접근하거나 파일을 쓰지 않는다.
+
 의존성 해석 오류는 원인을 구분해 진단한다. 한 패키지 이름이 서로 다른 출처나 태그로 해석되면 `conflicting package '<이름>'` 오류를 낸다.
 
 | 진단 | 원인 | 해결 |

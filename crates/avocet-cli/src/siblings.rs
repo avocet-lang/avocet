@@ -107,6 +107,7 @@ pub fn sibling_workspace(entry: &Path) -> Result<Option<ResolvedWorkspace>, Stri
         default_member: Some(entry_name),
         packages,
         warnings: Vec::new(),
+        offline_issues: Vec::new(),
         snapshots: SnapshotUse::default(),
     }))
 }

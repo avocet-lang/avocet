@@ -36,7 +36,7 @@ pub use index::{
 pub use lower::contract_calls::{LOCAL_MUTATION_BUILTINS, PURE_BUILTINS};
 pub use lower::refine_expr_ty;
 pub use modules::{
-    ExportedMethod, ExportedTraitImpl, ModuleExport, ModuleRegistry, ProjectHirResult,
+    ExportedMethod, ExportedTraitImpl, ImportError, ModuleExport, ModuleRegistry, ProjectHirResult,
 };
 pub use ty::{Ty, decode_symbol, encode_symbol, int_literal_value};
 pub use value_eq::{
