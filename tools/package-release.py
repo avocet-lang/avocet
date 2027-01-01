@@ -76,7 +76,7 @@ def package_runtime(runtime, executable, target, offline):
     flags = ["--locked", "--offline"] if offline else ["--locked"]
     target_flags = [] if target == host_triple() else ["--target", target]
     probe = subprocess.run(
-        ["cargo", "rustc", *flags, "--profile", "package-runtime", *target_flags, "-p", "avocet-rt",
+        ["cargo", "rustc", "--color=never", *flags, "--profile", "package-runtime", *target_flags, "-p", "avocet-rt",
          "--lib", "--crate-type", "staticlib", "--", "--print", "native-static-libs"],
         cwd=ROOT, text=True, encoding="utf-8", capture_output=True,
     )

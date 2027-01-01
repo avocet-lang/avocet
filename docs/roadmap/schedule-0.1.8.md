@@ -111,7 +111,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 - [ ] 릴리스 workflow에서만 실행하던 배포 패키지 스모크를 일반 CI에서 실행한다.
 - [ ] Windows 스모크는 Rust를 찾을 수 없는 환경에서 네이티브 빌드까지 확인한다.
-  - 진행: [`ci.yml`](../../.github/workflows/ci.yml)에 Linux, macOS, Windows의 `package-smoke` 작업을 추가했다. Windows 스모크는 PATH에서 Rust와 gcc를 뺀 상태로 `link.exe`를, 실패하는 가짜 `rustc`를 둔 상태로 자동 선택한 링커를 써서 Debug와 Release를 빌드한다. 같은 검사를 `python tools/run-local-tests.py package`로 실행해 Windows와 Linux(WSL)에서 통과했다. 실제 CI 결과는 아직 없으므로 완료로 표시하지 않는다.
+  - 진행: [`ci.yml`](../../.github/workflows/ci.yml)에 Linux, macOS, Windows의 `package-smoke` 작업을 추가했다. Windows 스모크는 PATH에서 Rust와 gcc를 뺀 상태로 `link.exe`를, 실패하는 가짜 `rustc`를 둔 상태로 자동 선택한 링커를 써서 Debug와 Release를 빌드한다. 같은 검사를 `python tools/run-local-tests.py package`로 실행해 Windows와 Linux(WSL)에서 통과했다. [첫 CI 실행](https://github.com/avocet-lang/avocet/actions/runs/53147350180)에서 Linux는 통과했고 Windows는 실패했다. CI의 `CARGO_TERM_COLOR=always`가 `cargo` 출력에 색상 코드를 넣어 시스템 라이브러리 목록의 비교가 틀어졌다. 릴리스 workflow도 같은 설정이다. 수정한 도구가 같은 설정의 로컬 Windows에서 통과했으며, CI에서 세 플랫폼이 통과하면 완료로 표시한다.
   - 선행 조건: w11, w12. 최종 링크 방식과 패키지 구성을 검사한다.
   - 검증: 일반 CI 실행 결과
 
