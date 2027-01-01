@@ -111,20 +111,27 @@
 
 [RFC-0031](../rfcs/0031-native-tensor-abi.md)의 1단계를 구현한다. 네이티브 백엔드의 CPU 텐서가 범위이며, 함수 테이블과 `parallel_for`, CUDA 텐서는 포함하지 않는다.
 
+[RFC-0026](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md)의 1단계도 구현해 `stdlib/std/`의 선언을 표준 라이브러리 함수와 타입의 원본으로 만든다. Avocet 본문 컴파일(2단계)과 기존 함수의 이전(3단계)은 포함하지 않으며, 1단계의 검증이 끝난 뒤 따로 정한다.
+
 - [ ] FFI-10: C 호출의 읽기 인자가 같은 호출의 `mut` 갱신을 보는 결함을 고친다.
 - [ ] FFI-11: 런타임에 텐서의 읽기·쓰기 대여를 구현한다.
 - [ ] FFI-12: `tensor.zeros`와 `is_exported`를 추가한다.
 - [ ] FFI-13: `DLTensor` 매개변수를 투영하고 툴체인 헤더를 배포한다.
 - [ ] FFI-14: 공통 MIR과 두 네이티브 백엔드에 대여를 통합한다.
 - [ ] FFI-15: Windows와 Linux에서 별도로 빌드한 C 라이브러리와 `ml` 패키지의 실제 커널로 검증한다.
+- [ ] STD-2: 공개 API의 선언과 실제 동작의 차이를 조사하고 호환성을 결정한다.
+- [ ] STD-3: `extern fn`과 `extern struct` 선언을 내장 구현에 연결하고 불일치를 CI에서 거부한다.
+- [ ] STD-4: 연결된 함수의 계약을 모든 백엔드에서 검사한다.
+- [ ] STD-5: 중복 정의와 선언 없는 노출을 없애고 문서, LSP, MCP가 같은 선언을 쓰게 한다.
 - [x] LLVM Release가 [C 구조체 포인터의 필드 읽기](../hotfix/completed/2026-12-28-llvm-c-struct-field-read.md)를 지원한다.
 - [x] LLVM Release가 [재귀 `enum`](../hotfix/completed/2026-12-28-llvm-recursive-enum.md)을 지원한다.
 - [x] [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`](../hotfix/completed/2026-12-28-par-kernel-calls.md)가 빌드되고, 지원하지 않는 호출은 `check`가 진단한다.
 - 선행 조건:
-  - RFC-0031의 승인. FFI-10과 헤더 결함의 수정은 승인을 기다리지 않는다.
+  - STD-2~5: RFC-0026의 승인. STD-2의 조사는 승인을 기다리지 않는다. FFI-10~15와는 독립적이다.
+  - FFI-11~15: RFC-0031의 승인. FFI-10과 헤더 결함의 수정은 승인을 기다리지 않는다.
   - FFI-13의 헤더 배포: [헤더 조건부 컴파일 결함](../hotfix/completed/2026-12-28-c-header-conditionals.md)의 수정과 0.1.8의 TOOL-3.
   - FFI-15의 Windows 배포 패키지 검증: 0.1.8의 TOOL-5.
-- 근거: [FFI-10~15](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.9.md), [FFI 설계](../design/runtime/ffi.md).
+- 근거: [FFI-10~15·STD-2~5](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.9.md), [FFI 설계](../design/runtime/ffi.md).
 
 ## 공통 완료 조건
 
@@ -169,6 +176,10 @@
 | FFI-13 | 0.1.9 | `check`가 올바른 텐서 인자를 받고 잘못된 배치와 `mut` 인자를 진단한다. 헤더의 조건부 컴파일을 평가해 `dlpack.h`를 C와 같게 읽는다. 배포 패키지에서 헤더를 추가 옵션 없이 찾는다. |
 | FFI-14 | 0.1.9 | JIT, Debug, LLVM Release가 같은 결과를 내고, 넘길 수 없는 텐서는 C를 호출하기 전에 `E3027`로 트랩한다. |
 | FFI-15 | 0.1.9 | RFC-0031의 1단계 검증 표를 두 플랫폼에서 통과하고, 실제 커널의 결과와 시간을 보고서에 남긴다. 배포 패키지로도 빌드하고 실행한다. |
+| STD-2 | 0.1.9 | 공개 API, 계약, 타깃, 내장 생성 경로마다 선언과 실제 동작의 차이와 호환성 결정을 기록한다. |
+| STD-3 | 0.1.9 | 모든 `extern fn`과 `extern struct`가 내장 구현에 연결된다. 구현 누락, ABI와 필드 배치의 불일치, 선언 없는 공개 내장 함수가 CI에서 실패한다. |
+| STD-4 | 0.1.9 | 계약이 있는 내장 함수의 위반이 지원하는 모든 백엔드에서 `E3012` 또는 `E3013`으로 트랩하고, 소유권과 비동기 취소의 회귀를 통과한다. |
+| STD-5 | 0.1.9 | [RFC-0026의 1단계 검증](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md#verification)과 [성능 기준](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md#성능)을 통과한다. 승인한 동작 변경을 제외하고 기존 공개 API의 결과가 같다. |
 | PKG-6 | 0.1.8 | 유효한 선언은 직렬화 왕복에서 유지되고, 잘못된 키·경로·이름과 미지원 `static`은 오류가 된다. 선언이 없는 기존 매니페스트의 fingerprint는 바뀌지 않는다. `check`, `doc`, LSP, MCP는 컴파일러를 실행하지 않는다. |
 | PKG-7 | 0.1.8 | 일반 PowerShell, `cmd`, Git Bash와 Linux 셸에서 추가 환경 설정 없이 C 공유 라이브러리를 만든다. 불완전한 SDK를 건너뛰고, Windows DLL은 Debug와 Release 모두 `/MD`를 쓰며, 도구 누락과 미지원 대상은 정해진 오류를 낸다. |
 | PKG-8 | 0.1.8 | 입력이 같으면 컴파일러를 실행하지 않고, 소스·헤더·옵션·도구가 바뀌면 다시 빌드한다. 동시 빌드, 강제 종료, 산출물 손상 회귀를 통과하고 Git 스냅샷은 변하지 않는다. |
