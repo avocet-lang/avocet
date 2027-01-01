@@ -295,10 +295,10 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 
 ## Implementation Status
 
-RFC-0029의 1단계와 3단계의 C++를 구현했다. Windows x86-64(MSVC 14.52)와 Linux x86-64(GCC 13.3)에서 위 테스트가 통과했고, `native_build/tests.rs`는 Linux의 Clang에서도 통과했다. 다음은 아직 확인하지 않았다.
+RFC-0029의 1단계와 3단계의 C++를 구현했다. Windows x86-64(MSVC 14.52)와 Linux x86-64(GCC 13.3)에서 위 테스트가 통과했고, `native_build/tests.rs`는 Linux의 Clang에서도 통과했다. macOS의 `NATIVE_TARGET_UNSUPPORTED`는 CI에서 확인했다. 다음은 아직 확인하지 않았다.
 
 - 배포한 `terminal`을 Git 의존성으로 쓰는 `todo`의 실행([0.1.8-w22](../../roadmap/schedule-0.1.8.md#018-w22--terminal-이전과-릴리스-검증-pkg-10))
-- macOS에서의 `NATIVE_TARGET_UNSUPPORTED`와 ARM64 호스트
+- ARM64 Windows와 Linux 호스트
 - C++20을 지원하지 않는 이전 MSVC에서의 실제 거부. 버전 비교만 단위 테스트로 확인했다.
 
 주요 코드는 다음과 같다.

@@ -23,7 +23,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 - [x] workspace lock, lock 원자 교체, recovery journal, pre/post lock-commit 프로세스 중단 복구 기반을 구현하고 Linux 단위·하위 프로세스 회귀를 통과했다.
 - [x] journal 준비·활성화, manifest/lock의 임시 파일 생성·쓰기·sync·rename 전후, lock commit 및 finalize 실패와 복구 경로의 실패를 주입해 검증했다. pre-commit은 기존 pair 복원, atomic lock rename 뒤에는 새 pair 유지, 복구 실패는 journal 보존과 재시도로 확인했다.
-  - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli --test pkg_workspace_e2e`
+  - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli --test packages_workspace_e2e`
 
 ### 0.1.8-w3 — 프로세스 간 snapshot 수명과 격리
 
@@ -43,17 +43,17 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 ### 0.1.8-w5 — Windows lock과 파일 교체
 
-- [ ] Windows 프로세스 간 workspace lock과 원자 파일 교체를 빌드·실행 검증한다. 교체 실패와 프로세스 중단에서 최종 경로에 완전한 old 또는 new 파일이 남고 복구 진단이 정확한지 확인한다.
+- [x] Windows 프로세스 간 workspace lock과 원자 파일 교체를 빌드·실행 검증한다. 교체 실패와 프로세스 중단에서 최종 경로에 완전한 old 또는 new 파일이 남고 복구 진단이 정확한지 확인한다.
   - [x] Windows MSVC에서 프로세스 간 lock, 실제 파일 공유 충돌에 대한 제한 재시도와 기존 파일 보존, commit 전후 프로세스 중단 및 복구 진단을 확인했다.
-  - [ ] Windows CI 전체 실행과 `cargo test -p avocet-pkg` 전체 결과는 아직 확인하지 않았다. 로컬 전체 테스트는 저장소 매니페스트 순회가 오래 걸려 중단했으며 나머지 테스트를 별도로 실행했다.
-  - 검증: Windows에서 `cargo test -p avocet-pkg -- --skip every_manifest_in_the_repository_parses` 및 `cargo test -p avocet-cli --test pkg_workspace_e2e`; Windows CI 전체 실행은 후속 확인
+  - [x] `8c8a92e`의 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows 전체 테스트가 통과했다. 로컬에서 중단했던 `every_manifest_in_the_repository_parses`를 포함해 `avocet-pkg`의 모든 테스트가 실행됐다.
+  - 검증: Windows에서 `cargo test -p avocet-pkg -- --skip every_manifest_in_the_repository_parses` 및 `cargo test -p avocet-cli --test packages_workspace_e2e`; Windows CI 전체 실행
 
 ### 0.1.8-w6 — 잠금 모드와 일반 CLI 계약
 
 - [x] `--locked`, `--offline`, `--frozen`을 구현하고 lock 누락·오래됨, offline cache miss 및 `--frozen`과 `--locked --offline` 동등 동작의 CLI E2E를 통과했다.
 - [x] `--locked`, `--offline`, `--frozen`을 `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에서 검증했다. 손상 lock, lock 불일치, 소스 cache miss/무결성, 미완료 트랜잭션 및 의존성 충돌 진단을 확인했고 정상 warm-cache build에서 `clone`, `fetch`, `ls-remote`가 실행되지 않음을 확인했다.
-- [ ] Git 의존성이 있으면 `--frozen`이 유효한 lockfile을 거부하고 `--offline`이 체크섬을 지운다. 위 검증은 이 경우의 성공 여부를 확인하지 않았다. w10에서 고친다.
-  - 검증: CLI 단위·E2E 테스트; `cargo test -p avocet-cli --test pkg_workspace_e2e`
+- [x] Git 의존성이 있으면 `--frozen`이 유효한 lockfile을 거부하고 `--offline`이 체크섬을 지우던 결함을 [w10](#018-w10--오프라인-잠금-체크섬-수정-pkg-1)에서 고쳤다.
+  - 검증: CLI 단위·E2E 테스트; `cargo test -p avocet-cli --test packages_workspace_e2e`
 
 ### 0.1.8-w7 — 최소 변경 업데이트와 결과 보고
 
@@ -83,7 +83,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 ### 0.1.8-w10 — 오프라인 잠금 체크섬 수정 (PKG-1)
 
 - [x] Git 의존성이 있는 패키지에서 `--frozen`이 유효한 lockfile을 받아들이고 `--offline`이 체크섬을 지우지 않게 고친다. [hotfix 계획](../hotfix/completed/2026-12-27-offline-git-lock-checksum.md)의 완료 조건을 통과한다.
-  - 선행 조건: 없음. w11~w22와 독립적이지만 w23의 릴리스 검증보다 먼저 끝낸다.
+  - 선행 조건: 없음. w11~w23과 독립적이지만 w24의 릴리스 검증보다 먼저 끝낸다.
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli --test packages_workspace_e2e --test packages_docs_registry_and_build_cache_e2e`
 
 ### 0.1.8-w11 — Rust 없는 Windows 네이티브 빌드 (TOOL-5)
@@ -121,7 +121,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 - [x] 매니페스트 표준의 영문·한국어판, CLI 레퍼런스와 안내서를 갱신한다.
   - 선행 조건: w10. 배포는 w15~w21과 함께 한다.
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli --test packages_workspace_e2e --test packages_docs_registry_and_build_cache_e2e`; `cargo test -p avocet-lsp --test lsp_package_dependency_tests`; `cargo test -p avocet-mcp --test mcp_native_deps_tests`
-  - 결과: 위 테스트가 Windows와 Linux(WSL)에서 통과했다. LSP와 MCP 테스트는 Windows에서만 실행했다. macOS에서는 실행하지 않았다. `todo`에서 C 소스를 빌드한 뒤의 스냅샷 확인은 w22에서 한다.
+  - 결과: 위 테스트가 Windows와 Linux(WSL)에서 통과했다. `8c8a92e`의 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서는 LSP와 MCP 테스트를 포함해 Windows, Linux, macOS에서 통과했다. `todo`에서 C 소스를 빌드한 뒤의 스냅샷 확인은 w22에서 한다.
 
 ### w15~w22의 순서
 
@@ -194,11 +194,11 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 - [x] `test`의 JIT가 생성한 라이브러리를 절대 경로로 읽고, 이름이 같은 시스템 라이브러리로 대신하지 않는다.
 - [x] `check`, `doc`, `pkg`, `--emit-obj`, LSP, MCP, WASM 빌드가 컴파일러를 실행하지 않는다.
-- [ ] macOS와 크로스 컴파일 대상은 `NATIVE_TARGET_UNSUPPORTED`를 보고한다. 적용되는 선언이 없으면 기존처럼 빌드된다.
+- [x] macOS와 크로스 컴파일 대상은 `NATIVE_TARGET_UNSUPPORTED`를 보고한다. 적용되는 선언이 없으면 기존처럼 빌드된다.
 - [x] `--offline`, `--locked`, `--frozen`에서 네이티브 빌드가 동작한다.
 - [x] CLI 레퍼런스와 안내서에 명령별 동작, 오류, 필요한 도구, Visual C++ 재배포 가능 패키지, 캐시 삭제 방법을 적는다.
   - 검증: `cargo test -p avocet-cli --test native_build_e2e`; `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`; macOS CI
-  - 결과: `native_build_e2e`는 Windows와 Linux(WSL)에서, LSP와 MCP 테스트는 Windows에서 통과했다. 크로스 컴파일 대상의 오류는 확인했고, macOS에서는 실행하지 않았다.
+  - 결과: `native_build_e2e`는 Windows와 Linux(WSL)에서, LSP와 MCP 테스트는 Windows에서 통과했다. `8c8a92e`의 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 macOS를 포함한 세 플랫폼의 `targets_that_cannot_be_built_are_reported`가 통과했다.
 
 ### 0.1.8-w22 — `terminal` 이전과 릴리스 검증 (PKG-10)
 
@@ -207,6 +207,7 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 - [ ] `terminal`의 처음 빌드와 캐시 적중 시간, 선언이 없는 작업 공간의 빌드 시간 변화를 측정한다.
 - [ ] 결과를 보고서에 남기고 설계 문서의 구현 상태를 근거에 맞게 갱신한다.
 - [ ] Avocet 0.1.8을 배포한 뒤 `terminal`의 기본 브랜치에 병합하고 정식 버전 태그를 만든다. 이전 Avocet은 새 선언을 읽지 못하므로 먼저 병합하지 않는다.
+  - 진행: 2026-12-31에 `terminal`을 새 선언으로 옮겨 기본 브랜치와 `v0.1.2` 태그로 푸시하고, `todo`가 이 태그를 쓰게 했다. 최소 Avocet 버전은 `README.md`에 적었다. 시험판 태그와 별도 브랜치를 거치지 않아 위 순서보다 앞섰으므로, 0.1.8이 배포되기 전에는 0.1.7 이하가 현재 `terminal`을 읽지 못한다. 두 플랫폼의 실행, TUI 확인, 시간 측정과 보고서가 남아 있다.
   - 검증: 공통 릴리스 기준의 전체 테스트; 실제 Git 의존성으로 두 플랫폼에서 실행
 
 ### 0.1.8-w23 — C++ 소스 빌드 (PKG-12)
@@ -215,12 +216,12 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 - [x] C와 C++ 소스를 한 라이브러리로 만들고 [ADR-0035](../adr/0035-cpp-in-native-builds.md)의 규칙대로 런타임을 연결한다.
 - [x] 필요한 언어의 컴파일러만 찾고, C++ 컴파일러가 바뀌면 C++ 라이브러리만 다시 빌드한다.
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-codegen-cranelift --lib`; `cargo test -p avocet-cli --bin avocet native_build`; `cargo test -p avocet-cli --test native_build_e2e`
-  - 결과: 2026-12-31에 Windows(MSVC 14.52)와 Linux(WSL, GCC 13.3)에서 통과했다. 네이티브 빌드 모듈 테스트는 Linux의 Clang에서도 통과했다. macOS와 이전 MSVC에서는 실행하지 않았다.
+  - 결과: 2026-12-31에 Windows(MSVC 14.52)와 Linux(WSL, GCC 13.3)에서 통과했다. 네이티브 빌드 모듈 테스트는 Linux의 Clang에서도 통과했다. `8c8a92e`의 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)도 Windows와 Linux에서 통과했다. macOS는 C++ 빌드를 지원하지 않는다. 이전 MSVC에서는 실행하지 않았다.
 
 ### 0.1.8-w24 — 릴리스 검증
 
 - [x] 인라인 클로저의 `return`(LANG-9)을 구현하고 리스트 연산의 평가 계약 회귀(LANG-8)를 추가해 통과한다. 근거: [RFC-0017의 검증](../rfcs/0017-functional-iteration-and-early-termination.md#verification)
-- [ ] w4, w5, w8의 남은 항목을 포함해 앞 주차의 완료 근거를 확인하고 공통 릴리스 기준을 통과한다.
+- [ ] w4, w8의 남은 항목을 포함해 앞 주차의 완료 근거를 확인하고 공통 릴리스 기준을 통과한다.
 - [x] 현재 Linux 환경에서 `avocet-pkg`, CLI package E2E, LSP, MCP 테스트와 CLI check를 실행했다. Windows와 TOOL-1~3·TOOL-5 검증은 완료하지 않았다.
   - 선행 조건: w1~w23
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli -- --test-threads=1`; `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`; `cargo check -p avocet-cli`; `python tools/check-docs.py`
@@ -236,4 +237,14 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 ## Status
 
-진행 중이다. lock v2 resolver, lock v1 SHA 복구·명시적 복구 진단, journal/CLI 잠금 모드, 선택·전체 update, LSP/MCP offline 제한 분석이 회귀 검증됐다. Git의 플랫폼별 SSH/TLS 검증, Windows lock/원자 교체, 전용 LSP/MCP lock 원인 진단, Git 의존성의 오프라인 체크섬 수정, Windows 패키지와 TOOL-1~3·TOOL-5의 완료 근거가 남아 있다. 환경에서 실행할 수 없는 항목은 해당 주차에 사유를 기록한다. 2026-12-28에 w10을 의존성 순서에 따라 w10~w14로 나눴다. 2026-12-30에 RFC-0032를 w14로 추가하고, 0.1.10에 있던 RFC-0029를 w15~w22로 옮겼으며, 릴리스 검증을 w23으로 바꿨다. 2026-12-31에 w15~w21을 구현하고, C++ 지원을 w23으로 추가해 구현했으며, 릴리스 검증을 w24로 바꿨다. macOS 확인과 w22가 남아 있다.
+진행 중이다. w1~w3, w5~w7, w9, w10, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
+
+- w4: 실제 SSH host key 검증과 Windows 기본 Schannel의 HTTPS 인증서 검증
+- w8: LSP/MCP의 lock 원인별 진단
+- w11~w13: Rust 없는 Windows 네이티브 빌드, 실행 파일 크기와 링크 시간, 일반 CI의 배포 패키지 스모크
+- w22: `terminal`과 `todo`의 두 플랫폼 검증과 측정
+- w24: 릴리스 검증
+
+2027-01-01에 다른 프로젝트에서 먼저 쓸 수 있게 위 작업을 남긴 채 `8c8a92e`에 `v0.1.8` 태그를 만들었다. 태그 이후에 끝낸 작업은 이 태그의 배포본에 들어 있지 않다. 환경에서 실행할 수 없는 항목은 해당 주차에 사유를 기록한다.
+
+변경 이력: 2026-12-28에 w10을 의존성 순서에 따라 w10~w14로 나눴다. 2026-12-30에 RFC-0032를 w14로 추가하고 0.1.10에 있던 RFC-0029를 w15~w22로 옮겼다. 2026-12-31에 C++ 지원을 w23으로 추가하고 릴리스 검증을 w24로 바꿨다.
