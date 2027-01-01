@@ -2,7 +2,7 @@ name: FFI and Vulkan Audit
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
   schedule:
     - cron: "37 2 * * *"

@@ -107,4 +107,4 @@ CI는 Linux, macOS, Windows에서 모든 테스트를 실행한다. 시간을 �
 | `mlir-opt` 검증 | Linux |
 | x86_64, ARM64, RISC-V, WASM 교차 컴파일과 구조적 동등 비교의 QEMU 실행 | Linux |
 
-정의는 [`ci.yml`](../../.github/workflows/ci.yml)에 있다. CI는 `main`으로의 push와 PR에서 실행된다.
+정의는 [`ci.yml`](../../.github/workflows/ci.yml)에 있다. CI와 [FFI·Vulkan 감사](../../.github/workflows/platform-audit.yml)는 `main`과 `develop`으로의 push 및 모든 PR에서 실행된다. CI는 수동으로도 실행할 수 있다.
