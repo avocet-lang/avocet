@@ -43,6 +43,24 @@ fn init_git_dependency(repo: &Path) {
     }
 }
 
+/// Removes a workspace that has package snapshots, whose folders are read-only.
+fn remove_workspace(dir: &Path) {
+    #[cfg(unix)]
+    fn make_writable(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                make_writable(&entry.path());
+            }
+        }
+    }
+    #[cfg(unix)]
+    make_writable(dir);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn native_tables_drive_header_search_and_link_reports() {
     let dir = std::env::temp_dir().join(format!("avocet_mcp_native_{}", std::process::id()));
@@ -347,7 +365,7 @@ fn unresolved_git_dependencies_remain_limited_and_read_only() {
             assert_eq!(fs::read(app.join("Avocet.lock")).unwrap(), lock_after);
             assert_eq!(fs::read(&snapshot).unwrap(), snapshot_before);
         }
-        fs::remove_dir_all(dir).unwrap();
+        remove_workspace(&dir);
     }
 }
 
