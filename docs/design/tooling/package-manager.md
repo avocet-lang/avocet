@@ -24,9 +24,12 @@ related: [RFC-0024, RFC-0032, ADR-0034, DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOO
 - 스냅샷의 파일이 잠긴 체크섬과 다르면 온라인과 오프라인에서 모두 `SOURCE_INTEGRITY`로 실패한다. 스냅샷을 자동으로 고치거나 지우지 않는다.
 - 사용 중인 스냅샷은 교체하지 않는다. 해석 결과(`ResolvedWorkspace`)가 살아 있는 동안 공유 잠금을 유지한다.
 - 실패한 해석은 잠금 파일과 게시된 스냅샷을 바꾸지 않는다.
+- 내용이 같은 잠금 파일은 다시 쓰지 않는다. Git이 CRLF로 체크아웃한 파일도 내용이 같은 것으로 본다.
 - 작업 공간 잠금은 CLI의 해석, `add`, `remove`, `update`에서 그래프 처리와 잠금 파일 게시를 보호한다.
 - LSP와 MCP는 같은 해석기로 잠금 파일과 캐시만 읽는다. 파일을 쓰거나 네트워크에 접근하지 않으며, 잠금 항목이나 스냅샷이 없을 때 Git 의존성을 임의로 고르지 않는다. 해석기는 선언한 패키지와 의존성별로 원인을 남기고 두 서버가 `use` 위치에 같은 진단을 낸다. 잠금 파일 누락은 `E4033`, 선언과 다른 잠금은 `E4034`, 사용할 스냅샷이 없으면 `E4035`다. 다음 분석에서 잠금 파일과 스냅샷 메타데이터의 변경을 반영한다.
-- Git 실행은 system/global 설정, `GIT_*` 설정 주입, credential helper, hook 및 미지원 transport를 제한한다. Git LFS와 symlink를 거부한다. Git 실행의 모든 플랫폼 보안 회귀 검증은 진행 중이다.
+- Git 실행은 system/global 설정, `GIT_*` 설정 주입, credential helper, hook 및 미지원 transport를 제한한다. Git LFS와 symlink를 거부한다.
+- Git은 현재 폴더에서 저장소를 찾지 않는다. 저장소가 필요 없는 명령은 `GIT_DIR`를 널 장치로 두고, 나머지는 `git_in`이 지정한 임시 저장소만 쓴다. 현재 폴더의 `.git/config`가 적용되면 `http.sslVerify`, `url.*.insteadOf`, `core.sshCommand`로 인증서 검증을 끄거나 주소를 바꾸거나 명령을 실행할 수 있기 때문이다.
+- HTTPS 인증서와 SSH host key의 검증은 Git과 OpenSSH의 기본 동작을 그대로 쓰며 끄는 옵션을 제공하지 않는다. system 설정을 읽지 않으므로 Windows에서는 설치할 때 고른 백엔드와 관계없이 Git의 기본 백엔드인 Schannel과 Windows 인증서 저장소를 쓴다. 사용자의 `~/.ssh/config`는 적용된다.
 - Git tree 경로는 package root 밖을 가리킬 수 없으며 Windows에서는 대체 데이터 스트림을 가리키는 콜론 경로도 거부한다. Windows의 대소문자를 구분하지 않는 환경 변수 이름을 고려해 `GIT_*` 주입을 제거한다.
 - 의존 패키지의 `[native]` 경로는 자기 디렉터리 밖을 가리킬 수 없다.
 - 레지스트리에 게시한 버전은 바뀌지 않는다.
@@ -98,6 +101,7 @@ related: [RFC-0024, RFC-0032, ADR-0034, DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOO
 | --- | --- |
 | 태그 선택, 태그 이동, 잠금 파일 이행, 변조 탐지, 교체 중 강제 종료, 동시 실행 | [`git_dependency/tests.rs`](../../../crates/avocet-pkg/src/git_dependency/tests.rs) |
 | Git 실행 제한, 커밋 ID를 거부하는 저장소, 경로와 파일 형식 거부 | [`git/tests.rs`](../../../crates/avocet-pkg/src/git/tests.rs) |
+| 로컬 TLS 서버와 `sshd`로 하는 인증서·host key 거부, 환경 변수와 현재 폴더의 Git 설정으로 하는 우회 차단 | [`git/transport_tests.rs`](../../../crates/avocet-pkg/src/git/transport_tests.rs) |
 | CLI의 온라인·오프라인·잠금 모드, 갱신 결과 표시, 실행 중인 프로그램의 스냅샷 잠금 | [`packages_workspace_e2e.rs`](../../../crates/avocet-cli/tests/packages_workspace_e2e.rs) |
 | 빌드 캐시와 스냅샷 변조 | [`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs) |
 | LSP와 MCP의 읽기 전용 해석과 갱신된 의존성 반영 | [`lsp_package_dependency_tests.rs`](../../../crates/avocet-lsp/tests/lsp_package_dependency_tests.rs), [`mcp_native_deps_tests.rs`](../../../crates/avocet-mcp/tests/mcp_native_deps_tests.rs) |
@@ -107,7 +111,7 @@ related: [RFC-0024, RFC-0032, ADR-0034, DESIGN-RT-001, ARCH-COMP-001, DESIGN-TOO
 
 ## Implementation Status
 
-[`avocet-pkg`](../../../crates/avocet-pkg/src/lib.rs)에 구현되어 있다. TOML 파서와 SHA-256도 이 크레이트에 있어 외부 의존성이 없다.
+[`avocet-pkg`](../../../crates/avocet-pkg/src/lib.rs)에 구현되어 있다. TOML 파서와 SHA-256도 이 크레이트에 있어 외부 의존성이 없다. 테스트만 TLS 서버로 `rustls`를 쓴다.
 
 ## Known Limitations
 

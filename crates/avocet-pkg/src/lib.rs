@@ -422,7 +422,10 @@ impl ResolvedWorkspace {
     fn write_lockfile_locked(&self) -> Result<PathBuf, String> {
         let lock_path = self.root_dir.join(LOCKFILE_NAME);
         let serialized = self.to_lockfile().to_toml_string();
-        if fs::read(&lock_path).is_ok_and(|existing| existing == serialized.as_bytes()) {
+        // Git may check the file out with CRLF. Rewriting it would only show it as modified.
+        if fs::read_to_string(&lock_path)
+            .is_ok_and(|existing| existing.replace("\r\n", "\n") == serialized)
+        {
             return Ok(lock_path);
         }
         Self::atomic_replace_file(&lock_path, serialized.as_bytes())?;

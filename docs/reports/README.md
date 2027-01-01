@@ -14,6 +14,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.8-w22-terminal-and-todo.md](release-validation/0.1.8-w22-terminal-and-todo.md) | C 소스를 빌드하는 `terminal`과 이를 쓰는 `todo`의 빌드, 테스트, TUI와 빌드 시간 (Windows, Linux) |
 | [0.1.8-hotfix-regression.md](release-validation/0.1.8-hotfix-regression.md) | 회귀 대기 hotfix 17건의 범위별 회귀, 할당 감사, 원격 CI 결과 |
 | [0.1.8-hotfix-regression-2.md](release-validation/0.1.8-hotfix-regression-2.md) | 17건 이후 끝난 hotfix의 범위별 회귀와 할당 감사 결과, 간헐 실패의 수정 전후 비교 |
 | [0.1.7-w6-structural-equality-windows.md](release-validation/0.1.7-w6-structural-equality-windows.md) | 0.1.7 LANG-6 구조적 동등 비교의 전체 회귀, `0.1.6` 대비 24개 동등 비교·18개 언어 기능 성능과 최대 메모리 (Windows) |

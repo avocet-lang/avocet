@@ -2271,10 +2271,8 @@ impl BuildCache {
     /// Prepares to use the cached output and sets the native plan used by `run` and runtime-file
     /// copying. Resolution already synchronized the lock under the workspace transaction lock.
     fn reuse(&self) -> Result<(), ExitCode> {
-        if VERBOSE.load(Ordering::Relaxed)
-            && let Some(runtime) = &self.runtime
-        {
-            eprintln!("runtime: {}", runtime.description());
+        if let Some(runtime) = &self.runtime {
+            profile::note(format!("runtime: {}", runtime.description()));
         }
         if let Ok(mut slot) = NATIVE_PLAN.lock() {
             *slot = Some(self.plan.clone());
@@ -4140,26 +4138,25 @@ fn cranelift_stage(
 ) -> Result<avocet_codegen_cranelift::BuildReport, String> {
     profile::stage("objects and link", || {
         let report = build()?;
-        if VERBOSE.load(Ordering::Relaxed)
-            && let Some(runtime) = &report.runtime
-        {
-            eprintln!("runtime: {}", runtime.description());
-            eprintln!("runtime search  {:.2} ms", report.runtime_search_ms);
+        if let Some(runtime) = &report.runtime {
+            profile::note(format!("runtime: {}", runtime.description()));
+            profile::note(format!(
+                "runtime search  {:.2} ms",
+                report.runtime_search_ms
+            ));
         }
-        if VERBOSE.load(Ordering::Relaxed)
-            && let Some(detail) = &report.link_detail
-        {
-            eprintln!(
+        if let Some(detail) = &report.link_detail {
+            profile::note(format!(
                 "link toolchain  {:.2} ms\nlink response   {:.2} ms\nlink process    {:.2} ms\nlink cleanup    {:.2} ms",
                 detail.toolchain_ms, detail.response_ms, detail.process_ms, detail.cleanup_ms
-            );
+            ));
         }
         profile::record("link", report.link_ms);
         Ok(report)
     })
 }
 
-/// With `--verbose`, prints the stage timings on stderr.
+/// With `--verbose`, prints the runtime and the stage timings on stderr.
 fn print_profile() {
     if VERBOSE.load(Ordering::Relaxed) {
         eprintln!("{}", profile::report());

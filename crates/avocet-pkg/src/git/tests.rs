@@ -5,30 +5,19 @@ use crate::snapshot::remove_dir_all_force;
 
 pub(crate) fn git_fixture(repo: &Path) {
     fs::create_dir_all(repo).unwrap();
-    let output = git_command()
+    let output = git_in(repo)
         .args(["init", "--quiet", "--initial-branch=main"])
-        .current_dir(repo)
         .output()
         .unwrap();
     assert!(output.status.success(), "git init: {output:?}");
     for (key, value) in [("user.email", "ci@avocet.dev"), ("user.name", "Avocet CI")] {
-        let output = git_command()
-            .args(["-C"])
-            .arg(repo)
-            .args(["config", key, value])
-            .output()
-            .unwrap();
+        let output = git_in(repo).args(["config", key, value]).output().unwrap();
         assert!(output.status.success(), "git config: {output:?}");
     }
 }
 
 pub(crate) fn git_fixture_run(repo: &Path, args: &[&str]) -> String {
-    let output = git_command()
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .unwrap();
+    let output = git_in(repo).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
@@ -202,9 +191,7 @@ fn git_tree_alternate_data_stream_is_rejected_before_materialization() {
     fs::write(repo.join("blob"), b"stream content").unwrap();
     let blob = git_fixture_run(&repo, &["hash-object", "-w", "blob"]);
     let tree = |input: String| {
-        let mut child = git_command()
-            .arg("-C")
-            .arg(&repo)
+        let mut child = git_in(&repo)
             .arg("mktree")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -290,14 +277,14 @@ fn git_materialization_rejects_symlinks() {
     let _ = fs::remove_dir_all(root);
 }
 
-fn test_root(name: &str) -> PathBuf {
+pub(super) fn test_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("avocet_{name}_{}", std::process::id()));
     remove_dir_all_force(&root);
     fs::create_dir_all(&root).unwrap();
     root
 }
 
-fn commit_file(repo: &Path, content: &str) -> String {
+pub(super) fn commit_file(repo: &Path, content: &str) -> String {
     fs::write(repo.join("file.txt"), content).unwrap();
     git_fixture_run(repo, &["add", "."]);
     git_fixture_run(repo, &["commit", "--quiet", "-m", content]);

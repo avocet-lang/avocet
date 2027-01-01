@@ -67,6 +67,7 @@ CI의 검사 중 그 PC에서 실행할 수 있는 것을 차례로 실행한다
 | `tests` | 워크스페이스의 모든 테스트(Debug) | 모두 |
 | `fuzz` | 파서 퍼징(Release) | 모두 |
 | `parity` | Python 프로토타입과의 진단 비교 | 모두 |
+| `package` | 배포 패키지를 만들어 저장소 밖에서 검사. 배포용 런타임을 LTO로 빌드하므로 몇 분 걸린다 | 모두 |
 | `examples` | 공개 예제와 데모 | Linux x86_64 |
 | `asan` | 런타임, MIR, FFI, HAL, JIT의 ASAN·LSAN | Linux x86_64, Rust nightly |
 
@@ -99,6 +100,7 @@ CI는 Linux, macOS, Windows에서 모든 테스트를 실행한다. 시간을 �
 | 작업 | 플랫폼 |
 | --- | --- |
 | 포맷, Clippy, 모든 테스트(C 라이브러리, LLVM, Wasmtime 필수), 파서 퍼징, 프로토타입 비교 | Linux, macOS, Windows |
+| 배포 패키지 스모크. 푼 패키지로 테스트, Debug·Release 빌드와 실행, 실행 파일 크기를 검사한다. Windows에서는 PATH에 Rust와 gcc가 없는 상태의 빌드도 검사하고, `link.exe`와 자동으로 고른 링커를 모두 쓴다 | Linux, macOS, Windows |
 | 문서 검사 | Linux |
 | 공개 예제와 데모, Wasmtime | Linux |
 | PostgreSQL 통합 | Linux |

@@ -16,6 +16,7 @@ struct Profile {
     start: Instant,
     stages: Vec<Stage>,
     depth: usize,
+    notes: Vec<String>,
 }
 
 thread_local! {
@@ -23,6 +24,7 @@ thread_local! {
         start: Instant::now(),
         stages: Vec::new(),
         depth: 0,
+        notes: Vec::new(),
     });
 }
 
@@ -60,6 +62,12 @@ pub(crate) fn record(name: &str, ms: f64) {
     });
 }
 
+/// Adds a line that `report` prints before the stages. Printing it at once could put it before
+/// the AI-JSON report of `run`, which must be the first line of standard error.
+pub(crate) fn note(line: String) {
+    PROFILE.with_borrow_mut(|p| p.notes.push(line));
+}
+
 /// The time of the top-level stages named `name`, summed.
 pub(crate) fn top_level_ms(name: &str) -> f64 {
     PROFILE.with_borrow(|p| {
@@ -76,7 +84,8 @@ pub(crate) fn elapsed_ms() -> f64 {
     PROFILE.with_borrow(|p| p.start.elapsed().as_secs_f64() * 1000.0)
 }
 
-/// The stage tree: one line per stage with its time and its share of the command's time.
+/// The notes, then the stage tree: one line per stage with its time and its share of the
+/// command's time.
 /// Stages of the same name under the same parent (one per module) are summed into one line
 /// with their count.
 pub(crate) fn report() -> String {
@@ -140,7 +149,11 @@ pub(crate) fn report() -> String {
             .max()
             .unwrap_or(0)
             .max("total".len());
-        let mut out = String::from("profile (wall clock):");
+        let mut out = String::new();
+        for note in &p.notes {
+            let _ = writeln!(out, "{note}");
+        }
+        out.push_str("profile (wall clock):");
         for &i in &order {
             let row = &rows[i];
             let share = if total > 0.0 {
