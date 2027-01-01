@@ -20,6 +20,8 @@ Release 0.1.8 builds the C and C++ sources of packages, selects Git dependencies
 
 ### Changed
 
+- **Native runtime selection.** Development builds prefer the runtime matching the program's Debug or Release profile and report a same-target fallback with `--verbose`. Packaged builds use their bundled runtime, and `AVOCET_RT_DIR` is an explicit override. Workspace build caches track the selected runtime.
+
 - **Windows native linking.** The distributed static runtime is linked directly with MSVC; building an Avocet program no longer invokes `rustc` or requires the Rust version used to build the package. Named libraries retain the previous MSVC and MinGW import-library search rules.
 
 - **Git dependencies use release tags ([RFC-0032](docs/rfcs/0032-tag-based-git-dependencies.md)).** This breaks existing manifests. A `git` dependency is the commit of a version tag such as `v1.2.0`: the highest stable one, or the one that `tag` names. `branch` and `rev`, and the options `--branch` and `--rev` of `pkg add`, are errors. Replace them with `tag`, or use a `path` dependency for unreleased changes.

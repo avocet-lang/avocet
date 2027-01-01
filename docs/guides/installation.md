@@ -21,8 +21,7 @@ if ($LASTEXITCODE -ne 0) { throw "Avocet 빌드에 실패했습니다." }
 | 파일 | 용도 |
 | ------------------- | ------------------------------------------------------------------------------------------ |
 | `avocet.exe` | Avocet CLI |
-| `libavocet_rt.rlib` | `avocet build`와 `avocet run`이 Windows에서 네이티브 실행 파일을 링크할 때 사용하는 런타임 |
-| `deps\*.rlib` | 런타임을 링크할 때 함께 사용하는 의존성 라이브러리 |
+| `avocet_rt.lib` | `avocet build`와 `avocet run`이 Windows에서 네이티브 실행 파일을 링크할 때 사용하는 정적 런타임 |
 
 `cargo build --release`는 **Avocet 컴파일러 자체**를 최적화해 빌드합니다. `avocet build --release`는 **Avocet 소스 프로그램**을 최적화해 빌드합니다. 기본 Cargo 빌드는 소스 프로그램의 Release 빌드에 필요한 `mlir` 기능을 활성화합니다.
 
@@ -56,6 +55,8 @@ Copy-Item -LiteralPath @('.\avocet.exe', '.\avocet-runtime') -Destination $avoce
 관리자 PowerShell에서 `$avocetInstallDir`을 실행해 설치 디렉터리의 절대 경로를 확인하고, 그 경로를 Windows의 **환경 변수 → 시스템 변수 → Path**에 추가하세요. 새 PowerShell에서 `Get-Command avocet`을 실행하면 실제로 선택된 실행 파일의 경로를 확인할 수 있습니다. 관리자 권한 없이 별도 폴더에 설치하려면 위 명령의 설치 경로를 `Join-Path $env:LOCALAPPDATA 'Avocet'`으로 바꾸고, 그 경로를 사용자 Path에 추가하세요.
 
 Windows에서 Avocet 소스를 네이티브 실행 파일로 만들려면 MSVC 링커와 Windows SDK가 필요합니다. 배포 패키지에는 정적 런타임이 포함되어 있으므로 프로그램을 빌드할 때 Rust는 필요하지 않습니다. 런타임을 별도 위치에 보관하려면 `AVOCET_RT_DIR`에 해당 디렉터리의 절대 경로를 지정합니다. 설치를 업데이트할 때는 같은 빌드에서 나온 CLI와 런타임을 함께 교체합니다.
+
+개발 트리에서는 프로그램의 Debug·Release 프로필과 같은 런타임을 먼저 찾고, 없으면 같은 Cargo 타깃 디렉터리의 다른 프로필을 사용합니다. `avocet build --verbose`로 선택한 경로와 대체 여부를 확인하세요. `AVOCET_RT_DIR`을 설정했다면 그곳만 찾으며, 배포 패키지는 두 프로필에 동봉된 Release 런타임을 사용합니다. 자세한 우선순위는 [런타임 선택 설계](../design/codegen/cranelift.md)를 따릅니다.
 
 이 변경 전 `v0.1.8` 태그로 만든 Windows 배포본은 여전히 같은 버전의 `rustc`가 필요합니다. Rust 없이 빌드하려면 이 변경이 포함된 CLI와 런타임을 함께 사용하세요.
 
@@ -131,7 +132,7 @@ avocet build --release .\examples\tutorials\hello.avo -o .\hello.exe
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `avocet` 명령을 찾을 수 없음 | 새 터미널에서 `Get-Command avocet -All`을 실행하고 PATH에 실행 파일이 **들어 있는 폴더**가 등록됐는지 확인합니다. |
 | 이전 버전이 실행됨 | `Get-Command avocet -All`에서 설치 경로와 기존 빌드 폴더의 순서를 확인합니다. |
-| `avocet-rt`를 찾을 수 없음 | CLI와 런타임을 함께 빌드했는지 확인합니다. Windows에서는 `libavocet_rt.rlib`를 CLI 옆에 두거나 `AVOCET_RT_DIR`을 설정합니다. |
+| `avocet-rt`를 찾을 수 없음 | CLI와 런타임을 함께 빌드했는지 확인합니다. Windows에서는 `avocet_rt.lib`가 있는 디렉터리를 `AVOCET_RT_DIR`로 지정하거나 CLI 옆의 `avocet-runtime`을 확인합니다. |
 | MSVC 링크 실패 | Visual Studio Build Tools의 C++ 워크로드와 Windows SDK가 설치되어 있고, CLI 옆 `avocet-runtime`에 같은 빌드의 `avocet_rt.lib`가 있는지 확인합니다. |
 
 [첫 프로그램 튜토리얼](tutorials/01-getting-started.md) · [Avocet 예제 모음](../../examples/README.md)

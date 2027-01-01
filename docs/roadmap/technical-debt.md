@@ -14,7 +14,6 @@
 | 0.1.6 hotfix 뒤에도 Cranelift Debug에서 Linux `pool_get_set` +5.4%·`pool_str_get` +9.0%, Windows `pool_insert` +9.5%·`pool_str_get` +3.1%(`pool_get_set` +1.7%)가 남는다(15회 교대). LLVM Release는 Linux(`+2.3%` 이하)·Windows(전 항목 −3.0%~−49.2% 개선) 모두 기준 안이다. | `pool_get_set`의 잔여는 `Pool.set` 반복문에 있고, 같은 반복문이 함수 위치에 따라 최대 27% 움직이는 범위 안이다(JCC erratum, Cranelift는 반복문을 정렬하지 않음). `pool_str_get`은 `Option<str>` 상자의 지연 해제 함수와 `clone_into` 간접 호출이 0.1.5의 전용 경로보다 길고, Windows Debug `pool_insert`는 descriptor 반환 ID 경로 비용이 남는다([Linux hotfix 보고서](../reports/benchmarks/0.1.6-hotfix-value-storage-linux.md), [Windows w4 보고서](../reports/benchmarks/0.1.6-w4-pool-descriptor-windows.md), [Windows w8 JSON](../reports/benchmarks/0.1.6-w8-value-storage-windows.json)). | 배치를 바꾼 여러 빌드로 Cranelift 성능을 판정하는 측정 방법을 정한다. `pool_str_get`은 해제 경로의 구성 요소별 비용을 나눠 재고, 자식이 문자열뿐인 상자의 전용 해제나 지연 해제 함수의 프레임 축소를 검토한다. |
 | Cranelift 0.116의 `SSABuilder`가 변수×블록 크기의 표를 만든다. | 한 번만 쓰는 값은 변수로 만들지 않아 비용이 크게 줄었지만([측정](../reports/benchmarks/large-function-policy-windows.md)), 여러 번 쓰는 변수는 남는다. 반복문이 아주 많은 함수 하나의 Debug 시간과 메모리는 여전히 길이보다 빠르게 는다. | 희소 표를 쓰는 `cranelift-frontend`로 바꾼다. |
 | 긴 함수 하나의 `clang -O3` 시간이 길이보다 빠르게 는다. | MIR 명령이 20,000개인 반복문 위주 함수의 `clang` 단계가 약 8초다([측정](../reports/benchmarks/large-function-policy-windows.md)). `W7001`로 [경고](../design/codegen/llvm.md#매우-큰-함수)한다. | LLVM 패스별 시간을 근거로 생성하는 IR을 줄인다. |
-| 개발 트리의 링커가 수정 시각으로 런타임을 고른다. | Release 프로그램에 디버그 런타임이 링크되어 측정이 왜곡될 수 있다. | 빌드 프로필을 기준으로 고른다. |
 | 표준 라이브러리의 시그니처, 선언, 심볼 인덱스, 문서 목록이 따로 있다. | 한쪽만 고쳐질 수 있다. 현재 `std.par` 함수 7개와 `ArenaSlot`은 문서에 있지만 쓸 수 없고, 동작하는 내장 API 55개의 이름은 생성 문서에 없다([집계](../reports/stdlib-api-coverage.md)). | 한 원본에서 만들거나 CI에서 비교한다. |
 
 ### 0.1.1 점검에서 찾은 결함
@@ -51,5 +50,4 @@
 | --- | --- | --- |
 | **0.1.1 Cranelift 성능 저하와 0.1.3 PERF-6 정렬 목표 미달** | **0.1.3 배포 후보 전** | PERF-7 비교 절차는 W6에서 연결했습니다. `sort_bench`와 `record_sort` 목표를 채우려면 추가 범위 분석·병합 루프 최적화가 필요합니다. [W6 결과](../reports/benchmarks/0.1.3-w6-sort-performance.md) |
 | **검사된 정수 GPU 실행과 SIMD 정수 합 최적화 (ADR-0007)** | **0.1.7 이후 또는 0.2.0 전후** | `COR-6`의 정수 오버플로 중단 규칙과 GPU/백엔드 parity가 안정된 뒤 검증합니다. |
-| **개발 트리 링커의 수정 시각 기반 런타임 선택** | **0.1.8-w12(`TOOL-1`·`TOOL-2` 측정 전)** | 벤치마크·스모크 검사의 왜곡을 막기 위해 빌드/릴리스 파이프라인 정비 시 함께 고칩니다. |
 | **표준 라이브러리 시그니처·선언·인덱스·문서 분산** | **0.1.4 이후 문서/CI 정비 시** | `LANG-1`~`LANG-6`으로 API가 늘어난 뒤 CI 비교/단일 소스화를 적용해야 중복 수정을 줄입니다. |

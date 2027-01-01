@@ -3,6 +3,7 @@
 //! Links Cranelift `cranelift-object` `.o`/`.obj` artifacts statically with `avocet-rt`
 //! into standalone native executables on Linux, macOS, and Windows.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -62,6 +63,8 @@ pub enum BuildArtifactKind {
 pub struct BuildOptions {
     /// Destination path for the resulting executable, static library, or object file.
     pub output_path: PathBuf,
+    /// Runtime profile of the program being built, independent of the compiler's profile.
+    pub release: bool,
     /// Native artifact kind to emit (`Executable`, `StaticLibrary`, or `ObjectFile`).
     pub artifact_kind: BuildArtifactKind,
     /// Optional explicit Cranelift target triple for cross-compilation (`aarch64-unknown-linux-gnu`,
@@ -142,9 +145,24 @@ pub struct BuildReport {
     pub link_ms: f64,
     pub total_ms: f64,
     pub linker_used: String,
+    /// The linked host runtime, if this build produced a host executable.
+    pub runtime: Option<RuntimeInfo>,
+    /// Windows linker wall-clock components, when measured.
+    pub link_detail: Option<LinkTimings>,
+    /// Wall time spent selecting the host runtime.
+    pub runtime_search_ms: f64,
     /// How the persistent function cache served a project build's Cranelift functions;
     /// `None` without a cache.
     pub cranelift_cache: Option<crate::object_cache::CacheUse>,
+}
+
+/// Wall-clock link phases. The process duration includes operating-system overhead.
+#[derive(Clone, Debug)]
+pub struct LinkTimings {
+    pub toolchain_ms: f64,
+    pub response_ms: f64,
+    pub process_ms: f64,
+    pub cleanup_ms: f64,
 }
 
 /// Discovered `avocet-rt` library artifacts on disk.
@@ -154,6 +172,56 @@ struct RtArtifacts {
     staticlib: Option<PathBuf>,
     /// `-L dependency=` directories holding the rlibs `avocet-rt` depends on.
     dep_dirs: Vec<PathBuf>,
+    origin: &'static str,
+    selected_profile: Option<&'static str>,
+    fallback: bool,
+}
+
+/// The runtime selected for a host executable and whether another profile was used.
+#[derive(Clone, Debug)]
+pub struct RuntimeInfo {
+    pub path: PathBuf,
+    pub origin: &'static str,
+    pub selected_profile: Option<&'static str>,
+    pub fallback: bool,
+}
+
+impl RuntimeInfo {
+    pub fn description(&self) -> String {
+        let profile = self.selected_profile.unwrap_or("shared");
+        format!(
+            "{} ({}, {}, {})",
+            self.path.display(),
+            self.origin,
+            profile,
+            if self.fallback {
+                "fallback"
+            } else {
+                "no fallback"
+            }
+        )
+    }
+}
+
+fn runtime_info(rt: &RtArtifacts, direct: bool) -> Option<RuntimeInfo> {
+    let path = if direct {
+        rt.staticlib.as_ref()
+    } else {
+        rt.rlib.as_ref()
+    }?;
+    Some(RuntimeInfo {
+        path: path.clone(),
+        origin: rt.origin,
+        selected_profile: rt.selected_profile,
+        fallback: rt.fallback,
+    })
+}
+
+/// Resolves the same host runtime that a build would use, for build-cache invalidation.
+pub fn host_runtime_info(release: bool) -> Result<RuntimeInfo, String> {
+    let rt = find_rt_artifacts(release)?;
+    let direct = cfg!(windows) || (cfg!(unix) && rt.staticlib.is_some() && has_cc_linker());
+    runtime_info(&rt, direct).ok_or_else(|| "no usable runtime for the host linker".into())
 }
 
 /// Compiles `mir` via `cranelift-object` and builds the configured native artifact
@@ -265,6 +333,9 @@ fn build_host_objects(
             link_ms: 0.0,
             total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
             linker_used: format!("none (--emit-obj, target={target_label})"),
+            runtime: None,
+            link_detail: None,
+            runtime_search_ms: 0.0,
             cranelift_cache: None,
         });
     }
@@ -307,6 +378,9 @@ fn build_host_objects(
             link_ms,
             total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
             linker_used,
+            runtime: None,
+            link_detail: None,
+            runtime_search_ms: 0.0,
             cranelift_cache: None,
         });
     }
@@ -316,7 +390,9 @@ fn build_host_objects(
     }
 
     let native = NativeLibs::for_programs(opts, [mir]);
-    let rt = find_rt_artifacts()?;
+    let runtime_start = Instant::now();
+    let rt = find_rt_artifacts(opts.release)?;
+    let runtime_search_ms = runtime_start.elapsed().as_secs_f64() * 1000.0;
     let prefer_direct_cc =
         cfg!(windows) || (cfg!(unix) && rt.staticlib.is_some() && has_cc_linker());
 
@@ -339,6 +415,7 @@ fn build_host_objects(
     let object_bytes = objects.iter().map(Vec::len).sum();
 
     let link_start = Instant::now();
+    let mut link_detail = None;
     let link_result = if cfg!(windows) {
         link_with_msvc(
             &obj_paths,
@@ -346,6 +423,10 @@ fn build_host_objects(
             &native,
             &opts.output_path,
         )
+        .map(|(name, detail)| {
+            link_detail = Some(detail);
+            name
+        })
     } else if prefer_direct_cc {
         let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
         link_with_cc(&obj_paths, staticlib, &native, &opts.output_path)
@@ -371,6 +452,9 @@ fn build_host_objects(
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
         linker_used,
+        runtime: runtime_info(&rt, prefer_direct_cc),
+        link_detail,
+        runtime_search_ms,
         cranelift_cache: None,
     })
 }
@@ -598,14 +682,20 @@ pub(crate) fn build_project_native(
         ));
     }
 
+    let runtime_start = Instant::now();
     let (native, rt, prefer_direct_cc) = if opts.artifact_kind == BuildArtifactKind::Executable {
         let native = NativeLibs::for_programs(opts, modules.iter().map(|(_, m)| *m));
-        let rt = find_rt_artifacts()?;
+        let rt = find_rt_artifacts(opts.release)?;
         let prefer_direct_cc =
             cfg!(windows) || (cfg!(unix) && rt.staticlib.is_some() && has_cc_linker());
         (Some(native), Some(rt), prefer_direct_cc)
     } else {
         (None, None, false)
+    };
+    let runtime_search_ms = if rt.is_some() {
+        runtime_start.elapsed().as_secs_f64() * 1000.0
+    } else {
+        0.0
     };
 
     let pid = std::process::id();
@@ -731,11 +821,15 @@ pub(crate) fn build_project_native(
             link_ms: 0.0,
             total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
             linker_used: "none (--emit-obj)".to_string(),
+            runtime: None,
+            link_detail: None,
+            runtime_search_ms: 0.0,
             cranelift_cache,
         });
     }
 
     let link_start = Instant::now();
+    let mut link_detail = None;
     let link_result = if opts.artifact_kind == BuildArtifactKind::StaticLibrary {
         archive_static_library(&tmp_objs, &opts.output_path, opts.target_triple.as_deref())
     } else {
@@ -748,6 +842,10 @@ pub(crate) fn build_project_native(
                 native,
                 &opts.output_path,
             )
+            .map(|(name, detail)| {
+                link_detail = Some(detail);
+                name
+            })
         } else if prefer_direct_cc {
             let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
             link_with_cc(&tmp_objs, staticlib, native, &opts.output_path)
@@ -787,6 +885,11 @@ pub(crate) fn build_project_native(
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
         linker_used,
+        runtime: rt
+            .as_ref()
+            .and_then(|rt| runtime_info(rt, prefer_direct_cc)),
+        link_detail,
+        runtime_search_ms,
         cranelift_cache,
     })
 }
@@ -1146,9 +1249,12 @@ fn link_with_msvc(
     runtime: Option<&Path>,
     native: &NativeLibs,
     output: &Path,
-) -> Result<String, String> {
+) -> Result<(String, LinkTimings), String> {
     let runtime = runtime.ok_or_else(|| "could not locate `avocet_rt.lib`; build `avocet-rt` (`cargo build -p avocet-rt`) or set AVOCET_RT_DIR".to_string())?;
+    let started = Instant::now();
     let tools = find_msvc_toolchain()?;
+    let toolchain_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let response_started = Instant::now();
     let mut command = Command::new(tools.linker());
     command.env("LIB", &tools.lib);
     let mut args: Vec<OsString> = vec![
@@ -1210,8 +1316,13 @@ fn link_with_msvc(
     })?;
     let mut response = OsString::from("@");
     response.push(&rsp);
+    let response_ms = response_started.elapsed().as_secs_f64() * 1000.0;
+    let process_started = Instant::now();
     let result = command.arg(response).output();
+    let process_ms = process_started.elapsed().as_secs_f64() * 1000.0;
+    let cleanup_started = Instant::now();
     let _ = fs::remove_file(&rsp);
+    let cleanup_ms = cleanup_started.elapsed().as_secs_f64() * 1000.0;
     let result = result.map_err(|e| {
         format!(
             "failed to invoke MSVC linker '{}': {e}",
@@ -1225,7 +1336,15 @@ fn link_with_msvc(
             String::from_utf8_lossy(&result.stderr)
         ));
     }
-    Ok("MSVC link.exe (staticlib)".into())
+    Ok((
+        "MSVC link.exe (staticlib)".into(),
+        LinkTimings {
+            toolchain_ms,
+            response_ms,
+            process_ms,
+            cleanup_ms,
+        },
+    ))
 }
 
 /// Whether the default Linux link uses LLVM `lld`: it links the large `avocet-rt` staticlib
@@ -1367,53 +1486,101 @@ fn main() {
     Ok(())
 }
 
-fn find_rt_artifacts() -> Result<RtArtifacts, String> {
-    let mut search_dirs: Vec<PathBuf> = Vec::new();
+fn find_rt_artifacts(release: bool) -> Result<RtArtifacts, String> {
+    let custom = std::env::var_os("AVOCET_RT_DIR").map(PathBuf::from);
+    let executable = std::env::current_exe().ok();
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let cwd = std::env::current_dir().ok();
+    select_rt_artifacts(
+        release,
+        custom.as_deref(),
+        executable.as_deref(),
+        target.as_deref(),
+        cwd.as_deref(),
+    )
+}
 
-    if let Ok(custom) = std::env::var("AVOCET_RT_DIR") {
-        let p = PathBuf::from(custom);
-        let runtime = scan_rt_artifacts(&[p.clone(), p.join("deps")]);
-        if runtime.staticlib.is_some() || (cfg!(unix) && runtime.rlib.is_some()) {
-            return Ok(runtime);
+fn usable_rt(rt: &RtArtifacts) -> bool {
+    rt.staticlib.is_some() || (cfg!(unix) && rt.rlib.is_some())
+}
+
+fn cargo_target_for_executable(executable: &Path) -> Option<PathBuf> {
+    executable
+        .ancestors()
+        .find(|dir| {
+            dir.file_name()
+                .is_some_and(|name| name == "debug" || name == "release")
+                && (dir.join("build").is_dir() || dir.join("deps").is_dir())
+        })
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+}
+
+fn select_rt_artifacts(
+    release: bool,
+    custom: Option<&Path>,
+    executable: Option<&Path>,
+    target: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Result<RtArtifacts, String> {
+    if let Some(dir) = custom {
+        let mut rt = scan_rt_artifacts(&[dir.to_path_buf(), dir.join("deps")]);
+        rt.origin = "AVOCET_RT_DIR";
+        return if usable_rt(&rt) {
+            Ok(rt)
+        } else {
+            Err(format!(
+                "no usable avocet runtime in AVOCET_RT_DIR '{}'",
+                dir.display()
+            ))
+        };
+    }
+    if let Some(dir) = executable.and_then(Path::parent) {
+        let packaged = dir.join("avocet-runtime");
+        if packaged.is_dir() {
+            let mut rt = scan_rt_artifacts(std::slice::from_ref(&packaged));
+            rt.origin = "package";
+            return if usable_rt(&rt) {
+                Ok(rt)
+            } else {
+                Err(format!(
+                    "no usable avocet runtime in package '{}'",
+                    packaged.display()
+                ))
+            };
         }
     }
-
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
+    let from_exe = executable.and_then(cargo_target_for_executable);
+    let (base, origin) = if let Some(base) = from_exe {
+        (base, "executable target")
+    } else if let Some(base) = target {
+        (base.to_path_buf(), "CARGO_TARGET_DIR")
+    } else if let Some(base) =
+        cwd.and_then(|p| p.ancestors().map(|a| a.join("target")).find(|p| p.is_dir()))
     {
-        let packaged = scan_rt_artifacts(&[dir.join("avocet-runtime")]);
-        if packaged.staticlib.is_some() || (cfg!(unix) && packaged.rlib.is_some()) {
-            return Ok(packaged);
-        }
-        search_dirs.push(dir.to_path_buf());
-        search_dirs.push(dir.join("deps"));
-        if let Some(parent) = dir.parent() {
-            search_dirs.push(parent.to_path_buf());
-            search_dirs.push(parent.join("deps"));
-        }
-    }
-
-    if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-        let base = PathBuf::from(target_dir);
-        for profile in ["debug", "release"] {
-            search_dirs.push(base.join(profile));
-            search_dirs.push(base.join(profile).join("deps"));
-        }
-    }
-
-    if let Ok(cwd) = std::env::current_dir() {
-        for ancestor in cwd.ancestors().take(4) {
-            let target = ancestor.join("target");
-            if target.is_dir() {
-                for profile in ["debug", "release"] {
-                    search_dirs.push(target.join(profile));
-                    search_dirs.push(target.join(profile).join("deps"));
-                }
-            }
+        (base, "working directory target")
+    } else {
+        return Err("could not find a Cargo target directory or packaged avocet runtime".into());
+    };
+    let profiles = if release {
+        ["release", "debug"]
+    } else {
+        ["debug", "release"]
+    };
+    for (index, profile) in profiles.into_iter().enumerate() {
+        let dir = base.join(profile);
+        let mut rt = scan_rt_artifacts(&[dir.clone(), dir.join("deps")]);
+        if usable_rt(&rt) {
+            rt.origin = origin;
+            rt.selected_profile = Some(profile);
+            rt.fallback = index != 0;
+            return Ok(rt);
         }
     }
-
-    Ok(scan_rt_artifacts(&search_dirs))
+    Err(format!(
+        "no usable avocet runtime in '{}' (build avocet-rt or set AVOCET_RT_DIR)",
+        base.display()
+    ))
 }
 
 /// The per-unit output directories (`<profile>/build/<crate>/<hash>/out`) that newer Cargo
@@ -1437,6 +1604,7 @@ fn unit_out_dirs(profile: &Path, krate: Option<&str>) -> Vec<PathBuf> {
             }
         }
     }
+    dirs.sort();
     dirs
 }
 
@@ -1567,15 +1735,17 @@ fn scan_rt_artifacts(search_dirs: &[PathBuf]) -> RtArtifacts {
             dirs
         })
         .collect();
-    let mut rlib: Option<(PathBuf, SystemTime)> = None;
-    let mut staticlib: Option<(PathBuf, SystemTime)> = None;
+    // One profile can hold several builds of the runtime. A test-only build refreshes just the
+    // hashed name, so the newest file is the current one; the other keys break ties.
+    let mut rlibs: Vec<(Reverse<SystemTime>, bool, usize, PathBuf)> = Vec::new();
+    let mut staticlibs: Vec<(Reverse<SystemTime>, bool, usize, PathBuf)> = Vec::new();
     let host_archive = if cfg!(target_env = "msvc") {
         "avocet_rt.lib"
     } else {
         "libavocet_rt.a"
     };
 
-    for dir in &search_dirs {
+    for (index, dir) in search_dirs.iter().enumerate() {
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
@@ -1590,30 +1760,31 @@ fn scan_rt_artifacts(search_dirs: &[PathBuf]) -> RtArtifacts {
             if !metadata.is_file() {
                 continue;
             }
-            let mtime = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-
+            let mtime = Reverse(metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH));
             if (name == "libavocet_rt.rlib"
                 || (name.starts_with("libavocet_rt-") && name.ends_with(".rlib")))
-                && rlib.as_ref().is_none_or(|(_, t)| mtime >= *t)
                 && artifact_matches_map_counters(&path)
             {
-                rlib = Some((path.clone(), mtime));
+                rlibs.push((mtime, name != "libavocet_rt.rlib", index, path.clone()));
             } else if (name == host_archive
                 || (cfg!(unix) && name.starts_with("libavocet_rt-") && name.ends_with(".a"))
                 // A test-only build leaves just the hashed name, as in CI.
                 || (cfg!(target_env = "msvc")
                     && name.starts_with("avocet_rt-")
                     && name.ends_with(".lib")))
-                && staticlib.as_ref().is_none_or(|(_, t)| mtime >= *t)
                 && artifact_matches_map_counters(&path)
             {
-                staticlib = Some((path.clone(), mtime));
+                staticlibs.push((mtime, name != host_archive, index, path.clone()));
             }
         }
     }
 
+    rlibs.sort();
+    staticlibs.sort();
+    let rlib = rlibs.into_iter().next().map(|(.., p)| p);
+    let staticlib = staticlibs.into_iter().next().map(|(.., p)| p);
     let mut dep_dirs = Vec::new();
-    if let Some(dir) = rlib.as_ref().and_then(|(p, _)| p.parent()) {
+    if let Some(dir) = rlib.as_deref().and_then(Path::parent) {
         // `<profile>/deps/x.rlib`, `<profile>/x.rlib`, or `<profile>/build/<crate>/<hash>/out/x.rlib`.
         let profile = if dir.file_name().is_some_and(|n| n == "out") {
             dir.ancestors().nth(4)
@@ -1634,9 +1805,12 @@ fn scan_rt_artifacts(search_dirs: &[PathBuf]) -> RtArtifacts {
     }
 
     RtArtifacts {
-        rlib: rlib.map(|(p, _)| p),
-        staticlib: staticlib.map(|(p, _)| p),
+        rlib,
+        staticlib,
         dep_dirs,
+        origin: "unknown",
+        selected_profile: None,
+        fallback: false,
     }
 }
 
@@ -1737,6 +1911,9 @@ fn build_cross_native(
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
         linker_used: format!("{cc_bin} (cross staticlib, target={triple})"),
+        runtime: None,
+        link_detail: None,
+        runtime_search_ms: 0.0,
         cranelift_cache: None,
     })
 }
@@ -1772,6 +1949,168 @@ mod tests {
         NativeLibs, archive_contains_compiled_symbol, msvc_named_library, msvc_native_args,
     };
     use std::io::Cursor;
+
+    #[test]
+    fn runtime_selection_uses_profile_not_modification_time_or_other_targets() {
+        use super::{TEMP_SEQ, select_rt_artifacts};
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let root = std::env::temp_dir().join(format!(
+            "avocet-runtime-selection-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let target = root.join("chosen");
+        let debug = target.join("debug");
+        let release = target.join("release");
+        let other = root.join("other");
+        for dir in [&debug, &release, &other.join("debug")] {
+            std::fs::create_dir_all(dir.join("build")).unwrap();
+        }
+        let filename = if cfg!(target_env = "msvc") {
+            "avocet_rt.lib"
+        } else {
+            "libavocet_rt.a"
+        };
+        let hashed_a = if cfg!(target_env = "msvc") {
+            "avocet_rt-aaa.lib"
+        } else {
+            "libavocet_rt-aaa.a"
+        };
+        let hashed_b = if cfg!(target_env = "msvc") {
+            "avocet_rt-bbb.lib"
+        } else {
+            "libavocet_rt-bbb.a"
+        };
+        let bytes = if avocet_rt::MAP_COUNTERS_FEATURE {
+            make_ar_archive(&[("/", b"AVOCET_RT_FEAT_MAP_COUNTERS_V1")])
+        } else {
+            b"!<arch>\n".to_vec()
+        };
+        let dbg = debug.join(filename);
+        let rel = release.join(filename);
+        std::fs::write(&dbg, &bytes).unwrap();
+        std::fs::write(&rel, &bytes).unwrap();
+        std::fs::write(other.join("debug").join(filename), &bytes).unwrap();
+        let exe = debug.join("avocet.exe");
+        let choose = |want_release| {
+            select_rt_artifacts(want_release, None, Some(&exe), Some(&other), Some(&root)).unwrap()
+        };
+        let set_time = |path: &std::path::Path, seconds| {
+            let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_times(
+                std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds)),
+            )
+            .unwrap();
+        };
+        for (a, b) in [
+            (1_600_000_000, 1_700_000_000),
+            (1_700_000_000, 1_600_000_000),
+        ] {
+            set_time(&dbg, a);
+            set_time(&rel, b);
+            assert_eq!(choose(false).staticlib.as_deref(), Some(dbg.as_path()));
+            assert_eq!(choose(true).staticlib.as_deref(), Some(rel.as_path()));
+        }
+        std::fs::remove_file(&rel).unwrap();
+        let fallback = choose(true);
+        assert!(fallback.fallback);
+        assert_eq!(fallback.staticlib.as_deref(), Some(dbg.as_path()));
+        std::fs::write(release.join(hashed_b), &bytes).unwrap();
+        std::fs::write(release.join(hashed_a), &bytes).unwrap();
+        set_time(&release.join(hashed_a), 1_600_000_000);
+        set_time(&release.join(hashed_b), 1_600_000_000);
+        let selected = choose(true);
+        assert!(!selected.fallback);
+        assert_eq!(selected.staticlib.unwrap(), release.join(hashed_a));
+        std::fs::write(&rel, &bytes).unwrap();
+        set_time(&rel, 1_600_000_000);
+        assert_eq!(choose(true).staticlib.unwrap(), rel);
+        // A test-only build after a change of the runtime refreshes only a hashed name.
+        set_time(&release.join(hashed_b), 1_700_000_000);
+        assert_eq!(choose(true).staticlib.unwrap(), release.join(hashed_b));
+        assert!(
+            select_rt_artifacts(
+                false,
+                Some(&root.join("missing")),
+                Some(&exe),
+                Some(&other),
+                Some(&root)
+            )
+            .is_err()
+        );
+        for path in [&dbg, &rel, &release.join(hashed_a), &release.join(hashed_b)] {
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(
+            select_rt_artifacts(false, None, Some(&exe), Some(&other), Some(&root)).is_err(),
+            "an executable's empty target must not borrow the other target's runtime"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_sources_are_authoritative_and_not_mixed() {
+        use super::{TEMP_SEQ, select_rt_artifacts};
+        use std::sync::atomic::Ordering;
+        let root = std::env::temp_dir().join(format!(
+            "avocet-runtime-sources-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let target = root.join("env-target");
+        let cwd = root.join("cwd");
+        let package = root.join("package");
+        let custom = root.join("custom");
+        for path in [
+            &target.join("debug"),
+            &cwd.join("target/debug"),
+            &package.join("avocet-runtime"),
+            &custom,
+        ] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let name = if cfg!(target_env = "msvc") {
+            "avocet_rt.lib"
+        } else {
+            "libavocet_rt.a"
+        };
+        let bytes = if avocet_rt::MAP_COUNTERS_FEATURE {
+            make_ar_archive(&[("/", b"AVOCET_RT_FEAT_MAP_COUNTERS_V1")])
+        } else {
+            b"!<arch>\n".to_vec()
+        };
+        for path in [
+            &target.join("debug"),
+            &cwd.join("target/debug"),
+            &package.join("avocet-runtime"),
+            &custom,
+        ] {
+            std::fs::write(path.join(name), &bytes).unwrap();
+        }
+        let exe = package.join("avocet.exe");
+        let rt = select_rt_artifacts(true, None, Some(&exe), Some(&target), Some(&cwd)).unwrap();
+        assert_eq!(
+            rt.staticlib.unwrap(),
+            package.join("avocet-runtime").join(name)
+        );
+        assert_eq!(rt.origin, "package");
+        assert!(!rt.fallback);
+        let rt = select_rt_artifacts(true, Some(&custom), Some(&exe), Some(&target), Some(&cwd))
+            .unwrap();
+        assert_eq!(rt.staticlib.unwrap(), custom.join(name));
+        assert_eq!(rt.origin, "AVOCET_RT_DIR");
+        std::fs::remove_dir_all(package.join("avocet-runtime")).unwrap();
+        let rt = select_rt_artifacts(true, None, Some(&exe), Some(&target), Some(&cwd)).unwrap();
+        assert_eq!(rt.staticlib.unwrap(), target.join("debug").join(name));
+        assert!(rt.fallback);
+        std::fs::remove_file(target.join("debug").join(name)).unwrap();
+        assert!(select_rt_artifacts(false, None, Some(&exe), Some(&target), Some(&cwd)).is_err());
+        let rt = select_rt_artifacts(false, None, Some(&exe), None, Some(&cwd)).unwrap();
+        assert_eq!(rt.staticlib.unwrap(), cwd.join("target/debug").join(name));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn msvc_named_libraries_follow_rustc_search_order() {
@@ -1904,6 +2243,7 @@ mod tests {
             std::process::id()
         ));
         let opts = BuildOptions {
+            release: false,
             output_path: out.clone(),
             artifact_kind: BuildArtifactKind::StaticLibrary,
             target_triple: None,
