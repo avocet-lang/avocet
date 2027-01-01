@@ -55,7 +55,9 @@ Copy-Item -LiteralPath @('.\avocet.exe', '.\avocet-runtime') -Destination $avoce
 
 관리자 PowerShell에서 `$avocetInstallDir`을 실행해 설치 디렉터리의 절대 경로를 확인하고, 그 경로를 Windows의 **환경 변수 → 시스템 변수 → Path**에 추가하세요. 새 PowerShell에서 `Get-Command avocet`을 실행하면 실제로 선택된 실행 파일의 경로를 확인할 수 있습니다. 관리자 권한 없이 별도 폴더에 설치하려면 위 명령의 설치 경로를 `Join-Path $env:LOCALAPPDATA 'Avocet'`으로 바꾸고, 그 경로를 사용자 Path에 추가하세요.
 
-Windows에서 Avocet 소스를 네이티브 실행 파일로 만드는 계정에는 PATH에서 접근할 수 있는 `rustc`와 MSVC 링커 및 SDK가 필요합니다. `avocet-runtime\rustc-version.txt`의 Rust 컴파일러와 일치하는 툴체인을 사용하세요. 런타임을 별도 위치에 보관하려면 `AVOCET_RT_DIR`에 해당 디렉터리의 절대 경로를 지정합니다. 설치를 업데이트할 때는 같은 빌드에서 나온 CLI와 런타임을 함께 교체합니다.
+Windows에서 Avocet 소스를 네이티브 실행 파일로 만들려면 MSVC 링커와 Windows SDK가 필요합니다. 배포 패키지에는 정적 런타임이 포함되어 있으므로 프로그램을 빌드할 때 Rust는 필요하지 않습니다. 런타임을 별도 위치에 보관하려면 `AVOCET_RT_DIR`에 해당 디렉터리의 절대 경로를 지정합니다. 설치를 업데이트할 때는 같은 빌드에서 나온 CLI와 런타임을 함께 교체합니다.
+
+이 변경 전 `v0.1.8` 태그로 만든 Windows 배포본은 여전히 같은 버전의 `rustc`가 필요합니다. Rust 없이 빌드하려면 이 변경이 포함된 CLI와 런타임을 함께 사용하세요.
 
 C 소스가 있는 패키지를 쓰려면 Visual Studio 2019 16.8 이상의 C++ 도구와 Windows SDK도 필요합니다. 만든 프로그램을 다른 PC에 배포하는 방법은 [C 소스 빌드](avocet-build.md#c-소스-빌드)에 있습니다.
 
@@ -130,6 +132,6 @@ avocet build --release .\examples\tutorials\hello.avo -o .\hello.exe
 | `avocet` 명령을 찾을 수 없음 | 새 터미널에서 `Get-Command avocet -All`을 실행하고 PATH에 실행 파일이 **들어 있는 폴더**가 등록됐는지 확인합니다. |
 | 이전 버전이 실행됨 | `Get-Command avocet -All`에서 설치 경로와 기존 빌드 폴더의 순서를 확인합니다. |
 | `avocet-rt`를 찾을 수 없음 | CLI와 런타임을 함께 빌드했는지 확인합니다. Windows에서는 `libavocet_rt.rlib`를 CLI 옆에 두거나 `AVOCET_RT_DIR`을 설정합니다. |
-| `rustc` 호출 또는 MSVC 링크 실패 | `rustc --version`으로 PATH를 확인하고, Visual Studio Build Tools의 C++ 워크로드와 Windows SDK 설치를 확인합니다. 런타임과 링크에 쓰는 `rustc`의 버전이 다르면 현재 툴체인으로 CLI와 런타임을 다시 빌드하세요. |
+| MSVC 링크 실패 | Visual Studio Build Tools의 C++ 워크로드와 Windows SDK가 설치되어 있고, CLI 옆 `avocet-runtime`에 같은 빌드의 `avocet_rt.lib`가 있는지 확인합니다. |
 
 [첫 프로그램 튜토리얼](tutorials/01-getting-started.md) · [Avocet 예제 모음](../../examples/README.md)

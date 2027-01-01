@@ -20,6 +20,8 @@ Release 0.1.8 builds the C and C++ sources of packages, selects Git dependencies
 
 ### Changed
 
+- **Windows native linking.** The distributed static runtime is linked directly with MSVC; building an Avocet program no longer invokes `rustc` or requires the Rust version used to build the package. Named libraries retain the previous MSVC and MinGW import-library search rules.
+
 - **Git dependencies use release tags ([RFC-0032](docs/rfcs/0032-tag-based-git-dependencies.md)).** This breaks existing manifests. A `git` dependency is the commit of a version tag such as `v1.2.0`: the highest stable one, or the one that `tag` names. `branch` and `rev`, and the options `--branch` and `--rev` of `pkg add`, are errors. Replace them with `tag`, or use a `path` dependency for unreleased changes.
 - **`avocet pkg update` selects releases.** It moves Git dependencies without `tag` to the highest stable release and prints `Updated terminal v0.1.3 -> v0.1.4`. When a locked tag names another commit, builds keep the locked commit; only `avocet pkg update <NAME>` accepts the new one.
 - **Lockfile version 3.** `Avocet.lock` records the tag and commit of each Git package. The next online command converts version 1 and 2 files and keeps the locked commits. It fails and asks for `avocet pkg update <NAME>` when a locked commit has no release tag. Earlier releases cannot read version 3.

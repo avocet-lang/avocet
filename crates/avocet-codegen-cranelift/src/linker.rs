@@ -16,7 +16,7 @@ use avocet_mir::MirProgram;
 
 use crate::aot::{ObjectOptions, compile_module_object, compile_to_object};
 use crate::meta::{NativeExport, target_type_name};
-use crate::msvc::find_msvc_lib_exe;
+use crate::msvc::{find_msvc_lib_exe, find_msvc_toolchain};
 use crate::prepare::prepare_program;
 use crate::support::ffi::FfiLinkOptions;
 use crate::support::project as jit_project;
@@ -317,7 +317,8 @@ fn build_host_objects(
 
     let native = NativeLibs::for_programs(opts, [mir]);
     let rt = find_rt_artifacts()?;
-    let prefer_direct_cc = cfg!(unix) && rt.staticlib.is_some() && has_cc_linker();
+    let prefer_direct_cc =
+        cfg!(windows) || (cfg!(unix) && rt.staticlib.is_some() && has_cc_linker());
 
     let (objects, compile_ms) = compile(prefer_direct_cc)?;
 
@@ -338,7 +339,14 @@ fn build_host_objects(
     let object_bytes = objects.iter().map(Vec::len).sum();
 
     let link_start = Instant::now();
-    let link_result = if prefer_direct_cc {
+    let link_result = if cfg!(windows) {
+        link_with_msvc(
+            &obj_paths,
+            rt.staticlib.as_deref(),
+            &native,
+            &opts.output_path,
+        )
+    } else if prefer_direct_cc {
         let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
         link_with_cc(&obj_paths, staticlib, &native, &opts.output_path)
     } else if let Some(rlib) = &rt.rlib {
@@ -593,7 +601,8 @@ pub(crate) fn build_project_native(
     let (native, rt, prefer_direct_cc) = if opts.artifact_kind == BuildArtifactKind::Executable {
         let native = NativeLibs::for_programs(opts, modules.iter().map(|(_, m)| *m));
         let rt = find_rt_artifacts()?;
-        let prefer_direct_cc = cfg!(unix) && rt.staticlib.is_some() && has_cc_linker();
+        let prefer_direct_cc =
+            cfg!(windows) || (cfg!(unix) && rt.staticlib.is_some() && has_cc_linker());
         (Some(native), Some(rt), prefer_direct_cc)
     } else {
         (None, None, false)
@@ -732,7 +741,14 @@ pub(crate) fn build_project_native(
     } else {
         let native = native.as_ref().expect("executable native libs");
         let rt = rt.as_ref().expect("executable rt artifacts");
-        if prefer_direct_cc {
+        if cfg!(windows) {
+            link_with_msvc(
+                &tmp_objs,
+                rt.staticlib.as_deref(),
+                native,
+                &opts.output_path,
+            )
+        } else if prefer_direct_cc {
             let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
             link_with_cc(&tmp_objs, staticlib, native, &opts.output_path)
         } else if let Some(rlib) = &rt.rlib {
@@ -1088,6 +1104,130 @@ fn has_cc_linker() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// rustc's MSVC dynamic-library search checks each `-L native` directory in order, trying
+/// `<name>.lib`, `lib<name>.dll.a`, then `lib<name>.a` in each directory. A name that already
+/// has an extension is still a name (e.g. `foo.lib` searches `foo.lib.lib`).
+fn msvc_named_library(name: &str, dirs: &[PathBuf]) -> OsString {
+    let names = [
+        format!("{name}.lib"),
+        format!("lib{name}.dll.a"),
+        format!("lib{name}.a"),
+    ];
+    for dir in dirs {
+        for candidate in &names {
+            let path = dir.join(candidate);
+            if path.exists() {
+                return path.into_os_string();
+            }
+        }
+    }
+    names[0].clone().into()
+}
+
+fn msvc_native_args(native: &NativeLibs) -> Vec<OsString> {
+    let mut args = Vec::new();
+    for dir in &native.dirs {
+        let mut arg = OsString::from("/LIBPATH:");
+        arg.push(dir);
+        args.push(arg);
+    }
+    args.extend(
+        native
+            .libs
+            .iter()
+            .map(|name| msvc_named_library(name, &native.dirs)),
+    );
+    args
+}
+
+/// Links the same static runtime in a development tree and an extracted release package.
+fn link_with_msvc(
+    objects: &[PathBuf],
+    runtime: Option<&Path>,
+    native: &NativeLibs,
+    output: &Path,
+) -> Result<String, String> {
+    let runtime = runtime.ok_or_else(|| "could not locate `avocet_rt.lib`; build `avocet-rt` (`cargo build -p avocet-rt`) or set AVOCET_RT_DIR".to_string())?;
+    let tools = find_msvc_toolchain()?;
+    let mut command = Command::new(tools.linker());
+    command.env("LIB", &tools.lib);
+    let mut args: Vec<OsString> = vec![
+        "/NOLOGO".into(),
+        "/SUBSYSTEM:CONSOLE".into(),
+        "/NXCOMPAT".into(),
+        "/OPT:REF,NOICF".into(),
+    ];
+    let mut out_arg = OsString::from("/OUT:");
+    out_arg.push(output);
+    args.push(out_arg);
+    args.extend(objects.iter().map(OsString::from));
+    args.push(runtime.into());
+    args.extend(msvc_native_args(native));
+    args.extend(
+        include_str!("windows-native-static-libs.txt")
+            .split_whitespace()
+            .map(OsString::from),
+    );
+    // rustc placed explicit `-C link-arg` files after its named native and system libraries.
+    args.extend(native.files.iter().map(OsString::from));
+    // LINK reads UTF-16 response files, preserving Unicode paths and avoiding the Windows
+    // command-line length limit for large workspaces.
+    let rsp = std::env::temp_dir().join(format!(
+        "avocet_link_{}_{}.rsp",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut text = String::new();
+    for arg in args {
+        let arg = arg.to_string_lossy();
+        text.push('"');
+        let mut slashes = 0;
+        for ch in arg.chars() {
+            if ch == '\\' {
+                slashes += 1;
+                continue;
+            }
+            if ch == '"' {
+                text.push_str(&"\\".repeat(slashes * 2 + 1));
+            } else {
+                text.push_str(&"\\".repeat(slashes));
+            }
+            slashes = 0;
+            text.push(ch);
+        }
+        text.push_str(&"\\".repeat(slashes * 2));
+        text.push_str("\"\n");
+    }
+    let bytes: Vec<u8> = std::iter::once(0xfeff)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(&rsp, bytes).map_err(|e| {
+        format!(
+            "failed to write linker response file '{}': {e}",
+            rsp.display()
+        )
+    })?;
+    let mut response = OsString::from("@");
+    response.push(&rsp);
+    let result = command.arg(response).output();
+    let _ = fs::remove_file(&rsp);
+    let result = result.map_err(|e| {
+        format!(
+            "failed to invoke MSVC linker '{}': {e}",
+            tools.linker().display()
+        )
+    })?;
+    if !result.status.success() {
+        return Err(format!(
+            "MSVC linker failed:\n{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+    Ok("MSVC link.exe (staticlib)".into())
+}
+
 /// Whether the default Linux link uses LLVM `lld`: it links the large `avocet-rt` staticlib
 /// several times faster than GNU ld. `AVOCET_CC` selects a linker explicitly and turns this off.
 fn use_lld() -> bool {
@@ -1233,7 +1373,7 @@ fn find_rt_artifacts() -> Result<RtArtifacts, String> {
     if let Ok(custom) = std::env::var("AVOCET_RT_DIR") {
         let p = PathBuf::from(custom);
         let runtime = scan_rt_artifacts(&[p.clone(), p.join("deps")]);
-        if runtime.rlib.is_some() || (cfg!(unix) && runtime.staticlib.is_some()) {
+        if runtime.staticlib.is_some() || (cfg!(unix) && runtime.rlib.is_some()) {
             return Ok(runtime);
         }
     }
@@ -1242,7 +1382,7 @@ fn find_rt_artifacts() -> Result<RtArtifacts, String> {
         && let Some(dir) = exe.parent()
     {
         let packaged = scan_rt_artifacts(&[dir.join("avocet-runtime")]);
-        if packaged.rlib.is_some() || (cfg!(unix) && packaged.staticlib.is_some()) {
+        if packaged.staticlib.is_some() || (cfg!(unix) && packaged.rlib.is_some()) {
             return Ok(packaged);
         }
         search_dirs.push(dir.to_path_buf());
@@ -1459,7 +1599,11 @@ fn scan_rt_artifacts(search_dirs: &[PathBuf]) -> RtArtifacts {
             {
                 rlib = Some((path.clone(), mtime));
             } else if (name == host_archive
-                || (cfg!(unix) && name.starts_with("libavocet_rt-") && name.ends_with(".a")))
+                || (cfg!(unix) && name.starts_with("libavocet_rt-") && name.ends_with(".a"))
+                // A test-only build leaves just the hashed name, as in CI.
+                || (cfg!(target_env = "msvc")
+                    && name.starts_with("avocet_rt-")
+                    && name.ends_with(".lib")))
                 && staticlib.as_ref().is_none_or(|(_, t)| mtime >= *t)
                 && artifact_matches_map_counters(&path)
             {
@@ -1624,8 +1768,51 @@ fn find_cross_rt_staticlib(triple: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::archive_contains_compiled_symbol;
+    use super::{
+        NativeLibs, archive_contains_compiled_symbol, msvc_named_library, msvc_native_args,
+    };
     use std::io::Cursor;
+
+    #[test]
+    fn msvc_named_libraries_follow_rustc_search_order() {
+        let root = std::env::temp_dir().join(format!(
+            "avocet-msvc-search-{}-{}",
+            std::process::id(),
+            super::TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let first = root.join("한글 first");
+        let second = root.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let dirs = vec![first.clone(), second.clone()];
+        let touch =
+            |dir: &std::path::Path, name: &str| std::fs::write(dir.join(name), b"").unwrap();
+        assert_eq!(msvc_named_library("foo", &dirs), "foo.lib");
+        touch(&second, "foo.lib");
+        touch(&first, "libfoo.a");
+        assert_eq!(msvc_named_library("foo", &dirs), first.join("libfoo.a"));
+        touch(&first, "libfoo.dll.a");
+        assert_eq!(msvc_named_library("foo", &dirs), first.join("libfoo.dll.a"));
+        touch(&first, "foo.lib");
+        assert_eq!(msvc_named_library("foo", &dirs), first.join("foo.lib"));
+        assert_eq!(msvc_named_library("foo.lib", &dirs), "foo.lib.lib");
+        touch(&second, "foo.lib.lib");
+        assert_eq!(
+            msvc_named_library("foo.lib", &dirs),
+            second.join("foo.lib.lib")
+        );
+        let args = msvc_native_args(&NativeLibs {
+            dirs,
+            libs: vec!["foo".into(), "missing".into(), "foo".into()],
+            files: vec![root.join("explicit.lib")],
+            origin_rpath: false,
+        });
+        assert_eq!(args[2], first.join("foo.lib"));
+        assert_eq!(args[3], "missing.lib");
+        assert_eq!(args[4], first.join("foo.lib"));
+        assert_eq!(args.len(), 5);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn make_ar_archive(members: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = b"!<arch>\n".to_vec();

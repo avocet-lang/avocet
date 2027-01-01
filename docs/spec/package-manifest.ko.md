@@ -85,7 +85,7 @@ path = "vendor/geo"
 
 | 키 | 타입 | 기본값 | 의미 |
 | :--- | :--- | :--- | :--- |
-| `libs` | 문자열 배열 | 설정 안 함 | `-l`처럼 이름으로 쓰는 링크 라이브러리(`"sqlite3"`는 Windows에서 `sqlite3.lib`, 그 밖에서는 `libsqlite3.so`·`.dylib`·`.a`). 이름에는 경로 구분자가 없고 비어 있지 않다. `[]`를 포함해 설정하면, 이 패키지의 `use c` 헤더가 뜻하는 라이브러리(`sqlite3.h`이면 `sqlite3`)를 대체한다. |
+| `libs` | 문자열 배열 | 설정 안 함 | `-l`처럼 이름으로 쓰는 링크 라이브러리(`"sqlite3"`는 Windows에서 `sqlite3.lib`, `libsqlite3.dll.a` 또는 `libsqlite3.a`, 그 밖에서는 `libsqlite3.so`·`.dylib`·`.a`). 이름에는 경로 구분자가 없고 비어 있지 않다. `[]`를 포함해 설정하면, 이 패키지의 `use c` 헤더가 뜻하는 라이브러리(`sqlite3.h`이면 `sqlite3`)를 대체한다. |
 | `lib-dirs` | 문자열 배열 | `[]` | 링커가 탐색하는 디렉터리. `run`, `test`, JIT도 여기서 라이브러리를 읽는다. |
 | `include-dirs` | 문자열 배열 | `[]` | `use c "header.h"`를 가져오는 파일의 디렉터리 다음에 탐색하는 디렉터리. `check`, 언어 서버, MCP 서버도 사용한다. |
 | `runtime-files` | 문자열 배열 | `[]` | `build`가 산출물 옆에 복사하는 파일(가져오기 라이브러리에 대응하는 DLL 등). `run`과 `test`는 이 파일이 있는 디렉터리에서도 라이브러리를 읽는다. |
