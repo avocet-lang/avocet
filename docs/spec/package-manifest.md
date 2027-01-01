@@ -85,7 +85,7 @@ path = "vendor/geo"
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `libs` | array of strings | not set | Libraries to link, by name as for `-l` (`"sqlite3"` is `sqlite3.lib` on Windows and `libsqlite3.so`, `.dylib` or `.a` elsewhere). A name contains no path separator and is not empty. When set, even to `[]`, it replaces the library that this package's `use c` headers imply (`sqlite3.h` implies `sqlite3`). |
+| `libs` | array of strings | not set | Libraries to link, by name as for `-l` (`"sqlite3"` is `sqlite3.lib`, `libsqlite3.dll.a` or `libsqlite3.a` on Windows and `libsqlite3.so`, `.dylib` or `.a` elsewhere). A name contains no path separator and is not empty. When set, even to `[]`, it replaces the library that this package's `use c` headers imply (`sqlite3.h` implies `sqlite3`). |
 | `lib-dirs` | array of strings | `[]` | Directories the linker searches. `run`, `test` and the JIT also load libraries from them. |
 | `include-dirs` | array of strings | `[]` | Directories searched for `use c "header.h"`, after the importing file's directory. `check`, the language server and the MCP server use them too. |
 | `runtime-files` | array of strings | `[]` | Files `build` copies next to its output, such as the DLL behind an import library. `run` and `test` load libraries from these files' directories. |

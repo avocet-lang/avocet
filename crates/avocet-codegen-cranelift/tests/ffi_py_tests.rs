@@ -153,6 +153,7 @@ fn numpy_normalize_runs_zero_copy_in_jit_and_native_binary() {
         &modules,
         "numpy_normalize",
         &BuildOptions {
+            release: false,
             output_path: exe.clone(),
             artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,

@@ -24,7 +24,7 @@ Built [debug] hello
 | 항목 | 내용 |
 | --- | --- |
 | `packages` | 작업 공간 빌드의 패키지 수 |
-| `object` | 오브젝트 크기와 사용한 링커(또는 정적 라이브러리 아카이버). Linux에서 `AVOCET_CC`를 지정하지 않았고 `ld.lld`가 있으면 `cc + lld`로 링크합니다. |
+| `object` | 오브젝트 크기와 사용한 링커(또는 정적 라이브러리 아카이버). Linux에서 `AVOCET_CC`를 지정하지 않았고 `ld.lld`가 있으면 `cc + lld`로 링크합니다. Windows에서는 `lld-link`가 있으면 `LLVM lld-link`, 없으면 `MSVC link.exe`로 링크합니다. |
 | `time` | 전체 빌드 시간과 프런트엔드, 네이티브 검사, 코드 생성, 링크(또는 아카이브) 시간 |
 | `LLVM -O3` | Release의 LLVM 컴파일 결과 |
 | `MLIR->LLVM` | `--release --verbose`에서만 출력하는 MLIR 분석 통계. 빌드 결과에는 영향이 없다. |
@@ -310,7 +310,7 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 ```
 
 - 모든 패키지의 체크섬, 진입 패키지, 출력 경로, 타깃, 프로필, GPU 옵션, `avocet` 실행 파일이 같고, 출력 파일이 마지막 빌드 이후 바뀌지 않았을 때 재사용합니다.
-- `[native]` 설정과 `-I`·`-l`·`-L` 옵션, 환경 변수 `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`도 같아야 합니다. 헤더와 라이브러리는 체크섬에 들어가지 않으므로, 다음 파일의 크기와 수정 시각을 함께 비교합니다. 헤더 검색 위치(`use c`를 쓰는 소스의 디렉터리, `include-dirs`, `-I`, `AVOCET_C_INCLUDE_PATH`)의 하위 파일 전체, 라이브러리 디렉터리(`lib-dirs`, `-L`)의 파일, `runtime-files`입니다. 시스템 기본 경로의 라이브러리는 비교하지 않습니다.
+- `[native]` 설정과 `-I`·`-l`·`-L` 옵션, 환경 변수 `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LINKER`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`도 같아야 합니다. 헤더와 라이브러리는 체크섬에 들어가지 않으므로, 다음 파일의 크기와 수정 시각을 함께 비교합니다. 헤더 검색 위치(`use c`를 쓰는 소스의 디렉터리, `include-dirs`, `-I`, `AVOCET_C_INCLUDE_PATH`)의 하위 파일 전체, 라이브러리 디렉터리(`lib-dirs`, `-L`)의 파일, `runtime-files`입니다. 시스템 기본 경로의 라이브러리는 비교하지 않습니다.
 - C 소스에서 만든 라이브러리도 같아야 합니다. C 소스나 헤더가 바뀌면 라이브러리를 다시 만들고 프로그램도 다시 빌드합니다.
 - `avocet run`도 작업 공간이면 같은 출력 위치와 캐시를 씁니다. 바뀐 것이 없으면 컴파일 없이 바로 실행하고, `run`이 만든 실행 파일은 다음 `build`가 재사용합니다.
 - `use py`를 쓰면 빌드가 찾은 `.pyi` 스텁의 위치와 내용도 비교합니다. 스텁을 고치거나 추가·삭제했을 때, 또는 `AVOCET_PY_STUB_PATH`나 Python 환경이 바뀌어 다른 스텁을 찾게 되면 다시 빌드합니다.

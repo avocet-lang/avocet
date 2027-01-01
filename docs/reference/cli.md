@@ -56,6 +56,10 @@
 
 ## build와 run
 
+Windows 네이티브 빌드에는 MSVC 링커, Windows SDK와 Avocet 정적 런타임이 필요하다. 배포 패키지를 사용할 때 Rust는 필요하지 않다. 설치와 런타임 경로는 [설치 안내](../guides/installation.md)를 따른다.
+
+호스트 네이티브 빌드의 `--verbose`는 선택한 런타임 경로·출처·프로필 대체 여부를 표준 오류에 출력한다. Windows에서는 런타임 탐색과 링커의 도구 탐색·응답 파일·프로세스·정리 시간도 따로 표시한다.
+
 | 옵션 | 명령 | 동작 |
 | --- | --- | --- |
 | `--release` | 둘 다 | 호스트 네이티브 실행 파일을 LLVM `-O3`로 빌드한다. LLVM 도구가 없거나 하강할 수 없는 함수가 있으면 기본값으로 오류(종료 코드 2)로 실패한다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md)). |

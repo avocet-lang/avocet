@@ -30,6 +30,60 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+#[test]
+fn workspace_cache_tracks_the_selected_runtime() {
+    let workspace = Workspace::new("runtime-cache");
+    let runtime = avocet_codegen_cranelift::host_runtime_info(false).unwrap();
+    let runtime_dir = workspace.root.join("runtime");
+    fs::create_dir_all(&runtime_dir).unwrap();
+    let local = runtime_dir.join(runtime.path.file_name().unwrap());
+    fs::copy(&runtime.path, &local).unwrap();
+    let set_time = |seconds| {
+        let file = fs::OpenOptions::new().write(true).open(&local).unwrap();
+        file.set_times(
+            fs::FileTimes::new().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+        )
+        .unwrap();
+    };
+    set_time(1_600_000_000);
+    let build = || {
+        let out = cli()
+            .env("AVOCET_RT_DIR", &runtime_dir)
+            .args(["build", "--verbose", "--manifest-path"])
+            .arg(workspace.root.join("app/Avocet.toml"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (first, first_detail) = build();
+    assert!(first.contains("Built [debug]"), "{first}");
+    assert!(
+        first_detail.contains(&local.to_string_lossy().to_string()),
+        "{first_detail}"
+    );
+    let (cached, cached_detail) = build();
+    assert!(cached.contains("Reused cached"), "{cached}");
+    assert!(
+        cached_detail.contains(&local.to_string_lossy().to_string()),
+        "{cached_detail}"
+    );
+    set_time(1_700_000_000);
+    let (rebuilt, _) = build();
+    assert!(
+        rebuilt.contains("Built [debug]"),
+        "runtime change must invalidate the cache: {rebuilt}"
+    );
+}
+
 /// `scale`, `twice`, `left` and `right` are the `api` module's functions; `left` and `right`
 /// call `twice`, which the edits below hint `@inline`.
 const API: &str = r#"@deprecated(since: "0.1.0")

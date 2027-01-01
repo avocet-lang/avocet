@@ -1,0 +1,479 @@
+{
+  "timestamp": "2027-01-01T22:20:57+0900",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "machine": "AMD64",
+  "processor": "Intel64 Family 6 Model 158 Stepping 13, GenuineIntel",
+  "iterations": 21,
+  "packages": {
+    "baseline": "target\\verify\\w12-measure-baseline\\avocet-v0.1.8-x86_64-pc-windows-msvc",
+    "candidate": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc"
+  },
+  "debug_summary_ms": {
+    "baseline": {
+      "min": 178.57,
+      "median": 183.02,
+      "p90": 184.85,
+      "max": 188.28
+    },
+    "candidate": {
+      "min": 114.33,
+      "median": 117.11,
+      "p90": 119.1,
+      "max": 120.22
+    }
+  },
+  "results": {
+    "baseline": {
+      "debug": [
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 183.17,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 181.64,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 181.81,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 183.4,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 184.28,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 180.24,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 181.9,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 183.73,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 184.69,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 183.02,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 182.1,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 188.28,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 183.27,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 178.57,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 183.0,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 186.65,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 180.09,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 182.73,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 184.85,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 181.93,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        },
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 184.33,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        }
+      ],
+      "release": [
+        {
+          "size_bytes": 450560,
+          "runtime": null,
+          "link_ms": 181.03,
+          "runtime_search_ms": null,
+          "toolchain_ms": null,
+          "response_ms": null,
+          "linker_process_ms": null,
+          "cleanup_ms": null
+        }
+      ]
+    },
+    "candidate": {
+      "debug": [
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 119.1,
+          "runtime_search_ms": 0.71,
+          "toolchain_ms": 37.17,
+          "response_ms": 0.4,
+          "linker_process_ms": 81.13,
+          "cleanup_ms": 0.25
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 116.79,
+          "runtime_search_ms": 0.56,
+          "toolchain_ms": 37.22,
+          "response_ms": 0.44,
+          "linker_process_ms": 78.71,
+          "cleanup_ms": 0.26
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 117.28,
+          "runtime_search_ms": 0.58,
+          "toolchain_ms": 37.26,
+          "response_ms": 0.4,
+          "linker_process_ms": 79.22,
+          "cleanup_ms": 0.24
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 116.72,
+          "runtime_search_ms": 0.7,
+          "toolchain_ms": 37.53,
+          "response_ms": 0.4,
+          "linker_process_ms": 78.35,
+          "cleanup_ms": 0.27
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 115.8,
+          "runtime_search_ms": 0.56,
+          "toolchain_ms": 37.85,
+          "response_ms": 0.39,
+          "linker_process_ms": 77.18,
+          "cleanup_ms": 0.21
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 116.03,
+          "runtime_search_ms": 0.56,
+          "toolchain_ms": 37.11,
+          "response_ms": 0.4,
+          "linker_process_ms": 78.06,
+          "cleanup_ms": 0.28
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 119.02,
+          "runtime_search_ms": 0.58,
+          "toolchain_ms": 37.11,
+          "response_ms": 0.48,
+          "linker_process_ms": 81.01,
+          "cleanup_ms": 0.26
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 115.39,
+          "runtime_search_ms": 0.56,
+          "toolchain_ms": 37.34,
+          "response_ms": 0.4,
+          "linker_process_ms": 77.19,
+          "cleanup_ms": 0.28
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 117.69,
+          "runtime_search_ms": 0.7,
+          "toolchain_ms": 37.18,
+          "response_ms": 0.4,
+          "linker_process_ms": 79.74,
+          "cleanup_ms": 0.22
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 116.03,
+          "runtime_search_ms": 0.56,
+          "toolchain_ms": 37.2,
+          "response_ms": 0.41,
+          "linker_process_ms": 78.0,
+          "cleanup_ms": 0.25
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 117.38,
+          "runtime_search_ms": 0.6,
+          "toolchain_ms": 37.13,
+          "response_ms": 0.41,
+          "linker_process_ms": 79.47,
+          "cleanup_ms": 0.22
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 115.25,
+          "runtime_search_ms": 0.59,
+          "toolchain_ms": 36.74,
+          "response_ms": 0.42,
+          "linker_process_ms": 77.61,
+          "cleanup_ms": 0.29
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 117.11,
+          "runtime_search_ms": 0.75,
+          "toolchain_ms": 37.26,
+          "response_ms": 0.4,
+          "linker_process_ms": 78.94,
+          "cleanup_ms": 0.34
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 119.88,
+          "runtime_search_ms": 0.57,
+          "toolchain_ms": 36.98,
+          "response_ms": 0.42,
+          "linker_process_ms": 82.07,
+          "cleanup_ms": 0.25
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 117.98,
+          "runtime_search_ms": 0.6,
+          "toolchain_ms": 37.03,
+          "response_ms": 0.41,
+          "linker_process_ms": 80.13,
+          "cleanup_ms": 0.25
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 114.33,
+          "runtime_search_ms": 0.57,
+          "toolchain_ms": 37.86,
+          "response_ms": 0.41,
+          "linker_process_ms": 75.68,
+          "cleanup_ms": 0.21
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 116.44,
+          "runtime_search_ms": 0.59,
+          "toolchain_ms": 37.19,
+          "response_ms": 0.42,
+          "linker_process_ms": 78.38,
+          "cleanup_ms": 0.28
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 118.09,
+          "runtime_search_ms": 0.57,
+          "toolchain_ms": 37.42,
+          "response_ms": 0.4,
+          "linker_process_ms": 79.82,
+          "cleanup_ms": 0.28
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 115.65,
+          "runtime_search_ms": 0.57,
+          "toolchain_ms": 37.32,
+          "response_ms": 0.42,
+          "linker_process_ms": 77.5,
+          "cleanup_ms": 0.24
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 118.13,
+          "runtime_search_ms": 0.66,
+          "toolchain_ms": 37.48,
+          "response_ms": 0.4,
+          "linker_process_ms": 79.84,
+          "cleanup_ms": 0.25
+        },
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 120.22,
+          "runtime_search_ms": 0.69,
+          "toolchain_ms": 38.57,
+          "response_ms": 0.46,
+          "linker_process_ms": 80.74,
+          "cleanup_ms": 0.27
+        }
+      ],
+      "release": [
+        {
+          "size_bytes": 435712,
+          "runtime": "target\\verify\\w12-measure-final\\avocet-v0.1.8-x86_64-pc-windows-msvc\\avocet-runtime\\avocet_rt.lib (package, shared, no fallback)",
+          "link_ms": 117.38,
+          "runtime_search_ms": 0.58,
+          "toolchain_ms": 36.57,
+          "response_ms": 0.43,
+          "linker_process_ms": 79.78,
+          "cleanup_ms": 0.28
+        }
+      ]
+    }
+  }
+}

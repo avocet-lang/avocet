@@ -2186,6 +2186,7 @@ struct BuildCache {
     output: PathBuf,
     fingerprint: String,
     artifact_kind: BuildArtifactKind,
+    runtime: Option<avocet_codegen_cranelift::RuntimeInfo>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2230,6 +2231,15 @@ fn workspace_build_cache(
         })
         .collect::<Option<Vec<_>>>()?;
     inputs.extend(native_build_inputs(plan, &c_dirs));
+    let host_target = parse_native_target_triple(target).is_ok_and(|triple| triple.is_none());
+    let runtime = if artifact_kind == BuildArtifactKind::Executable && host_target {
+        let runtime = avocet_codegen_cranelift::host_runtime_info(release).ok()?;
+        stamp_file(&runtime.path, &mut inputs);
+        inputs.push(format!("runtime={}", runtime.description()));
+        Some(runtime)
+    } else {
+        None
+    };
     // The stored warnings name source files by absolute path, and checksums do not cover
     // where a package lives: a moved or copied workspace is a miss.
     inputs.push(format!("root={}", workspace.root_dir.display()));
@@ -2247,6 +2257,7 @@ fn workspace_build_cache(
         output,
         fingerprint,
         artifact_kind,
+        runtime,
     })
 }
 
@@ -2260,6 +2271,11 @@ impl BuildCache {
     /// Prepares to use the cached output and sets the native plan used by `run` and runtime-file
     /// copying. Resolution already synchronized the lock under the workspace transaction lock.
     fn reuse(&self) -> Result<(), ExitCode> {
+        if VERBOSE.load(Ordering::Relaxed)
+            && let Some(runtime) = &self.runtime
+        {
+            eprintln!("runtime: {}", runtime.description());
+        }
         if let Ok(mut slot) = NATIVE_PLAN.lock() {
             *slot = Some(self.plan.clone());
         }
@@ -2308,6 +2324,7 @@ fn native_build_inputs(plan: &pkg::NativePlan, c_dirs: &[PathBuf]) -> Vec<String
     for var in [
         "AVOCET_AR",
         "AVOCET_CC",
+        "AVOCET_LINKER",
         "AVOCET_LLVM_CLANG",
         "AVOCET_RT_DIR",
         "AVOCET_C_INCLUDE_PATH",
@@ -2504,6 +2521,7 @@ fn run_build_dispatch(
                 }
             };
             let opts = BuildOptions {
+                release,
                 output_path: output
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| default_build_output(&p, emit_obj)),
@@ -2723,6 +2741,7 @@ fn run_build_dispatch(
             let native_exports: std::collections::HashSet<String> =
                 exports.iter().flat_map(|e| e.keys().cloned()).collect();
             let opts = BuildOptions {
+                release,
                 output_path,
                 artifact_kind,
                 target_triple: cross_triple,
@@ -2936,6 +2955,7 @@ fn run_aot_dispatch(
                 .map(|m| (m.module.name.clone(), &m.mir))
                 .collect();
             let opts = BuildOptions {
+                release,
                 output_path: tmp_exe.clone(),
                 artifact_kind: BuildArtifactKind::Executable,
                 target_triple: None,
@@ -4120,6 +4140,20 @@ fn cranelift_stage(
 ) -> Result<avocet_codegen_cranelift::BuildReport, String> {
     profile::stage("objects and link", || {
         let report = build()?;
+        if VERBOSE.load(Ordering::Relaxed)
+            && let Some(runtime) = &report.runtime
+        {
+            eprintln!("runtime: {}", runtime.description());
+            eprintln!("runtime search  {:.2} ms", report.runtime_search_ms);
+        }
+        if VERBOSE.load(Ordering::Relaxed)
+            && let Some(detail) = &report.link_detail
+        {
+            eprintln!(
+                "link toolchain  {:.2} ms\nlink response   {:.2} ms\nlink process    {:.2} ms\nlink cleanup    {:.2} ms",
+                detail.toolchain_ms, detail.response_ms, detail.process_ms, detail.cleanup_ms
+            );
+        }
         profile::record("link", report.link_ms);
         Ok(report)
     })
@@ -4798,6 +4832,7 @@ fn run_aot(
     let tmp_exe = std::env::temp_dir().join(format!("avocet_run_{pid}_{seq}{ext}"));
 
     let opts = BuildOptions {
+        release,
         output_path: tmp_exe.clone(),
         artifact_kind: BuildArtifactKind::Executable,
         target_triple: None,

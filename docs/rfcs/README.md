@@ -29,7 +29,7 @@
 | [RFC-0023](0023-pool-id-identity-stability-and-generation-exhaustion.md) | Pool/Id identity 안정성과 generation 소진 정책 | Accepted | complete | 0.1.6 | [ADR-0004](../adr/0004-pool-identity.md) · [설계](../design/memory/pool-and-handle.md) |
 | [RFC-0024](0024-package-resolution-and-update.md) | 패키지 의존성 해석과 업데이트 정책 | Accepted | partial | 0.1.8 | [패키지 관리자 설계](../design/tooling/package-manager.md) |
 | [RFC-0025](0025-unified-value-storage-and-release.md) | 네이티브 값의 저장과 해제 분류 단일화 | Accepted | complete | 0.1.6 | [ADR-0025](../adr/0025-unified-value-storage-and-release.md) · [설계](../design/memory/release-plan.md) |
-| [RFC-0026](0026-avocet-stdlib-and-builtin-bindings.md) | Avocet 표준 라이브러리와 내장 구현 연결 | Draft | not-started | 미정 | 없음 |
+| [RFC-0026](0026-avocet-stdlib-and-builtin-bindings.md) | Avocet 표준 라이브러리와 내장 구현 연결 | Draft | not-started | 0.1.9 | 없음 |
 | [RFC-0027](0027-pool64.md) | Compact Pool과 `Pool64<T>` 도입 | Draft | not-started | 미정 | 없음 |
 | [RFC-0028](0028-struct-field-visibility.md) | 구조체 필드의 공개 범위 | Accepted | verified | 0.1.8 | [ADR-0031](../adr/0031-struct-field-visibility.md) · [설계](../design/frontend/struct-field-visibility.md) |
 | [RFC-0029](0029-native-build-support.md) | 패키지의 C 소스 빌드 | Accepted | partial | 0.1.8 | [ADR-0027](../adr/0027-declarative-native-builds.md) · [ADR-0035](../adr/0035-cpp-in-native-builds.md) · [설계](../design/tooling/native-build.md) |

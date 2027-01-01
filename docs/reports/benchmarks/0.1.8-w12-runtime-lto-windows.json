@@ -1,0 +1,284 @@
+{
+ "sets": [
+  {
+   "iterations": 7,
+   "results": {
+    "cpu/arena_graph": {
+     "base_ms": 50.43400009162724,
+     "cand_ms": 49.201800022274256,
+     "base_min": 49.480700166895986,
+     "cand_min": 47.718900023028255
+    },
+    "cpu/cow_loop": {
+     "base_ms": 9.435599902644753,
+     "cand_ms": 9.468800155445933,
+     "base_min": 9.225600166246295,
+     "cand_min": 9.297600015997887
+    },
+    "cpu/json_decode": {
+     "base_ms": 125.50610001198947,
+     "cand_ms": 117.05979984253645,
+     "base_min": 124.00369998067617,
+     "cand_min": 116.66420008987188
+    },
+    "cpu/numeric_loop": {
+     "base_ms": 56.81809992529452,
+     "cand_ms": 56.906500132754445,
+     "base_min": 56.53920001350343,
+     "cand_min": 56.56220018863678
+    },
+    "cpu/numeric_loop_w5": {
+     "base_ms": 56.90839979797602,
+     "cand_ms": 56.67730001732707,
+     "base_min": 56.626500096172094,
+     "cand_min": 56.46799993701279
+    },
+    "cpu/numeric_w5": {
+     "base_ms": 26.55449998565018,
+     "cand_ms": 26.723100105300546,
+     "base_min": 26.32390009239316,
+     "cand_min": 26.13999997265637
+    },
+    "cpu/parser_scan": {
+     "base_ms": 29.824999859556556,
+     "cand_ms": 29.774299822747707,
+     "base_min": 29.45880009792745,
+     "cand_min": 29.402200132608414
+    },
+    "cpu/sort_bench": {
+     "base_ms": 56.4706998411566,
+     "cand_ms": 56.53230007737875,
+     "base_min": 55.71950017474592,
+     "cand_min": 55.77999982051551
+    },
+    "cpu/tree_update": {
+     "base_ms": 84.71819991245866,
+     "cand_ms": 84.69339995644987,
+     "base_min": 84.50750005431473,
+     "cand_min": 84.56100011244416
+    },
+    "language_features/iteration": {
+     "base_ms": 54.07409998588264,
+     "cand_ms": 54.76720002479851,
+     "base_min": 53.70660009793937,
+     "cand_min": 53.852600045502186
+    },
+    "value_storage/closure_call": {
+     "base_ms": 140.18539991229773,
+     "cand_ms": 139.54370003193617,
+     "base_min": 138.08679999783635,
+     "cand_min": 139.0628998633474
+    },
+    "value_storage/closure_make": {
+     "base_ms": 174.26300002261996,
+     "cand_ms": 158.05849991738796,
+     "base_min": 172.1475999802351,
+     "cand_min": 155.1063999067992
+    },
+    "value_storage/closure_make_str": {
+     "base_ms": 207.69269997254014,
+     "cand_ms": 188.34870005957782,
+     "base_min": 204.72540007904172,
+     "cand_min": 187.05129995942116
+    },
+    "value_storage/list_nested": {
+     "base_ms": 301.64760001935065,
+     "cand_ms": 290.5120998620987,
+     "base_min": 298.0581000447273,
+     "cand_min": 284.0139002073556
+    },
+    "value_storage/list_str": {
+     "base_ms": 1561.8803999386728,
+     "cand_ms": 1351.2071000877768,
+     "base_min": 1540.549899917096,
+     "cand_min": 1325.1563000958413
+    },
+    "value_storage/pool_get_set": {
+     "base_ms": 519.9335000943393,
+     "cand_ms": 501.4587000478059,
+     "base_min": 515.8087001182139,
+     "cand_min": 495.6958999391645
+    },
+    "value_storage/pool_insert": {
+     "base_ms": 279.1327000595629,
+     "cand_ms": 269.611099967733,
+     "base_min": 274.95689992792904,
+     "cand_min": 266.07459993101656
+    },
+    "value_storage/pool_msg": {
+     "base_ms": 532.9587999731302,
+     "cand_ms": 492.1474999282509,
+     "base_min": 526.580500183627,
+     "cand_min": 487.36029979772866
+    },
+    "value_storage/pool_reuse": {
+     "base_ms": 1237.8376999404281,
+     "cand_ms": 1185.2219998836517,
+     "base_min": 1231.922599952668,
+     "cand_min": 1160.1179998833686
+    },
+    "value_storage/pool_str_get": {
+     "base_ms": 1280.5617998819798,
+     "cand_ms": 1177.2888000123203,
+     "base_min": 1261.1189000308514,
+     "cand_min": 1170.0297999195755
+    },
+    "tensor/matmul": {
+     "base_ms": 146.57809981144965,
+     "cand_ms": 146.2465999647975,
+     "base_min": 127.28939997032285,
+     "cand_min": 127.31079990044236
+    },
+    "value_equality/list_str": {
+     "base_ms": 101.4145000372082,
+     "cand_ms": 101.98769997805357,
+     "base_min": 95.64539999701083,
+     "cand_min": 88.60060013830662
+    },
+    "value_equality/map_str_50k": {
+     "base_ms": 143.5755998827517,
+     "cand_ms": 158.9224999770522,
+     "base_min": 139.8132999893278,
+     "cand_min": 136.24599995091558
+    },
+    "value_equality/map_i64_100k_cow": {
+     "base_ms": 35.64730007201433,
+     "cand_ms": 35.29140003956854,
+     "base_min": 35.15699994750321,
+     "cand_min": 35.08719988167286
+    },
+    "value_equality/recursive_tree_depth16": {
+     "base_ms": 55.12019991874695,
+     "cand_ms": 54.71249995753169,
+     "base_min": 48.879000125452876,
+     "cand_min": 49.3773000780493
+    },
+    "value_equality/nested_list_record": {
+     "base_ms": 44.224499957636,
+     "cand_ms": 45.342700090259314,
+     "base_min": 39.251500042155385,
+     "cand_min": 38.6884999461472
+    }
+   }
+  },
+  {
+   "iterations": 24,
+   "constants": {
+    "SIZE": "100000",
+    "ROUNDS": "10",
+    "INNER": "100",
+    "OUTER": "1000"
+   },
+   "results": {
+    "map_perf5/map_cow_clone": {
+     "base_ms": 64.70104993786663,
+     "cand_ms": 65.27145009022206,
+     "base_min": 62.715400010347366,
+     "cand_min": 62.99870018847287
+    },
+    "map_perf5/map_nested_drop": {
+     "base_ms": 40.53940006997436,
+     "cand_ms": 38.554550032131374,
+     "base_min": 39.499100064858794,
+     "cand_min": 37.68300008960068
+    },
+    "map_perf5/map_optional_lookup": {
+     "base_ms": 148.64215010311455,
+     "cand_ms": 145.2571499394253,
+     "base_min": 123.35360003635287,
+     "cand_min": 127.32570013031363
+    },
+    "map_perf5/map_record_insert": {
+     "base_ms": 29.956300044432282,
+     "cand_ms": 29.982100008055568,
+     "base_min": 28.51810003630817,
+     "cand_min": 28.10449991375208
+    },
+    "map_perf5/map_scalar_insert": {
+     "base_ms": 14.83015005942434,
+     "cand_ms": 14.758250094018877,
+     "base_min": 14.49299999512732,
+     "cand_min": 14.438600046560168
+    },
+    "map_perf5/map_scalar_lookup": {
+     "base_ms": 47.00895003043115,
+     "cand_ms": 46.83925001882017,
+     "base_min": 44.995800126343966,
+     "cand_min": 45.382600044831634
+    },
+    "map_perf5/map_string_lookup": {
+     "base_ms": 210.66254994366318,
+     "cand_ms": 202.51355005893856,
+     "base_min": 193.13360005617142,
+     "cand_min": 186.07299984432757
+    },
+    "language_features/list_map_filter_fold": {
+     "base_ms": 9.92175005376339,
+     "cand_ms": 9.925000020302832,
+     "base_min": 9.47319995611906,
+     "cand_min": 9.439900051802397
+    },
+    "language_features/map_int_insert_lookup": {
+     "base_ms": 18.287149956449866,
+     "cand_ms": 18.34359997883439,
+     "base_min": 17.611099872738123,
+     "cand_min": 17.576699843630195
+    },
+    "language_features/map_str_insert_lookup": {
+     "base_ms": 77.63180008623749,
+     "cand_ms": 73.56145000085235,
+     "base_min": 73.22829985059798,
+     "cand_min": 69.16489987634122
+    },
+    "language_features/nested_list_matmul": {
+     "base_ms": 18.714799894951284,
+     "cand_ms": 18.647249904461205,
+     "base_min": 18.10489990748465,
+     "cand_min": 18.168700160458684
+    },
+    "language_features/record_sort": {
+     "base_ms": 25.986950029619038,
+     "cand_ms": 26.1956499889493,
+     "base_min": 24.771400028839707,
+     "cand_min": 24.884599959477782
+    },
+    "language_features/result_propagation": {
+     "base_ms": 17.670949921011925,
+     "cand_ms": 17.31069991365075,
+     "base_min": 17.252200050279498,
+     "cand_min": 16.784599982202053
+    },
+    "language_features/string_append": {
+     "base_ms": 8.822050062008202,
+     "cand_ms": 8.571999962441623,
+     "base_min": 8.243600139394403,
+     "cand_min": 8.290800033137202
+    },
+    "language_features/string_chars": {
+     "base_ms": 8.252349914982915,
+     "cand_ms": 8.117949939332902,
+     "base_min": 7.636500056833029,
+     "cand_min": 7.805499946698546
+    },
+    "language_features/string_join_split": {
+     "base_ms": 44.051149976439774,
+     "cand_ms": 42.95019991695881,
+     "base_min": 42.68039995804429,
+     "cand_min": 40.77870002947748
+    },
+    "value_equality/map_str_50k": {
+     "base_ms": 157.92429994326085,
+     "cand_ms": 156.28859994467348,
+     "base_min": 136.95720001123846,
+     "cand_min": 133.70879995636642
+    },
+    "value_equality/list_str": {
+     "base_ms": 100.72094993665814,
+     "cand_ms": 98.58414996415377,
+     "base_min": 92.69639989361167,
+     "cand_min": 89.72549997270107
+    }
+   }
+  }
+ ]
+}

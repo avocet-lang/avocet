@@ -89,18 +89,21 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 ### 0.1.8-w11 — Rust 없는 Windows 네이티브 빌드 (TOOL-5)
 
-- [ ] Windows 배포 패키지가 `rustc`를 실행하지 않고 런타임을 링크한다. Rust가 없는 환경과 다른 버전의 `rustc`가 있는 환경에서 Debug와 Release 빌드를 확인한다.
+- [x] Windows 배포 패키지가 `rustc`를 실행하지 않고 런타임을 링크한다. Rust가 없는 환경과 다른 버전의 `rustc`가 있는 환경에서 Debug와 Release 빌드를 확인한다.
 - [x] MSVC 링커와 Windows SDK 라이브러리의 탐색을 별도 모듈로 만들고 기존 `lib.exe` 탐색을 합친다. [w16](#018-w16--도구-체인-탐색-pkg-7)가 이 모듈에 `cl.exe`와 헤더 탐색을 더한다.
-- [ ] [설치 안내](../guides/installation.md)와 [기술 부채](technical-debt.md)의 `rustc` 조건을 결과에 맞게 고친다.
+- [x] [설치 안내](../guides/installation.md)와 [기술 부채](technical-debt.md)의 `rustc` 조건을 결과에 맞게 고친다.
+  - 결과: Windows 배포 ZIP을 풀어 Rust와 gcc가 없는 PATH와 실패하는 가짜 `rustc`에서 각각 Debug·LLVM Release의 출력·종료 코드·트랩을 확인했다. MSVC로 만든 `libsmoke.a`를 `-l smoke`로 링크했으며 가짜 `rustc`는 호출되지 않았다. Cranelift 테스트 57개와 CLI 패키지·FFI 회귀 42개가 통과했다. Cranelift의 속도 테스트 2개는 실행하지 않았다.
+  - 단일 `println` 측정(Windows x86-64, Rust 1.101.0, MSVC 14.52, Release 런타임, 각 1회): 기존 `rustc` 링크는 Debug 6,637,056바이트·527.46 ms, Release 6,637,056바이트·515.99 ms였다. 압축을 푼 새 배포본은 Debug 450,560바이트·194.58 ms, Release 450,560바이트·205.52 ms였다. 시간은 `--verbose`의 링크 단계이며 반복 측정이 아니다. w12 목표의 판정은 아직 하지 않았다.
   - 선행 조건: 없음
-  - 검증: `cargo test -p avocet-codegen-cranelift`; `cargo test -p avocet-cli --test packages_library_build_e2e`; Rust를 `PATH`에서 뺀 Windows에서 배포 패키지로 빌드·실행
+  - 검증: `cargo test -p avocet-codegen-cranelift`; `cargo nextest run -p avocet-cli -E 'binary(/^(packages_library_build|native_build|ffi_.*)_e2e$/)'`; `python tools/package-release.py x86_64-pc-windows-msvc --offline --smoke`
 
 ### 0.1.8-w12 — 실행 파일 크기와 링크 시간 (TOOL-1, TOOL-2)
 
-- [ ] 개발 트리의 링커가 런타임을 수정 시각이 아니라 빌드 프로필로 고르게 한다. 측정값이 달라지므로 아래 두 항목보다 먼저 고친다. Debug와 Release 런타임의 수정 순서를 바꿔도 선택이 같은지 회귀 테스트로 확인하고, [기술 부채](technical-debt.md)를 갱신한다.
-- [ ] 사용하지 않는 런타임을 링크에서 제외해 `println`만 쓰는 실행 파일을 1 MB 이하로 만든다.
-- [ ] 작은 파일의 Debug 링크 시간을 150 ms 이하로 줄인다.
-- [ ] 측정 환경과 결과를 보고서에 남긴다.
+- [x] 개발 트리의 링커가 런타임을 수정 시각이 아니라 빌드 프로필로 고르게 한다. 측정값이 달라지므로 아래 두 항목보다 먼저 고친다. Debug와 Release 런타임의 수정 순서를 바꿔도 선택이 같은지 회귀 테스트로 확인하고, [기술 부채](technical-debt.md)를 갱신한다.
+- [x] 사용하지 않는 런타임을 링크에서 제외해 `println`만 쓰는 실행 파일을 1 MB 이하로 만든다.
+- [x] 작은 파일의 Debug 링크 시간을 150 ms 이하로 줄인다.
+- [x] 측정 환경과 결과를 보고서에 남긴다.
+  - 결과: 배포 패키지로 만든 `println` 실행 파일은 Windows에서 435,712바이트, Linux에서 625,400바이트다. Debug 링크 시간의 중앙값은 Windows `link.exe` 117.1 ms, `lld-link` 104.4 ms, Linux `ld.lld` 120.3 ms, GNU ld 147.2 ms다([보고서](../reports/benchmarks/0.1.8-w12-native-link.md)). 관련 테스트는 Windows에서 두 링커로 각각 160개, Linux(WSL)에서 127개가 통과했다. 크기는 배포 패키지 스모크가 계속 검사한다. macOS는 CI에서 확인하지 않았다.
   - 선행 조건: w11. 링크 방식이 바뀌면 크기와 시간을 다시 재야 한다.
   - 검증: `cargo test -p avocet-codegen-cranelift`; 실행 파일 크기와 링크 시간의 측정 보고서; 네이티브 빌드 회귀
 
@@ -133,7 +136,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 | w20의 Git 패키지 검증 | w14 | 빌드하는 동안 스냅샷의 공유 잠금을 유지한다. |
 | w22 | w14 | `terminal`을 버전 태그로 사용한다. |
 
-w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌드하는 중간 상태는 없었다. w11보다 먼저 진행해 탐색 모듈 `msvc.rs`를 이 변경에서 만들었고, w11에는 `rustc` 없이 링크하는 일이 남아 있다.
+w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌드하는 중간 상태는 없었다. w11보다 먼저 진행해 탐색 모듈 `msvc.rs`를 이 변경에서 만들었고, w11에서 `rustc` 없이 링크하도록 완성했다.
 
 `native_build_e2e`는 이 patch에서 새로 만드는 CLI 테스트다. 별도 표시가 없으면 Windows와 Linux에서 모두 실행한다. 0.1.9에서 배포할 툴체인 헤더의 처리는 [0.1.9-w3](schedule-0.1.9.md#019-w3--매개변수-투영과-헤더-배포-ffi-13)에 있다.
 
@@ -223,7 +226,7 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 - [x] 인라인 클로저의 `return`(LANG-9)을 구현하고 리스트 연산의 평가 계약 회귀(LANG-8)를 추가해 통과한다. 근거: [RFC-0017의 검증](../rfcs/0017-functional-iteration-and-early-termination.md#verification)
 - [ ] w4의 남은 항목을 포함해 앞 주차의 완료 근거를 확인하고 공통 릴리스 기준을 통과한다.
-- [x] 현재 Linux 환경에서 `avocet-pkg`, CLI package E2E, LSP, MCP 테스트와 CLI check를 실행했다. Windows와 TOOL-1~3·TOOL-5 검증은 완료하지 않았다.
+- [x] 당시 Linux 환경에서 `avocet-pkg`, CLI package E2E, LSP, MCP 테스트와 CLI check를 실행했다. 이 실행에서는 Windows와 TOOL-1~3·TOOL-5를 검증하지 않았다.
   - 선행 조건: w1~w23
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli -- --test-threads=1`; `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`; `cargo check -p avocet-cli`; `python tools/check-docs.py`
 
@@ -238,10 +241,10 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 ## Status
 
-진행 중이다. w1~w3, w5~w10, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
+진행 중이다. w1~w3, w5~w12, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
 
 - w4: 실제 SSH host key 검증과 Windows 기본 Schannel의 HTTPS 인증서 검증
-- w11~w13: Rust 없는 Windows 네이티브 빌드, 실행 파일 크기와 링크 시간, 일반 CI의 배포 패키지 스모크
+- w13: 일반 CI의 배포 패키지 스모크
 - w22: `terminal`과 `todo`의 두 플랫폼 검증과 측정
 - w24: 릴리스 검증
 

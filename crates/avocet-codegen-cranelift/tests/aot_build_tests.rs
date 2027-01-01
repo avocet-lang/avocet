@@ -187,6 +187,7 @@ pub fn main() {
     let report = build_executable(
         &mir,
         &BuildOptions {
+            release: false,
             output_path: exe_path.clone(),
             artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,
@@ -235,6 +236,7 @@ pub fn main() -> i32 {
     build_executable(
         &mir_exit,
         &BuildOptions {
+            release: false,
             output_path: exe1.clone(),
             artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,
@@ -274,6 +276,7 @@ pub fn main() {
     build_executable(
         &mir_trap,
         &BuildOptions {
+            release: false,
             output_path: exe2.clone(),
             artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,
