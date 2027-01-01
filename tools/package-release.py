@@ -173,7 +173,7 @@ def smoke_test(archive, package, executable_name, version):
                 input_archive.extractall(location, filter="data")
         cli = location / package / executable_name
         env = os.environ.copy()
-        for key in ("AVOCET_RT_DIR", "CARGO_TARGET_DIR"):
+        for key in ("AVOCET_RT_DIR", "AVOCET_LINKER", "CARGO_TARGET_DIR"):
             env.pop(key, None)
         env.update(AVOCET_BACKEND="cpu", AVOCET_HAL_TRACE="1")
 
@@ -263,14 +263,20 @@ def smoke_test(archive, package, executable_name, version):
             subprocess.run([tools / "lib.exe", "/nologo", f"/OUT:{archive_lib}", obj], cwd=work, env=env, check=True, capture_output=True)
             ffi_source = work / "ffi.avo"
             ffi_source.write_text('use c "smoke.h" as s\nfn main() {\n    let value = ffi { s.avocet_smoke_value() }\n    println(value)\n}\n', encoding="utf-8")
-            for case, path in (("no-rust", clean_path), ("fake-rust", str(fake_dir) + os.pathsep + clean_path)):
-                env["PATH"] = path
+            # Avocet prefers lld-link, which CI machines have, so one case asks for link.exe.
+            for case, path, linker in (
+                ("no-rust", clean_path, "msvc"),
+                ("fake-rust", str(fake_dir) + os.pathsep + clean_path, ""),
+            ):
+                env.update(PATH=path, AVOCET_LINKER=linker)
                 for profile in ("debug", "release"):
                     options = ["--release"] if profile == "release" else []
                     output_path = work / f"{case}-{profile}.exe"
                     build = run(cli, "build", source, *options, "-o", output_path, "--verbose")
                     if profile == "release" and "LLVM -O3:" not in build.stdout + build.stderr:
                         raise RuntimeError(f"Release smoke did not use LLVM:\n{build.stdout}{build.stderr}")
+                    if linker == "msvc" and "linked by MSVC link.exe" not in build.stdout + build.stderr:
+                        raise RuntimeError(f"the build did not use link.exe:\n{build.stdout}{build.stderr}")
                     result = run(output_path, expected=7)
                     if result.stdout.strip() != "hello":
                         raise RuntimeError(f"unexpected native output: {result.stdout!r}")
@@ -290,12 +296,16 @@ def smoke_test(archive, package, executable_name, version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=TARGETS)
+    parser.add_argument("target", nargs="?", choices=TARGETS, help="default: this machine")
     parser.add_argument("--output", type=Path, default=Path("dist"))
     parser.add_argument("--tag", help="require this release tag to match the workspace version")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="run the extracted native archive on this host")
     args = parser.parse_args()
+    if args.target is None:
+        args.target = host_triple()
+        if args.target not in TARGETS:
+            parser.error(f"no release package for {args.target}")
 
     version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
     tag = f"v{version}"

@@ -111,6 +111,7 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 - [ ] 릴리스 workflow에서만 실행하던 배포 패키지 스모크를 일반 CI에서 실행한다.
 - [ ] Windows 스모크는 Rust를 찾을 수 없는 환경에서 네이티브 빌드까지 확인한다.
+  - 진행: [`ci.yml`](../../.github/workflows/ci.yml)에 Linux, macOS, Windows의 `package-smoke` 작업을 추가했다. Windows 스모크는 PATH에서 Rust와 gcc를 뺀 상태로 `link.exe`를, 실패하는 가짜 `rustc`를 둔 상태로 자동 선택한 링커를 써서 Debug와 Release를 빌드한다. 같은 검사를 `python tools/run-local-tests.py package`로 실행해 Windows와 Linux(WSL)에서 통과했다. 실제 CI 결과는 아직 없으므로 완료로 표시하지 않는다.
   - 선행 조건: w11, w12. 최종 링크 방식과 패키지 구성을 검사한다.
   - 검증: 일반 CI 실행 결과
 
@@ -244,7 +245,7 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 진행 중이다. w1~w3, w5~w12, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
 
 - w4: 실제 SSH host key 검증과 Windows 기본 Schannel의 HTTPS 인증서 검증
-- w13: 일반 CI의 배포 패키지 스모크
+- w13: 일반 CI에서 배포 패키지 스모크의 통과 확인
 - w22: `terminal`과 `todo`의 두 플랫폼 검증과 측정
 - w24: 릴리스 검증
 

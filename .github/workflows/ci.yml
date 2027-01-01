@@ -127,6 +127,25 @@ jobs:
       - name: Verify sccache stats
         run: sccache --show-stats
 
+  # The release workflow builds the same packages, but only for a tag. This finds errors earlier.
+  package-smoke:
+    if: github.event_name != 'workflow_dispatch' || inputs.test_name == ''
+    name: Release Package Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # On Windows the extracted package also builds programs without Rust or gcc on the PATH.
+      - name: Build the release package and check it outside the repository
+        run: python tools/package-release.py --smoke --output dist
+
   public-example-targets:
     if: github.event_name != 'workflow_dispatch' || inputs.test_name == ''
     name: Public Examples and Demo Targets (Linux x86_64)
