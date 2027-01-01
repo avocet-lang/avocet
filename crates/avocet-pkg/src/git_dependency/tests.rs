@@ -230,6 +230,22 @@ fn an_undeclared_tag_selects_the_highest_release_and_stays_locked() {
 }
 
 #[test]
+fn an_unchanged_lock_keeps_its_line_endings() {
+    let fixture = Fixture::new("crlf_lock");
+    fixture.release("1.0.0");
+    fixture.resolve().unwrap();
+    let crlf = fixture.lock_text().replace('\n', "\r\n");
+    fs::write(fixture.lock_path(), &crlf).unwrap();
+    fixture.resolve().unwrap();
+    assert_eq!(fixture.lock_text(), crlf);
+
+    let rev = fixture.release("1.1.0");
+    fixture.update(&["dep"]).unwrap();
+    assert_eq!(fixture.locked(), ("v1.1.0".into(), rev));
+    assert!(!fixture.lock_text().contains('\r'));
+}
+
+#[test]
 fn a_declared_tag_is_selected_and_not_updated() {
     let fixture = Fixture::new("declared");
     let first = fixture.commit("0.1.0", "// first\n");
