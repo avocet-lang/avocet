@@ -338,6 +338,9 @@ dependencies = [
 [[package]]
 name = "avocet-pkg"
 version = "0.1.8"
+dependencies = [
+ "rustls",
+]
 
 [[package]]
 name = "avocet-rt"

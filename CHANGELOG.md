@@ -42,6 +42,7 @@ Release 0.1.8 builds the C and C++ sources of packages, selects Git dependencies
 
 ### Fixed
 
+- **Git settings of the current folder.** Reading the release tags of a dependency applied the `.git/config` of the folder that `avocet` ran in. Its settings could turn off the certificate check, replace the URL or run a command. Git now uses no repository except the temporary one that Avocet creates.
 - **Line numbers of manifest and lockfile errors.** Errors in `Avocet.toml` and `Avocet.lock` name the right line in files with comments or blank lines, which were not counted.
 - **Rebuilds while the program runs.** On Linux and macOS, `avocet build` replaces a library beside the executable instead of overwriting it, which could crash a program that was using it.
 - **Choice of Visual Studio tools for static libraries.** Avocet finds `lib.exe` with the installed Visual Studio's default tools instead of comparing version folders as text.

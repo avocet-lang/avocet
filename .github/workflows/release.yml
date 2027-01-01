@@ -41,7 +41,7 @@ jobs:
       - name: Install FFI, Vulkan, cross-linking and WASM smoke-test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-19 libsqlite3-dev libpq5 libvulkan1 mesa-vulkan-drivers gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user
+          sudo apt-get install -y clang-19 openssh-server libsqlite3-dev libpq5 libvulkan1 mesa-vulkan-drivers gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user
           python -m pip install numpy wasmtime
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
           echo "AVOCET_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
@@ -67,6 +67,7 @@ jobs:
           AVOCET_REQUIRE_CROSS_EXECUTION: "1"
           AVOCET_TEST_REQUIRE_CALLBACK: "1"
           AVOCET_TEST_REQUIRE_PYTHON: "1"
+          AVOCET_TEST_REQUIRE_SSHD: "1"
           AVOCET_TEST_GPU: vulkan
           AVOCET_VULKAN_ALLOW_SOFTWARE: "1"
           AVOCET_TEST_POSTGRES_URL: postgresql://postgres:avocet-ci@localhost:${{ job.services.postgres.ports['5432'] }}/postgres

@@ -85,13 +85,14 @@ jobs:
         if: matrix.part == 1
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      # The tests may not skip for a missing C compiler, LLVM or Wasmtime.
-      - name: Install LLVM for mixed Release builds (Linux)
+      # The tests may not skip for a missing C compiler, LLVM, Wasmtime or SSH server.
+      - name: Install LLVM for mixed Release builds and an SSH server (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-19
+          sudo apt-get install -y clang-19 openssh-server
           echo "AVOCET_LLVM_CLANG=clang-19" >> "$GITHUB_ENV"
+          echo "AVOCET_TEST_REQUIRE_SSHD=1" >> "$GITHUB_ENV"
 
       - name: Install LLVM for mixed Release builds (macOS)
         if: runner.os == 'macOS'

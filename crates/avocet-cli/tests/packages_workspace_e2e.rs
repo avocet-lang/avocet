@@ -1613,7 +1613,7 @@ fn selected_update_preserves_unselected_commits_and_reads_shared_tags_once() {
     fs::create_dir_all(&wrapper_dir).unwrap();
     let advanced = root.join("new-release");
     let wrapper = format!(
-        "#!/bin/sh\n{} \"$@\"\nstatus=$?\nif [ \"$status\" -ne 0 ]; then exit \"$status\"; fi\nfor arg in \"$@\"; do\n  if [ \"$arg\" = ls-remote ] && [ ! -e {} ]; then\n    : > {}\n    {} -C {} update-ref refs/tags/v0.3.0 {} || exit 98\n    break\n  fi\ndone\nexit \"$status\"\n",
+        "#!/bin/sh\n{} \"$@\"\nstatus=$?\nif [ \"$status\" -ne 0 ]; then exit \"$status\"; fi\nfor arg in \"$@\"; do\n  if [ \"$arg\" = ls-remote ] && [ ! -e {} ]; then\n    : > {}\n    {} -C {} --git-dir=.git update-ref refs/tags/v0.3.0 {} || exit 98\n    break\n  fi\ndone\nexit \"$status\"\n",
         shell_quote(&real_git.to_string_lossy()),
         shell_quote(&advanced.to_string_lossy()),
         shell_quote(&advanced.to_string_lossy()),

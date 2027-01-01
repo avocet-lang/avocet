@@ -37,9 +37,12 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 - [ ] 모든 보안 정책 경계와 경로 탈출을 플랫폼별로 검증하고 SSH host key·HTTPS certificate 검증을 포함한 전체 회귀를 완료한다.
   - [x] Git tree 상대 경로에서 `..`, 절대 경로, 역슬래시 기반 escape를 거부하는 Linux 단위 테스트를 추가했다.
   - [x] Windows에서 drive/UNC/device prefix와 대체 데이터 스트림 경로 거부, Git tree의 대체 스트림 및 symlink 거부, 대소문자를 섞은 `GIT_*` 설정 주입 차단을 검증했다.
-  - [ ] 실제 SSH host-key 검증과 Windows 기본 Schannel의 HTTPS certificate 검증은 미완료다. 이 호스트에는 SSH 서버가 없고 Schannel은 인증서 검증 전 `SEC_E_NO_CREDENTIALS`로 실패했다.
+  - [x] 로컬 TLS 서버로 HTTPS 인증서 검증을 [`transport_tests.rs`](../../crates/avocet-pkg/src/git/transport_tests.rs)에서 자동으로 검사한다. 신뢰한 CA로는 접속되고, 신뢰하지 않은 CA와 다른 호스트 이름은 거부되며, `GIT_SSL_NO_VERIFY`로 우회할 수 없다. Windows의 기본 Schannel과 Linux에서 통과했다. Windows에서 GitHub 접속과 만료·자체 서명 인증서의 거부도 수동으로 확인했다. 이전의 `SEC_E_NO_CREDENTIALS`는 제한된 권한의 샌드박스에서만 났다.
+  - [x] 실제 `sshd`로 SSH host key 검증을 검사한다. 모르는 키와 바뀐 키는 거부하고, 등록한 키로는 태그와 커밋을 받으며, `GIT_SSH_COMMAND`로 우회할 수 없다. Linux는 자동 테스트다. Windows는 Git for Windows의 OpenSSH 9.9 클라이언트로 WSL의 `sshd`에 접속해 수동으로 확인했다. macOS에서는 확인하지 않았다.
+  - [x] 태그를 읽을 때 현재 폴더의 `.git/config`가 적용되어 인증서 검증을 끄거나 주소를 바꾸거나 `core.sshCommand`를 실행할 수 있던 결함을 찾아 고쳤다. 같은 테스트가 수정 전에 실패하고 수정 후에 통과한다. [설계](../design/tooling/package-manager.md#invariants)
+  - [ ] 위 자동 테스트를 CI에서 통과한다. Linux 작업은 `AVOCET_TEST_REQUIRE_SSHD`로 건너뛰지 못하게 한다.
   - [x] Windows의 로컬 TLS endpoint에서 시험용 Git 래퍼로 OpenSSL backend를 선택해 자체 서명 인증서 거부와 `GIT_SSL_NO_VERIFY` 주입 차단을 확인했다. 신뢰한 별도 테스트 클라이언트의 접속으로 endpoint를 확인했다. 기본 Schannel과 신뢰된 Git 연결은 검증하지 않았다.
-  - 검증: 임시 로컬 Git fixture 기반 보안 테스트; Git stderr credential redaction 테스트; 로컬 TLS endpoint 수동 검증
+  - 검증: `cargo test -p avocet-pkg`. Git stderr의 credential redaction과 TLS·SSH 서버 테스트를 포함한다
 
 ### 0.1.8-w5 — Windows lock과 파일 교체
 
@@ -244,7 +247,7 @@ w15~w21은 2026-12-31에 한 변경으로 구현했다. 캐시 검증 없이 빌
 
 진행 중이다. w1~w3, w5~w12, w14~w21, w23을 완료했다. 2026-12-31의 `8c8a92e`는 [CI 실행](https://github.com/avocet-lang/avocet/actions/runs/52792533795)에서 Windows, Linux, macOS의 전체 테스트를 통과했다. 다음이 남아 있다.
 
-- w4: 실제 SSH host key 검증과 Windows 기본 Schannel의 HTTPS 인증서 검증
+- w4: 인증서·host key 자동 테스트의 CI 통과
 - w13: 일반 CI에서 배포 패키지 스모크의 통과 확인
 - w22: `terminal`과 `todo`의 두 플랫폼 검증과 측정
 - w24: 릴리스 검증
