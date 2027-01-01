@@ -33,7 +33,17 @@ pub(crate) fn register_clause_trap(
     sig.name = avocet_mir::source_method_name(&f.sig.name).to_string();
     let symbol = sig.to_context_symbol();
     let (name, text) = (sig.name, clause.raw_text.clone());
+    let linked = avocet_hir::linked_function(&f.sig.name).is_some();
     let id = match clause.kind {
+        // The function was generated for a call of a built-in one and has the location of it.
+        ContractKind::Requires if linked => {
+            let condition = text.trim_start_matches("requires").trim().to_string();
+            traps.register_builtin_precondition(name, condition, f.sig.span)
+        }
+        ContractKind::Ensures if linked => {
+            let condition = text.trim_start_matches("ensures").trim().to_string();
+            traps.register_builtin_postcondition(name, condition, f.sig.span)
+        }
         ContractKind::Requires => traps.register_precondition(name, text, clause, symbol),
         ContractKind::Ensures => {
             traps.register_postcondition(name, text, clause, f.sig.span, symbol)

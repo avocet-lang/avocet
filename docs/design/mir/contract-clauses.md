@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: complete
 since: v0.1.8
-last-reviewed: 2026-12-30
+last-reviewed: 2027-01-02
 related: [RFC-0030, ADR-0028, ADR-0030]
 ---
 
@@ -44,6 +44,8 @@ related: [RFC-0030, ADR-0028, ADR-0030]
 `$old$`와 `$read$`를 나누는 이유는 유일성 분석이다. 스칼라를 반환하는 함수는 빌린 인자를 보관할 수 없으므로 호출 뒤에도 인자는 유일하다. `$old$`의 결과는 인자를 공유할 수 있으므로 뒤따르는 쓰기에 COW 검사를 남긴다.
 
 트레이트 메서드의 계약식은 트레이트의 모듈에서 `Trait$contract$메서드$n`이라는 일반 함수가 된다. 조건마다 하나, `old(...)`마다 하나이며 읽는 매개변수만 받는다. 이름에 쓸 수 없는 문자(`Box<T>`의 `<`)는 `$-3c`처럼 코드로 바꾼다.
+
+표준 라이브러리 함수의 계약은 호출 위치마다 생성한 `std$…$checked$n` 함수가 검사한다. 계약식은 라이브러리의 모듈에서 해석하고 위치는 호출 위치로 바꾼다. [생성 방법](../stdlib/declarations-and-bindings.md#계약-검사)
 
 `MirContract`는 조건의 위치와 원문, 위 함수들의 ID, `requires a.len == b.len`에서 얻은 길이가 같은 리스트 쌍을 보관한다.
 
@@ -92,4 +94,5 @@ Release에서는 LLVM이 계약 함수를 인라인한다. Cranelift는 인라�
 - [ADR-0028](../../adr/0028-contract-clause-calls.md)
 - [ADR-0030](../../adr/0030-trait-contract-inheritance.md): 트레이트 계약의 상속
 - [구조적 비교 하강](../frontend/structural-equality-lowering.md)
+- [표준 라이브러리 선언의 연결](../stdlib/declarations-and-bindings.md)
 - [MIR 최적화 순서](optimization-pipeline.md)

@@ -19,7 +19,7 @@ A manifest defines `[package]`, `[workspace]` or both. It may also contain `[dep
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `name` | string | required | Package name. Other packages use it as the dependency name. The module name is the package name with `-` replaced by `_`. Two packages of one graph may not map to the same module name. |
+| `name` | string | required | Package name. `std` and names that start with `std.` belong to the standard library and are rejected. Other packages use it as the dependency name. The module name is the package name with `-` replaced by `_`. Two packages of one graph may not map to the same module name. |
 | `version` | string | `"0.1.0"` | Package version, recorded in `Avocet.lock`. |
 | `edition` | string | `"2026"` | Language edition. |
 | `entry` | string | `src/main.avo`, otherwise `src/lib.avo` | Entry file, relative to the manifest directory. The file must exist. |

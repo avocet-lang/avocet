@@ -1,0 +1,69 @@
+// `str`: an immutable UTF-8 string.
+trait Str {
+    /// Returns the length in bytes.
+    fn len(self) -> i64
+    /// Returns whether the string has no bytes.
+    fn is_empty(self) -> bool
+    /// Returns whether `text` occurs in the string.
+    fn contains(self, text: str) -> bool
+    /// Returns whether the string begins with `text`.
+    fn starts_with(self, text: str) -> bool
+    /// Returns whether the string ends with `text`.
+    fn ends_with(self, text: str) -> bool
+    /// Returns the byte offset of the first occurrence of `text`, or `none`.
+    fn find(self, text: str) -> i64?
+    /// Returns the string without leading and trailing white space.
+    fn trim(self) -> str
+    /// Returns the string without leading white space.
+    fn trim_start(self) -> str
+    /// Returns the string without trailing white space.
+    fn trim_end(self) -> str
+    /// Returns the string in upper case.
+    fn to_upper(self) -> str
+    /// Returns the string in lower case.
+    fn to_lower(self) -> str
+    /// Returns the string with every `from` replaced by `to`.
+    fn replace(self, from: str, to: str) -> str
+    /// Returns `count` copies of the string joined together.
+    fn repeat(self, count: i64) -> str
+    /// Returns the parts between occurrences of `separator`.
+    fn split(self, separator: str) -> [str]
+    /// Returns the lines without their line endings.
+    fn lines(self) -> [str]
+    /// Returns each character as a string.
+    fn chars(self) -> [str]
+    /// Returns the part between the byte offsets `start` and `end`, without `end`.
+    fn slice(self, start: i64, end: i64) -> str
+    /// Returns a negative, zero or positive number when the string sorts before, equal to or after `other`.
+    fn compare(self, other: str) -> i64
+    /// Parses a decimal integer, or returns `none`.
+    fn parse_int(self) -> i64?
+    /// Parses a floating-point number, or returns `none`.
+    fn parse_float(self) -> f64?
+    /// Returns the string padded on the left with `fill` up to `width` characters.
+    fn pad_left(self, width: i64, fill: str) -> str
+    /// Returns the string padded on the right with `fill` up to `width` characters.
+    fn pad_right(self, width: i64, fill: str) -> str
+}
+
+// Every integer and floating-point type. `bool` has `to_str` only.
+trait Number<T> {
+    /// Returns the value as text, as string interpolation prints it.
+    fn to_str(self) -> str
+    /// Returns the absolute value; the smallest signed integer traps with `E3021`.
+    fn abs(self) -> T
+    /// Returns the smaller value. NaN propagates.
+    fn min(self, other: T) -> T
+    /// Returns the larger value. NaN propagates.
+    fn max(self, other: T) -> T
+    /// Limits the value to `lo..=hi`. Invalid bounds trap with `E3025`.
+    fn clamp(self, lo: T, hi: T) -> T
+}
+
+// The further methods of `f32` and `f64`.
+trait Float<T> {
+    /// Returns the value as text with `digits` decimal places.
+    fn to_fixed(self, digits: i64) -> str
+    /// Returns the IEEE 754 square root; a negative value gives NaN.
+    fn sqrt(self) -> T
+}

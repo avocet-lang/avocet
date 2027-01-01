@@ -1,3 +1,12 @@
+/// A pool of database connections. `acquire` lends one of them.
+pub extern struct Pool {}
+
+/// A connection borrowed from a `Pool`. `release` or the last reference returns it.
+pub extern struct Connection {}
+
+/// An open transaction. It rolls back unless `commit` succeeds.
+pub extern struct Transaction {}
+
 /// Opens a SQLite connection pool for `path` with at most `capacity` connections.
 /// The database is initialized and checked when the pool is created; failures return `Err`.
 /// Use `":memory:"` or an empty path for a temporary in-memory database, which has capacity one.

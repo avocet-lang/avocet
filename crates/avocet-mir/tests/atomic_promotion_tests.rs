@@ -247,19 +247,19 @@ fn boxes_are_counted_apart_from_their_payload() {
 }
 
 #[test]
-fn checks_stdlib_arena_avo_and_cyclic_graph_end_to_end() {
-    // 1. Parse, format-check, HIR-check, and MIR-check `stdlib/std/arena.avo`.
+fn checks_reference_arena_and_cyclic_graph_end_to_end() {
+    // 1. Parse, format-check, HIR-check, and MIR-check `tests/stdlib_reference/arena.avo`.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
         .unwrap();
-    let arena_path = root.join("stdlib").join("std").join("arena.avo");
+    let arena_path = root.join("tests/stdlib_reference/arena.avo");
     let arena_src = fs::read_to_string(&arena_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", arena_path.display()));
-    let mir_stdlib = compile_mir("stdlib/std/arena.avo", &arena_src);
+    let mir_stdlib = compile_mir("tests/stdlib_reference/arena.avo", &arena_src);
     assert!(
         !mir_stdlib.has_errors(),
-        "stdlib/std/arena.avo produced MIR errors: {:#?}",
+        "arena.avo produced MIR errors: {:#?}",
         mir_stdlib.diagnostics
     );
 

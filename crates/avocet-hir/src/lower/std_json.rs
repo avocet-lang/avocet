@@ -2,40 +2,11 @@
 
 use super::*;
 
-pub(super) const ERROR: &str = "std.json.JsonError";
 const SERIALIZE: &str = "std.json.Serialize";
 const DESERIALIZE: &str = "std.json.Deserialize";
 
 pub(super) fn is_trait(name: &str) -> bool {
     matches!(name, SERIALIZE | DESERIALIZE)
-}
-
-pub(super) fn error_ty() -> Ty {
-    Ty::Named {
-        name: ERROR.into(),
-        args: Vec::new(),
-    }
-}
-
-pub(super) fn error_struct() -> HirStruct {
-    HirStruct {
-        id: StructId(0),
-        is_pub: true,
-        name: ERROR.into(),
-        generic_params: Vec::new(),
-        fields: [("msg", Ty::Str), ("line", Ty::I64), ("column", Ty::I64)]
-            .into_iter()
-            .map(|(name, ty)| HirStructField {
-                name: name.into(),
-                ty,
-                is_pub: true,
-                default: None,
-                span: ByteSpan::default(),
-            })
-            .collect(),
-        invariants: Vec::new(),
-        span: ByteSpan::default(),
-    }
 }
 
 fn scalar(ty: &Ty) -> bool {
@@ -132,29 +103,13 @@ impl BodyChecker<'_, '_> {
 
     pub(super) fn check_json_call(
         &mut self,
-        module: &str,
-        field: &ast::Ident,
+        function: &'static crate::stdlib::Function,
         type_args: &[Ty],
         args: &[ast::Expr],
         span: ByteSpan,
     ) -> HirExpr {
-        let decode = match (module, field.name.as_str()) {
-            ("std.json", "encode") => false,
-            ("std.json", "decode") | ("std.http", "get_json") => true,
-            _ => {
-                self.lowerer.emit_error(
-                    ErrorCode::E4002,
-                    format!("Unknown function '{}' in module 'std.json'.", field.name),
-                    field.span,
-                    "available: encode, decode",
-                );
-                return HirExpr {
-                    kind: HirExprKind::Error,
-                    ty: Ty::Error,
-                    span,
-                };
-            }
-        };
+        // `decode<T>` and `get_json<T>` return the type parameter; `encode` takes it.
+        let decode = matches!(function.ret, Ty::Result { .. });
         if args.len() != 1 || (decode && type_args.len() != 1) || type_args.len() > 1 {
             self.lowerer.emit_error(
                 ErrorCode::E4003,
@@ -199,31 +154,8 @@ impl BodyChecker<'_, '_> {
         if let Some(path) = self.private_json_field(value_ty, &mut Vec::new()) {
             self.report_private_json_field(value_ty, &path, span);
         }
-        let ty = if decode {
-            let err = if module == "std.json" {
-                self.lowerer.uses_json = true;
-                error_ty()
-            } else {
-                Ty::Str
-            };
-            Ty::Result {
-                ok: Box::new(value_ty.clone()),
-                err: Box::new(err),
-            }
-        } else {
-            Ty::Str
-        };
-        HirExpr {
-            kind: HirExprKind::Call {
-                callee: HirCallee::ImportedFunction {
-                    module: module.into(),
-                    name: field.name.clone(),
-                    param_muts: vec![false],
-                },
-                args: vec![arg],
-            },
-            ty,
-            span,
-        }
+        let subst = HashMap::from([(function.generic_params[0].clone(), value_ty.clone())]);
+        let ty = function.ret.substitute(&subst);
+        std_sys::runtime_call(&function.qualified_name(), vec![arg], ty, span)
     }
 }

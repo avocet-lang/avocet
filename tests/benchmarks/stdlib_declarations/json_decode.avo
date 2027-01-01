@@ -1,0 +1,23 @@
+use std.json
+
+struct Row {
+    id: i64
+    name: str
+    score: f64
+    tags: [str]
+}
+
+// Decodes a record with the code that the compiler generates for `std.json.decode`.
+pub fn main() {
+    let text = json.encode(Row { id: 7, name: "a name", score: 0.5, tags: ["a", "b"] })
+    let mut total = 0
+    for _ in 0..100000 {
+        match json.decode<Row>(text) {
+            Ok(row) => {
+                total += row.id + row.tags.len
+            }
+            Err(problem) => println(problem.msg)
+        }
+    }
+    println(total)
+}

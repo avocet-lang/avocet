@@ -1681,11 +1681,7 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
             if let MirCallee::ImportedFunction { module, name } = callee
                 && kernel_arg_index(module, name).is_none()
                 && !is_native_builtin_import(module, name)
-                && !matches!(
-                    module.as_str(),
-                    "std.json" | "std.net" | "std.http" | "std.db" | "std.tensor"
-                )
-                && !(module == "std.process" && name == "run")
+                && avocet_hir::stdlib::bindings::binding(&format!("{module}.{name}")).is_none()
                 && module != avocet_ffi::PY_BUILTIN_MODULE
                 && !module.starts_with(avocet_ffi::PY_MODULE_PREFIX)
                 // `use c` functions and the `ffi` builtins are C symbols, not other modules'.

@@ -2438,43 +2438,19 @@ impl SysOp {
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 
-/// The operation a `std.fs.*`, `std.path.*` or `std.time.*` call lowers to.
+/// The operation that a call of a standard library function lowers to.
 pub(crate) fn native_sys_call(callee: &str) -> Option<SysOp> {
-    let runtime = |prefix: &str, name: &str| {
-        avocet_rt::core_fn_index(&format!("{prefix}{name}")).map(|idx| {
-            let runtime = &avocet_rt::CORE_FNS[idx];
-            if runtime.ret.is_some() {
-                SysOp::Core(runtime.name)
-            } else {
-                SysOp::CoreUnit(runtime.name)
-            }
-        })
-    };
-    if let Some(name) = callee.strip_prefix("std.fs.") {
-        return runtime("avocet_fs_", name);
+    match callee {
+        "std.time.sleep" => return Some(SysOp::Sleep),
+        "std.time.secs_f64" => return Some(SysOp::SecsF64),
+        _ => {}
     }
-    for (module, prefix) in [
-        ("std.url.", "avocet_url_"),
-        ("std.mime.", "avocet_mime_"),
-        ("std.path.", "avocet_path_"),
-        ("std.env.", "avocet_env_"),
-        ("std.io.", "avocet_io_"),
-        ("std.process.", "avocet_process_"),
-        ("std.net.", "avocet_net_"),
-        ("std.http.", "avocet_http_"),
-        ("std.db.", "avocet_db_"),
-        ("std.tensor.", "avocet_tensor_"),
-    ] {
-        if let Some(name) = callee.strip_prefix(module) {
-            return runtime(prefix, name);
-        }
-    }
-    Some(match callee.strip_prefix("std.time.")? {
-        "now" => SysOp::Core("avocet_time_now_ns"),
-        "unix_ms" => SysOp::Core("avocet_time_unix_ms"),
-        "sleep" => SysOp::Sleep,
-        "secs_f64" => SysOp::SecsF64,
-        _ => return None,
+    let symbol = avocet_hir::stdlib::bindings::runtime_symbol(callee)?;
+    let runtime = &avocet_rt::CORE_FNS[avocet_rt::core_fn_index(symbol)?];
+    Some(if runtime.ret.is_some() {
+        SysOp::Core(runtime.name)
+    } else {
+        SysOp::CoreUnit(runtime.name)
     })
 }
 

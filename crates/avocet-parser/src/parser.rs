@@ -318,6 +318,7 @@ impl<'a> Parser<'a> {
                 Item::Impl(d) => d.attrs = attrs,
                 Item::Fn(d) => d.attrs = attrs,
                 Item::ExternFn(d) => d.signature.attrs = attrs,
+                Item::ExternStruct(d) => d.attrs = attrs,
                 Item::Test(d) => d.attrs = attrs,
             }
         }
@@ -451,11 +452,13 @@ impl<'a> Parser<'a> {
             TokenKind::Use => self.parse_use_decl().map(Item::Use),
             TokenKind::Test => self.parse_test_decl().map(Item::Test),
             TokenKind::Const => self.parse_const_decl(false, start).map(Item::Const),
-            TokenKind::Struct => self.parse_struct_decl(false, start).map(Item::Struct),
+            TokenKind::Struct => self
+                .parse_struct_decl(false, false, start)
+                .map(Item::Struct),
             TokenKind::Enum => self.parse_enum_decl(false, start).map(Item::Enum),
             TokenKind::Trait => self.parse_trait_decl(false, start).map(Item::Trait),
             TokenKind::Impl => self.parse_impl_decl(start).map(Item::Impl),
-            TokenKind::Extern => self.parse_extern_fn_decl(false, start).map(Item::ExternFn),
+            TokenKind::Extern => self.parse_extern_item(false, start),
             TokenKind::Fn | TokenKind::Async => self.parse_fn_decl(false, start).map(Item::Fn),
             TokenKind::Pub => {
                 self.bump();
@@ -463,9 +466,11 @@ impl<'a> Parser<'a> {
                     TokenKind::Fn | TokenKind::Async => {
                         self.parse_fn_decl(true, start).map(Item::Fn)
                     }
-                    TokenKind::Extern => self.parse_extern_fn_decl(true, start).map(Item::ExternFn),
+                    TokenKind::Extern => self.parse_extern_item(true, start),
                     TokenKind::Const => self.parse_const_decl(true, start).map(Item::Const),
-                    TokenKind::Struct => self.parse_struct_decl(true, start).map(Item::Struct),
+                    TokenKind::Struct => {
+                        self.parse_struct_decl(true, false, start).map(Item::Struct)
+                    }
                     TokenKind::Enum => self.parse_enum_decl(true, start).map(Item::Enum),
                     TokenKind::Trait => self.parse_trait_decl(true, start).map(Item::Trait),
                     _ => {
@@ -612,7 +617,14 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_struct_decl(&mut self, is_pub: bool, start: ByteSpan) -> Option<StructDecl> {
+    /// Parses a struct from its `struct` keyword. An `extern struct` takes no invariants and no
+    /// field defaults: the toolchain creates its values.
+    fn parse_struct_decl(
+        &mut self,
+        is_pub: bool,
+        is_extern: bool,
+        start: ByteSpan,
+    ) -> Option<StructDecl> {
         self.expect(&TokenKind::Struct, ErrorCode::E1020)?;
         let name = self.parse_ident("struct name")?;
         let (generic_params, generic_bounds) = if self.check(&TokenKind::Lt) {
@@ -643,6 +655,14 @@ impl<'a> Parser<'a> {
             if self.check(&TokenKind::Invariant) {
                 self.report_unsupported_attributes(&attrs, "an 'invariant' clause");
                 let inv_tok = self.bump();
+                if is_extern {
+                    self.emit_error(
+                        ErrorCode::E1020,
+                        format!("'extern struct {}' cannot have an 'invariant'.", name.name),
+                        inv_tok.span,
+                        "the built-in implementation keeps these values valid",
+                    );
+                }
                 if self.check(&TokenKind::RBrace) || self.is_eof() {
                     let span = self.current().span;
                     self.emit_error(
@@ -662,6 +682,17 @@ impl<'a> Parser<'a> {
                     });
                 }
             } else if let Some(mut field) = self.parse_struct_field() {
+                if is_extern && let Some(default) = field.default.take() {
+                    self.emit_error(
+                        ErrorCode::E1020,
+                        format!(
+                            "Field '{}' of 'extern struct {}' cannot have a default value.",
+                            field.name.name, name.name
+                        ),
+                        default.span,
+                        "only the built-in implementation creates these values",
+                    );
+                }
                 field.attrs = attrs;
                 fields.push(field);
                 // Allow optional comma between fields
@@ -1244,6 +1275,16 @@ impl<'a> Parser<'a> {
             body,
             span,
         })
+    }
+
+    fn parse_extern_item(&mut self, is_pub: bool, start: ByteSpan) -> Option<Item> {
+        if self.peek_offset_kind(1) == &TokenKind::Struct {
+            self.bump();
+            self.parse_struct_decl(is_pub, true, start)
+                .map(Item::ExternStruct)
+        } else {
+            self.parse_extern_fn_decl(is_pub, start).map(Item::ExternFn)
+        }
     }
 
     fn parse_extern_fn_decl(&mut self, is_pub: bool, start: ByteSpan) -> Option<ExternFnDecl> {

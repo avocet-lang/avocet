@@ -3,10 +3,10 @@ use std::sync::Mutex;
 
 use avocet_diag::{
     ByteSpan, ContextSymbol, Diagnostic, SourceFile, build_assertion_violation,
-    build_builtin_precondition_violation, build_callback_released, build_division_by_zero,
-    build_integer_overflow, build_invalid_clamp_bounds, build_invalid_shift_count,
-    build_invariant_violation, build_pool_identity_exhausted, build_postcondition_violation,
-    build_precondition_violation,
+    build_builtin_postcondition_violation, build_builtin_precondition_violation,
+    build_callback_released, build_division_by_zero, build_integer_overflow,
+    build_invalid_clamp_bounds, build_invalid_shift_count, build_invariant_violation,
+    build_pool_identity_exhausted, build_postcondition_violation, build_precondition_violation,
 };
 use avocet_mir::MirContract;
 
@@ -171,6 +171,12 @@ pub(crate) enum TrapEntry {
         condition: String,
         span: ByteSpan,
     },
+    /// An `ensures` of a built-in function; `span` covers the call.
+    BuiltinPostcondition {
+        fn_name: String,
+        condition: String,
+        span: ByteSpan,
+    },
     Postcondition {
         fn_name: String,
         contract_text: String,
@@ -296,7 +302,9 @@ impl TrapTable {
             TrapEntry::Precondition { .. } | TrapEntry::BuiltinPrecondition { .. } => {
                 AotTrapKind::Precondition.with_id(id)
             }
-            TrapEntry::Postcondition { .. } => AotTrapKind::Postcondition.with_id(id),
+            TrapEntry::Postcondition { .. } | TrapEntry::BuiltinPostcondition { .. } => {
+                AotTrapKind::Postcondition.with_id(id)
+            }
             TrapEntry::CallbackReleased { .. } => AotTrapKind::CallbackReleased.with_id(id),
             _ => i64::from(id),
         }
@@ -383,6 +391,22 @@ impl TrapTable {
     ) -> u32 {
         let id = self.traps.len() as u32;
         self.traps.push(TrapEntry::BuiltinPrecondition {
+            fn_name,
+            condition,
+            span,
+        });
+        self.trap_modules.push(self.current_module);
+        id
+    }
+
+    pub(crate) fn register_builtin_postcondition(
+        &mut self,
+        fn_name: String,
+        condition: String,
+        span: ByteSpan,
+    ) -> u32 {
+        let id = self.traps.len() as u32;
+        self.traps.push(TrapEntry::BuiltinPostcondition {
             fn_name,
             condition,
             span,
@@ -570,6 +594,11 @@ impl TrapTable {
                 condition,
                 span,
             } => build_builtin_precondition_violation(source, fn_name, condition, *span),
+            TrapEntry::BuiltinPostcondition {
+                fn_name,
+                condition,
+                span,
+            } => build_builtin_postcondition_violation(source, fn_name, condition, *span),
             TrapEntry::Postcondition {
                 fn_name,
                 contract_text,

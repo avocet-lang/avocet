@@ -1,0 +1,20 @@
+trait Tensor<T> {
+    /// Returns the size of each dimension.
+    fn shape(self) -> [i64]
+    /// Returns the DLPack device type: 1 for CPU, 2 for CUDA.
+    fn device_type(self) -> i64
+    /// Returns the ordinal of the device.
+    fn device_id(self) -> i64
+    /// Copies the elements into a list in row-major order.
+    fn to_list(self) -> Result<[T], str>
+    /// Returns the tensor in CPU memory.
+    fn to_cpu(self) -> Result<Tensor<T>, str>
+    /// Returns the tensor in the memory of CUDA device `ordinal`.
+    fn to_cuda(self, ordinal: i64) -> Result<Tensor<T>, str>
+    /// Exports the storage as a DLPack capsule.
+    fn to_dlpack(self) -> Result<py.Object, PyError>
+    /// Adds two tensors of the same shape and device.
+    fn add(self, rhs: Tensor<T>) -> Result<Tensor<T>, str>
+    /// Multiplies two matrices, or a matrix and a vector.
+    fn matmul(self, rhs: Tensor<T>) -> Result<Tensor<T>, str>
+}

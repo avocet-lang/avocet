@@ -1,0 +1,15 @@
+use std.url
+
+// Builds the declared struct `std.url.Url` in the runtime and reads its fields.
+pub fn main() {
+    let mut total = 0
+    for i in 0..80000 {
+        match url.parse("https://example.org:{8000 + i % 100}/a/b?q={i}#top") {
+            Ok(read) => {
+                total += read.path.len + (read.port ?? 0) + (read.host ?? "").len
+            }
+            Err(problem) => println(problem)
+        }
+    }
+    println(total)
+}

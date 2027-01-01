@@ -844,3 +844,25 @@ fn a_function_type_keeps_mut_on_its_parameters() {
     let formatted = format_source(&source).unwrap();
     assert_eq!(formatted, "fn f(step: fn(mut i64, str) -> bool) {}\n");
 }
+
+#[test]
+fn extern_structs_keep_their_form() {
+    let text = "/// Result.\npub extern struct Output<T> {\n    /// Status.\n    pub code: i64\n    value: [T]?\n}\n\nextern struct Handle {}\n";
+    let format = |text: &str| format_source(&SourceFile::new("t.avo", text)).unwrap();
+    assert_eq!(format(text), text);
+    let loose = "/// Result.\npub  extern struct Output<T>{\n/// Status.\npub code:i64, value:[T]?}\nextern struct Handle{}\n";
+    assert_eq!(format(loose), text);
+}
+
+#[test]
+fn extern_structs_have_fields_only() {
+    for source in [
+        "extern struct S { fn f(self) {} }",
+        "extern struct S { x: i64 invariant x > 0 }",
+        "extern struct { x: i64 }",
+        "extern enum E { A }",
+    ] {
+        let parsed = parse(&SourceFile::new("t.avo", source));
+        assert!(!parsed.diagnostics.is_empty(), "{source}");
+    }
+}

@@ -23,6 +23,7 @@ fn attributes_attach_to_every_declaration_kind() {
 @i impl T for S { @j pub fn m(self) -> i64 { 1 } }
 @k pub extern fn ext() -> i64
 @l test "t" {}
+@n pub extern struct Out { @o pub code: i64 }
 @m(since: "1.0", note: "n{{x}}", bad: 1 + 2, interp: "{C}") pub async fn f() {}
 "#;
     let parsed = parse(&SourceFile::new("attrs.avo", src));
@@ -47,7 +48,12 @@ fn attributes_attach_to_every_declaration_kind() {
         panic!()
     };
     assert_eq!(names(&x.signature.attrs), ["k"]);
-    let Item::Fn(f) = &items[8] else { panic!() };
+    let Item::ExternStruct(out) = &items[8] else {
+        panic!()
+    };
+    assert_eq!(names(&out.attrs), ["n"]);
+    assert_eq!(names(&out.fields[0].attrs), ["o"]);
+    let Item::Fn(f) = &items[9] else { panic!() };
     assert!(f.attrs[0].has_parens);
     let values: Vec<_> = f.attrs[0].args.iter().map(|a| a.value.clone()).collect();
     assert_eq!(

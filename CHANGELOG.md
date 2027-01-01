@@ -3,6 +3,31 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Plans and release gates are in [`docs/roadmap/`](docs/roadmap/README.md). The weekly log of Weeks 1–98 is archived in [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](docs/archive/legacy-milestones/weekly-changelog-week01-98.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [0.1.9] - Unreleased
+
+Release 0.1.9 makes the declarations of the standard library its only definition. The compact language specification is `v0.4.24`.
+
+### Added
+
+- **Checked contracts of library functions ([RFC-0026](docs/rfcs/0026-avocet-stdlib-and-builtin-bindings.md)).** A `requires` or `ensures` that the standard library declares is checked on every backend, and a violation points at the call in your program. `std.par.map` and `zip_map` now also check the length of their result.
+- **Documentation of every library API.** `avocet doc --stdlib`, the language server and MCP show the functions, types and methods that the compiler accepts, with the same signatures. `std.env`, `std.math`, `json.encode`, `io.eprint`, `net.Stream` and the methods of lists, maps and strings were missing. The language server showed wrong types for some methods, such as `index_of`.
+- **Literals of library structs.** `url.Url { ... }` and the other library structs whose fields are all public can be built like your own.
+
+### Changed
+
+- **Built-in types are read-only from outside.** Building a value of `Pool`, `Id`, `Duration`, `net.Stream` or another built-in type with a literal, assigning to its fields, or taking it apart in a pattern is `E4037`. `pool.len = 3` passed `check` before, and a field that the type does not declare, such as `stream.fd`, did too; that is now `E4008`. `extern struct` outside the standard library is `E4036`.
+- **No packages named `std`.** A package or dependency named `std`, or whose name starts with `std.`, is an error in `Avocet.toml`. Rename the package.
+- **Clearer errors for `std.par` calls.** A wrong number of arguments is `E4003` and a wrong type is `E4001`, instead of `E4017`.
+- **Every unsupported library call on WebAssembly.** `check --target wasm32-wasip2` names the unsupported library functions of each function, not only the first one of the program.
+
+### Removed
+
+- **Documentation of functions that did not exist.** `std.par.sum_i64`, `scale_add`, `dot_f64` and four others, and `std.arena.ArenaSlot`, were documented but could not be used.
+
+### Fixed
+
+- **Byte files in WebAssembly.** `fs.read_bytes` and `fs.write_bytes` read and wrote wrong bytes on `wasm32-wasip2`.
+
 ## [0.1.8] - Unreleased
 
 Release 0.1.8 builds the C and C++ sources of packages, selects Git dependencies by release tag, allows function calls in contract clauses, checks the contracts of trait methods and every change of a record with an `invariant`, and fixes many programs that `check` or a backend rejected or compiled wrongly. The compact language specification is `v0.4.23`.

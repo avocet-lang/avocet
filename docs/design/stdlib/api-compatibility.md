@@ -5,8 +5,8 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-26
-related: [QUALITY-CONF-001]
+last-reviewed: 2027-01-02
+related: [QUALITY-CONF-001, DESIGN-STD-002]
 ---
 
 # 표준 라이브러리 API 호환성
@@ -54,6 +54,7 @@ related: [QUALITY-CONF-001]
 
 ## Testing and Verification
 
+- 선언과 구현의 일치: [선언과 내장 구현의 연결](declarations-and-bindings.md#연결-검사)
 - 선언과 생성 문서의 일치: [`packages_docs_registry_and_build_cache_e2e.rs`](../../../crates/avocet-cli/tests/packages_docs_registry_and_build_cache_e2e.rs)
 - 네트워크, JSON, 프로세스, 파일: `crates/avocet-cli/tests/std_*_e2e.rs`, [`stdlib_subprocess_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_subprocess_e2e.rs)
 - API별 계약의 테스트 유무: [`stdlib_api_coverage_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_api_coverage_e2e.rs), [집계 결과](../../reports/stdlib-api-coverage.md)
@@ -65,7 +66,7 @@ related: [QUALITY-CONF-001]
 
 ## Known Limitations
 
-실행 시그니처, `.avo` 선언, 심볼 인덱스, 문서 대상 목록이 따로 관리된다. [기술 부채](../../roadmap/technical-debt.md)
+공개 심볼이 릴리스 사이에 바뀌었는지는 사람이 비교한다.
 
 ## Related Documents
 

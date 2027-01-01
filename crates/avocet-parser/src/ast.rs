@@ -17,6 +17,9 @@ pub enum Item {
     Impl(ImplDecl),
     Fn(FnDecl),
     ExternFn(ExternFnDecl),
+    /// `extern struct`: a type whose representation the toolchain owns (RFC-0026). It has no
+    /// invariants and its fields have no defaults.
+    ExternStruct(StructDecl),
     Test(TestDecl),
 }
 

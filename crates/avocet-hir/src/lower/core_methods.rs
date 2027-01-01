@@ -100,67 +100,17 @@ fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
     }
 }
 
-/// Methods on `str`, with their parameter types and result.
-const STR_METHODS: &[&str] = &[
-    "len",
-    "is_empty",
-    "contains",
-    "starts_with",
-    "ends_with",
-    "find",
-    "trim",
-    "trim_start",
-    "trim_end",
-    "to_upper",
-    "to_lower",
-    "replace",
-    "repeat",
-    "split",
-    "lines",
-    "chars",
-    "slice",
-    "compare",
-    "parse_int",
-    "parse_float",
-    "pad_left",
-    "pad_right",
-    "clone",
-];
+/// The methods of `receiver` in the catalog, and `clone`, which the specification does not define.
+fn methods(receiver: &str) -> Vec<&'static str> {
+    let mut names = crate::stdlib::method_names(receiver);
+    names.push("clone");
+    names
+}
 
-const LIST_METHODS: &[&str] = &[
-    "len",
-    "is_empty",
-    "push",
-    "pop",
-    "insert",
-    "remove",
-    "clear",
-    "get",
-    "first",
-    "last",
-    "contains",
-    "index_of",
-    "reversed",
-    "slice",
-    "concat",
-    "sorted",
-    "sort_by",
-    "sum",
-    "min",
-    "max",
-    "join",
-    "enumerate",
-    "map",
-    "filter",
-    "any",
-    "all",
-    "count",
-    "find",
-    "fold",
-    "clone",
-];
-
-const NUMBER_METHODS: &[&str] = &["to_str", "abs", "min", "max", "clamp", "to_fixed", "sqrt"];
+/// Whether [`BodyChecker::check_catalog_method`] checks the methods of the type `name`.
+fn is_catalog_receiver(name: &str) -> bool {
+    name.starts_with("std.") && !crate::stdlib::methods(name).is_empty()
+}
 
 /// Common names from other languages mapped to the Avocet method.
 const ALIASES: &[(&str, &str)] = &[
@@ -232,7 +182,7 @@ pub(super) fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// Best replacement for an unknown method `name` among `available`.
-fn suggest(name: &str, available: &[&str]) -> Option<&'static str> {
+fn suggest(name: &str, available: &[&'static str]) -> Option<&'static str> {
     if let Some((_, to)) = ALIASES
         .iter()
         .find(|(from, to)| *from == name && available.contains(to))
@@ -244,14 +194,8 @@ fn suggest(name: &str, available: &[&str]) -> Option<&'static str> {
     ALIASES
         .iter()
         .map(|(_, to)| *to)
-        .chain(
-            STR_METHODS
-                .iter()
-                .chain(LIST_METHODS)
-                .chain(NUMBER_METHODS)
-                .copied(),
-        )
         .filter(|m| available.contains(m))
+        .chain(available.iter().copied())
         .map(|m| (edit_distance(&lower, m), m))
         // Two edits can make a short name like `pop` look like an unrelated `map`.
         .filter(|(d, m)| *d <= 2 && 2 * d < name_len.max(m.len()))
@@ -636,26 +580,22 @@ impl BodyChecker<'_, '_> {
                 self.map_enumerate(b, recv, key.as_ref(), value.as_ref(), method, args)
             }
             t if t.is_numeric() || *t == Ty::Bool => {
-                let available: &[&str] = if *t == Ty::Bool {
-                    &["to_str"]
-                } else if t.is_float() {
-                    NUMBER_METHODS
+                let available = if *t == Ty::Bool {
+                    vec!["to_str"]
                 } else {
-                    &NUMBER_METHODS[..5]
+                    let mut names = crate::stdlib::method_names("number");
+                    if t.is_float() {
+                        names.extend(crate::stdlib::method_names("float"));
+                    }
+                    names
                 };
                 if !available.contains(&name) {
-                    return self.unknown_method(recv, method, args, available);
+                    return self.unknown_method(recv, method, args, &available);
                 }
                 Ok(self.number_method(b, recv, method, args))
             }
-            t if super::std_sys::is_time_scalar(t) => {
-                self.check_time_method(recv, method, args, span)
-            }
-            t if t.named_type_name().is_some_and(crate::ty::is_db_handle) => {
-                self.check_db_method(recv, method, args, span)
-            }
-            t if t.named_type_name() == Some(crate::ty::TENSOR) => {
-                self.check_tensor_method(recv, method, args, span)
+            Ty::Named { name, .. } if is_catalog_receiver(name) => {
+                self.check_catalog_method(recv, method, args, span)
             }
             _ => Err(recv),
         }
@@ -706,7 +646,7 @@ impl BodyChecker<'_, '_> {
         recv: HirExpr,
         method: &ast::Ident,
         args: &[ast::Expr],
-        available: &[&str],
+        available: &[&'static str],
     ) -> Result<HirExpr, HirExpr> {
         if !self.declared_methods(&recv.ty, &method.name).is_empty() {
             return Err(recv);
@@ -835,7 +775,7 @@ impl BodyChecker<'_, '_> {
             "parse_float" => sig(vec![], opt(Ty::F64)),
             "pad_left" | "pad_right" => sig(vec![Ty::I64, s.clone()], s.clone()),
             // `as_c_str` and friends are FFI methods; let the caller handle anything else.
-            _ => return self.unknown_method(recv, method, args, STR_METHODS),
+            _ => return self.unknown_method(recv, method, args, &methods("str")),
         };
         let mut lowered = self.check_args(method, args, &sig.params);
         let out = match method.name.as_str() {
@@ -1653,7 +1593,7 @@ impl BodyChecker<'_, '_> {
                 let out = self.expand_merge_sort(b, recv, elem, &f);
                 b.after(stmts, out)
             }
-            _ => return self.unknown_method(recv, method, args, LIST_METHODS),
+            _ => return self.unknown_method(recv, method, args, &methods("[T]")),
         };
         Ok(out)
     }

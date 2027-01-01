@@ -1,0 +1,29 @@
+trait Pool<T> {
+    /// Creates an empty pool with no preallocated slots.
+    /// Each pool has its own identity; an ID from another pool is never accepted as live.
+    fn new() -> Pool<T>
+    /// Creates an empty pool and reserves room for up to `capacity` slots.
+    /// The capacity does not limit the pool; zero and negative values reserve nothing.
+    fn with_capacity(capacity: i64) -> Pool<T>
+    /// Returns the number of live values; removed slots are not counted.
+    fn len(self) -> i64
+    /// Returns whether the pool contains no live values.
+    fn is_empty(self) -> bool
+    /// Returns whether `id` identifies a live value in this pool.
+    /// Stale handles and handles created by another pool return `false`.
+    fn contains(self, id: Id<T>) -> bool
+    /// Returns the value behind a live handle, or `none` for stale or foreign-pool IDs.
+    fn get(self, id: Id<T>) -> T?
+    /// Stores `value` and returns a handle for it.
+    /// Reuses a free slot with its next generation, keeping previously issued IDs stale.
+    fn insert(self: mut Pool<T>, value: T) -> Id<T>
+    /// Replaces the value behind a live handle without changing its generation.
+    /// Returns `false` for a stale or foreign-pool ID and leaves the pool unchanged.
+    fn set(self: mut Pool<T>, id: Id<T>, value: T) -> bool
+    /// Removes and returns the value behind a live handle, marking its slot free for reuse.
+    /// Returns `none` for stale or foreign-pool IDs; a later insertion advances that slot's generation.
+    fn remove(self: mut Pool<T>, id: Id<T>) -> T?
+    /// Removes every live value while preserving the pool identity and slot generations.
+    /// All existing handles become stale; later insertions advance the reused slots' generations.
+    fn clear(self: mut Pool<T>)
+}

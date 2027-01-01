@@ -1,3 +1,9 @@
+/// A signed time span in nanoseconds. It supports `+`, `-`, `==` and ordering.
+pub extern struct Duration {}
+
+/// A reading of the monotonic clock. It supports `==` and ordering.
+pub extern struct Instant {}
+
 /// Returns a monotonic instant suitable for measuring elapsed time.
 /// It is not a calendar timestamp and cannot be compared with `unix_ms()`.
 pub extern fn now() -> Instant

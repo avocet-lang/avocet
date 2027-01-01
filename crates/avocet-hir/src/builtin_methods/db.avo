@@ -1,0 +1,25 @@
+trait Pool {
+    /// Waits for a free connection, for 30 seconds at most.
+    async fn acquire(self) -> Result<Connection, str>
+}
+
+trait Connection {
+    /// Returns the connection to its pool and rolls back an active transaction.
+    fn release(self)
+    /// Starts a transaction.
+    async fn begin(self) -> Result<Transaction, str>
+    /// Runs one statement and returns its rows; `none` is SQL NULL.
+    async fn query(self, sql: str, params: [str?]) -> Result<[[str?]], str>
+}
+
+trait Transaction {
+    /// Inserts `row` into `table` and returns the number of the new row.
+    /// `row` is a literal with quoted column names, such as `{"email": email, "age": age}`; numbers and `bool` become text.
+    async fn insert(self, table: str, row: {str: str?}) -> Result<i64, str>
+    /// Runs one statement in the transaction and returns its rows; `none` is SQL NULL.
+    async fn query(self, sql: str, params: [str?]) -> Result<[[str?]], str>
+    /// Makes the changes permanent.
+    async fn commit(self) -> Result<(), str>
+    /// Discards the changes.
+    async fn rollback(self) -> Result<(), str>
+}

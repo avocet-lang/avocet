@@ -8,3 +8,17 @@ pub struct IoError {
 /// Returns `Ok(none)` at EOF, or `Err(IoError)` when input cannot be read or decoded as UTF-8.
 /// The function is synchronous; targets without standard-input support report `Unsupported`.
 pub extern fn read_line() -> Result<str?, IoError>
+
+/// Writes `value` to standard output without a line ending.
+/// `value` can be any type that string interpolation accepts; the global `print` is the same function.
+pub extern fn print<T>(value: T)
+
+/// Writes `value` and a line ending to standard output.
+/// `value` can be any type that string interpolation accepts; the global `println` is the same function.
+pub extern fn println<T>(value: T)
+
+/// Writes `text` to standard error without a line ending.
+pub extern fn eprint(text: str)
+
+/// Writes `text` and a line ending to standard error.
+pub extern fn eprintln(text: str)

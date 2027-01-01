@@ -1,31 +1,745 @@
-use avocet_diag::SourceFile;
+//! The public declarations of the standard library (RFC-0026).
+//!
+//! `stdlib/std/*.avo` is the only definition of the functions and types of the `std` modules. The
+//! sources are built into the compiler. This module reads them once into a [`Catalog`], which the
+//! type checker, the symbol index, the documentation, the LSP and the MCP server share. Methods
+//! of built-in types are declared the same way in `builtin_methods/*.avo`.
+//!
+//! [`bindings`] names the implementation of each `extern` declaration.
 
-macro_rules! declarations {
-    ($($name:literal),+ $(,)?) => {
+pub mod bindings;
+mod examples;
+mod resolve;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
+
+use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, SourceFile, SpanRole};
+use avocet_parser as ast;
+
+use crate::hir::{HirStruct, HirStructField, StructId};
+use crate::ty::Ty;
+use resolve::Names;
+
+macro_rules! sources {
+    ($prefix:literal, $root:literal: $($name:literal),+ $(,)?) => {
         &[$((
             concat!("std.", $name),
-            concat!("stdlib/std/", $name, ".avo"),
-            include_str!(concat!("../../../stdlib/std/", $name, ".avo")),
+            concat!($prefix, $name, ".avo"),
+            include_str!(concat!($root, $name, ".avo")),
         )),+]
     };
 }
 
-const DECLARATIONS: &[(&str, &str, &str)] = declarations!(
-    "arena", "db", "fs", "http", "io", "json", "mime", "net", "par", "path", "process", "tensor",
-    "time", "url"
+/// Module, path for diagnostics, and text.
+type EmbeddedSource = (&'static str, &'static str, &'static str);
+
+const DECLARATIONS: &[EmbeddedSource] = sources!(
+    "stdlib/std/", "../../../stdlib/std/":
+    "arena", "db", "env", "fs", "http", "io", "json", "math", "mime", "net", "par", "path",
+    "process", "tensor", "time", "url"
 );
 
-pub(crate) fn is_module(name: &str) -> bool {
-    // These namespaces have built-in APIs without separate declaration files.
-    matches!(
-        name,
-        "std" | "std.core" | "std.collections" | "std.env" | "std.math" | "std.task"
-    ) || DECLARATIONS.iter().any(|(module, _, _)| *module == name)
+const METHODS: &[EmbeddedSource] = sources!(
+    "builtin_methods/", "builtin_methods/":
+    "arena", "collections", "core", "db", "task", "tensor", "time"
+);
+
+/// A parameter of a [`Function`] or [`Method`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Param {
+    pub name: String,
+    pub ty: Ty,
 }
 
-/// Embedded standard library declarations for documentation generation.
-pub fn sources() -> impl Iterator<Item = SourceFile> {
+/// An `extern fn` of a `std` module.
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub module: String,
+    pub name: String,
+    pub is_pub: bool,
+    pub is_async: bool,
+    pub generic_params: Vec<String>,
+    /// Type parameter and trait.
+    pub generic_bounds: Vec<(String, String)>,
+    pub params: Vec<Param>,
+    pub ret: Ty,
+    pub contracts: Vec<ast::ContractClause>,
+    /// The declaration without its contracts, on one line.
+    pub signature: String,
+    pub span: ByteSpan,
+}
+
+impl Function {
+    pub fn qualified_name(&self) -> String {
+        format!("{}.{}", self.module, self.name)
+    }
+
+    pub fn param_types(&self) -> Vec<Ty> {
+        self.params.iter().map(|p| p.ty.clone()).collect()
+    }
+
+    /// The type of the function, for one that has no type parameters.
+    pub fn concrete_signature(&self) -> Option<(Vec<Ty>, Ty)> {
+        self.generic_params
+            .is_empty()
+            .then(|| (self.param_types(), self.ret.clone()))
+    }
+}
+
+/// A `struct` or `extern struct` of a `std` module. Its name is qualified.
+#[derive(Clone, Debug)]
+pub struct Type {
+    pub module: String,
+    pub is_extern: bool,
+    pub signature: String,
+    pub def: HirStruct,
+    /// The declaration in its module.
+    pub span: ByteSpan,
+}
+
+/// A method of a built-in type, or a function of one such as `Pool.new`.
+#[derive(Clone, Debug)]
+pub struct Method {
+    pub name: String,
+    pub has_self: bool,
+    pub is_mut_self: bool,
+    pub is_async: bool,
+    pub generic_params: Vec<String>,
+    /// Without the receiver.
+    pub params: Vec<Param>,
+    pub ret: Ty,
+    pub signature: String,
+    pub documentation: String,
+}
+
+/// The methods of one built-in type.
+#[derive(Clone, Debug)]
+pub struct Receiver {
+    pub module: String,
+    /// The type as the documentation writes it: `str`, `[T]`, `std.arena.Pool`.
+    pub name: String,
+    pub generic_params: Vec<String>,
+    pub methods: Vec<Method>,
+}
+
+/// One declaration file.
+#[derive(Clone, Debug)]
+pub struct Module {
+    pub name: String,
+    pub source: SourceFile,
+    pub program: ast::Program,
+    pub functions: Vec<Function>,
+    pub types: Vec<Type>,
+    /// Qualified names of the marker traits.
+    pub traits: Vec<String>,
+}
+
+/// Every declaration of the standard library.
+#[derive(Clone, Debug)]
+pub struct Catalog {
+    modules: Vec<Module>,
+    /// Qualified name to the position in `modules` and in its `types`.
+    types: HashMap<String, (usize, usize)>,
+    receivers: Vec<Receiver>,
+    /// Functions with their own syntax rules, such as `task.scope`, which no import provides.
+    namespace_functions: Vec<(Function, String)>,
+}
+
+static CATALOG: OnceLock<Catalog> = OnceLock::new();
+
+/// The standard library of this compiler.
+pub fn catalog() -> &'static Catalog {
+    CATALOG.get_or_init(|| match Catalog::read(embedded_sources()) {
+        Ok(catalog) => catalog,
+        // `cargo xtask std check` and the unit tests report this before a build is used.
+        Err(problems) => panic!("invalid built-in standard library: {problems:#?}"),
+    })
+}
+
+/// Makes `catalog` the standard library of this process, for tools that verify declarations
+/// under development. It fails once the built-in library is in use. The `avocet` command never
+/// calls it, so neither a file nor an option can replace its library.
+pub fn install_development_catalog(catalog: Catalog) -> Result<(), &'static str> {
+    CATALOG
+        .set(catalog)
+        .map_err(|_| "the standard library is already in use")
+}
+
+/// What is wrong in the contracts of the functions in [`catalog`].
+pub fn contract_problems() -> Vec<Diagnostic> {
+    crate::lower::std_contracts::contract_problems(catalog())
+}
+
+/// The declaration files built into the compiler, with their modules.
+pub fn embedded_sources() -> Vec<(String, SourceFile)> {
     DECLARATIONS
         .iter()
-        .map(|&(_, path, text)| SourceFile::new(path, text))
+        .map(|&(module, path, text)| (module.to_string(), SourceFile::new(path, text)))
+        .collect()
+}
+
+/// Whether `use name` names a module of the standard library.
+pub(crate) fn is_module(name: &str) -> bool {
+    // The methods of built-in types and the `task` namespace have no declaration file.
+    matches!(name, "std" | "std.core" | "std.collections" | "std.task")
+        || DECLARATIONS.iter().any(|(module, _, _)| *module == name)
+}
+
+pub(crate) fn function(module: &str, name: &str) -> Option<&'static Function> {
+    catalog().function(module, name)
+}
+
+/// The `struct` named `name`, if values of it hold the declared fields.
+pub fn data_struct(name: &str) -> Option<&'static HirStruct> {
+    let ty = std_type(name)?;
+    (!ty.is_extern).then_some(&ty.def)
+}
+
+pub fn std_type(name: &str) -> Option<&'static Type> {
+    if !name.starts_with("std.") {
+        return None;
+    }
+    catalog().std_type(name)
+}
+
+/// The built-in methods of `receiver`, a name as in [`Receiver::name`].
+pub(crate) fn methods(receiver: &str) -> &'static [Method] {
+    catalog()
+        .receivers
+        .iter()
+        .find(|r| r.name == receiver)
+        .map_or(&[], |r| r.methods.as_slice())
+}
+
+/// The built-in method `name` of values of the type `ty`.
+pub fn builtin_method(ty: &Ty, name: &str) -> Option<&'static Method> {
+    let receivers: &[&str] = match ty {
+        Ty::Str => &["str"],
+        Ty::List(_) => &["[T]"],
+        Ty::Map { .. } => &["{K: V}"],
+        Ty::Bool if name == "to_str" => &["number"],
+        ty if ty.is_float() => &["number", "float"],
+        ty if ty.is_numeric() => &["number"],
+        Ty::Named { name, .. } => &[name],
+        _ => &[],
+    };
+    receivers
+        .iter()
+        .flat_map(|receiver| methods(receiver))
+        .find(|m| m.has_self && m.name == name)
+}
+
+/// The documentation comment of a declaration, such as `std.fs.read_text`.
+pub fn documentation(qualified_name: &str) -> Option<&'static str> {
+    static ALL: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    ALL.get_or_init(|| catalog().documentation())
+        .get(qualified_name)
+        .map(String::as_str)
+}
+
+/// The methods with `self` of `receiver`, in the order of the catalog.
+pub(crate) fn method_names(receiver: &str) -> Vec<&'static str> {
+    methods(receiver)
+        .iter()
+        .filter(|m| m.has_self)
+        .map(|m| m.name.as_str())
+        .collect()
+}
+
+/// The parameter types and result of a built-in method of a type with the arguments `args`.
+pub(crate) fn method_signature(
+    receiver: &str,
+    method: &str,
+    args: &[Ty],
+) -> Option<(&'static Method, Vec<Ty>, Ty)> {
+    let receiver = catalog().receivers.iter().find(|r| r.name == receiver)?;
+    let found = receiver
+        .methods
+        .iter()
+        .find(|m| m.has_self && m.name == method)?;
+    let subst: HashMap<String, Ty> = receiver
+        .generic_params
+        .iter()
+        .cloned()
+        .zip(args.iter().cloned())
+        .collect();
+    let params = found
+        .params
+        .iter()
+        .map(|p| p.ty.substitute(&subst))
+        .collect();
+    Some((found, params, found.ret.substitute(&subst)))
+}
+
+/// The public functions and methods that return a value of the built-in type `name`, for hints.
+pub(crate) fn makers(name: &str) -> Vec<String> {
+    fn mentions(ty: &Ty, name: &str) -> bool {
+        match ty {
+            Ty::Named { name: found, .. } => found == name,
+            Ty::Optional(item) => mentions(item, name),
+            Ty::Result { ok, .. } => mentions(ok, name),
+            _ => false,
+        }
+    }
+    let catalog = catalog();
+    let functions = catalog
+        .modules
+        .iter()
+        .flat_map(|m| &m.functions)
+        .filter(|f| f.is_pub && mentions(&f.ret, name))
+        .map(Function::qualified_name);
+    let methods = catalog.receivers.iter().flat_map(|r| {
+        r.methods
+            .iter()
+            .filter(|m| mentions(&m.ret, name) && !(m.has_self && r.name == name))
+            .map(|m| format!("{}.{}", r.name, m.name))
+    });
+    functions.chain(methods).take(3).collect()
+}
+
+/// The usage examples of a declaration.
+pub(crate) fn examples(qualified_name: &str) -> Vec<String> {
+    examples::EXAMPLES
+        .iter()
+        .find(|(name, _)| *name == qualified_name)
+        .map_or_else(Vec::new, |(_, list)| {
+            list.iter().map(|text| (*text).to_string()).collect()
+        })
+}
+
+impl Catalog {
+    /// Reads `sources`, the files of the `std` modules named with them, or reports what they may
+    /// not contain.
+    pub fn read(sources: Vec<(String, SourceFile)>) -> Result<Self, Vec<Diagnostic>> {
+        let mut problems = Vec::new();
+        let mut parsed = Vec::new();
+        for (module, source) in sources {
+            let result = ast::parse(&source);
+            problems.extend(result.diagnostics);
+            parsed.push((module, source, result.program));
+        }
+        let names = Names::collect(parsed.iter().map(|(m, _, program)| (m.as_str(), program)));
+        let mut catalog = Self {
+            modules: Vec::new(),
+            types: HashMap::new(),
+            receivers: Vec::new(),
+            namespace_functions: Vec::new(),
+        };
+        for (name, source, program) in parsed {
+            catalog.add_module(name, source, program, &names, &mut problems);
+        }
+        for &(module, path, text) in METHODS {
+            // `task` is a namespace of its own, which no `use` names.
+            let module = if module == "std.task" { "task" } else { module };
+            let source = SourceFile::new(path, text);
+            let result = ast::parse(&source);
+            problems.extend(result.diagnostics);
+            catalog.add_methods(module, &source, &result.program, &names, &mut problems);
+        }
+        if problems.is_empty() {
+            Ok(catalog)
+        } else {
+            Err(problems)
+        }
+    }
+
+    pub fn modules(&self) -> &[Module] {
+        &self.modules
+    }
+
+    /// Every built-in type with methods.
+    pub fn receivers(&self) -> &[Receiver] {
+        &self.receivers
+    }
+
+    /// The functions of the `task` namespace, with their documentation.
+    pub fn namespace_functions(&self) -> &[(Function, String)] {
+        &self.namespace_functions
+    }
+
+    pub fn function(&self, module: &str, name: &str) -> Option<&Function> {
+        let module = self.modules.iter().find(|m| m.name == module)?;
+        module.functions.iter().find(|f| f.name == name)
+    }
+
+    pub fn std_type(&self, qualified_name: &str) -> Option<&Type> {
+        let &(module, index) = self.types.get(qualified_name)?;
+        Some(&self.modules[module].types[index])
+    }
+
+    fn add_module(
+        &mut self,
+        name: String,
+        source: SourceFile,
+        program: ast::Program,
+        names: &Names,
+        problems: &mut Vec<Diagnostic>,
+    ) {
+        let position = self.modules.len();
+        let mut functions: Vec<Function> = Vec::new();
+        let mut types = Vec::new();
+        let mut traits = Vec::new();
+        for item in &program.items {
+            let mut problem = |span, message: String, label: &str| {
+                problems.push(report(&source, span, message, label));
+            };
+            match item {
+                ast::Item::ExternFn(f) => {
+                    let scope = names.scope(&name, &f.signature.generic_params);
+                    let function = function_of(&name, &source, f, &scope, &mut problem);
+                    if functions.iter().any(|f| f.name == function.name) {
+                        problem(
+                            f.signature.name.span,
+                            format!("'{}' is declared twice.", function.qualified_name()),
+                            "a function has one declaration",
+                        );
+                    }
+                    functions.push(function);
+                }
+                ast::Item::Struct(s) | ast::Item::ExternStruct(s) => {
+                    let scope = names.scope(&name, &s.generic_params);
+                    let is_extern = matches!(item, ast::Item::ExternStruct(_));
+                    let ty = type_of(&name, &source, s, is_extern, &scope, &mut problem);
+                    if self
+                        .types
+                        .insert(ty.def.name.clone(), (position, types.len()))
+                        .is_some()
+                    {
+                        problem(
+                            s.name.span,
+                            format!("'{}' is declared twice.", ty.def.name),
+                            "a type has one declaration",
+                        );
+                    }
+                    types.push(ty);
+                }
+                ast::Item::Trait(t) if t.methods.is_empty() && t.generic_params.is_empty() => {
+                    traits.push(format!("{name}.{}", t.name.name));
+                }
+                ast::Item::Use(u) if names.import(&u.path).is_some() && u.foreign.is_none() => {}
+                other => problem(
+                    item_span(other),
+                    "A standard library file can declare 'extern fn', 'struct', 'extern struct' \
+                     and marker traits only."
+                        .to_string(),
+                    "the compiler does not build this declaration",
+                ),
+            }
+        }
+        self.modules.push(Module {
+            name,
+            source,
+            program,
+            functions,
+            types,
+            traits,
+        });
+    }
+
+    fn add_methods(
+        &mut self,
+        module: &str,
+        source: &SourceFile,
+        program: &ast::Program,
+        names: &Names,
+        problems: &mut Vec<Diagnostic>,
+    ) {
+        let documentation = crate::index::index_module_documentation(module, source, program);
+        let doc = |name: String| documentation.get(&name).cloned().unwrap_or_default();
+        for item in &program.items {
+            let mut problem = |span, message: String, label: &str| {
+                problems.push(report(source, span, message, label));
+            };
+            match item {
+                ast::Item::ExternFn(f) => {
+                    let scope = names.scope(module, &f.signature.generic_params);
+                    let mut function = function_of(module, source, f, &scope, &mut problem);
+                    function.is_pub = true;
+                    function.signature = format!("pub {}", function.signature);
+                    let text = doc(function.qualified_name());
+                    self.namespace_functions.push((function, text));
+                }
+                ast::Item::Trait(t) => {
+                    let methods = t
+                        .methods
+                        .iter()
+                        .map(|m| {
+                            let params = t.generic_params.iter().chain(&m.generic_params);
+                            let scope = names.scope(module, params);
+                            Method {
+                                name: m.name.name.clone(),
+                                has_self: m.params.first().is_some_and(|p| p.is_self),
+                                is_mut_self: m
+                                    .params
+                                    .first()
+                                    .is_some_and(|p| p.is_self && p.is_mut),
+                                is_async: m.is_async,
+                                generic_params: idents(&m.generic_params),
+                                params: m
+                                    .params
+                                    .iter()
+                                    .filter(|p| !p.is_self)
+                                    .map(|p| Param {
+                                        name: p.name.name.clone(),
+                                        ty: scope.resolve(&p.ty, &mut problem),
+                                    })
+                                    .collect(),
+                                ret: m
+                                    .return_type
+                                    .as_ref()
+                                    .map_or(Ty::Unit, |ty| scope.resolve(ty, &mut problem)),
+                                signature: format!("pub {}", one_line(source.slice(m.span))),
+                                documentation: doc(format!(
+                                    "{module}.{}.{}",
+                                    t.name.name, m.name.name
+                                )),
+                            }
+                        })
+                        .collect();
+                    self.receivers.push(Receiver {
+                        module: module.to_string(),
+                        name: receiver_name(module, &t.name.name),
+                        generic_params: idents(&t.generic_params),
+                        methods,
+                    });
+                }
+                other => problem(
+                    item_span(other),
+                    "A built-in method file can contain traits and 'extern fn' only.".to_string(),
+                    "unexpected declaration",
+                ),
+            }
+        }
+    }
+
+    /// The documentation of every declaration and method, by qualified name.
+    pub fn documentation(&self) -> BTreeMap<String, String> {
+        let mut all = BTreeMap::new();
+        for module in &self.modules {
+            all.extend(crate::index::index_module_documentation(
+                &module.name,
+                &module.source,
+                &module.program,
+            ));
+        }
+        for receiver in &self.receivers {
+            for method in &receiver.methods {
+                all.insert(
+                    format!("{}.{}", receiver.name, method.name),
+                    method.documentation.clone(),
+                );
+            }
+        }
+        for (function, text) in &self.namespace_functions {
+            all.insert(function.qualified_name(), text.clone());
+        }
+        all
+    }
+}
+
+/// The name that documentation uses for the type of a trait in `builtin_methods`.
+fn receiver_name(module: &str, name: &str) -> String {
+    match name {
+        "Str" => "str".into(),
+        "Number" => "number".into(),
+        "Float" => "float".into(),
+        "List" => "[T]".into(),
+        "Map" => "{K: V}".into(),
+        "Range" | "TaskScope" => name.into(),
+        _ => format!("{module}.{name}"),
+    }
+}
+
+fn idents(names: &[ast::Ident]) -> Vec<String> {
+    names.iter().map(|name| name.name.clone()).collect()
+}
+
+/// `text` with each run of white space as one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn report(source: &SourceFile, span: ByteSpan, message: String, label: &str) -> Diagnostic {
+    Diagnostic::builder(ErrorCode::E4036, message)
+        .with_span(source.diagnostic_span(span, SpanRole::Primary, Some(label.to_string()), true))
+        .build()
+}
+
+fn item_span(item: &ast::Item) -> ByteSpan {
+    match item {
+        ast::Item::Use(i) => i.span,
+        ast::Item::Const(i) => i.span,
+        ast::Item::Struct(i) | ast::Item::ExternStruct(i) => i.span,
+        ast::Item::Enum(i) => i.span,
+        ast::Item::Trait(i) => i.span,
+        ast::Item::Impl(i) => i.span,
+        ast::Item::Fn(i) => i.span,
+        ast::Item::ExternFn(i) => i.span,
+        ast::Item::Test(i) => i.span,
+    }
+}
+
+fn function_of(
+    module: &str,
+    source: &SourceFile,
+    decl: &ast::ExternFnDecl,
+    scope: &resolve::Scope<'_>,
+    problem: &mut dyn FnMut(ByteSpan, String, &str),
+) -> Function {
+    let sig = &decl.signature;
+    for p in &sig.params {
+        if p.is_mut || p.is_self || p.default.is_some() {
+            problem(
+                p.span,
+                format!(
+                    "Parameter '{}' of '{}' cannot be 'mut', 'self' or have a default value.",
+                    p.name.name, sig.name.name
+                ),
+                "a built-in function takes plain values",
+            );
+        }
+    }
+    let end = sig.contracts.first().map_or(sig.span.end, |c| c.span.start);
+    Function {
+        module: module.to_string(),
+        name: sig.name.name.clone(),
+        is_pub: decl.is_pub,
+        is_async: sig.is_async,
+        generic_params: idents(&sig.generic_params),
+        generic_bounds: scope.bounds(&sig.generic_bounds, problem),
+        params: sig
+            .params
+            .iter()
+            .map(|p| Param {
+                name: p.name.name.clone(),
+                ty: scope.resolve(&p.ty, problem),
+            })
+            .collect(),
+        ret: sig
+            .return_type
+            .as_ref()
+            .map_or(Ty::Unit, |ty| scope.resolve(ty, problem)),
+        contracts: sig.contracts.clone(),
+        signature: one_line(source.slice(ByteSpan::new(decl.span.start, end))),
+        span: decl.span,
+    }
+}
+
+fn type_of(
+    module: &str,
+    source: &SourceFile,
+    decl: &ast::StructDecl,
+    is_extern: bool,
+    scope: &resolve::Scope<'_>,
+    problem: &mut dyn FnMut(ByteSpan, String, &str),
+) -> Type {
+    if let Some(clause) = decl.invariants.first() {
+        problem(
+            clause.span,
+            format!(
+                "'{}' cannot have an invariant: the runtime creates its values.",
+                decl.name.name
+            ),
+            "the runtime does not check it",
+        );
+    }
+    let fields = decl
+        .fields
+        .iter()
+        .map(|f| {
+            if let Some(default) = &f.default {
+                problem(
+                    default.span,
+                    format!("Field '{}' cannot have a default value.", f.name.name),
+                    "the runtime creates the values of this type",
+                );
+            }
+            HirStructField {
+                is_pub: f.is_pub,
+                name: f.name.name.clone(),
+                ty: scope.resolve(&f.ty, problem),
+                default: None,
+                span: ByteSpan::default(),
+            }
+        })
+        .collect();
+    let text = source.slice(decl.span);
+    Type {
+        module: module.to_string(),
+        is_extern,
+        signature: one_line(text.split('{').next().unwrap_or(text)),
+        def: HirStruct {
+            id: StructId(0),
+            is_pub: decl.is_pub,
+            name: format!("{module}.{}", decl.name.name),
+            generic_params: idents(&decl.generic_params),
+            fields,
+            invariants: Vec::new(),
+            span: ByteSpan::default(),
+        },
+        span: decl.span,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An example belongs to a public declaration, and each public function has one.
+    #[test]
+    fn examples_belong_to_declarations() {
+        let catalog = catalog();
+        let mut declared = Vec::new();
+        for module in catalog.modules() {
+            for f in module.functions.iter().filter(|f| f.is_pub) {
+                assert!(!examples(&f.qualified_name()).is_empty(), "{}", f.name);
+                declared.push(f.qualified_name());
+            }
+            declared.extend(module.types.iter().map(|ty| ty.def.name.clone()));
+            declared.extend(module.traits.iter().cloned());
+        }
+        let functions = catalog.namespace_functions().iter();
+        declared.extend(functions.map(|(f, _)| f.qualified_name()));
+        for (name, _) in examples::EXAMPLES {
+            assert!(declared.iter().any(|d| d == name), "no declaration {name}");
+        }
+    }
+
+    /// Everything public has a documentation comment.
+    #[test]
+    fn declarations_are_documented() {
+        let catalog = catalog();
+        let documentation = catalog.documentation();
+        let mut missing = Vec::new();
+        let mut need = |name: String| {
+            if documentation
+                .get(&name)
+                .is_none_or(|text| text.trim().is_empty())
+            {
+                missing.push(name);
+            }
+        };
+        for module in catalog.modules() {
+            for f in module.functions.iter().filter(|f| f.is_pub) {
+                need(f.qualified_name());
+            }
+            for ty in module.types.iter().filter(|ty| ty.def.is_pub) {
+                need(ty.def.name.clone());
+                for field in ty.def.fields.iter().filter(|f| f.is_pub) {
+                    need(format!("{}.{}", ty.def.name, field.name));
+                }
+            }
+            module.traits.iter().cloned().for_each(&mut need);
+        }
+        for receiver in catalog.receivers() {
+            for method in &receiver.methods {
+                need(format!("{}.{}", receiver.name, method.name));
+            }
+        }
+        for (function, _) in catalog.namespace_functions() {
+            need(function.qualified_name());
+        }
+        assert_eq!(missing, Vec::<String>::new());
+    }
 }

@@ -6,8 +6,9 @@ pub(super) const INTERFACE: &str = "avocet:system/runtime@0.1.0";
 pub(super) const WIT: &str = include_str!("../../../runtime/avocet-wasi/wit/runtime.wit");
 const RUNTIME: &[u8] = include_bytes!("../../../runtime/avocet-wasi/avocet_wasi.wasm");
 
-#[derive(Copy, Clone)]
-pub(super) enum Value {
+/// A value as the system component returns it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Value {
     Word,
     String,
     Strings,
@@ -18,21 +19,36 @@ pub(super) enum Value {
     IoError,
 }
 
-#[derive(Copy, Clone)]
-pub(super) enum Return {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Return {
     Plain(Value),
     Result(Value),
     IoResult,
 }
 
-pub(super) struct Operation {
+/// How a generated component calls the system component.
+#[derive(Copy, Clone, Debug)]
+pub struct Operation {
     pub id: u32,
+    /// The number of leading `str` arguments.
     pub strings: usize,
+    /// Whether a `[u8]` argument follows them. An integer can come last.
     pub byte_argument: bool,
     pub ret: Return,
 }
 
-pub(super) fn operation(callee: &str) -> Option<Operation> {
+/// The fields of `std.url.Url` in the order that a component stores them.
+pub const URL_FIELDS: &[Value] = &[
+    Value::String,
+    Value::OptionalString,
+    Value::OptionalWord,
+    Value::String,
+    Value::OptionalString,
+    Value::OptionalString,
+];
+
+/// The WASI implementation of a standard library function.
+pub fn operation(callee: &str) -> Option<Operation> {
     use Return::{IoResult, Plain, Result};
     use Value::{Bytes, OptionalString, String, Strings, Url, Word};
     let (id, strings, ret) = match callee {

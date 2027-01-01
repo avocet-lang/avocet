@@ -31,6 +31,7 @@ mod process;
 pub mod promote;
 pub mod python;
 pub mod simd;
+pub mod std_abi;
 pub mod sys;
 pub mod task;
 #[cfg(not(target_family = "wasm"))]

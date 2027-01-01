@@ -729,7 +729,7 @@ enum Commands {
     },
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     avocet_diag::stack::with_compiler_stack(run_command)
 }
 
@@ -1265,11 +1265,8 @@ fn run_doc(
         }
         diagnostics.extend(parsed.diagnostics);
     };
-    if stdlib {
-        for source in avocet_hir::stdlib::sources() {
-            document_source(&source);
-        }
-    } else {
+    // `docgen::generate` adds the standard library from its declarations.
+    if !stdlib {
         let target = match resolve_target_input(file, manifest_path) {
             Ok(target) => target,
             Err(code) => return code,
@@ -3290,22 +3287,17 @@ fn wit_collision_diagnostics(
     ) -> avocet_diag::DiagnosticSpan {
         let label = Some(format!("'{}'", origin.name));
         if let Some(builtin) = origin.builtin {
-            let (path, text, name) = match builtin {
-                "std.io.IoError" => (
-                    "stdlib/std/io.avo",
-                    include_str!("../../../stdlib/std/io.avo"),
-                    "IoError",
-                ),
-                "std.url.Url" => (
-                    "stdlib/std/url.avo",
-                    include_str!("../../../stdlib/std/url.avo"),
-                    "Url",
-                ),
-                _ => unreachable!(),
-            };
-            let builtin_source = SourceFile::new(path, text);
-            let needle = format!("struct {name}");
-            let start = text.find(&needle).expect("built-in struct declaration") + "struct ".len();
+            let catalog = avocet_hir::stdlib::catalog();
+            let ty = catalog.std_type(builtin).expect("a declared type");
+            let modules = catalog.modules();
+            let module = modules.iter().find(|m| m.name == ty.module);
+            let builtin_source = &module.expect("the module of a type").source;
+            let name = builtin.rsplit('.').next().expect("a name has a part");
+            let declaration = builtin_source.slice(ty.span);
+            let keyword = declaration
+                .find(&format!("struct {name}"))
+                .expect("built-in struct declaration");
+            let start = ty.span.start + keyword + "struct ".len();
             return builtin_source.diagnostic_span(
                 avocet_diag::ByteSpan::new(start, start + name.len()),
                 role,

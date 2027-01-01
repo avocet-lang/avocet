@@ -459,7 +459,7 @@ impl ClauseFunctions<'_> {
 
 /// `text` with the parameters of an implementation in place of the trait's, and whether it
 /// names nothing else.
-fn rename_parameters(text: &str, names: &HashMap<&str, &str>) -> (String, bool) {
+pub(super) fn rename_parameters(text: &str, names: &HashMap<&str, &str>) -> (String, bool) {
     let source = SourceFile::new("", text);
     let mut out = String::new();
     let mut only_parameters = true;

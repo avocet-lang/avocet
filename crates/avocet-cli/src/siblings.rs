@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use avocet_diag::SourceFile;
 
-use crate::pkg::{PackageSource, ResolvedPackage, ResolvedWorkspace, SnapshotUse};
+use super::pkg::{PackageSource, ResolvedPackage, ResolvedWorkspace, SnapshotUse};
 
 /// The module a `use` path names, unless it is a standard library or foreign import.
 fn module_path(decl: &avocet_parser::ast::UseDecl) -> Option<String> {

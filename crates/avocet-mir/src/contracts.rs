@@ -164,6 +164,10 @@ impl ClauseBuilder<'_> {
         let mut olds = Vec::new();
         let mut old_locals = Vec::new();
         let mut result = None;
+        if matches!(&clause.inherited, Some(from) if from.module.is_some()) {
+            // The locations in another module would be read as locations in this one.
+            visit_expr(&mut condition, &mut |expr| expr.span = clause.span);
+        }
         // Operands come first, so an `old(...)` inside another is gone when the outer one is
         // reached: it reads the same state.
         visit_expr(&mut condition, &mut |expr| match &mut expr.kind {

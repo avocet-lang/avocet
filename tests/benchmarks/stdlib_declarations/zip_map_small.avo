@@ -1,0 +1,10 @@
+// The length contract is checked for lists of eight elements, where its share is largest.
+pub fn main() {
+    let a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    let mut total = 0.0
+    for _ in 0..1000000 {
+        let b = std.par.zip_map(a, a, |x, y| x * 2.0 + y)
+        total += b[7]
+    }
+    println(total)
+}

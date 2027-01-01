@@ -563,197 +563,20 @@ fn builtin_function_hover(name: &str) -> Option<(String, &'static str)> {
 }
 
 fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static str)> {
-    use std::borrow::Cow;
-    let string_list = matches!(receiver, Ty::List(inner) if **inner == Ty::Str);
+    if let Some(method) = avocet_hir::stdlib::builtin_method(receiver, name) {
+        let signature = method.signature.trim_start_matches("pub ").to_string();
+        return Some((signature, &method.documentation));
+    }
+    // Foreign values are not part of the standard library.
     let receiver = match receiver {
         Ty::Str => "str",
-        Ty::List(_) => "[T]",
-        Ty::Map { .. } => "{K: V}",
-        Ty::Bool => "bool",
         Ty::Named { name, .. } if name == "py.Object" => "py.Object",
         Ty::Named { name, .. } if name.ends_with("PyError") => "PyError",
         Ty::Named { name, .. } if name == "ffi.View" => "ffi.View<T>",
         Ty::Named { name, .. } if name == "ffi.PinGuard" || name == "ffi.Callback" => "ffi.Guard",
-        Ty::Named { name, .. } if name == "std.time.Duration" => "Duration",
-        Ty::Named { name, .. } if name == "std.time.Instant" => "Instant",
-        Ty::Named { name, .. } if name == "std.tensor.Tensor" => "Tensor<T>",
-        Ty::Named { name, .. } if name == "std.db.Pool" => "Pool",
-        Ty::Named { name, .. } if name == "std.db.Connection" => "Connection",
-        Ty::Named { name, .. } if name == "std.db.Transaction" => "Transaction",
         _ => return None,
     };
-    let (sig, desc): (Cow<'static, str>, &'static str) = match (receiver, name) {
-        ("str", "len") => (
-            "fn len(self) -> i64".into(),
-            "Returns the number of UTF-8 bytes in the string.",
-        ),
-        ("str", "is_empty") => (
-            "fn is_empty(self) -> bool".into(),
-            "Reports whether the string is empty.",
-        ),
-        ("str", "contains" | "starts_with" | "ends_with") => (
-            format!("fn {name}(self, value: str) -> bool").into(),
-            "Checks whether the string contains or has the given prefix or suffix.",
-        ),
-        ("str", "find") => (
-            "fn find(self, value: str) -> i64?".into(),
-            "Returns the byte offset of the first match, or `none`.",
-        ),
-        ("str", "trim" | "trim_start" | "trim_end" | "to_upper" | "to_lower" | "clone") => (
-            format!("fn {name}(self) -> str").into(),
-            "Returns a string result without changing the receiver.",
-        ),
-        ("str", "replace") => (
-            "fn replace(self, from: str, to: str) -> str".into(),
-            "Replaces every matching substring.",
-        ),
-        ("str", "repeat") => (
-            "fn repeat(self, count: i64) -> str".into(),
-            "Repeats the string `count` times.",
-        ),
-        ("str", "split") => (
-            "fn split(self, separator: str) -> [str]".into(),
-            "Splits the string at each separator.",
-        ),
-        ("str", "lines" | "chars") => (
-            format!("fn {name}(self) -> [str]").into(),
-            "Returns the string's lines or Unicode scalar values as strings.",
-        ),
-        ("str", "slice") => (
-            "fn slice(self, start: i64, end: i64) -> str".into(),
-            "Returns the substring at the requested byte range.",
-        ),
-        ("str", "compare") => (
-            "fn compare(self, other: str) -> i64".into(),
-            "Compares two strings and returns a negative, zero, or positive value.",
-        ),
-        ("str", "parse_int") => (
-            "fn parse_int(self) -> i64?".into(),
-            "Parses an integer, returning `none` when parsing fails.",
-        ),
-        ("str", "parse_float") => (
-            "fn parse_float(self) -> f64?".into(),
-            "Parses a floating-point number, returning `none` when parsing fails.",
-        ),
-        ("str", "pad_left" | "pad_right") => (
-            format!("fn {name}(self, width: i64, fill: str) -> str").into(),
-            "Pads the string to the requested width.",
-        ),
-        ("[T]", "len") => (
-            "fn len(self) -> i64".into(),
-            "Returns the number of elements.",
-        ),
-        ("[T]", "is_empty") => (
-            "fn is_empty(self) -> bool".into(),
-            "Reports whether the list is empty.",
-        ),
-        ("[T]", "push") => (
-            "fn push(mut self, value: T)".into(),
-            "Appends a value using copy-on-write.",
-        ),
-        ("[T]", "pop") => (
-            "fn pop(mut self) -> T?".into(),
-            "Removes and returns the last element, or `none` for an empty list.",
-        ),
-        ("[T]", "insert") => (
-            "fn insert(mut self, index: i64, value: T)".into(),
-            "Inserts at an index from zero through the list length; an invalid index traps.",
-        ),
-        ("[T]", "remove") => (
-            "fn remove(mut self, index: i64) -> T?".into(),
-            "Removes an element, or returns `none` when the index is out of range.",
-        ),
-        ("[T]", "clear") => (
-            "fn clear(mut self)".into(),
-            "Removes all elements using copy-on-write.",
-        ),
-        ("[T]", "clone" | "reversed" | "sorted") => (
-            format!("fn {name}(self) -> [T]").into(),
-            "Returns a new list derived from the receiver.",
-        ),
-        ("[T]", "slice") => (
-            "fn slice(self, start: i64, end: i64) -> [T]".into(),
-            "Returns a list containing the requested range.",
-        ),
-        ("[T]", "concat") => (
-            "fn concat(self, other: [T]) -> [T]".into(),
-            "Returns the concatenation of two lists.",
-        ),
-        ("[T]", "join") if string_list => (
-            "fn join(self, separator: str) -> str".into(),
-            "Joins strings with a separator.",
-        ),
-        ("[T]", "first" | "last") => (
-            format!("fn {name}(self) -> T?").into(),
-            "Returns an element when present, otherwise `none`.",
-        ),
-        ("[T]", "get") => (
-            "fn get(self, index: i64) -> T?".into(),
-            "Returns an element when present, otherwise `none`.",
-        ),
-        ("[T]", "contains" | "index_of") => (
-            format!("fn {name}(self, value: T) -> bool").into(),
-            "Searches the list for a matching value.",
-        ),
-        ("[T]", "map" | "filter" | "any" | "all" | "count" | "find") => (
-            format!("fn {name}(self, f: fn(T) -> U)").into(),
-            "Applies the closure to list elements.",
-        ),
-        ("[T]", "fold") => (
-            "fn fold<U>(self, init: U, f: fn(U, T) -> U) -> U".into(),
-            "Reduces the list to one value.",
-        ),
-        ("[T]", "sum" | "min" | "max") => (
-            format!("fn {name}(self) -> T?").into(),
-            "Returns an aggregate value, or `none` when the list is empty.",
-        ),
-        ("[T]", "enumerate") => (
-            "fn enumerate(self) -> [(i64, T)]".into(),
-            "Returns index and element pairs starting at index zero.",
-        ),
-        ("{K: V}", "enumerate") => (
-            "fn enumerate(self) -> [(i64, (K, V))]".into(),
-            "Returns index and key-value pairs in the map's iteration order.",
-        ),
-        ("[T]", "sort_by") => (
-            "fn sort_by(mut self, compare: fn(T, T) -> bool)".into(),
-            "Sorts the list using the comparison closure.",
-        ),
-        ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "to_str") => {
-            (
-                "fn to_str(self) -> str".into(),
-                "Formats the number as a string.",
-            )
-        }
-        ("bool", "to_str") => (
-            "fn to_str(self) -> str".into(),
-            "Formats the boolean as `true` or `false`.",
-        ),
-        ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "abs") => {
-            ("fn abs(self) -> T".into(), "Returns the absolute value.")
-        }
-        ("f32" | "f64", "sqrt") => (
-            "fn sqrt(self) -> T".into(),
-            "Returns the square root, or NaN for a negative value.",
-        ),
-        (
-            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64",
-            "min" | "max",
-        ) => (
-            format!("fn {name}(self, other: T) -> T").into(),
-            "Returns the smaller or larger of two values.",
-        ),
-        ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "clamp") => (
-            "fn clamp(self, min: T, max: T) -> T".into(),
-            "Limits the value to the inclusive range from `min` to `max`.",
-        ),
-        (
-            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64",
-            "to_fixed",
-        ) => (
-            "fn to_fixed(self, digits: i64) -> str".into(),
-            "Formats the number with a fixed number of fractional digits.",
-        ),
+    Some(match (receiver, name) {
         ("py.Object", "attr") => (
             "fn attr(self, name: str) -> Result<py.Object, PyError>".into(),
             "Reads a Python attribute.",
@@ -768,16 +591,14 @@ fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static s
                     "to_bool" => "bool",
                     _ => "str",
                 }
-            )
-            .into(),
+            ),
             "Converts a Python object to the requested Avocet value.",
         ),
         ("py.Object", "to_f64_list" | "to_i64_list") => (
             format!(
                 "fn {name}(self) -> Result<[{}], PyError>",
                 if name == "to_f64_list" { "f64" } else { "i64" }
-            )
-            .into(),
+            ),
             "Converts a Python sequence to a list.",
         ),
         ("py.Object", "len") => (
@@ -785,7 +606,7 @@ fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static s
             "Returns the length of a Python object.",
         ),
         ("PyError", "type_name" | "message") => (
-            format!("fn {name}(self) -> str").into(),
+            format!("fn {name}(self) -> str"),
             "Returns information about the Python exception.",
         ),
         ("ffi.View<T>", "to_owned") => (
@@ -804,93 +625,8 @@ fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static s
             "fn as_c_str(self) -> ffi.CStr".into(),
             "Returns a NUL-terminated C string view without copying.",
         ),
-        ("Duration", "as_nanos" | "as_micros" | "as_millis" | "as_secs") => (
-            format!("fn {name}(self) -> i64").into(),
-            "Returns the duration in the requested whole unit.",
-        ),
-        ("Duration", "as_secs_f64") => (
-            "fn as_secs_f64(self) -> f64".into(),
-            "Returns the duration in seconds as a floating-point value.",
-        ),
-        ("Duration", "mul" | "div") => (
-            format!("fn {name}(self, scalar: i64) -> Duration").into(),
-            "Scales the duration by an integer.",
-        ),
-        ("Duration", "abs") => (
-            "fn abs(self) -> Duration".into(),
-            "Returns the absolute duration.",
-        ),
-        ("Duration", "to_str") => (
-            "fn to_str(self) -> str".into(),
-            "Formats the duration as a string.",
-        ),
-        ("Instant", "elapsed") => (
-            "fn elapsed(self) -> Duration".into(),
-            "Returns the duration elapsed since this instant.",
-        ),
-        ("Instant", "since") => (
-            "fn since(self, earlier: Instant) -> Duration".into(),
-            "Returns the duration between two instants.",
-        ),
-        ("Instant", "plus") => (
-            "fn plus(self, duration: Duration) -> Instant".into(),
-            "Returns an instant advanced by a duration.",
-        ),
-        ("Pool", "acquire") => (
-            "fn acquire(self) -> Result<Connection, str>".into(),
-            "Acquires a database connection from the pool.",
-        ),
-        ("Connection", "release") => (
-            "fn release(self)".into(),
-            "Returns the connection to its pool.",
-        ),
-        ("Connection", "begin") => (
-            "fn begin(self) -> Result<Transaction, str>".into(),
-            "Begins a database transaction.",
-        ),
-        ("Connection" | "Transaction", "query") => (
-            "fn query(self, sql: str, params: [str?]) -> Result<[[str?]], str>".into(),
-            "Executes a query and returns rows of nullable string values.",
-        ),
-        ("Transaction", "insert") => (
-            "fn insert(self, table: str, row: {str: str?}) -> Result<i64, str>".into(),
-            "Inserts a row and returns the affected row count.",
-        ),
-        ("Transaction", "commit" | "rollback") => (
-            format!("fn {name}(self) -> Result<(), str>").into(),
-            "Finishes the database transaction.",
-        ),
-        ("Tensor<T>", "shape") => (
-            "fn shape(self) -> [i64]".into(),
-            "Returns the tensor dimensions.",
-        ),
-        ("Tensor<T>", "device_type" | "device_id") => (
-            format!("fn {name}(self) -> i64").into(),
-            "Returns the tensor's device type or device identifier.",
-        ),
-        ("Tensor<T>", "to_list") => (
-            "fn to_list(self) -> Result<[T], str>".into(),
-            "Copies tensor values into a host list.",
-        ),
-        ("Tensor<T>", "to_cpu") => (
-            "fn to_cpu(self) -> Result<Tensor<T>, str>".into(),
-            "Moves or copies the tensor to CPU storage.",
-        ),
-        ("Tensor<T>", "to_cuda") => (
-            "fn to_cuda(self, ordinal: i64) -> Result<Tensor<T>, str>".into(),
-            "Moves or copies the tensor to the selected CUDA device.",
-        ),
-        ("Tensor<T>", "to_dlpack") => (
-            "fn to_dlpack(self) -> Result<py.Object, PyError>".into(),
-            "Exports the tensor as a DLPack object.",
-        ),
-        ("Tensor<T>", "add" | "matmul") => (
-            format!("fn {name}(self, rhs: Tensor<T>) -> Result<Tensor<T>, str>").into(),
-            "Performs an elementwise or matrix operation on compatible tensors.",
-        ),
         _ => return None,
-    };
-    Some((sig.into_owned(), desc))
+    })
 }
 
 fn declared_member_at(

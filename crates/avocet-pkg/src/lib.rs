@@ -998,6 +998,16 @@ impl Manifest {
         {
             return Err("[package] section is missing required field `name`".to_string());
         }
+        // `use std.fs` always means the library of the toolchain.
+        let names = manifest.package.iter().map(|pkg| &pkg.name);
+        if let Some(name) = names
+            .chain(manifest.dependencies.keys())
+            .find(|name| name.split('.').next() == Some("std"))
+        {
+            return Err(format!(
+                "package name '{name}' is reserved for the standard library"
+            ));
+        }
         if let Some(pkg) = &manifest.package {
             for module in &pkg.exports {
                 if !valid_module_path(module) {
@@ -2938,6 +2948,25 @@ impl Sha256 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_cannot_take_the_name_of_the_standard_library() {
+        for manifest in [
+            "[package]\nname = \"std\"\n",
+            "[package]\nname = \"std.fs\"\n",
+            "[package]\nname = \"app\"\n\n[dependencies]\nstd = { path = \"../std\" }\n",
+            "[package]\nname = \"app\"\n\n[dependencies.std]\npath = \"../std\"\n",
+        ] {
+            let error = Manifest::parse(manifest).unwrap_err();
+            assert!(
+                error.contains("is reserved for the standard library"),
+                "{manifest}: {error}"
+            );
+        }
+        for name in ["standard", "std-extra", "my_std"] {
+            Manifest::parse(&format!("[package]\nname = \"{name}\"\n")).unwrap();
+        }
+    }
 
     #[test]
     fn recovery_journal_restores_manifest_and_lock_after_interruption() {

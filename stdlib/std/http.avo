@@ -1,3 +1,9 @@
+/// A running HTTP or HTTPS server. The last reference stops it.
+pub extern struct Server {}
+
+/// A request that a `Server` accepted and that takes one response.
+pub extern struct Request {}
+
 /// Fetches `url` with GET and returns its UTF-8 body only for a 2xx status.
 /// Requires an absolute `http://` or `https://` URL; network and decoding failures return `Err`.
 /// Each request opens a connection, follows no redirects, and is subject to the 8 MiB body limit.
@@ -14,7 +20,13 @@ pub extern async fn request(method: str, url: str, body: str) -> Result<(i64, st
 /// Sends a UTF-8 request with optional custom TLS roots or plaintext HTTP/2 prior knowledge.
 /// Pass an empty `ca_file` to use platform roots; `http2_prior_knowledge` selects cleartext HTTP/2.
 /// Returns status and UTF-8 response body, including for non-2xx statuses.
-pub extern async fn request_with_options(method: str, url: str, body: str, ca_file: str, http2_prior_knowledge: bool) -> Result<(i64, str), str>
+pub extern async fn request_with_options(
+    method: str,
+    url: str,
+    body: str,
+    ca_file: str,
+    http2_prior_knowledge: bool,
+) -> Result<(i64, str), str>
 
 /// Starts an HTTP server at `host:port`; port `0` requests an available ephemeral port.
 /// The server accepts HTTP/1.1 and HTTP/2 connections; failures return `Err`.
@@ -50,16 +62,33 @@ pub extern fn respond(request: Request, status: i64, body: str) -> Result<(), st
 
 /// Sends one final UTF-8 response with the supplied non-empty `Content-Type` value.
 /// Status and body rules match `respond`; invalid header values return `Err`.
-pub extern fn respond_with_content_type(request: Request, status: i64, content_type: str, body: str) -> Result<(), str>
+pub extern fn respond_with_content_type(
+    request: Request,
+    status: i64,
+    content_type: str,
+    body: str,
+) -> Result<(), str>
 
 /// Sends a request with UTF-8 header pairs and an arbitrary byte body.
 /// Returns status, response headers, and raw response bytes, including for non-2xx status codes.
 /// Each request opens a connection, does not follow redirects, and has an 8 MiB body limit.
-pub extern async fn request_bytes(method: str, url: str, headers: [(str, str)], body: [u8]) -> Result<(i64, [(str, str)], [u8]), str>
+pub extern async fn request_bytes(
+    method: str,
+    url: str,
+    headers: [(str, str)],
+    body: [u8],
+) -> Result<(i64, [(str, str)], [u8]), str>
 
 /// Byte-request variant with optional custom TLS roots or plaintext HTTP/2 prior knowledge.
 /// Empty `ca_file` uses platform roots; the boolean enables cleartext HTTP/2 when true.
-pub extern async fn request_bytes_with_options(method: str, url: str, headers: [(str, str)], body: [u8], ca_file: str, http2_prior_knowledge: bool) -> Result<(i64, [(str, str)], [u8]), str>
+pub extern async fn request_bytes_with_options(
+    method: str,
+    url: str,
+    headers: [(str, str)],
+    body: [u8],
+    ca_file: str,
+    http2_prior_knowledge: bool,
+) -> Result<(i64, [(str, str)], [u8]), str>
 
 /// Returns the request's unmodified body bytes, suitable for binary payloads.
 pub extern fn body_bytes(request: Request) -> [u8]
@@ -71,4 +100,9 @@ pub extern fn headers(request: Request) -> Result<[(str, str)], str>
 /// Sends one response with byte headers and a raw body; omitted content type defaults to octet-stream.
 /// Status must be 200–599, no response may follow, and 204, 205, and 304 require an empty body.
 /// Invalid or transport-managed headers are rejected with `Err`.
-pub extern fn respond_bytes(request: Request, status: i64, headers: [(str, str)], body: [u8]) -> Result<(), str>
+pub extern fn respond_bytes(
+    request: Request,
+    status: i64,
+    headers: [(str, str)],
+    body: [u8],
+) -> Result<(), str>

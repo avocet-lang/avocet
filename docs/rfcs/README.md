@@ -29,7 +29,7 @@
 | [RFC-0023](0023-pool-id-identity-stability-and-generation-exhaustion.md) | Pool/Id identity 안정성과 generation 소진 정책 | Accepted | complete | 0.1.6 | [ADR-0004](../adr/0004-pool-identity.md) · [설계](../design/memory/pool-and-handle.md) |
 | [RFC-0024](0024-package-resolution-and-update.md) | 패키지 의존성 해석과 업데이트 정책 | Accepted | partial | 0.1.8 | [패키지 관리자 설계](../design/tooling/package-manager.md) |
 | [RFC-0025](0025-unified-value-storage-and-release.md) | 네이티브 값의 저장과 해제 분류 단일화 | Accepted | complete | 0.1.6 | [ADR-0025](../adr/0025-unified-value-storage-and-release.md) · [설계](../design/memory/release-plan.md) |
-| [RFC-0026](0026-avocet-stdlib-and-builtin-bindings.md) | Avocet 표준 라이브러리와 내장 구현 연결 | Draft | not-started | 0.1.9 | 없음 |
+| [RFC-0026](0026-avocet-stdlib-and-builtin-bindings.md) | Avocet 표준 라이브러리와 내장 구현 연결 | Accepted | partial | 0.1.9 | [ADR-0036](../adr/0036-stdlib-declarations-as-source.md) · [설계](../design/stdlib/declarations-and-bindings.md) |
 | [RFC-0027](0027-pool64.md) | Compact Pool과 `Pool64<T>` 도입 | Draft | not-started | 미정 | 없음 |
 | [RFC-0028](0028-struct-field-visibility.md) | 구조체 필드의 공개 범위 | Accepted | verified | 0.1.8 | [ADR-0031](../adr/0031-struct-field-visibility.md) · [설계](../design/frontend/struct-field-visibility.md) |
 | [RFC-0029](0029-native-build-support.md) | 패키지의 C 소스 빌드 | Accepted | partial | 0.1.8 | [ADR-0027](../adr/0027-declarative-native-builds.md) · [ADR-0035](../adr/0035-cpp-in-native-builds.md) · [설계](../design/tooling/native-build.md) |
@@ -48,6 +48,7 @@
 | RFC-0013 | WASM의 `sort_by` 지원, 취소되는 비교자의 메모리 검증, 전체 릴리스 비교 | [설계](../design/mir/sort-merge-element-moves.md#implementation-status) |
 | RFC-0022 | `avocet run`과 네이티브·WASM 실행 파일의 수치 트랩 메시지에 소스 위치 표시 | [hotfix](../hotfix/2026-12-30-numeric-trap-source-location.md) |
 | RFC-0024 | SSH와 TLS 검증, LSP와 MCP의 잠금 원인 진단, Windows CI 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#status) |
+| RFC-0026 | Avocet 본문 컴파일(2단계)과 기존 함수의 이전(3단계). 따로 승인한다 | [설계](../design/stdlib/declarations-and-bindings.md#implementation-status) |
 | RFC-0029 | 2·3단계의 정적 라이브러리와 macOS는 일정 없음 | [설계](../design/tooling/native-build.md#implementation-status) |
 | RFC-0032 | macOS 확인, `todo`에서 C 소스를 빌드한 뒤의 스냅샷 확인 | [0.1.8 일정](../roadmap/schedule-0.1.8.md#018-w14--태그-기반-git-의존성-pkg-11) |
 

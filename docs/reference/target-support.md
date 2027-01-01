@@ -69,11 +69,14 @@ Map 밖의 값 저장도 같은 방식의 행렬로 검증한다([`memory_storag
 
 | 모듈 | 네이티브 | WASI |
 | --- | :---: | :---: |
-| `std.fs`, `std.path`, `std.time`, `std.url`, `std.mime` | ● | ● |
-| `std.io.read_line` | ● | ● |
+| `std.fs`, `std.path`, `std.time`, `std.url`, `std.mime`, `std.math` | ● | ● |
+| `std.io`의 `read_line`, `print`, `println` | ● | ● |
+| `std.io`의 `eprint`, `eprintln` | ● | — |
 | 비동기 파일 I/O | ● | — |
 | `std.net`, `std.http`, `std.process`, `std.env` | ● | — |
-| JSON, DB | ● | — |
+| `std.json`, `std.db`, `std.par`, `std.tensor` | ● | — |
+
+함수마다의 지원 여부는 [연결 표](../../crates/avocet-hir/src/stdlib/bindings.rs)에 있고 `cargo xtask std verify-bindings`가 구현과 비교한다.
 
 WASM 열은 0.1.1 이후 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 검증한 결과다. 소스 위치를 찾을 수 있는 미지원 하강과 WIT 컴포넌트 ABI가 실을 수 없는 공개 시그니처 타입은 `build --target=wasm32-wasip2`와 `check --target wasm32-wasip2` 모두 소스 위치와 함께 `E4017`(human·AI-JSON)로 보고한다. WIT 공개 이름 충돌은 두 명령에서 `E4027`로 진단한다([WASM 설계](../design/codegen/wasm.md#interfaces-and-contracts)). 소스 위치가 없는 내부 오류와 도구 실패는 별도 오류로 남는다. `--target`을 생략한 `check`는 호스트 네이티브 타깃을 검사한다.
 

@@ -30,7 +30,7 @@ pub mod wasm_emit;
 pub mod wasm_link;
 pub mod wasm_lower;
 mod wasm_runtime;
-mod wasm_system;
+pub mod wasm_system;
 pub mod wit;
 
 pub use contract_opt::{ContractOptStats, RangeEnv, SymTerm, run_contract_range_opt_pass};
@@ -274,10 +274,9 @@ fn lower_and_emit_wasm_module(
     options: &MlirLowerOptions,
     export_interface: bool,
 ) -> Result<WasmLoweredArtifacts, WasmError> {
-    if let Some(what) = wasm_unsupported_std_use(program) {
-        return Err(WasmError::Lowering(format!(
-            "{what} is not available on wasm32-wasip2 yet"
-        )));
+    let unsupported = wasm_unsupported_std_uses(program);
+    if !unsupported.is_empty() {
+        return Err(WasmError::Lowering(unsupported.join("\n")));
     }
     let mut no_exports;
     let interface_program = if export_interface {
@@ -550,49 +549,37 @@ pub fn emit_gpu_kernels(
     })
 }
 
-/// The first use of a native-only system module.
-fn wasm_unsupported_std_use(program: &MirProgram) -> Option<String> {
-    const MODULES: &[&str] = &[
-        "std.env.",
-        "std.io.",
-        "std.process.",
-        "std.json.",
-        "std.net.",
-        "std.http.",
-        "std.db.",
-        "std.tensor.",
-    ];
-    let fns = program.concrete_functions();
-    for f in fns {
-        let cfg = &f.cfg;
-        for bb in &cfg.blocks {
-            for inst in &bb.insts {
-                if let avocet_mir::MirInst::Assign {
-                    rvalue: avocet_mir::MirRvalue::Call { callee, .. },
-                    ..
-                }
-                | avocet_mir::MirInst::Eval {
-                    rvalue: avocet_mir::MirRvalue::Call { callee, .. },
-                    ..
-                } = inst
-                    && (MODULES.iter().any(|m| callee.starts_with(m))
-                        || matches!(
-                            callee.as_str(),
-                            "std.fs.read_text_async" | "std.fs.write_text_async"
-                        ))
-                    && wasm_system::operation(callee).is_none()
-                {
-                    let callee = callee
-                        .split_once('$')
-                        .map_or(callee.as_str(), |(name, _)| name);
-                    return Some(format!(
-                        "'{}' (in '{}')",
-                        avocet_mir::source_callee(callee),
-                        f.sig.name
-                    ));
+/// A message for each function that uses the standard library where WASI has no implementation.
+fn wasm_unsupported_std_uses(program: &MirProgram) -> Vec<String> {
+    use avocet_mir::{MirInst, MirRvalue};
+
+    let mut messages = Vec::new();
+    for f in program.concrete_functions() {
+        let mut names = Vec::new();
+        for inst in f.cfg.blocks.iter().flat_map(|block| &block.insts) {
+            let (MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. }) = inst else {
+                continue;
+            };
+            let MirRvalue::Call { callee, .. } = rvalue else {
+                continue;
+            };
+            // A call of an intrinsic can carry its type after '$'.
+            let callee = callee.split('$').next().unwrap_or(callee);
+            if avocet_hir::stdlib::bindings::binding(callee).is_some_and(|b| !b.wasi) {
+                let name = format!("'{}'", avocet_mir::source_callee(callee));
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
         }
+        if !names.is_empty() {
+            messages.push(format!(
+                "{} (in '{}') {} not available on wasm32-wasip2 yet",
+                names.join(", "),
+                f.sig.name,
+                if names.len() == 1 { "is" } else { "are" }
+            ));
+        }
     }
-    None
+    messages
 }
