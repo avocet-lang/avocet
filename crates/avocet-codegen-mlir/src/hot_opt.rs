@@ -37,15 +37,35 @@ pub struct HotLoopOptStats {
 pub fn run_hot_loop_opt_pass(module: &mut MlirModule) -> HotLoopOptStats {
     let mut stats = HotLoopOptStats::default();
 
+    // 1. Fold constant integer ops inside every block (and nested `scf.for` / `scf.if` regions).
     for func in &mut module.functions {
-        // 1. Fold constant integer ops inside every block (and nested `scf.for` / `scf.if` regions).
         for bb in &mut func.blocks {
             let mut const_ints: HashMap<String, i64> = HashMap::new();
             fold_ops_in_slice(&mut bb.ops, &mut const_ints, &mut stats);
         }
+    }
 
-        // 2. Analyze function body characteristics for LLVM inlining & purity attributes.
-        let summary = analyze_func(func);
+    // 2a. Discover pure leaf contract-clause helpers (`$requires$*`, `$ensures$*`,
+    //     `$invariant$*`) that always inline cleanly without side effects, so callers such as
+    //     `sift_down` do not lose guarded-leaf `alwaysinline` after contract outlining.
+    let empty_clauses = HashMap::new();
+    let pure_contract_clauses: HashMap<String, usize> = module
+        .functions
+        .iter()
+        .filter(|func| !func.blocks.is_empty() && is_contract_clause_callee(&func.name))
+        .filter_map(|func| {
+            let summary = analyze_func(func, &empty_clauses);
+            (!summary.has_calls
+                && !summary.has_traps
+                && !summary.has_mem_writes
+                && summary.op_count <= MLIR_ALWAYSINLINE_MAX_OPS)
+                .then(|| (func.name.clone(), summary.op_count))
+        })
+        .collect();
+
+    // 2b. Analyze function body characteristics for LLVM inlining & purity attributes.
+    for func in &mut module.functions {
+        let summary = analyze_func(func, &pure_contract_clauses);
         stats.nsw_loop_ivs += summary.scf_for_count;
 
         if func.name != "main" {
@@ -84,6 +104,13 @@ pub fn run_hot_loop_opt_pass(module: &mut MlirModule) -> HotLoopOptStats {
     stats
 }
 
+fn is_contract_clause_callee(callee: &str) -> bool {
+    let short = callee.rsplit("::").next().unwrap_or(callee);
+    short.starts_with("$requires$")
+        || short.starts_with("$ensures$")
+        || short.starts_with("$invariant$")
+}
+
 struct FuncSummary {
     op_count: usize,
     scf_for_count: usize,
@@ -92,7 +119,7 @@ struct FuncSummary {
     has_mem_writes: bool,
 }
 
-fn analyze_func(func: &MlirFunc) -> FuncSummary {
+fn analyze_func(func: &MlirFunc, pure_contract_clauses: &HashMap<String, usize>) -> FuncSummary {
     let mut summary = FuncSummary {
         op_count: 0,
         scf_for_count: 0,
@@ -101,22 +128,37 @@ fn analyze_func(func: &MlirFunc) -> FuncSummary {
         has_mem_writes: false,
     };
     for bb in &func.blocks {
-        analyze_ops(&bb.ops, &mut summary);
+        analyze_ops(&bb.ops, &func.name, pure_contract_clauses, &mut summary);
     }
     summary
 }
 
-fn analyze_ops(ops: &[MlirOp], summary: &mut FuncSummary) {
+fn analyze_ops(
+    ops: &[MlirOp],
+    self_name: &str,
+    pure_contract_clauses: &HashMap<String, usize>,
+    summary: &mut FuncSummary,
+) {
     for op in ops {
         summary.op_count += 1;
         match op {
-            MlirOp::FuncCall { .. }
-            | MlirOp::AvocetTaskScope { .. }
-            | MlirOp::AvocetTaskSpawn { .. } => {
+            MlirOp::FuncCall { callee, .. } => {
+                if callee != self_name
+                    && let Some(&clause_ops) = pure_contract_clauses.get(callee)
+                {
+                    summary.op_count += clause_ops;
+                } else {
+                    summary.has_calls = true;
+                    summary.has_mem_writes = true;
+                }
+            }
+            MlirOp::AvocetTaskScope { .. } | MlirOp::AvocetTaskSpawn { .. } => {
                 summary.has_calls = true;
                 summary.has_mem_writes = true;
             }
-            MlirOp::AvocetAssert { .. } | MlirOp::AvocetBoundsCheck { .. } => {
+            MlirOp::AvocetAssert { .. }
+            | MlirOp::AvocetAssume { .. }
+            | MlirOp::AvocetBoundsCheck { .. } => {
                 summary.has_traps = true;
             }
             MlirOp::AvocetGeneric { op_name, .. } => {
@@ -150,12 +192,12 @@ fn analyze_ops(ops: &[MlirOp], summary: &mut FuncSummary) {
             MlirOp::ScfIf {
                 then_ops, else_ops, ..
             } => {
-                analyze_ops(then_ops, summary);
-                analyze_ops(else_ops, summary);
+                analyze_ops(then_ops, self_name, pure_contract_clauses, summary);
+                analyze_ops(else_ops, self_name, pure_contract_clauses, summary);
             }
             MlirOp::ScfFor { body_ops, .. } => {
                 summary.scf_for_count += 1;
-                analyze_ops(body_ops, summary);
+                analyze_ops(body_ops, self_name, pure_contract_clauses, summary);
             }
             _ => {}
         }

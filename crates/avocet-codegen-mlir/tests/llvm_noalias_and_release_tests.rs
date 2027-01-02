@@ -702,3 +702,146 @@ pub fn bump_node(node: TreeNode, delta: i64) -> TreeNode {
         "switch_reuse token validity branch should carry !prof !9010:\n{ir}"
     );
 }
+
+/// Helper that compiles Avocet source through the real executable native LLVM Release path
+/// (`prepare_native_release` + `native_release_ir`).
+fn compile_native_release_ir(name: &str, code: &str) -> String {
+    let sf = SourceFile::new(name, code.to_string());
+    let ast = avocet_parser::parse(&sf);
+    assert!(ast.diagnostics.is_empty(), "parse: {:?}", ast.diagnostics);
+    let hir = avocet_hir::lower_and_check(&sf, &ast.program);
+    assert!(hir.diagnostics.is_empty(), "hir: {:?}", hir.diagnostics);
+    let mir = avocet_mir::lower_and_check(&sf, &hir.program);
+    assert!(mir.diagnostics.is_empty(), "mir: {:?}", mir.diagnostics);
+    let opts = MlirLowerOptions {
+        module_name: name.trim_end_matches(".avo").to_string(),
+        include_tests: false,
+    };
+    let release = prepare_native_release(&mir.program, &opts)
+        .unwrap_or_else(|e| panic!("prepare_native_release failed: {e}"));
+    let ir =
+        native_release_ir(&release).unwrap_or_else(|e| panic!("native_release_ir failed: {e}"));
+    verify_llvm_ir(&ir).unwrap_or_else(|e| panic!("verify_llvm_ir failed: {e}\n{ir}"));
+    ir
+}
+
+/// `sort_bench` optimizations:
+/// 1. Pure contract-clause calls (`$requires$*`) do not block guarded-leaf `alwaysinline` on `sift_down`.
+/// 2. Sound CFG range facts eliminate all 8 bounds checks inside `sift_down`; remaining bounds
+///    traps carry `cold`, `unreachable`, and `!prof !9011`.
+/// 3. Fresh unaliased local lists elide redundant `make_unique` (`avocet_cow_list`) and
+///    preallocate capacity for counted `while i < n` push loops.
+#[test]
+fn sort_bench_inlines_sift_down_elides_proven_bounds_and_preallocates_list() {
+    let code = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/benchmarks/cpu/sort_bench.avo"),
+    )
+    .expect("read tests/benchmarks/cpu/sort_bench.avo");
+    let ir = compile_native_release_ir("sort_bench.avo", &code);
+
+    let sift_start = ir
+        .find("define internal void @avocet_native_sift_down(")
+        .expect("sift_down definition");
+    let sift_end = ir[sift_start..]
+        .find("\n}\n")
+        .map(|off| sift_start + off + 3)
+        .expect("sift_down end");
+    let sift_ir = &ir[sift_start..sift_end];
+    let sift_header = sift_ir.lines().next().unwrap_or_default();
+    assert!(
+        sift_header.contains(" alwaysinline"),
+        "sift_down should retain alwaysinline despite $requires$ clause calls:\n{sift_header}"
+    );
+    assert!(
+        !sift_ir.contains("avocet_trap_list_bounds"),
+        "all 8 bounds checks in sift_down should be proven in bounds:\n{sift_ir}"
+    );
+    assert!(
+        ir.contains("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn cold"),
+        "avocet_trap_list_bounds should be declared noreturn cold:\n{ir}"
+    );
+    assert!(
+        ir.contains("!9011 = !{!\"branch_weights\", i32 1, i32 2000}"),
+        "module should emit unlikely branch_weights !9011 for remaining bounds traps:\n{ir}"
+    );
+
+    let main_start = ir
+        .find("define internal void @avocet_native_main(")
+        .expect("main definition");
+    let main_end = ir[main_start..]
+        .find("\n}\n")
+        .map(|off| main_start + off + 3)
+        .expect("main end");
+    let main_ir = &ir[main_start..main_end];
+    assert!(
+        main_ir.contains("call ptr @avocet_list_new(i64 400000)"),
+        "counted push loop should preallocate capacity 400000:\n{main_ir}"
+    );
+    assert!(
+        !main_ir.contains("avocet_cow_list"),
+        "fresh unaliased list in main should elide redundant make_unique COW checks:\n{main_ir}"
+    );
+}
+
+/// Soundness checks for `bounds_flow`:
+/// - Reassigning an index slot or mutating list length must invalidate prior range facts and
+///   retain `avocet_trap_list_bounds`.
+/// - Sharing a list via another binding must retain `avocet_cow_list` before `push`.
+#[test]
+fn bounds_flow_preserves_checks_after_reassignment_list_resize_and_aliasing() {
+    let code = r#"
+pub fn reassigned_index(xs: [i64], start: i64) -> i64
+    requires start >= 0
+    requires start < xs.len
+{
+    let mut i = start
+    i = i + 1
+    return xs[i]
+}
+
+pub fn resized_list(xs: mut [i64], i: i64) -> i64
+    requires i >= 0
+    requires i < xs.len
+{
+    let _ = xs.pop()
+    return xs[i]
+}
+
+pub fn shared_push() -> i64 {
+    let mut a: [i64] = []
+    a.push(1)
+    let b = a
+    a.push(2)
+    return a.len + b.len
+}
+"#;
+    let ir = compile_native_release_ir("bounds_flow_soundness.avo", code);
+
+    let extract_fn = |name: &str| {
+        let start = ir
+            .find(&format!("@avocet_native_{name}("))
+            .unwrap_or_else(|| panic!("missing {name} in:\n{ir}"));
+        let end = ir[start..]
+            .find("\n}\n")
+            .map(|off| start + off + 3)
+            .expect("fn end");
+        &ir[start..end]
+    };
+
+    assert!(
+        extract_fn("reassigned_index").contains("avocet_trap_list_bounds"),
+        "reassigned index must keep bounds check:\n{}",
+        extract_fn("reassigned_index")
+    );
+    assert!(
+        extract_fn("resized_list").contains("avocet_trap_list_bounds"),
+        "resized list must keep bounds check:\n{}",
+        extract_fn("resized_list")
+    );
+    assert!(
+        extract_fn("shared_push").contains("avocet_cow_list"),
+        "aliased list must keep make_unique COW check before push:\n{}",
+        extract_fn("shared_push")
+    );
+}

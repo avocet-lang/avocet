@@ -1282,6 +1282,11 @@ const LIKELY_BRANCH_PROF: &str = ", !prof !9010";
 /// Branch-weight metadata node named by [`LIKELY_BRANCH_PROF`], emitted once by a module
 /// that references it.
 const LIKELY_BRANCH_PROF_NODE: &str = "!9010 = !{!\"branch_weights\", i32 2000, i32 1}\n";
+/// Branch-weight metadata marking the first target as cold (used for bounds-check traps).
+const UNLIKELY_BRANCH_PROF: &str = ", !prof !9011";
+/// Branch-weight metadata node named by [`UNLIKELY_BRANCH_PROF`], emitted once by a module
+/// that references it.
+const UNLIKELY_BRANCH_PROF_NODE: &str = "!9011 = !{!\"branch_weights\", i32 1, i32 2000}\n";
 /// Common LLVM declaration for the cold `noreturn` AOT trap runtime entry point.
 const DECL_AOT_TRAP: &str = "declare void @avocet_aot_trap(i64) noreturn cold";
 
@@ -1317,13 +1322,17 @@ pub(crate) fn emit_llvm_module(
     full.push_str(&body);
     let has_tbaa = body.contains(LIST_HEADER_TBAA) || body.contains(LIST_ELEM_TBAA);
     let has_prof = body.contains(LIKELY_BRANCH_PROF);
-    if has_tbaa || has_prof {
+    let has_unlikely_prof = body.contains(UNLIKELY_BRANCH_PROF);
+    if has_tbaa || has_prof || has_unlikely_prof {
         full.push('\n');
         if has_tbaa {
             full.push_str(LIST_TBAA_NODES);
         }
         if has_prof {
             full.push_str(LIKELY_BRANCH_PROF_NODE);
+        }
+        if has_unlikely_prof {
+            full.push_str(UNLIKELY_BRANCH_PROF_NODE);
         }
     }
     (full, emitter.assume_count, emitter.bounds_trap_count)
@@ -3071,11 +3080,26 @@ impl LlvmIrEmitter {
                     let else_lbl = format!("if_else_{id}");
                     let end_lbl = format!("if_end_{id}");
                     if else_ops.is_empty() {
-                        let _ = writeln!(out, "  br i1 {c}, label %{then_lbl}, label %{end_lbl}");
+                        let then_traps = then_ops.last().is_some_and(|op| {
+                            matches!(
+                                op,
+                                MlirOp::AvocetGeneric { op_name, .. }
+                                    if op_name == "avocet.bounds_trap" || op_name == "avocet.trap"
+                            )
+                        });
+                        let prof = if then_traps { UNLIKELY_BRANCH_PROF } else { "" };
+                        let _ = writeln!(
+                            out,
+                            "  br i1 {c}, label %{then_lbl}, label %{end_lbl}{prof}"
+                        );
                         let _ = writeln!(out, "{then_lbl}:");
                         let mut tl = then_lbl;
                         self.emit_ops(out, then_ops, &mut tl, remap);
-                        let _ = writeln!(out, "  br label %{end_lbl}");
+                        if then_traps {
+                            let _ = writeln!(out, "  unreachable");
+                        } else {
+                            let _ = writeln!(out, "  br label %{end_lbl}");
+                        }
                     } else {
                         let _ = writeln!(out, "  br i1 {c}, label %{then_lbl}, label %{else_lbl}");
                         let _ = writeln!(out, "{then_lbl}:");
@@ -7597,7 +7621,7 @@ entry:
     fn list_bounds_trap_call(&mut self, index: &str, len: &str, line: i64, col: i64) -> String {
         if let Some((pre, cs32)) = self.materialize_call_site_i32() {
             self.decls.insert(
-                "declare void @avocet_trap_list_bounds_with_call_site(i64, i64, i32, i32, ptr, i64, i32) noreturn"
+                "declare void @avocet_trap_list_bounds_with_call_site(i64, i64, i32, i32, ptr, i64, i32) noreturn cold"
                     .into(),
             );
             let (file_gv, file_len) = self.call_site_file_global();
@@ -7605,8 +7629,9 @@ entry:
                 "{pre}call void @avocet_trap_list_bounds_with_call_site(i64 {index}, i64 {len}, i32 {line}, i32 {col}, ptr {file_gv}, i64 {file_len}, i32 {cs32})"
             );
         }
-        self.decls
-            .insert("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into());
+        self.decls.insert(
+            "declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn cold".into(),
+        );
         format!("call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})")
     }
 
@@ -8006,7 +8031,7 @@ entry:
         let fail = format!("assert_fail_{id}");
         let _ = writeln!(
             out,
-            "  br i1 {c}, label %{ok}, label %{fail}\n{fail}:\n  {trap}\n  unreachable\n{ok}:"
+            "  br i1 {c}, label %{ok}, label %{fail}{LIKELY_BRANCH_PROF}\n{fail}:\n  {trap}\n  unreachable\n{ok}:"
         );
         *cur_label = ok;
     }
@@ -8186,17 +8211,15 @@ entry:
         } else {
             requested_stride
         };
+        let initial_cap = generic_int_attr(attrs, "initial_capacity").max(0) as usize;
+        let cap = operands.len().max(initial_cap);
         if elem_size == 8 && stride == 8 && operands.iter().all(|(_, ty)| *ty == MlirType::I64) {
             self.decls
                 .insert("declare ptr @avocet_list_new(i64)".into());
             self.decls
                 .insert("declare void @avocet_list_push(ptr, i64)".into());
             let list = format_llvm_val(result);
-            let _ = writeln!(
-                out,
-                "  {list} = call ptr @avocet_list_new(i64 {})",
-                operands.len()
-            );
+            let _ = writeln!(out, "  {list} = call ptr @avocet_list_new(i64 {cap})");
             for (operand, _) in operands {
                 let value = self.resolve_val(operand, remap);
                 let _ = writeln!(
@@ -8213,8 +8236,7 @@ entry:
         let list = format_llvm_val(result);
         let _ = writeln!(
             out,
-            "  {list} = call ptr @avocet_list_new_layout(i64 {}, i64 {stride})",
-            operands.len()
+            "  {list} = call ptr @avocet_list_new_layout(i64 {cap}, i64 {stride})"
         );
         for (operand, ty) in operands {
             let value = self.resolve_val(operand, remap);
@@ -8285,7 +8307,7 @@ entry:
         let stride = std::mem::size_of::<i64>();
         let _ = writeln!(
             out,
-            "  {nonnull} = icmp ne ptr {list}, null\n  br i1 {nonnull}, label %{check}, label %{done}\n{check}:\n  {len_ptr} = getelementptr i8, ptr {list}, i64 {len_offset}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {cap_ptr} = getelementptr i8, ptr {list}, i64 {cap_offset}\n  {cap} = load i64, ptr {cap_ptr}, align 8{LIST_HEADER_TBAA}\n  {has_room} = icmp ult i64 {len}, {cap}\n  br i1 {has_room}, label %{fast}, label %{grow}\n{fast}:"
+            "  {nonnull} = icmp ne ptr {list}, null\n  br i1 {nonnull}, label %{check}, label %{done}{LIKELY_BRANCH_PROF}\n{check}:\n  {len_ptr} = getelementptr i8, ptr {list}, i64 {len_offset}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {cap_ptr} = getelementptr i8, ptr {list}, i64 {cap_offset}\n  {cap} = load i64, ptr {cap_ptr}, align 8{LIST_HEADER_TBAA}\n  {has_room} = icmp ult i64 {len}, {cap}\n  br i1 {has_room}, label %{fast}, label %{grow}{LIKELY_BRANCH_PROF}\n{fast}:"
         );
         let data_ptr = self.fresh("push_data_ptr");
         let data = self.fresh("push_data");
