@@ -265,6 +265,26 @@ impl TrapEntry {
             _ => None,
         }
     }
+
+    /// Source span of any trap in its defining module (`None` only for `ListBounds`, whose
+    /// line/col arrive as direct call arguments).
+    fn source_span(&self) -> Option<ByteSpan> {
+        match self {
+            Self::Precondition { contract_span, .. }
+            | Self::Postcondition { contract_span, .. } => Some(contract_span.span),
+            Self::BuiltinPrecondition { span, .. }
+            | Self::BuiltinPostcondition { span, .. }
+            | Self::DivisionByZero { span }
+            | Self::CallbackReleased { span }
+            | Self::IntegerOverflow { span, .. }
+            | Self::InvalidShiftCount { span, .. }
+            | Self::InvalidClampBounds { span, .. }
+            | Self::PoolIdentityExhausted { span, .. } => Some(*span),
+            Self::Assertion { assert_span, .. } => Some(*assert_span),
+            Self::Invariant { site_span, .. } => Some(*site_span),
+            Self::ListBounds => None,
+        }
+    }
 }
 
 /// The location of a contract clause. Its module is `None` when its source is not compiled.
@@ -340,11 +360,25 @@ impl TrapTable {
         self.traps.iter().map(TrapEntry::numeric_span)
     }
 
+    /// Source span of every trap registered in this table, indexed by trap number.
+    pub(crate) fn all_spans(&self) -> impl Iterator<Item = Option<ByteSpan>> {
+        self.traps.iter().map(TrapEntry::source_span)
+    }
+
     /// Whether `operand` is the [`Self::aot_operand`] of a numeric trap of this table.
     pub(crate) fn is_numeric_operand(&self, operand: i64) -> bool {
         let id = operand as u32;
         let trap = self.traps.get(id as usize);
         trap.and_then(TrapEntry::numeric_span).is_some() && self.aot_operand(id) == operand
+    }
+
+    /// Whether `operand` is the [`Self::aot_operand`] of a `Precondition` trap of this table.
+    pub(crate) fn is_precondition_operand(&self, operand: i64) -> bool {
+        let id = operand as u32;
+        matches!(
+            self.traps.get(id as usize),
+            Some(TrapEntry::Precondition { .. } | TrapEntry::BuiltinPrecondition { .. })
+        ) && self.aot_operand(id) == operand
     }
 
     pub(crate) fn for_project(module_names: Vec<String>) -> Self {

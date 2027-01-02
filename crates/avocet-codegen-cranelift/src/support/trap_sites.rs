@@ -97,6 +97,129 @@ fn all_trap_calls(func: &Function, rt_funcs: &RtFuncs) -> Vec<(Inst, Value)> {
         .collect()
 }
 
+/// Emits the read-only `TrapSite` table and source file-name blob for `source`, and rewrites
+/// matching AOT `avocet_aot_trap` calls in a `$call_site`-bearing function to
+/// `avocet_aot_trap_with_call_site(operand, sites, file_ptr, file_len, call_site)`.
+///
+/// Only the calls selected by `include` are rewritten; `#445` wires precondition traps first
+/// and `#446` extends this to every trap kind and `list_bounds`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attach_aot_call_site_traps<M: Module>(
+    module: &mut M,
+    func: &mut Function,
+    call_site: Option<JitCallSiteSource>,
+    rt_funcs: &RtFuncs,
+    traps: &TrapTable,
+    source: &BodySource,
+    ptr_ty: Type,
+    preconditions_only: bool,
+) -> Result<(), String> {
+    let Some(call_site_src) = call_site else {
+        return Ok(());
+    };
+    let calls: Vec<(Inst, Value)> = all_trap_calls(func, rt_funcs)
+        .into_iter()
+        .filter(|(_, operand)| {
+            if !preconditions_only {
+                return true;
+            }
+            let ValueDef::Result(def, _) = func.dfg.value_def(func.dfg.resolve_aliases(*operand))
+            else {
+                return false;
+            };
+            let InstructionData::UnaryImm {
+                opcode: Opcode::Iconst,
+                imm,
+            } = func.dfg.insts[def]
+            else {
+                return false;
+            };
+            traps.is_precondition_operand(imm.bits())
+        })
+        .collect();
+    if calls.is_empty() {
+        return Ok(());
+    }
+
+    let mut table = Vec::new();
+    for span in traps.all_spans() {
+        let (line, col) = span.map_or((0, 0), |span| source.site(span));
+        for number in [line, col] {
+            let bytes = match module.isa().endianness() {
+                cranelift_codegen::ir::Endianness::Little => number.to_le_bytes(),
+                cranelift_codegen::ir::Endianness::Big => number.to_be_bytes(),
+            };
+            table.extend_from_slice(&bytes);
+        }
+    }
+    let sites_gv = if table.is_empty() {
+        None
+    } else {
+        let mut data = DataDescription::new();
+        data.define(table.into_boxed_slice());
+        data.set_align(align_of::<avocet_rt::aot::TrapSite>() as u64);
+        let id = module
+            .declare_anonymous_data(false, false)
+            .map_err(|e| format!("failed to declare std trap positions: {e}"))?;
+        module
+            .define_data(id, &data)
+            .map_err(|e| format!("failed to define std trap positions: {e}"))?;
+        Some(module.declare_data_in_func(id, func))
+    };
+
+    let file_name = source.file_name().unwrap_or("");
+    let file_gv = if file_name.is_empty() {
+        None
+    } else {
+        let mut data = DataDescription::new();
+        data.define(file_name.as_bytes().to_vec().into_boxed_slice());
+        data.set_align(1);
+        let id = module
+            .declare_anonymous_data(false, false)
+            .map_err(|e| format!("failed to declare std trap file name: {e}"))?;
+        module
+            .define_data(id, &data)
+            .map_err(|e| format!("failed to define std trap file name: {e}"))?;
+        Some(module.declare_data_in_func(id, func))
+    };
+    let file_len = file_name.len() as i64;
+
+    let trap_fn = rt_funcs
+        .trap_with_call_site
+        .ok_or("AOT call-site traps require avocet_aot_trap_with_call_site")?;
+    let trap_fn = module.declare_func_in_func(trap_fn, func);
+    let entry = func
+        .layout
+        .entry_block()
+        .ok_or("function has no entry block")?;
+
+    for (call, operand) in calls {
+        let mut pos = FuncCursor::new(func).at_inst(call);
+        let sites_ptr = match sites_gv {
+            Some(gv) => pos.ins().symbol_value(ptr_ty, gv),
+            None => pos.ins().iconst(ptr_ty, 0),
+        };
+        let file_ptr = match file_gv {
+            Some(gv) => pos.ins().symbol_value(ptr_ty, gv),
+            None => pos.ins().iconst(ptr_ty, 0),
+        };
+        let file_len_val = pos.ins().iconst(ptr_ty, file_len);
+        let raw_site = match call_site_src {
+            JitCallSiteSource::Param(param_idx) => pos.func.dfg.block_params(entry)[param_idx],
+            JitCallSiteSource::AsyncFrameOffset(offset) => {
+                let frame = pos.func.dfg.block_params(entry)[0];
+                pos.ins().load(types::I64, MemFlags::new(), frame, offset)
+            }
+        };
+        let site32 = pos.ins().ireduce(types::I32, raw_site);
+        pos.func.dfg.replace(call).call(
+            trap_fn,
+            &[operand, sites_ptr, file_ptr, file_len_val, site32],
+        );
+    }
+    Ok(())
+}
+
 /// Passes the positions of `traps` to the numeric trap calls of `func`, a body of `source`.
 pub(crate) fn attach_trap_sites<M: Module>(
     module: &mut M,

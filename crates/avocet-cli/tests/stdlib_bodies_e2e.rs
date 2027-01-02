@@ -395,3 +395,32 @@ fn check_dump_mir_shows_dot_f64_call_site_param_and_argument() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn aot_single_file_reports_std_precondition_call_site_and_std_location() {
+    let source = "use std.par\n\npub fn main() {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n";
+    let (dir, file) = backends::case("aot_std_precondition_location", source);
+    let bin = dir.join(if cfg!(windows) { "case.exe" } else { "case" });
+    let out = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .args(["build", "-o"])
+        .arg(&bin)
+        .arg(&file)
+        .output()
+        .unwrap();
+    let (_, build_text) = backends::text(&out);
+    assert!(out.status.success(), "avocet build failed:\n{build_text}");
+
+    let run = Command::new(&bin).output().unwrap();
+    let (_, run_text) = backends::text(&run);
+    assert!(!run.status.success(), "expected trap, got:\n{run_text}");
+    assert!(run_text.contains("E3012"), "{run_text}");
+    assert!(
+        run_text.contains("case.avo:4:13"),
+        "expected caller file:line:col in AOT trap output:\n{run_text}"
+    );
+    assert!(
+        run_text.contains("stdlib/std/par.avo:49:5"),
+        "expected std precondition file:line:col in AOT trap output:\n{run_text}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

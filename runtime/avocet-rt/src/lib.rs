@@ -47,9 +47,10 @@ pub use alloc::{
     header_ptr_mut, object_layout, reset_alloc_stats,
 };
 pub use aot::{
-    avocet_aot_has_trap, avocet_aot_print_bool, avocet_aot_print_f64, avocet_aot_print_i64,
-    avocet_aot_print_str, avocet_aot_set_call_site, avocet_aot_trap, avocet_aot_trap_at,
-    avocet_aot_trap_in, force_link,
+    CallSiteEntry, avocet_aot_has_trap, avocet_aot_print_bool, avocet_aot_print_f64,
+    avocet_aot_print_i64, avocet_aot_print_str, avocet_aot_set_call_site,
+    avocet_aot_set_call_site_table, avocet_aot_trap, avocet_aot_trap_at, avocet_aot_trap_in,
+    avocet_aot_trap_with_call_site, avocet_trap_list_bounds_with_call_site, force_link,
 };
 pub use arena::{
     ARENA_ALLOC, ARENA_CLONE, ARENA_EXHAUSTED, ARENA_INVALID, ARENA_OK, ARENA_STALE, Id, Pool,

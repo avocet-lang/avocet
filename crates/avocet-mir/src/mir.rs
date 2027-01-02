@@ -127,6 +127,20 @@ impl MirProgram {
     }
 
     /// Verifies structural well-formedness of every lowered CFG in this program.
+    /// The module's source file information, taken from its lowered CFG bodies.
+    pub fn source(&self) -> Option<&crate::BodySource> {
+        self.functions
+            .iter()
+            .map(|f| &f.cfg.source)
+            .chain(
+                self.impls
+                    .iter()
+                    .flat_map(|imp| imp.methods.iter().map(|m| &m.cfg.source)),
+            )
+            .chain(self.tests.iter().map(|t| &t.cfg.source))
+            .find(|src| src.file_name().is_some())
+    }
+
     pub fn verify_cfgs(&self) -> Result<(), String> {
         for f in &self.functions {
             f.cfg.verify()?;
