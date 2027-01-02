@@ -475,3 +475,102 @@ fn aot_run_build_and_jit_test_agree_on_distinct_calls_and_success_then_failure()
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn aot_and_jit_report_std_preconditions_in_calling_workspace_module() {
+    let dir = scratch("aot_workspace_location");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/math_ext.avo"),
+        "use std.par\n\npub fn fail() {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.avo"),
+        "use math_ext\n\npub fn main() {\n    math_ext.fail()\n}\n\ntest \"location\" {\n    math_ext.fail()\n}\n",
+    )
+    .unwrap();
+    let avocet = env!("CARGO_BIN_EXE_avocet");
+    let manifest = dir.join("Avocet.toml");
+
+    let test_out = Command::new(avocet)
+        .args(["test", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    let (_, test_text) = backends::text(&test_out);
+    assert!(!test_out.status.success(), "{test_text}");
+    assert!(test_text.contains("E3012"), "{test_text}");
+    assert!(test_text.contains("math_ext.avo:4:13"), "{test_text}");
+    assert!(test_text.contains("stdlib/std/par.avo:49:5"), "{test_text}");
+
+    let run_out = Command::new(avocet)
+        .args(["run", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    let (_, run_text) = backends::text(&run_out);
+    assert!(!run_out.status.success(), "{run_text}");
+    assert!(run_text.contains("E3012"), "{run_text}");
+    assert!(run_text.contains("math_ext.avo:4:13"), "{run_text}");
+    assert!(run_text.contains("stdlib/std/par.avo:49:5"), "{run_text}");
+
+    let bin = dir.join(if cfg!(windows) { "app.exe" } else { "app" });
+    let build_out = Command::new(avocet)
+        .args(["build", "--manifest-path"])
+        .arg(&manifest)
+        .args(["-o", bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let (_, build_text) = backends::text(&build_out);
+    assert!(build_out.status.success(), "build failed:\n{build_text}");
+    let exec_out = Command::new(&bin).output().unwrap();
+    let (_, exec_text) = backends::text(&exec_out);
+    assert!(!exec_out.status.success(), "{exec_text}");
+    assert!(exec_text.contains("E3012"), "{exec_text}");
+    assert!(exec_text.contains("math_ext.avo:4:13"), "{exec_text}");
+    assert!(exec_text.contains("stdlib/std/par.avo:49:5"), "{exec_text}");
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn aot_and_jit_report_std_function_value_location() {
+    let source = "use std.par\nfn unrelated() -> i64 { return 5 }\nfn apply(f: fn([f64], [f64]) -> f64) -> f64 {\n    let _ = unrelated()\n    return f([1.0], [2.0, 3.0])\n}\npub fn main() {\n    let _ = apply(par.dot_f64)\n}\ntest \"indirect\" {\n    let _ = apply(par.dot_f64)\n}\n";
+    let (dir, file) = backends::case("aot_std_indirect_location", source);
+
+    let (ok, test_text) = backends::avocet(&["test"], &file);
+    assert!(!ok, "{test_text}");
+    assert!(test_text.contains("E3012"), "{test_text}");
+    assert!(test_text.contains("case.avo:11:19"), "{test_text}");
+    assert!(test_text.contains("stdlib/std/par.avo:49:5"), "{test_text}");
+
+    let (ok, run_text) = backends::avocet(&["run"], &file);
+    assert!(!ok, "{run_text}");
+    assert!(run_text.contains("E3012"), "{run_text}");
+    assert!(run_text.contains("case.avo:8:19"), "{run_text}");
+    assert!(run_text.contains("stdlib/std/par.avo:49:5"), "{run_text}");
+
+    let bin = dir.join(if cfg!(windows) { "app.exe" } else { "app" });
+    let build_out = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .args(["build", "-o"])
+        .arg(&bin)
+        .arg(&file)
+        .output()
+        .unwrap();
+    let (_, build_text) = backends::text(&build_out);
+    assert!(build_out.status.success(), "build failed:\n{build_text}");
+    let exec_out = Command::new(&bin).output().unwrap();
+    let (_, exec_text) = backends::text(&exec_out);
+    assert!(!exec_out.status.success(), "{exec_text}");
+    assert!(exec_text.contains("E3012"), "{exec_text}");
+    assert!(exec_text.contains("case.avo:8:19"), "{exec_text}");
+    assert!(exec_text.contains("stdlib/std/par.avo:49:5"), "{exec_text}");
+
+    fs::remove_dir_all(dir).unwrap();
+}

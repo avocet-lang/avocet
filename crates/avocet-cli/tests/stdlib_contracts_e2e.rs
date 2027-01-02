@@ -514,6 +514,67 @@ fn std_body_ensures_and_internal_traps_report_locations() {
     }
 }
 
+/// Nested `std -> std` calls and `async` `std` bodies that trap after resuming from `await`
+/// preserve the originating user call site across `test`, `run`, and `build`.
+fn std_body_nested_and_async_resume_traps_report_locations() {
+    let cases = [
+        (
+            "std_body_nested_dot",
+            "use std.par\n\npub fn main() {\n    let _ = par.test_nested_dot([1.0], [2.0, 3.0])\n}\n\ntest \"nested\" {\n    let _ = par.test_nested_dot([1.0], [2.0, 3.0])\n}\n",
+            "E3012",
+            "case.avo:4:13",
+            "case.avo:8:13",
+            "stdlib/std/par.avo:49:5",
+        ),
+        (
+            "std_body_async_resume",
+            "use std.par\n\npub async fn main() {\n    let _ = await par.test_async_overflow(9223372036854775807)\n}\n\ntest \"async resume\" {\n    let _ = await par.test_async_overflow(9223372036854775807)\n}\n",
+            "E3021",
+            "case.avo:4:19",
+            "case.avo:8:19",
+            "stdlib/std/par.avo:",
+        ),
+    ];
+
+    for (name, source, code, main_site, test_site, std_site) in cases {
+        let case = Case::new(name);
+        let file = case.path("case.avo");
+        fs::write(&file, source).unwrap();
+
+        let test_out = case.command(&["test", &file]);
+        let test_text = format!("{}{}", lines(&test_out.stdout), lines(&test_out.stderr));
+        assert!(!test_out.status.success(), "{name} test:\n{test_text}");
+        assert!(test_text.contains(code), "{name} test:\n{test_text}");
+        assert!(test_text.contains(test_site), "{name} test:\n{test_text}");
+        assert!(test_text.contains(std_site), "{name} test:\n{test_text}");
+
+        let run_out = case.command(&["run", &file]);
+        let run_text = format!("{}{}", lines(&run_out.stdout), lines(&run_out.stderr));
+        assert!(!run_out.status.success(), "{name} run:\n{run_text}");
+        assert!(run_text.contains(code), "{name} run:\n{run_text}");
+        assert!(run_text.contains(main_site), "{name} run:\n{run_text}");
+        assert!(run_text.contains(std_site), "{name} run:\n{run_text}");
+
+        let program = case.path(if cfg!(windows) { "case.exe" } else { "case" });
+        let build_out = case.command(&["build", &file, "-o", &program]);
+        assert!(
+            build_out.status.success(),
+            "{name} build:\n{}{}",
+            lines(&build_out.stdout),
+            lines(&build_out.stderr)
+        );
+        let exec_out = Command::new(&program)
+            .current_dir(&case.dir)
+            .output()
+            .unwrap();
+        let exec_text = format!("{}{}", lines(&exec_out.stdout), lines(&exec_out.stderr));
+        assert!(!exec_out.status.success(), "{name} exec:\n{exec_text}");
+        assert!(exec_text.contains(code), "{name} exec:\n{exec_text}");
+        assert!(exec_text.contains(main_site), "{name} exec:\n{exec_text}");
+        assert!(exec_text.contains(std_site), "{name} exec:\n{exec_text}");
+    }
+}
+
 /// The contracts are part of the checks of the library: a clause that reads something else than
 /// its parameters, or has an effect, is an error there.
 fn the_library_is_checked() {
@@ -552,6 +613,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "std_body_ensures_and_internal_traps_report_locations",
         std_body_ensures_and_internal_traps_report_locations,
+    ),
+    (
+        "std_body_nested_and_async_resume_traps_report_locations",
+        std_body_nested_and_async_resume_traps_report_locations,
     ),
     ("the_library_is_checked", the_library_is_checked),
 ];
