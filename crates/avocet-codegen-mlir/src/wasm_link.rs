@@ -106,7 +106,18 @@ pub fn link_wasm_modules(
         .collect();
     // Keep the origins of constants in imported bodies: a linked function still uses the
     // call-site number assigned in its defining module.
-    for (index, (_, mir)) in modules.iter().enumerate() {
+    for (index, (name, mir)) in modules.iter().enumerate() {
+        if let Some(source) = mir.source() {
+            program
+                .call_site_sources
+                .insert((*name).to_string(), source.clone());
+            for site in &mir.call_sites {
+                program
+                    .call_site_sources
+                    .entry(site.module.clone())
+                    .or_insert_with(|| source.clone());
+            }
+        }
         if index != entry {
             program.call_sites.extend(mir.call_sites.iter().cloned());
             for name in &mir.call_site_required {

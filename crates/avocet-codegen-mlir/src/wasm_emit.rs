@@ -45,6 +45,9 @@ const STATIC_HEADER: i64 = i64::MIN;
 pub(super) const GLOBAL_STACK_POINTER: u32 = 8;
 const GLOBAL_TRAP_LINE: u32 = 11;
 const GLOBAL_TRAP_COL: u32 = 12;
+const GLOBAL_TRAP_FILE_PTR: u32 = 15;
+const GLOBAL_TRAP_FILE_LEN: u32 = 16;
+const GLOBAL_TRAP_CALL_SITE: u32 = 17;
 pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
 /// Where the payload of a list ends and, on the frame stack, its elements start.
@@ -277,11 +280,39 @@ fn alloca_size(attrs: &[(String, MlirAttr)]) -> u32 {
 
 /// Compiles a lowered single-threaded WASM [`MlirModule`] into an executable Core `.wasm`
 /// binary AND a WASI Component Model `.component.wasm` binary.
+/// One resolved call-site table entry for the WASM backend (RFC-0026).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WasmCallSite {
+    pub id: u32,
+    pub line: u32,
+    pub col: u32,
+    pub file: String,
+}
+
+fn intern_raw_bytes(
+    data: &mut Vec<u8>,
+    cache: &mut HashMap<String, (i32, i32)>,
+    text: &str,
+) -> (i32, i32) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    if let Some(&entry) = cache.get(text) {
+        return entry;
+    }
+    let ptr = DATA_START + data.len() as i32;
+    let bytes = text.as_bytes();
+    data.extend_from_slice(bytes);
+    let entry = (ptr, bytes.len() as i32);
+    cache.insert(text.to_string(), entry);
+    entry
+}
+
 pub fn emit_wasm_binaries(
     module: &MlirModule,
     wit: &WitGenerationReport,
 ) -> Result<WasmBinaryOutput, String> {
-    emit_wasm_module(module, wit, &HashMap::new(), ReleaseTable::default())
+    emit_wasm_module(module, wit, &HashMap::new(), ReleaseTable::default(), &[])
         .map_err(|err| err.to_string())
 }
 
@@ -290,6 +321,7 @@ pub(crate) fn emit_wasm_module(
     wit: &WitGenerationReport,
     enum_tags: &HashMap<String, i32>,
     mut release: ReleaseTable,
+    call_sites: &[WasmCallSite],
 ) -> Result<WasmBinaryOutput, crate::WasmError> {
     use WasmValType::{I32, I64};
     let heap_stats = std::env::var_os("AVOCET_WASM_HEAP_STATS").is_some_and(|v| v == "1");
@@ -337,9 +369,35 @@ pub(crate) fn emit_wasm_module(
     });
     let mut data = vec![b'\n'];
     let mut trap_texts = 0;
+    let mut file_cache: HashMap<String, (i32, i32)> = HashMap::new();
+    let mut call_site_table_addr = 0;
+    let mut call_site_count = 0;
     if has_stdio {
         trap_texts = DATA_START + data.len() as i32;
         data.extend_from_slice(RUNTIME_TEXTS);
+        if !call_sites.is_empty() {
+            let mut resolved = Vec::with_capacity(call_sites.len());
+            for site in call_sites {
+                let (file_ptr, file_len) = intern_raw_bytes(&mut data, &mut file_cache, &site.file);
+                resolved.push((
+                    site.id,
+                    site.line,
+                    site.col,
+                    file_ptr as u32,
+                    file_len as u32,
+                ));
+            }
+            data.resize(data.len().next_multiple_of(4), 0);
+            call_site_table_addr = DATA_START + data.len() as i32;
+            call_site_count = resolved.len() as i32;
+            for (id, line, col, file_ptr, file_len) in resolved {
+                data.extend_from_slice(&id.to_le_bytes());
+                data.extend_from_slice(&line.to_le_bytes());
+                data.extend_from_slice(&col.to_le_bytes());
+                data.extend_from_slice(&file_ptr.to_le_bytes());
+                data.extend_from_slice(&file_len.to_le_bytes());
+            }
+        }
     }
     let uses_method = |method| {
         module.functions.iter().any(|f| {
@@ -410,7 +468,9 @@ pub(crate) fn emit_wasm_module(
             enum_tags,
             imports,
             sys_index,
+            has_stdio,
             &mut data,
+            &mut file_cache,
             &mut release,
             tables,
             &mut closures,
@@ -551,6 +611,11 @@ pub(crate) fn emit_wasm_module(
         (I32, true, i64::from(DATA_START)),
         (I32, true, 0),
         (I32, false, i64::from(trap_texts)),
+        (I32, true, 0),
+        (I32, true, 0),
+        (I32, false, i64::from(call_site_table_addr)),
+        (I32, false, i64::from(call_site_count)),
+        (I32, true, 0),
         (I32, true, 0),
         (I32, true, 0),
     ];
@@ -825,11 +890,16 @@ fn runtime_bodies(
             && matches!(
                 index,
                 FN_REPORT
+                    | FN_REPORT_CONTRACT
+                    | FN_REPORT_SIMPLE_TRAP
                     | FN_REPORT_SHIFT
                     | FN_REPORT_CLAMP
                     | FN_REPORT_BOUNDS
                     | FN_REPORT_SITE
+                    | FN_REPORT_CALLER
                     | FN_PRINT_TEXT
+                    | FN_PRINT_LOC
+                    | FN_PRINT_ENTRY_LOC
             )
     };
     let mut pending = vec![FN_CABI_REALLOC]; // an export
@@ -874,6 +944,8 @@ fn runtime_bodies(
 
 struct WasmFnCompiler<'a> {
     trap_site: (u32, u32),
+    call_site_param: Option<MlirValue>,
+    source_file: (i32, i32),
     fn_index_map: &'a HashMap<String, (u32, WasmFuncSig)>,
     enum_tags: &'a HashMap<String, i32>,
     imports: u32,
@@ -906,7 +978,9 @@ impl<'a> WasmFnCompiler<'a> {
         enum_tags: &'a HashMap<String, i32>,
         imports: u32,
         sys_index: Option<u32>,
+        has_stdio: bool,
         data: &'a mut Vec<u8>,
+        file_cache: &mut HashMap<String, (i32, i32)>,
         release: &'a mut ReleaseTable,
         unicode_tables: UnicodeTables,
         closures: &'a mut ClosureTable,
@@ -924,9 +998,21 @@ impl<'a> WasmFnCompiler<'a> {
                 .collect();
             locals.insert(p.value.0.clone(), parts);
         }
+        let call_site_param = attr_int(&func.attrs, "avocet.call_site_param")
+            .and_then(|idx| usize::try_from(idx).ok())
+            .and_then(|idx| func.params.get(idx))
+            .map(|p| p.value.clone());
+        let source_file = if has_stdio && call_site_param.is_some() {
+            attr_str(&func.attrs, "avocet.source_file")
+                .map_or((0, 0), |file| intern_raw_bytes(data, file_cache, file))
+        } else {
+            (0, 0)
+        };
         let register_slots = register_scalar_slots(func);
         let mut compiler = Self {
             trap_site: (0, 0),
+            call_site_param,
+            source_file,
             fn_index_map,
             enum_tags,
             imports,
@@ -1455,6 +1541,21 @@ impl<'a> WasmFnCompiler<'a> {
         }
     }
 
+    /// Populates the cold-path source-file and caller `$call_site` globals for traps inside
+    /// `$call_site`-bearing `std` bodies. Emits nothing in normal user functions.
+    fn emit_call_site_context(&mut self) {
+        let Some(param) = self.call_site_param.clone() else {
+            return;
+        };
+        let (file_ptr, file_len) = self.source_file;
+        wasm_i32(&mut self.code, file_ptr);
+        wasm_indexed(&mut self.code, 0x24, GLOBAL_TRAP_FILE_PTR);
+        wasm_i32(&mut self.code, file_len);
+        wasm_indexed(&mut self.code, 0x24, GLOBAL_TRAP_FILE_LEN);
+        self.emit_get(&param, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x24, GLOBAL_TRAP_CALL_SITE);
+    }
+
     // The condition on the stack denotes failure, not success.
     fn emit_trap_if(&mut self, trap: u32) {
         self.emit_trap_with(trap, |_| {});
@@ -1463,10 +1564,20 @@ impl<'a> WasmFnCompiler<'a> {
     /// As [`Self::emit_trap_if`], for a trap function that takes what `operands` pushes.
     fn emit_trap_with(&mut self, trap: u32, operands: impl FnOnce(&mut Self)) {
         self.code.extend([0x04, 0x40]); // if void
+        let is_call_site_fn = self.call_site_param.is_some();
         if matches!(
             trap,
             FN_TRAP_DIV_ZERO | FN_TRAP_OVERFLOW | FN_TRAP_SHIFT | FN_TRAP_CLAMP
-        ) {
+        ) || (is_call_site_fn
+            && matches!(
+                trap,
+                FN_TRAP_CONTRACT
+                    | FN_TRAP_ENSURES
+                    | FN_TRAP_INVARIANT
+                    | FN_TRAP_MAP_KEY
+                    | FN_TRAP_ASSERT
+            ))
+        {
             for (global, value) in [
                 (GLOBAL_TRAP_LINE, self.trap_site.0),
                 (GLOBAL_TRAP_COL, self.trap_site.1),
@@ -1474,6 +1585,9 @@ impl<'a> WasmFnCompiler<'a> {
                 wasm_i32(&mut self.code, value as i32);
                 wasm_indexed(&mut self.code, 0x24, global);
             }
+        }
+        if is_call_site_fn && !matches!(trap, FN_TRAP_STACK | FN_TRAP_MEMORY) {
+            self.emit_call_site_context();
         }
         operands(self);
         self.call_runtime(trap);
@@ -2307,6 +2421,7 @@ impl<'a> WasmFnCompiler<'a> {
                     }
                 }
                 "avocet.bounds_trap" if operands.len() == 2 => {
+                    self.emit_call_site_context();
                     for (v, _) in operands {
                         self.emit_get(v, WasmValType::I64);
                     }
@@ -2422,6 +2537,7 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_wasm_load(WasmValType::I64, 0);
                         self.code.push(0x56); // i64.gt_u (also rejects negative indices)
                         self.code.extend([0x04, 0x40]);
+                        self.emit_call_site_context();
                         self.emit_get(index, WasmValType::I64);
                         self.emit_get(list, WasmValType::I32);
                         self.emit_wasm_load(WasmValType::I64, 0);
@@ -2583,6 +2699,7 @@ impl<'a> WasmFnCompiler<'a> {
                             self.emit_wasm_load(WasmValType::I64, 0);
                             self.code.push(0x5A); // i64.ge_u
                             self.code.extend([0x04, 0x40]); // if (out of bounds)
+                            self.emit_call_site_context();
                             self.emit_get(index, WasmValType::I64);
                             self.emit_get(list, WasmValType::I32);
                             self.emit_wasm_load(WasmValType::I64, 0);
@@ -6709,7 +6826,9 @@ fn compile_mlir_func_to_wasm(
     enum_tags: &HashMap<String, i32>,
     imports: u32,
     sys_index: Option<u32>,
+    has_stdio: bool,
     data: &mut Vec<u8>,
+    file_cache: &mut HashMap<String, (i32, i32)>,
     release: &mut ReleaseTable,
     unicode_tables: UnicodeTables,
     closures: &mut ClosureTable,
@@ -6720,7 +6839,9 @@ fn compile_mlir_func_to_wasm(
         enum_tags,
         imports,
         sys_index,
+        has_stdio,
         data,
+        file_cache,
         release,
         unicode_tables,
         closures,
@@ -7012,6 +7133,7 @@ mod tests {
                 blocks: Vec::new(),
             };
             let (index, tags, mut data) = (HashMap::new(), HashMap::new(), Vec::new());
+            let mut file_cache = HashMap::new();
             let mut release = ReleaseTable::default();
             let mut closures = ClosureTable::default();
             let mut compiler = WasmFnCompiler::new(
@@ -7020,7 +7142,9 @@ mod tests {
                 &tags,
                 0,
                 None,
+                false,
                 &mut data,
+                &mut file_cache,
                 &mut release,
                 UnicodeTables::default(),
                 &mut closures,

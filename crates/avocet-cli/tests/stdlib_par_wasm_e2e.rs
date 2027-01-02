@@ -294,3 +294,87 @@ fn unsupported_kernels_have_the_same_target_check_and_build_location() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn std_par_precondition_reports_caller_and_std_locations_on_wasm() {
+    // Single-file direct call
+    let (dir, main) = backends::case(
+        "std_par_wasm_precond_direct",
+        "use std.par\n\npub fn main() {\n    let _ = par.dot_f64([1.0, 2.0], [3.0])\n}\n",
+    );
+    let wasm = dir.join("direct.wasm");
+    build_wasm(&main, &wasm, false);
+    let component = dir.join("direct.component.wasm");
+    let out = wasmtime(if component.exists() {
+        &component
+    } else {
+        &wasm
+    });
+    let text = combined(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("E3012: contract precondition failed at "),
+        "{text}"
+    );
+    assert!(text.contains("case.avo:4:13"), "{text}");
+    assert!(
+        text.contains("(precondition defined at stdlib/std/par.avo:"),
+        "{text}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+
+    // Cross-module call: main.avo -> helper.avo -> par.dot_f64
+    let (dir, main) = backends::case(
+        "std_par_wasm_precond_cross",
+        "use helper\n\npub fn main() {\n    let _ = helper.run_dot([1.0, 2.0], [3.0])\n}\n",
+    );
+    fs::write(
+        dir.join("helper.avo"),
+        "use std.par\n\npub fn run_dot(a: [f64], b: [f64]) -> f64 {\n    return par.dot_f64(a, b)\n}\n",
+    )
+    .unwrap();
+    let wasm = dir.join("cross.wasm");
+    build_wasm(&main, &wasm, false);
+    let component = dir.join("cross.component.wasm");
+    let out = wasmtime(if component.exists() {
+        &component
+    } else {
+        &wasm
+    });
+    let text = combined(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("E3012"), "{text}");
+    assert!(text.contains("helper.avo:4:12"), "{text}");
+    assert!(
+        text.contains("(precondition defined at stdlib/std/par.avo:"),
+        "{text}"
+    );
+    assert!(!text.contains("case.avo:4:"), "{text}");
+    fs::remove_dir_all(dir).unwrap();
+
+    // Function-value call: forwarder preserves the expression site where `par.dot_f64` was taken
+    let (dir, main) = backends::case(
+        "std_par_wasm_precond_indirect",
+        "use std.par\n\nfn invoke(f: fn([f64], [f64]) -> f64) -> f64 {\n    return f([1.0, 2.0], [3.0])\n}\n\npub fn main() {\n    let _ = invoke(par.dot_f64)\n}\n",
+    );
+    let wasm = dir.join("indirect.wasm");
+    build_wasm(&main, &wasm, false);
+    let component = dir.join("indirect.component.wasm");
+    let out = wasmtime(if component.exists() {
+        &component
+    } else {
+        &wasm
+    });
+    let text = combined(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("E3012: contract precondition failed at "),
+        "{text}"
+    );
+    assert!(text.contains("case.avo:8:20"), "{text}");
+    assert!(
+        text.contains("(precondition defined at stdlib/std/par.avo:"),
+        "{text}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

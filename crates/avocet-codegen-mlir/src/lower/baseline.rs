@@ -1354,6 +1354,7 @@ mod direct_verification_tests {
             call_site_required: Default::default(),
             call_site_imports: Default::default(),
             call_sites: Vec::new(),
+            call_site_sources: Default::default(),
             promote_fns: Vec::new(),
             spawn_promotions: Vec::new(),
             inlining_stats: Default::default(),

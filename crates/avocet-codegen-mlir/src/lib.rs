@@ -318,7 +318,28 @@ fn lower_and_emit_wasm_module(
         })
         .collect();
     let release = wasm_runtime::ReleaseTable::new(program);
-    let binary = wasm_emit::emit_wasm_module(&module, &wit, &enum_tags, release)?;
+    let mut call_sites: Vec<wasm_emit::WasmCallSite> = program
+        .call_sites
+        .iter()
+        .filter(|site| site.id != 0)
+        .map(|site| {
+            let source = program
+                .call_site_sources
+                .get(&site.module)
+                .or_else(|| program.source());
+            let file = source.and_then(|s| s.file_name()).unwrap_or("").to_string();
+            let (line, col) = source.map_or((0, 0), |s| s.site(site.span));
+            wasm_emit::WasmCallSite {
+                id: site.id,
+                line,
+                col,
+                file,
+            }
+        })
+        .collect();
+    call_sites.sort_by_key(|site| site.id);
+    call_sites.dedup_by_key(|site| site.id);
+    let binary = wasm_emit::emit_wasm_module(&module, &wit, &enum_tags, release, &call_sites)?;
     Ok(WasmLoweredArtifacts {
         module,
         contract_opt,

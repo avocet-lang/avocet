@@ -531,6 +531,47 @@ fn std_body_ensures_and_internal_traps_report_locations() {
             );
             assert!(rel_text.contains(main_site), "{name} release:\n{rel_text}");
         }
+
+        let wasm = case.path("case.wasm");
+        let wasm_build = case.command(&["build", "--target=wasm32-wasip2", &file, "-o", &wasm]);
+        assert!(
+            wasm_build.status.success(),
+            "{name} wasm build:\n{}{}",
+            lines(&wasm_build.stdout),
+            lines(&wasm_build.stderr)
+        );
+        let component = case.path("case.component.wasm");
+        let target_wasm = if Path::new(&component).exists() {
+            &component
+        } else {
+            &wasm
+        };
+        match Command::new("wasmtime")
+            .args(["run", "-C", "cache=n", target_wasm])
+            .current_dir(&case.dir)
+            .output()
+        {
+            Ok(wasm_out) => {
+                let wasm_text = format!("{}{}", lines(&wasm_out.stdout), lines(&wasm_out.stderr));
+                assert!(!wasm_out.status.success(), "{name} wasm:\n{wasm_text}");
+                assert!(wasm_text.contains(code), "{name} wasm:\n{wasm_text}");
+                assert!(
+                    wasm_text.contains("stdlib/std/par.avo:"),
+                    "{name} wasm:\n{wasm_text}"
+                );
+                assert!(
+                    wasm_text.contains("(called from ") && wasm_text.contains(main_site),
+                    "{name} wasm:\n{wasm_text}"
+                );
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                assert!(
+                    std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+                    "AVOCET_REQUIRE_WASMTIME is set, but `wasmtime` is unavailable: {err}"
+                );
+            }
+            Err(err) => panic!("failed to invoke wasmtime for {name}: {err}"),
+        }
     }
 }
 
@@ -608,6 +649,44 @@ fn std_body_nested_and_async_resume_traps_report_locations() {
             assert!(rel_text.contains(code), "{name} release:\n{rel_text}");
             assert!(rel_text.contains(main_site), "{name} release:\n{rel_text}");
             assert!(rel_text.contains(std_site), "{name} release:\n{rel_text}");
+        }
+
+        if name == "std_body_nested_dot" {
+            let wasm = case.path("case.wasm");
+            let wasm_build = case.command(&["build", "--target=wasm32-wasip2", &file, "-o", &wasm]);
+            assert!(
+                wasm_build.status.success(),
+                "{name} wasm build:\n{}{}",
+                lines(&wasm_build.stdout),
+                lines(&wasm_build.stderr)
+            );
+            let component = case.path("case.component.wasm");
+            let target_wasm = if Path::new(&component).exists() {
+                &component
+            } else {
+                &wasm
+            };
+            match Command::new("wasmtime")
+                .args(["run", "-C", "cache=n", target_wasm])
+                .current_dir(&case.dir)
+                .output()
+            {
+                Ok(wasm_out) => {
+                    let wasm_text =
+                        format!("{}{}", lines(&wasm_out.stdout), lines(&wasm_out.stderr));
+                    assert!(!wasm_out.status.success(), "{name} wasm:\n{wasm_text}");
+                    assert!(wasm_text.contains(code), "{name} wasm:\n{wasm_text}");
+                    assert!(wasm_text.contains(main_site), "{name} wasm:\n{wasm_text}");
+                    assert!(wasm_text.contains(std_site), "{name} wasm:\n{wasm_text}");
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    assert!(
+                        std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+                        "AVOCET_REQUIRE_WASMTIME is set, but `wasmtime` is unavailable: {err}"
+                    );
+                }
+                Err(err) => panic!("failed to invoke wasmtime for {name}: {err}"),
+            }
         }
     }
 }
