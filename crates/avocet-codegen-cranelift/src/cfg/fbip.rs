@@ -15,7 +15,9 @@ use crate::meta::{ProgramMeta, target_type_name};
 use crate::runtime::TrapTable;
 use crate::runtime_abi::{LocalRtRefs, RtFuncs};
 use crate::strings::{LocalStringSource, StringSource};
-use crate::support::trap_sites::attach_trap_sites;
+use crate::support::trap_sites::{
+    JitCallSiteSource, attach_aot_call_site_traps, attach_trap_sites,
+};
 use crate::support::{contracts as jit_contracts, ownership as jit_ownership};
 use crate::value_ops::{clif_val_ty, load_layout_value, store_layout_value};
 
@@ -441,6 +443,21 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
         builder.finalize();
     }
 
+    let call_site = mir_fn
+        .sig
+        .params
+        .iter()
+        .position(|p| p.name == "$call_site")
+        .map(JitCallSiteSource::Param);
+    attach_aot_call_site_traps(
+        module,
+        &mut ctx.func,
+        call_site,
+        rt_funcs,
+        traps,
+        &cfg.source,
+        ptr_ty,
+    )?;
     attach_trap_sites(module, &mut ctx.func, rt_funcs, traps, &cfg.source, ptr_ty)?;
     module.define_function(func_id, ctx).map_err(|e| {
         format!(

@@ -372,15 +372,6 @@ impl TrapTable {
         trap.and_then(TrapEntry::numeric_span).is_some() && self.aot_operand(id) == operand
     }
 
-    /// Whether `operand` is the [`Self::aot_operand`] of a `Precondition` trap of this table.
-    pub(crate) fn is_precondition_operand(&self, operand: i64) -> bool {
-        let id = operand as u32;
-        matches!(
-            self.traps.get(id as usize),
-            Some(TrapEntry::Precondition { .. } | TrapEntry::BuiltinPrecondition { .. })
-        ) && self.aot_operand(id) == operand
-    }
-
     pub(crate) fn for_project(module_names: Vec<String>) -> Self {
         Self {
             module_names,

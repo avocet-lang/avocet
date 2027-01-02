@@ -84,6 +84,17 @@ fn library() -> Catalog {
         let text = text.replace(declaration, &format!("{declaration}\n    {clauses}"));
         *source = SourceFile::new(source.name().to_string(), text);
     }
+    let (_, par_source) = sources
+        .iter_mut()
+        .find(|(name, _)| name == "std.par")
+        .expect("std.par exists");
+    let extra_bodies = "\n\npub fn test_bad_ensures(x: i64) -> i64\n    ensures result > 0\n{\n    return x\n}\n\npub fn test_overflow(x: i64) -> i64 {\n    return x + 1\n}\n\npub fn test_index(xs: [i64], idx: i64) -> i64 {\n    return xs[idx]\n}\n\npub fn test_nested_dot(a: [f64], b: [f64]) -> f64 {\n    return dot_f64(a, b)\n}\n\npub async fn test_async_overflow(x: i64) -> i64 {\n    task.sleep_ms(1)\n    return x + 1\n}\n";
+    let par_text = format!(
+        "{}{}",
+        par_source.content().replace("\r\n", "\n"),
+        extra_bodies
+    );
+    *par_source = SourceFile::new(par_source.name().to_string(), par_text);
     Catalog::read(sources).expect("the library with contracts is valid")
 }
 
@@ -427,6 +438,82 @@ fn a_report_points_at_the_call() {
     assert!(!report.contains("$checked$"), "{report}");
 }
 
+/// `ensures` violations and internal traps in `std` bodies report the `std` location as primary
+/// and the user call site as secondary in both Cranelift JIT (`avocet test`) and Cranelift AOT
+/// (`avocet run`, `avocet build`).
+fn std_body_ensures_and_internal_traps_report_locations() {
+    let cases = [
+        (
+            "std_body_ensures",
+            "use std.par\n\npub fn main() {\n    let _ = par.test_bad_ensures(0)\n}\n\ntest \"ensures\" {\n    let _ = par.test_bad_ensures(0)\n}\n",
+            "E3013",
+            "case.avo:4:13",
+            "case.avo:8:13",
+        ),
+        (
+            "std_body_overflow",
+            "use std.par\n\npub fn main() {\n    let _ = par.test_overflow(9223372036854775807)\n}\n\ntest \"overflow\" {\n    let _ = par.test_overflow(9223372036854775807)\n}\n",
+            "E3021",
+            "case.avo:4:13",
+            "case.avo:8:13",
+        ),
+        (
+            "std_body_index_bounds",
+            "use std.par\n\npub fn main() {\n    let _ = par.test_index([10, 20], 5)\n}\n\ntest \"bounds\" {\n    let _ = par.test_index([10, 20], 5)\n}\n",
+            "E3023",
+            "case.avo:4:13",
+            "case.avo:8:13",
+        ),
+    ];
+
+    for (name, source, code, main_site, test_site) in cases {
+        let case = Case::new(name);
+        let file = case.path("case.avo");
+        fs::write(&file, source).unwrap();
+
+        let test_out = case.command(&["test", &file]);
+        let test_text = format!("{}{}", lines(&test_out.stdout), lines(&test_out.stderr));
+        assert!(!test_out.status.success(), "{name} test:\n{test_text}");
+        assert!(test_text.contains(code), "{name} test:\n{test_text}");
+        assert!(
+            test_text.contains("stdlib/std/par.avo:"),
+            "{name} test:\n{test_text}"
+        );
+        assert!(test_text.contains(test_site), "{name} test:\n{test_text}");
+
+        let run_out = case.command(&["run", &file]);
+        let run_text = format!("{}{}", lines(&run_out.stdout), lines(&run_out.stderr));
+        assert!(!run_out.status.success(), "{name} run:\n{run_text}");
+        assert!(run_text.contains(code), "{name} run:\n{run_text}");
+        assert!(
+            run_text.contains("stdlib/std/par.avo:"),
+            "{name} run:\n{run_text}"
+        );
+        assert!(run_text.contains(main_site), "{name} run:\n{run_text}");
+
+        let program = case.path(if cfg!(windows) { "case.exe" } else { "case" });
+        let build_out = case.command(&["build", &file, "-o", &program]);
+        assert!(
+            build_out.status.success(),
+            "{name} build:\n{}{}",
+            lines(&build_out.stdout),
+            lines(&build_out.stderr)
+        );
+        let exec_out = Command::new(&program)
+            .current_dir(&case.dir)
+            .output()
+            .unwrap();
+        let exec_text = format!("{}{}", lines(&exec_out.stdout), lines(&exec_out.stderr));
+        assert!(!exec_out.status.success(), "{name} exec:\n{exec_text}");
+        assert!(exec_text.contains(code), "{name} exec:\n{exec_text}");
+        assert!(
+            exec_text.contains("stdlib/std/par.avo:"),
+            "{name} exec:\n{exec_text}"
+        );
+        assert!(exec_text.contains(main_site), "{name} exec:\n{exec_text}");
+    }
+}
+
 /// The contracts are part of the checks of the library: a clause that reads something else than
 /// its parameters, or has an effect, is an error there.
 fn the_library_is_checked() {
@@ -462,6 +549,10 @@ const TESTS: &[(&str, fn())] = &[
         a_call_cancelled_while_it_waits_is_not_judged,
     ),
     ("a_report_points_at_the_call", a_report_points_at_the_call),
+    (
+        "std_body_ensures_and_internal_traps_report_locations",
+        std_body_ensures_and_internal_traps_report_locations,
+    ),
     ("the_library_is_checked", the_library_is_checked),
 ];
 

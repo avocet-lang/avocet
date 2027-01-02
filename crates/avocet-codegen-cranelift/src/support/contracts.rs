@@ -19,7 +19,9 @@ use crate::checked_ops::emit_native_check;
 use crate::meta::ProgramMeta;
 use crate::runtime::TrapTable;
 use crate::runtime_abi::RtFuncs;
-use crate::support::trap_sites::{JitCallSiteSource, attach_jit_call_site_traps};
+use crate::support::trap_sites::{
+    JitCallSiteSource, attach_aot_call_site_traps, attach_jit_call_site_traps,
+};
 use crate::value_ops::{clif_val_ty, zero_value};
 
 /// Registers the trap of `clause`, a `requires` or `ensures` of `f`, and returns the operand to
@@ -186,7 +188,17 @@ pub(crate) fn compile_requires_wrapper<M: Module>(
     builder.seal_all_blocks();
     builder.finalize();
 
-    if !is_aot {
+    if is_aot {
+        attach_aot_call_site_traps(
+            module,
+            &mut ctx.func,
+            call_site_param.map(JitCallSiteSource::Param),
+            rt_funcs,
+            traps,
+            &f.cfg.source,
+            ptr_ty,
+        )?;
+    } else {
         attach_jit_call_site_traps(
             module,
             &mut ctx.func,

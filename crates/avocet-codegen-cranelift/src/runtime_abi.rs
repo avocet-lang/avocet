@@ -12,8 +12,7 @@ pub(crate) struct RtFuncs {
     pub(crate) trap_in: Option<FuncId>,
     /// AOT trap function for `$call_site`-bearing `std` bodies (`trap, sites, file_ptr, file_len, call_site`).
     pub(crate) trap_with_call_site: Option<FuncId>,
-    /// AOT list bounds trap for `$call_site`-bearing `std` bodies (wired in #446).
-    #[allow(dead_code)]
+    /// AOT list bounds trap for `$call_site`-bearing `std` bodies.
     pub(crate) list_bounds_with_call_site: Option<FuncId>,
     pub(crate) has_trap: FuncId,
     pub(crate) record_shift_context: FuncId,

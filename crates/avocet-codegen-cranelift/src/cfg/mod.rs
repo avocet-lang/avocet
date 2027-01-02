@@ -292,7 +292,6 @@ pub(crate) fn compile_native_cfg_body<M: Module>(
             traps,
             &cfg.source,
             ptr_ty,
-            true,
         )?;
         attach_trap_sites(module, &mut ctx.func, rt_funcs, traps, &cfg.source, ptr_ty)?;
     } else {

@@ -424,3 +424,54 @@ fn aot_single_file_reports_std_precondition_call_site_and_std_location() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn aot_run_build_and_jit_test_agree_on_distinct_calls_and_success_then_failure() {
+    let cases = [
+        (
+            "second_call_after_success",
+            "use std.par\n\npub fn main() {\n    let _ = par.dot_f64([1.0], [2.0])\n    let _ = par.dot_f64([1.0, 2.0], [3.0])\n}\n\ntest \"second\" {\n    let _ = par.dot_f64([1.0], [2.0])\n    let _ = par.dot_f64([1.0, 2.0], [3.0])\n}\n",
+            "case.avo:5:13",
+            "case.avo:10:13",
+        ),
+        (
+            "first_of_two_distinct_calls",
+            "use std.par\n\npub fn main() {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n    let _ = par.dot_f64([1.0, 2.0], [3.0])\n}\n\ntest \"first\" {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n    let _ = par.dot_f64([1.0, 2.0], [3.0])\n}\n",
+            "case.avo:4:13",
+            "case.avo:9:13",
+        ),
+    ];
+
+    for (name, source, main_site, test_site) in cases {
+        let (dir, file) = backends::case(name, source);
+        let (ok, test_text) = backends::avocet(&["test"], &file);
+        assert!(!ok, "expected test trap:\n{test_text}");
+        assert!(test_text.contains("E3012"), "{test_text}");
+        assert!(test_text.contains(test_site), "{test_text}");
+        assert!(test_text.contains("stdlib/std/par.avo:49:5"), "{test_text}");
+
+        let (ok, run_text) = backends::avocet(&["run"], &file);
+        assert!(!ok, "expected run trap:\n{run_text}");
+        assert!(run_text.contains("E3012"), "{run_text}");
+        assert!(run_text.contains(main_site), "{run_text}");
+        assert!(run_text.contains("stdlib/std/par.avo:49:5"), "{run_text}");
+
+        let bin = dir.join(if cfg!(windows) { "app.exe" } else { "app" });
+        let out = Command::new(env!("CARGO_BIN_EXE_avocet"))
+            .args(["build", "-o"])
+            .arg(&bin)
+            .arg(&file)
+            .output()
+            .unwrap();
+        let (_, build_text) = backends::text(&out);
+        assert!(out.status.success(), "build failed:\n{build_text}");
+        let exec = Command::new(&bin).output().unwrap();
+        let (_, exec_text) = backends::text(&exec);
+        assert!(!exec.status.success(), "expected built trap:\n{exec_text}");
+        assert!(exec_text.contains("E3012"), "{exec_text}");
+        assert!(exec_text.contains(main_site), "{exec_text}");
+        assert!(exec_text.contains("stdlib/std/par.avo:49:5"), "{exec_text}");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
