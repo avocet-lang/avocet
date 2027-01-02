@@ -500,3 +500,52 @@ fn a_line_shift_recompiles_only_the_functions_that_report_a_position() {
     let (fresh, context) = ws.build(&[]);
     assert_eq!(fresh.output, moved.output, "{context}");
 }
+
+/// Moving a `std` body call down by blank lines must reuse every cached Cranelift function
+/// (including `std.par` and `main`) while regenerating the entry object's read-only call-site
+/// table so the trap prints the updated line number (RFC-0026 #448).
+#[test]
+fn std_call_site_line_shift_reuses_object_cache_and_updates_line_number() {
+    let ws = Workspace::new("std-call-site-positions");
+    fs::write(
+        ws.root.join("app/src/main.avo"),
+        "use std.par\n\npub fn main() {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n",
+    )
+    .unwrap();
+
+    let (clean, context) = ws.build(&[]);
+    let all = clean.defined;
+    assert!(all > 0, "{context}");
+    assert!(
+        clean.output.contains("E3012")
+            && clean.output.contains("main.avo:4:13")
+            && clean.output.contains("stdlib/std/par.avo:49:5"),
+        "{context}\n{}",
+        clean.output
+    );
+
+    // Insert two blank lines before the `par.dot_f64` call.
+    fs::write(
+        ws.root.join("app/src/main.avo"),
+        "use std.par\n\npub fn main() {\n\n\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n",
+    )
+    .unwrap();
+
+    let (moved, context) = ws.build(&[]);
+    assert_eq!(
+        (moved.reused, moved.defined),
+        (all, all),
+        "blank-line shift before std call must reuse every cached function:\n{context}"
+    );
+    assert!(
+        moved.output.contains("E3012")
+            && moved.output.contains("main.avo:6:13")
+            && moved.output.contains("stdlib/std/par.avo:49:5"),
+        "rebuilt binary must report the updated line number 6:\n{context}\n{}",
+        moved.output
+    );
+
+    fs::remove_dir_all(ws.cache_dir()).unwrap();
+    let (fresh, context) = ws.build(&[]);
+    assert_eq!(fresh.output, moved.output, "{context}");
+}
