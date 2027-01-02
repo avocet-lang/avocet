@@ -6,6 +6,7 @@
 //! types those definitions mention qualified the same way. Methods of another module's types
 //! are reached the same way: by `(qualified type name, method name)`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, SourceFile};
@@ -300,18 +301,18 @@ fn native_project_selection(
                     .map(|(index, enumeration)| (enumeration.name.clone(), index))
                     .collect(),
                 methods,
-                imported_fns: imported_fns.clone(),
+                imported_fns: Cow::Borrowed(&imported_fns),
                 fn_ids,
                 foreign_fns: jit_ffi::plan_foreign_fns(mir, &mut ids),
                 owned_cfg_fns: HashSet::new(),
                 cfg_callees: HashMap::new(),
                 owned_params: Vec::new(),
                 owned_method_params,
-                imported_native: imported_native.clone(),
+                imported_native: Cow::Borrowed(&imported_native),
                 owned_imports: &mir.owned_imports,
                 release_planner: avocet_mir::ReleasePlanner::from_defs(&structs, &enums),
             };
-            meta.select_owned_cfg(&mir.functions, &mir.impls);
+            meta.select_owned_cfg_local(&mir.functions, &mir.impls);
             let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();
             let bodies = mir
                 .functions
@@ -340,6 +341,7 @@ fn native_project_selection(
                 }
             }
             let exports = meta.native_exports(name, mir);
+            let fn_ids = meta.fn_ids;
             imported_native.extend(exports.clone());
             next.extend(exports.clone());
             module_exports.push(exports.clone());
@@ -350,7 +352,7 @@ fn native_project_selection(
                 exports,
                 diagnostics: module_diags,
             });
-            for (function, id) in mir.functions.iter().zip(meta.fn_ids) {
+            for (function, id) in mir.functions.iter().zip(fn_ids) {
                 if let Some(id) = id
                     && (function.sig.is_pub || function.sig.is_synthesized())
                 {
@@ -374,6 +376,131 @@ fn native_project_selection(
     }
 }
 
+/// Pre-indexed native selection data for a module's dependency closure, independent of the
+/// importing module's own body so incremental editors can reuse it across edits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeDependencies {
+    imported_fns: HashMap<(String, String), FuncId>,
+    exports: HashMap<String, NativeExport>,
+    structs: Vec<HirStruct>,
+    enums: Vec<HirEnum>,
+    runtime_records: Vec<HirStruct>,
+    methods: HashMap<(String, String), (FuncId, Ty, bool)>,
+    owned_method_params: HashMap<(String, String), Vec<bool>>,
+    next_func_id: u32,
+}
+
+impl NativeDependencies {
+    /// Builds the reusable dependency context for `dependencies` (dependency-first, without
+    /// generic bodies) and their combined `exports`.
+    pub fn new(
+        dependencies: &[(&str, &NativeInterface)],
+        exports: HashMap<String, NativeExport>,
+    ) -> Self {
+        let mut next_id = 0u32;
+        let mut next_func_id = || {
+            let id = FuncId::from_u32(next_id);
+            next_id += 1;
+            id
+        };
+        let mut imported_fns = HashMap::new();
+        let mut methods = HashMap::new();
+        let mut owned_method_params = HashMap::new();
+        let mut structs = Vec::new();
+        let mut enums = Vec::new();
+        let mut runtime_records: Vec<HirStruct> = Vec::new();
+
+        for &(module, interface) in dependencies {
+            let program = &interface.0;
+            debug_assert!(!has_generic_bodies(program));
+            let local = local_types(program);
+            for imp in &program.impls {
+                if !imp.generic_params.is_empty() {
+                    continue;
+                }
+                let key_type = target_type_name(&qualify_ty(&imp.target_type, module, &local));
+                for method in &imp.methods {
+                    if !method.sig.generic_params.is_empty() {
+                        continue;
+                    }
+                    let id = next_func_id();
+                    let key = (key_type.clone(), method.sig.name.clone());
+                    if !methods.contains_key(&key) {
+                        let ret = qualify_ty(&method.sig.return_type, module, &local);
+                        let is_mut_self = method
+                            .sig
+                            .params
+                            .first()
+                            .is_some_and(|p| p.is_self && p.is_mut);
+                        methods.insert(key.clone(), (id, ret, is_mut_self));
+                        owned_method_params.insert(key, owned_param_flags(method));
+                    }
+                }
+            }
+            for function in &program.functions {
+                if function.sig.generic_params.is_empty() {
+                    let id = next_func_id();
+                    if function.sig.is_pub || function.sig.is_synthesized() {
+                        imported_fns.insert((module.to_string(), function.sig.name.clone()), id);
+                    }
+                }
+            }
+            for &builtin in RUNTIME_RECORDS {
+                if !runtime_records.iter().any(|def| def.name == builtin)
+                    && let Some(def) = program
+                        .imported_structs
+                        .iter()
+                        .find(|def| def.name == builtin)
+                {
+                    runtime_records.push(native_runtime_record(def));
+                }
+            }
+            for s in &program.structs {
+                if is_runtime_record(&s.name) || s.name.starts_with(avocet_ffi::C_MODULE_PREFIX) {
+                    continue;
+                }
+                let mut s = s.clone();
+                s.name = format!("{module}.{}", s.name);
+                for field in &mut s.fields {
+                    field.ty = qualify_ty(&field.ty, module, &local);
+                }
+                structs.push(s);
+            }
+            for e in &program.enums {
+                let mut e = e.clone();
+                e.name = format!("{module}.{}", e.name);
+                for variant in &mut e.variants {
+                    match &mut variant.kind {
+                        avocet_hir::HirEnumVariantKind::Unit => {}
+                        avocet_hir::HirEnumVariantKind::Tuple(tys) => {
+                            for t in tys {
+                                *t = qualify_ty(t, module, &local);
+                            }
+                        }
+                        avocet_hir::HirEnumVariantKind::Struct(fields) => {
+                            for f in fields {
+                                f.ty = qualify_ty(&f.ty, module, &local);
+                            }
+                        }
+                    }
+                }
+                enums.push(e);
+            }
+        }
+
+        Self {
+            imported_fns,
+            exports,
+            structs,
+            enums,
+            runtime_records,
+            methods,
+            owned_method_params,
+            next_func_id: next_id,
+        }
+    }
+}
+
 /// Selects the native bodies of `module` from what selection reads of the modules it reaches
 /// through `use`: their interfaces, dependencies first, and their native exports. Neither the
 /// module nor `dependencies` may have generic bodies
@@ -382,61 +509,58 @@ fn native_project_selection(
 pub fn native_module_selection(
     dependencies: &[(&str, &NativeInterface)],
     dependency_exports: &HashMap<String, NativeExport>,
+    target: (&str, &SourceFile, &MirProgram),
+) -> (HashMap<String, NativeExport>, Vec<Diagnostic>) {
+    let deps = NativeDependencies::new(dependencies, dependency_exports.clone());
+    native_module_selection_with_deps(&deps, target)
+}
+
+/// Like [`native_module_selection`], reusing a precomputed [`NativeDependencies`] built from
+/// the module's dependency closure.
+pub fn native_module_selection_with_deps(
+    deps: &NativeDependencies,
     (name, source, mir): (&str, &SourceFile, &MirProgram),
 ) -> (HashMap<String, NativeExport>, Vec<Diagnostic>) {
-    let project: Vec<(&str, &MirProgram)> = dependencies
-        .iter()
-        .map(|(name, interface)| (*name, &interface.0))
-        .chain([(name, mir)])
-        .collect();
-    debug_assert!(!project.iter().any(|(_, mir)| has_generic_bodies(mir)));
-    let own = project.len() - 1;
-    let mut ids = (0..).map(FuncId::from_u32);
-    let mut imported_fns = HashMap::new();
+    debug_assert!(!has_generic_bodies(mir));
+    let mut ids = (deps.next_func_id..).map(FuncId::from_u32);
     let mut method_ids = HashMap::new();
-    let mut own_fn_ids = Vec::with_capacity(mir.functions.len());
-
-    for (index, (module, program)) in project.iter().enumerate() {
-        for (imp_idx, imp) in program.impls.iter().enumerate() {
-            if imp.generic_params.is_empty() {
-                for (meth_idx, method) in imp.methods.iter().enumerate() {
-                    if method.sig.generic_params.is_empty() {
-                        method_ids.insert((index, imp_idx, meth_idx), ids.next().unwrap());
-                    }
-                }
-            }
-        }
-        let fn_ids: Vec<_> = program
-            .functions
-            .iter()
-            .map(|f| f.sig.generic_params.is_empty().then(|| ids.next().unwrap()))
-            .collect();
-        if index == own {
-            own_fn_ids = fn_ids;
-        } else {
-            for (function, id) in program.functions.iter().zip(fn_ids) {
-                if let Some(id) = id
-                    && (function.sig.is_pub || function.sig.is_synthesized())
-                {
-                    imported_fns.insert((module.to_string(), function.sig.name.clone()), id);
+    for (imp_idx, imp) in mir.impls.iter().enumerate() {
+        if imp.generic_params.is_empty() {
+            for (meth_idx, method) in imp.methods.iter().enumerate() {
+                if method.sig.generic_params.is_empty() {
+                    method_ids.insert((imp_idx, meth_idx), ids.next().unwrap());
                 }
             }
         }
     }
+    let own_fn_ids: Vec<_> = mir
+        .functions
+        .iter()
+        .map(|f| f.sig.generic_params.is_empty().then(|| ids.next().unwrap()))
+        .collect();
 
-    let (structs, enums) = project_types(own, &project);
-    let mut methods = HashMap::new();
-    let mut owned_method_params = HashMap::new();
-    add_foreign_methods(
-        &foreign_methods(own, &project),
-        |method| {
-            method_ids
-                .get(&(method.module, method.imp_idx, method.meth_idx))
-                .copied()
-        },
-        &mut methods,
-        &mut owned_method_params,
-    );
+    let mut structs =
+        Vec::with_capacity(mir.structs.len() + deps.runtime_records.len() + deps.structs.len());
+    structs.extend(mir.structs.iter().cloned());
+    for &builtin in RUNTIME_RECORDS {
+        if !structs.iter().any(|def| def.name == builtin)
+            && let Some(def) = deps
+                .runtime_records
+                .iter()
+                .find(|def| def.name == builtin)
+                .or_else(|| mir.imported_structs.iter().find(|def| def.name == builtin))
+        {
+            structs.push(native_runtime_record(def));
+        }
+    }
+    structs.extend(deps.structs.iter().cloned());
+
+    let mut enums = Vec::with_capacity(mir.enums.len() + deps.enums.len());
+    enums.extend(mir.enums.iter().cloned());
+    enums.extend(deps.enums.iter().cloned());
+
+    let mut methods = deps.methods.clone();
+    let owned_method_params = deps.owned_method_params.clone();
     let mut method_bodies = Vec::new();
     for (imp_idx, imp) in mir.impls.iter().enumerate() {
         if !imp.generic_params.is_empty() {
@@ -445,7 +569,7 @@ pub fn native_module_selection(
         let ty = target_type_name(&imp.target_type);
         for (meth_idx, method) in imp.methods.iter().enumerate() {
             if method.sig.generic_params.is_empty() {
-                let Some(&id) = method_ids.get(&(own, imp_idx, meth_idx)) else {
+                let Some(&id) = method_ids.get(&(imp_idx, meth_idx)) else {
                     continue;
                 };
                 methods.insert(
@@ -471,18 +595,18 @@ pub fn native_module_selection(
             .map(|(index, enumeration)| (enumeration.name.clone(), index))
             .collect(),
         methods,
-        imported_fns,
+        imported_fns: Cow::Borrowed(&deps.imported_fns),
         fn_ids: own_fn_ids,
         foreign_fns: jit_ffi::plan_foreign_fns(mir, &mut ids),
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
         owned_method_params,
-        imported_native: dependency_exports.clone(),
+        imported_native: Cow::Borrowed(&deps.exports),
         owned_imports: &mir.owned_imports,
         release_planner: avocet_mir::ReleasePlanner::from_defs(&structs, &enums),
     };
-    meta.select_owned_cfg(&mir.functions, &mir.impls);
+    meta.select_owned_cfg_local(&mir.functions, &mir.impls);
     let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();
     let bodies = mir
         .functions

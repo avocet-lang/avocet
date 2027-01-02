@@ -1,5 +1,6 @@
 //! Program metadata, layout lookup, and native export selection shared by JIT and AOT.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use avocet_diag::ByteSpan;
@@ -26,7 +27,7 @@ pub(crate) struct ProgramMeta<'a> {
     /// `(type_name, method_name) -> (FuncId, return_ty, is_mut_self)`
     pub(crate) methods: HashMap<(String, String), (FuncId, Ty, bool)>,
     /// Cross-module imported functions: `(module_name, fn_name) -> FuncId`
-    pub(crate) imported_fns: HashMap<(String, String), FuncId>,
+    pub(crate) imported_fns: Cow<'a, HashMap<(String, String), FuncId>>,
     pub(crate) fn_ids: Vec<Option<FuncId>>,
     /// C functions imported through `use c` (Week 42).
     pub(crate) foreign_fns: ForeignFnTable,
@@ -42,7 +43,7 @@ pub(crate) struct ProgramMeta<'a> {
     /// Functions of modules compiled earlier that follow the native calling convention (see
     /// [`ProgramMeta::native_exports`]), by their call spelling `module.fn`, with their return
     /// types. Native bodies of this module may call them.
-    pub(crate) imported_native: HashMap<String, NativeExport>,
+    pub(crate) imported_native: Cow<'a, HashMap<String, NativeExport>>,
     pub(crate) owned_imports: &'a std::collections::BTreeSet<String>,
     pub(crate) release_planner: avocet_mir::ReleasePlanner<'a>,
 }
@@ -65,11 +66,49 @@ impl<'a> ProgramMeta<'a> {
         })
     }
 
+    /// Return type of an imported native function or method callable from native CFG bodies.
+    pub(crate) fn native_import_return_type(&self, spelling: &str) -> Option<&Ty> {
+        let export = self.imported_native.get(spelling)?;
+        if export.owned_params.contains(&true) && !self.owned_imports.contains(spelling) {
+            return None;
+        }
+        if let Some((type_name, method)) = spelling.split_once("::") {
+            self.methods
+                .contains_key(&(type_name.to_string(), method.to_string()))
+                .then_some(&export.return_type)
+        } else if let Some((module, name)) = spelling.rsplit_once('.') {
+            self.imported_fns
+                .contains_key(&(module.to_string(), name.to_string()))
+                .then_some(&export.return_type)
+        } else {
+            None
+        }
+    }
+
     /// Chooses which concrete functions and impl methods take the native ownership-lowering
     /// CFG path. Generic templates keep CFGs typed by their parameters; `lower_and_check`
     /// rebuilt each specialization's CFG with concrete types before Perceus, so instances are
     /// candidates. Overloaded names are left out because a callee name must pick one body.
     pub(crate) fn select_owned_cfg(&mut self, functions: &[MirFn], impls: &[avocet_mir::MirImpl]) {
+        self.select_owned_cfg_impl(functions, impls, true);
+    }
+
+    /// Like [`Self::select_owned_cfg`], leaving imported callees out of `self.cfg_callees`
+    /// because selection-only callers only inspect this module's own functions and methods.
+    pub(crate) fn select_owned_cfg_local(
+        &mut self,
+        functions: &[MirFn],
+        impls: &[avocet_mir::MirImpl],
+    ) {
+        self.select_owned_cfg_impl(functions, impls, false);
+    }
+
+    fn select_owned_cfg_impl(
+        &mut self,
+        functions: &[MirFn],
+        impls: &[avocet_mir::MirImpl],
+        include_imported_callees: bool,
+    ) {
         let owned_flags = |f: &MirFn| -> Vec<bool> {
             f.cfg
                 .params
@@ -128,7 +167,8 @@ impl<'a> ProgramMeta<'a> {
             *ids.entry(*id).or_insert(0) += 1;
         }
         candidates.retain(|(name, id, _)| seen[name] == 1 && ids[id] == 1);
-        let (selected, callees) = jit_ownership::owned_cfg_functions(&candidates, self);
+        let (selected, callees) =
+            jit_ownership::owned_cfg_functions(&candidates, self, include_imported_callees);
         self.owned_cfg_fns = selected;
         self.cfg_callees = callees;
     }

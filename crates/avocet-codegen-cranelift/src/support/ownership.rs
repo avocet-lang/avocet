@@ -29,6 +29,7 @@ use crate::value_ops::clif_val_ty;
 pub(crate) fn owned_cfg_functions(
     candidates: &[(String, FuncId, &MirFn)],
     meta: &ProgramMeta<'_>,
+    include_imported_callees: bool,
 ) -> (HashSet<FuncId>, HashMap<String, (FuncId, Ty)>) {
     // An FBIP body is emitted natively, so it may call only imports that follow the native
     // calling convention.
@@ -44,58 +45,76 @@ pub(crate) fn owned_cfg_functions(
         .collect();
     let callable =
         |selected: &HashSet<usize>, idx: usize| selected.contains(&idx) || fbip.contains(&idx);
-    // Functions of modules compiled earlier that follow the native calling convention.
-    let imported: Vec<(String, FuncId, Ty)> = meta
-        .imported_native
-        .iter()
-        .filter(|(name, _)| meta.can_call_native_import(name))
-        .filter_map(|(spelling, export)| {
-            let ty = &export.return_type;
-            // A method of another module's type, by its `method_key`.
-            if let Some((type_name, method)) = spelling.split_once("::") {
-                let (id, ..) = meta
-                    .methods
-                    .get(&(type_name.to_string(), method.to_string()))?;
-                return Some((spelling.clone(), *id, ty.clone()));
-            }
-            let (module, name) = spelling.rsplit_once('.')?;
-            let id = meta
-                .imported_fns
-                .get(&(module.to_string(), name.to_string()))?;
-            Some((spelling.clone(), *id, ty.clone()))
-        })
-        .collect();
     loop {
-        let callees: HashMap<String, Ty> = (0..candidates.len())
+        let local: HashMap<&str, &Ty> = (0..candidates.len())
             .filter(|&idx| callable(&selected, idx))
             .map(|idx| {
                 (
-                    candidates[idx].0.clone(),
-                    candidates[idx].2.cfg.return_type.clone(),
+                    candidates[idx].0.as_str(),
+                    &candidates[idx].2.cfg.return_type,
                 )
             })
-            .chain(
-                imported
-                    .iter()
-                    .map(|(name, _, ty)| (name.clone(), ty.clone())),
-            )
             .collect();
+        let callees = CalleeLookup { local, meta };
         let before = selected.len();
         selected.retain(|&idx| use_owned_cfg_path(candidates[idx].2, meta, &callees));
         if selected.len() == before {
             break;
         }
     }
-    let callees = (0..candidates.len())
+    let mut callees: HashMap<String, (FuncId, Ty)> = (0..candidates.len())
         .filter(|&idx| callable(&selected, idx))
         .map(|idx| {
             let (name, id, f) = &candidates[idx];
             (name.clone(), (*id, f.cfg.return_type.clone()))
         })
-        .chain(imported.into_iter().map(|(name, id, ty)| (name, (id, ty))))
         .collect();
+    if include_imported_callees {
+        // Functions of modules compiled earlier that follow the native calling convention.
+        for (spelling, export) in meta
+            .imported_native
+            .iter()
+            .filter(|(name, _)| meta.can_call_native_import(name))
+        {
+            let ty = &export.return_type;
+            if let Some((type_name, method)) = spelling.split_once("::") {
+                if let Some((id, ..)) = meta
+                    .methods
+                    .get(&(type_name.to_string(), method.to_string()))
+                {
+                    callees.insert(spelling.clone(), (*id, ty.clone()));
+                }
+            } else if let Some((module, name)) = spelling.rsplit_once('.')
+                && let Some(id) = meta
+                    .imported_fns
+                    .get(&(module.to_string(), name.to_string()))
+            {
+                callees.insert(spelling.clone(), (*id, ty.clone()));
+            }
+        }
+    }
     let selected = selected.into_iter().map(|idx| candidates[idx].1).collect();
     (selected, callees)
+}
+
+/// Zero-copy callee return-type lookup combining the current module's candidate functions with
+/// imported native exports from `meta`.
+struct CalleeLookup<'a> {
+    local: HashMap<&'a str, &'a Ty>,
+    meta: &'a ProgramMeta<'a>,
+}
+
+impl<'a> CalleeLookup<'a> {
+    fn get(&self, name: &str) -> Option<&'a Ty> {
+        if let Some(&ty) = self.local.get(name) {
+            return Some(ty);
+        }
+        self.meta.native_import_return_type(name)
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.local.contains_key(name) || self.meta.native_import_return_type(name).is_some()
+    }
 }
 
 /// Whether every call in `cfg` to a function of another module names one that follows the
@@ -571,18 +590,19 @@ pub(crate) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
     }
 }
 
-fn use_owned_cfg_path(f: &MirFn, meta: &ProgramMeta<'_>, callees: &HashMap<String, Ty>) -> bool {
+fn use_owned_cfg_path(f: &MirFn, meta: &ProgramMeta<'_>, callees: &CalleeLookup<'_>) -> bool {
     cfg_body_supported(&f.cfg, meta, callees, f.sig.is_async)
 }
 
 /// Whether an inline `test` body can be emitted natively: it may call every function
 /// [`owned_cfg_functions`] selected, and reports a failed `assert` through the trap state.
 pub(crate) fn use_owned_cfg_test(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMeta<'_>) -> bool {
-    let callees: HashMap<String, Ty> = meta
+    let local: HashMap<&str, &Ty> = meta
         .cfg_callees
         .iter()
-        .map(|(name, (_, ty))| (name.clone(), ty.clone()))
+        .map(|(name, (_, ty))| (name.as_str(), ty))
         .collect();
+    let callees = CalleeLookup { local, meta };
     cfg_body_supported(cfg, meta, &callees, false)
 }
 
@@ -592,7 +612,7 @@ pub(crate) fn use_owned_cfg_test(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMet
 fn cfg_body_supported(
     cfg: &avocet_mir::MirCfgBody,
     meta: &ProgramMeta<'_>,
-    callees: &HashMap<String, Ty>,
+    callees: &CalleeLookup<'_>,
     is_async: bool,
 ) -> bool {
     REJECTIONS.with(|r| r.borrow_mut().remove(&(cfg as *const _ as usize)));
@@ -3317,14 +3337,14 @@ mod map_descriptor_cache_tests {
             enums: &hir.program.enums,
             enum_by_name: HashMap::new(),
             methods: HashMap::new(),
-            imported_fns: HashMap::new(),
+            imported_fns: std::borrow::Cow::Owned(HashMap::new()),
             fn_ids: vec![],
             foreign_fns: Default::default(),
             owned_cfg_fns: HashSet::new(),
             cfg_callees: HashMap::new(),
             owned_params: vec![],
             owned_method_params: HashMap::new(),
-            imported_native: HashMap::new(),
+            imported_native: std::borrow::Cow::Owned(HashMap::new()),
             owned_imports: &owned_imports,
             release_planner: avocet_mir::ReleasePlanner::from_defs(
                 &hir.program.structs,

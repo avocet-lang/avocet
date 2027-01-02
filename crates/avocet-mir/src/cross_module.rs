@@ -107,6 +107,15 @@ pub struct CrossModuleGenerics {
 }
 
 impl CrossModuleGenerics {
+    /// Empty cross-module context for `module` when no dependency exports generic items and no
+    /// cross-module instances are requested.
+    pub fn for_module(module: &str) -> Self {
+        Self {
+            module: module.to_string(),
+            ..Self::default()
+        }
+    }
+
     /// Collects the generic exports of every module in `exports` and the definitions `instances`
     /// need from modules other than `module`.
     pub fn new<E: Borrow<ModuleExport>>(
@@ -114,9 +123,32 @@ impl CrossModuleGenerics {
         exports: &HashMap<String, E>,
         instances: Vec<GenericInstance>,
     ) -> Self {
+        Self::build(module, exports, None, instances)
+    }
+
+    /// Like [`Self::new`], supplying `module`'s own struct/enum names directly so the caller
+    /// does not need to build a [`ModuleExport`] for `module` itself.
+    pub fn new_with_own_types<E: Borrow<ModuleExport>>(
+        module: &str,
+        own_types: HashSet<String>,
+        exports: &HashMap<String, E>,
+        instances: Vec<GenericInstance>,
+    ) -> Self {
+        Self::build(module, exports, Some(own_types), instances)
+    }
+
+    fn build<E: Borrow<ModuleExport>>(
+        module: &str,
+        exports: &HashMap<String, E>,
+        own_types: Option<HashSet<String>>,
+        instances: Vec<GenericInstance>,
+    ) -> Self {
         let mut imported = HashMap::new();
         let mut imported_methods = HashMap::new();
         let mut module_types = HashMap::new();
+        if let Some(types) = own_types {
+            module_types.insert(module.to_string(), types);
+        }
         for (name, export) in exports {
             let export = export.borrow();
             let types: HashSet<String> = export

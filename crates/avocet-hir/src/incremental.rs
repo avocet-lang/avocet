@@ -360,7 +360,7 @@ pub fn check_module_hir(
         let mut registry = ModuleRegistry::new();
         for dep in dep_list {
             let exp = module_export(db, *dep);
-            registry.register((*exp).clone());
+            registry.register_shared(exp);
         }
         crate::lower_with_registry(&source, &parsed.program, &registry)
     };

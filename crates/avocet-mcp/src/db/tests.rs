@@ -552,12 +552,38 @@ fn an_edit_recomputes_only_the_importers_it_reaches() {
         state
     };
 
-    // The last module has no importers.
+    // The last module has no importers. Editing its body must not rebuild any dependency-only
+    // aggregate (`import_registry_cached`, `dependency_param_modes`, `dependency_native_context`)
+    // or compute an unused `export_module` for the edited leaf module.
     let last = edited(
         "mod_24",
         "use mod_23\npub fn f(n: i64) -> i64 { return mod_23.f(n) * 7 }\n",
     );
-    assert_eq!(recomputed(&mut project, &last), [1; 5]);
+    let leaf_executed = project.executed(|project| {
+        project.edit(&last);
+        project.check("mod_24");
+    });
+    assert_eq!(
+        SELECTION_QUERIES.map(|query| leaf_executed.count(query)),
+        [1; 5]
+    );
+    for dep_query in [
+        "dependency_closure",
+        "import_registry_cached",
+        "dependency_param_modes",
+        "dependency_has_generics",
+        "dependency_native_context",
+        "export_module",
+    ] {
+        assert_eq!(
+            leaf_executed.count(dep_query),
+            0,
+            "leaf body edit should reuse {dep_query}: {:?}",
+            leaf_executed.0
+        );
+    }
+    let mut coverage = Coverage::default();
+    assert_same_as_full(&project, &last, &mut coverage);
     recomputed(&mut project, &clean);
 
     // A body of the first module, and its position in the file, are not part of its summary.
