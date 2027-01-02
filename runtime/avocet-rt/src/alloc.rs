@@ -460,6 +460,13 @@ pub unsafe fn header_ptr_mut(payload_ptr: *mut u8) -> *mut ObjHeader {
 /// and returns a non-null pointer to its payload.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_alloc(payload_size: usize, payload_align: usize) -> *mut u8 {
+    alloc_inline(payload_size, payload_align)
+}
+
+/// Inlinable allocation entry point for hot runtime constructors with constant layouts
+/// (e.g. `avocet_tagged_new1`) so `object_layout` constant-folds without an extra call frame.
+#[inline(always)]
+pub(crate) fn alloc_inline(payload_size: usize, payload_align: usize) -> *mut u8 {
     let (layout, payload_offset) = object_layout(payload_size, payload_align);
     match try_alloc_with_layout(layout, payload_offset, payload_size, payload_align) {
         Some(payload) => payload.as_ptr(),
@@ -524,6 +531,15 @@ pub unsafe extern "C" fn avocet_free(
     payload_size: usize,
     payload_align: usize,
 ) {
+    unsafe { free_inline(payload_ptr, payload_size, payload_align) };
+}
+
+/// Inlinable deallocation entry point for hot runtime reclaim paths (e.g. deferred drop).
+///
+/// # Safety
+/// Same safety contract as [`avocet_free`].
+#[inline(always)]
+pub(crate) unsafe fn free_inline(payload_ptr: *mut u8, payload_size: usize, payload_align: usize) {
     if payload_ptr.is_null() {
         return;
     }

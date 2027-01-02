@@ -7,7 +7,7 @@
 
 use std::cell::UnsafeCell;
 
-use crate::alloc::{avocet_free, header_ptr_const};
+use crate::alloc::{free_inline, header_ptr_const};
 use crate::header::DropOutcome;
 
 /// Type-specific child pointer scanner invoked right before freeing a deferred object.
@@ -45,43 +45,50 @@ pub struct DeferredDropStats {
     pub pending_len: usize,
 }
 
-struct DeferredState {
+/// Drop-free thread-local state touched on every deferred drop fast path.
+/// Kept separate from `DEFERRED_QUEUE` (`Vec`) so `thread_local! { ... = const { ... } }`
+/// lowers to a direct TLS slot load with no lazy destructor registration or `LocalKey::with` call.
+struct DeferredHot {
     draining: bool,
+    pending: usize,
     enqueued_total: u64,
     reclaimed_total: u64,
     max_queue_len: usize,
-    queue: Vec<DeferredEntry>,
 }
 
 thread_local! {
-    static DEFERRED: UnsafeCell<DeferredState> = const {
-        UnsafeCell::new(DeferredState {
+    static DEFERRED_HOT: UnsafeCell<DeferredHot> = const {
+        UnsafeCell::new(DeferredHot {
             draining: false,
+            pending: 0,
             enqueued_total: 0,
             reclaimed_total: 0,
             max_queue_len: 0,
-            queue: Vec::new(),
         })
+    };
+
+    static DEFERRED_QUEUE: UnsafeCell<Vec<DeferredEntry>> = const {
+        UnsafeCell::new(Vec::new())
     };
 }
 
 /// Returns current thread-local deferred drop statistics.
 pub fn deferred_drop_stats() -> DeferredDropStats {
-    DEFERRED.with(|cell| {
+    DEFERRED_HOT.with(|cell| {
         // SAFETY: Short non-reentrant read of thread-local state.
         let s = unsafe { &*cell.get() };
         DeferredDropStats {
             enqueued_total: s.enqueued_total,
             reclaimed_total: s.reclaimed_total,
             max_queue_len: s.max_queue_len,
-            pending_len: s.queue.len(),
+            pending_len: s.pending,
         }
     })
 }
 
 /// Resets thread-local deferred drop statistics (does not discard pending entries).
 pub fn reset_deferred_drop_stats() {
-    DEFERRED.with(|cell| {
+    DEFERRED_HOT.with(|cell| {
         // SAFETY: Short non-reentrant mutation of thread-local state.
         let s = unsafe { &mut *cell.get() };
         s.enqueued_total = 0;
@@ -93,9 +100,9 @@ pub fn reset_deferred_drop_stats() {
 /// Returns the number of objects currently waiting in the thread-local deferred free-list.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_deferred_pending() -> usize {
-    DEFERRED.with(|cell| {
+    DEFERRED_HOT.with(|cell| {
         // SAFETY: Short non-reentrant read of thread-local state.
-        unsafe { &*cell.get() }.queue.len()
+        unsafe { &*cell.get() }.pending
     })
 }
 
@@ -138,14 +145,19 @@ pub unsafe extern "C" fn avocet_enqueue_deferred_child(
     });
 }
 
+#[cold]
 #[inline(never)]
 fn push_deferred(entry: DeferredEntry) {
-    DEFERRED.with(|cell| {
-        // SAFETY: Short non-reentrant mutation of thread-local state; `Vec::push` cannot re-enter
+    let len = DEFERRED_QUEUE.with(|cell| {
+        // SAFETY: Short non-reentrant mutation of thread-local queue; `Vec::push` cannot re-enter
         // Avocet destructors.
+        let q = unsafe { &mut *cell.get() };
+        q.push(entry);
+        q.len()
+    });
+    DEFERRED_HOT.with(|cell| {
         let s = unsafe { &mut *cell.get() };
-        s.queue.push(entry);
-        let len = s.queue.len();
+        s.pending = len;
         if len > s.max_queue_len {
             s.max_queue_len = len;
         }
@@ -161,16 +173,16 @@ pub extern "C" fn avocet_drain_deferred(max_nodes: usize) -> usize {
     if max_nodes == 0 {
         return 0;
     }
-    DEFERRED.with(|cell| {
+    DEFERRED_HOT.with(|cell| {
         // SAFETY: `s` is dropped before `drain_pending` runs any destructor.
         {
             let s = unsafe { &mut *cell.get() };
-            if s.draining || s.queue.is_empty() {
+            if s.draining || s.pending == 0 {
                 return 0;
             }
             s.draining = true;
         }
-        let freed = drain_pending(cell, max_nodes);
+        let freed = drain_pending(max_nodes);
         // SAFETY: No active borrows of `cell` remain after `drain_pending`.
         let s = unsafe { &mut *cell.get() };
         s.reclaimed_total += freed as u64;
@@ -180,15 +192,22 @@ pub extern "C" fn avocet_drain_deferred(max_nodes: usize) -> usize {
 }
 
 /// Reclaims up to `max_nodes` queued objects. The caller holds the drain.
+#[cold]
 #[inline(never)]
-fn drain_pending(cell: &UnsafeCell<DeferredState>, max_nodes: usize) -> usize {
+fn drain_pending(max_nodes: usize) -> usize {
     let mut freed = 0usize;
     while freed < max_nodes {
         // SAFETY: Pop only, then release the mutable reference before running `reclaim`.
-        let entry = unsafe { &mut *cell.get() }.queue.pop();
-        let Some(entry) = entry else {
+        let popped = DEFERRED_QUEUE.with(|cell| {
+            let q = unsafe { &mut *cell.get() };
+            q.pop().map(|entry| (entry, q.len()))
+        });
+        let Some((entry, remaining)) = popped else {
             break;
         };
+        DEFERRED_HOT.with(|cell| {
+            unsafe { &mut *cell.get() }.pending = remaining;
+        });
         // SAFETY: the entry's RC reached 0, so it is uniquely owned and live until reclaimed.
         unsafe { reclaim(entry) };
         freed += 1;
@@ -202,7 +221,7 @@ fn drain_pending(cell: &UnsafeCell<DeferredState>, max_nodes: usize) -> usize {
 ///
 /// # Safety
 /// `entry.payload_ptr` must be uniquely owned (its RC reached 0) and not yet freed.
-#[inline]
+#[inline(always)]
 unsafe fn reclaim(entry: DeferredEntry) {
     match entry.action {
         DeferredAction::Object {
@@ -214,7 +233,7 @@ unsafe fn reclaim(entry: DeferredEntry) {
                 unsafe { scan(entry.payload_ptr) };
             }
             // SAFETY: All child references have been scanned/enqueued; now deallocate this node.
-            unsafe { avocet_free(entry.payload_ptr, size, align) };
+            unsafe { free_inline(entry.payload_ptr, size, align) };
         }
         DeferredAction::DropAtList(drop_at) => {
             // SAFETY: All elements are released via `drop_at` and the list buffer/header freed.
@@ -286,17 +305,11 @@ unsafe fn release_dead(entry: DeferredEntry, max_nodes: usize) {
         push_deferred(entry);
         return;
     }
-    DEFERRED.with(|cell| {
+    DEFERRED_HOT.with(|cell| {
         // SAFETY: Short non-reentrant mutation before calling `reclaim`.
         let already_draining = {
             let s = unsafe { &mut *cell.get() };
             if s.draining {
-                s.queue.push(entry);
-                let len = s.queue.len();
-                if len > s.max_queue_len {
-                    s.max_queue_len = len;
-                }
-                s.enqueued_total += 1;
                 true
             } else {
                 s.draining = true;
@@ -305,14 +318,15 @@ unsafe fn release_dead(entry: DeferredEntry, max_nodes: usize) {
             }
         };
         if already_draining {
+            push_deferred(entry);
             return;
         }
         // No drain is running, so the queue would hand this object straight back (it is LIFO):
         // reclaim it directly, then drain what its scan queued (if anything).
         unsafe { reclaim(entry) };
-        let has_pending = !unsafe { &*cell.get() }.queue.is_empty();
+        let has_pending = unsafe { &*cell.get() }.pending != 0;
         let freed = if has_pending {
-            1 + drain_pending(cell, max_nodes - 1)
+            1 + drain_pending(max_nodes - 1)
         } else {
             1
         };

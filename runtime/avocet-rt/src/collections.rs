@@ -1436,7 +1436,7 @@ pub extern "C" fn avocet_tagged_alloc(tag: i64, arity: usize) -> *mut u8 {
 /// Allocates a 1-field tagged union box (e.g., `Some(v)`, `Ok(v)`, `Err(e)`, 1-arg enum variant).
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_tagged_new1(tag: i64, p0: i64) -> *mut u8 {
-    let payload = avocet_alloc(2 * size_of::<i64>(), align_of::<i64>());
+    let payload = crate::alloc::alloc_inline(2 * size_of::<i64>(), align_of::<i64>());
     unsafe {
         let slots = payload as *mut i64;
         *slots = tag;
