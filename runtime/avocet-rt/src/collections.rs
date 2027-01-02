@@ -100,20 +100,30 @@ pub unsafe extern "C" fn avocet_c_strlen(p: *const u8) -> i64 {
         .len() as i64
 }
 
+/// Allocates a Perceus heap string buffer of `len` bytes with header, length word, and trailing
+/// NUL initialized; caller must initialize the `len` UTF-8 bytes at `payload + 8`.
+#[inline]
+pub(crate) fn alloc_str_uninit(len: usize) -> *mut u8 {
+    let payload_size = str_payload_size(len);
+    let payload = crate::alloc::alloc_inline(payload_size, align_of::<u64>());
+    unsafe {
+        *(payload as *mut u64) = len as u64;
+        *payload.add(size_of::<u64>() + len) = 0;
+    }
+    payload
+}
+
 /// Allocates a new Perceus heap string copying `len` UTF-8 bytes from `ptr`.
 ///
 /// # Safety
 /// If `len > 0`, `ptr` must be valid for reads of `len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_str_new(ptr: *const u8, len: usize) -> *mut u8 {
-    let payload_size = str_payload_size(len);
-    let payload = avocet_alloc(payload_size, align_of::<u64>());
+    let payload = alloc_str_uninit(len);
     unsafe {
-        *(payload as *mut u64) = len as u64;
         if len > 0 && !ptr.is_null() {
             ptr::copy_nonoverlapping(ptr, payload.add(size_of::<u64>()), len);
         }
-        *payload.add(size_of::<u64>() + len) = 0;
     }
     payload
 }
@@ -166,11 +176,9 @@ pub unsafe extern "C" fn avocet_str_concat(a: *const u8, b: *const u8) -> *mut u
     let ba = unsafe { avocet_str_bytes(a) };
     let bb = unsafe { avocet_str_bytes(b) };
     let total = ba.len() + bb.len();
-    let payload = avocet_alloc(str_payload_size(total), align_of::<u64>());
+    let payload = alloc_str_uninit(total);
     unsafe {
-        *(payload as *mut u64) = total as u64;
         let dst = payload.add(size_of::<u64>());
-        *dst.add(total) = 0;
         if !ba.is_empty() {
             ptr::copy_nonoverlapping(ba.as_ptr(), dst, ba.len());
         }
@@ -262,11 +270,27 @@ unsafe fn avocet_str_append_owned_slow(a: *mut u8, b: *const u8) -> *mut u8 {
     }
 }
 
-/// Formats an `i64` into a Perceus heap string.
+/// Formats an `i64` into a Perceus heap string without an intermediate `String` allocation.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_str_from_i64(val: i64) -> *mut u8 {
-    let s = val.to_string();
-    unsafe { avocet_str_new(s.as_ptr(), s.len()) }
+    let mut buf = [0u8; 24];
+    let neg = val < 0;
+    let mut n = val.unsigned_abs();
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    let bytes = &buf[pos..];
+    unsafe { avocet_str_new(bytes.as_ptr(), bytes.len()) }
 }
 
 /// Formats an `f64` into a Perceus heap string (matching Avocet canonical display).

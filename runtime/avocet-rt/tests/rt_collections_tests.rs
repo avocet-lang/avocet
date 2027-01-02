@@ -170,6 +170,27 @@ fn perceus_heap_strings_lifecycle_concat_and_queries() {
 }
 
 #[test]
+fn str_from_i64_handles_boundaries_without_leaks() {
+    let scope = AuditScope::enter();
+    unsafe {
+        for edge in [0i64, 1, -1, 9, -9, 10, -10, 42, i64::MAX, i64::MIN] {
+            let formatted = avocet_str_from_i64(edge);
+            let expected = edge.to_string();
+            assert_eq!(avocet_str_bytes(formatted), expected.as_bytes());
+            assert_eq!(
+                std::ffi::CStr::from_ptr(avocet_str_as_c_str(formatted).cast()).to_bytes(),
+                expected.as_bytes()
+            );
+            assert!(avocet_str_drop(formatted));
+        }
+    }
+    let report = scope.finish();
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.allocs, 10);
+    assert_eq!(report.frees, 10);
+}
+
+#[test]
 fn perceus_dynamic_list_grow_index_and_drop() {
     let scope = AuditScope::enter();
     unsafe {
