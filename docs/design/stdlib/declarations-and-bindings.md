@@ -3,7 +3,7 @@ title: 표준 라이브러리 선언과 내장 구현의 연결
 id: DESIGN-STD-002
 type: design
 status: active
-implementation: partial
+implementation: verified
 since: v0.1.9
 last-reviewed: 2027-01-02
 related: [RFC-0026, ADR-0036, ADR-0037, DESIGN-STD-001, DESIGN-MIR-005, DESIGN-MEM-006]
@@ -20,7 +20,7 @@ related: [RFC-0026, ADR-0036, ADR-0037, DESIGN-STD-001, DESIGN-MIR-005, DESIGN-M
 - 시그니처, 필드, 계약을 한 곳에만 적는다. 구현과 어긋나면 CI가 실패한다.
 - 연결된 함수의 계약을 일반 함수의 계약과 같은 의미로 검사한다.
 - 내장 `std` 모듈의 `pub fn` / `fn` Avocet 본문을 사용하는 프로그램에 한해 함께 컴파일하고, 호출 위치 전달이 필요한 `std` 본문 함수에 숨은 `u32` 위치 식별자를 전달한다([ADR-0037](../../adr/0037-stdlib-avocet-bodies-and-call-site-locations.md)).
-- 기존 내장 구현 함수를 본문으로 대거 이전하는 작업은 [RFC-0026의 3단계](../../rfcs/0026-avocet-stdlib-and-builtin-bindings.md#이행)다.
+- 기존 내장 구현 함수를 선별적으로 본문으로 이전하는 작업은 [RFC-0026의 3단계](../../rfcs/0026-avocet-stdlib-and-builtin-bindings.md#이행)다(`std.mime.from_extension` 이전 완료, `std.path`·`std.url`은 `extern fn` 유지).
 
 ## Requirements
 
@@ -99,13 +99,15 @@ fn std$path$join$checked$0(base: str, child: str) -> str
 - **백엔드별 전달**: Cranelift JIT·AOT, LLVM Release(상수 전파·인라인 허용), WASM 모두 마지막 `i32` 인자로 전달한다. 비동기 함수는 프레임 상태 구조체에 위치 ID를 저장해 `await` 재개 이후 트랩에서도 원래 호출 위치를 보존한다. 간접 함수 값으로 쓰이는 `std` 본문 함수는 호출 지점의 위치 ID를 캡처하는 얇은 래퍼를 통해 전달한다.
 - **진단 위치 규칙**: `requires` 위반(`E3012`) 등 호출자 계약 오류는 사용자 호출 위치를 주 위치로, `std` 선언·본문 위치를 보조 정보로 보고한다. 내부 트랩과 `ensures` 위반(`E3013`)은 기존 규칙을 따르되 호출 위치를 보조 정보로 제공한다.
 
-#### 공통 MIR 전달과 Cranelift 출력 (B1)
+#### 공통 MIR 전달과 4백엔드 출력 (완료)
 
-이 절은 구현 목표이며, 현재 숨은 인자 전달과 AOT 위치 표는 아직 구현되지 않았다.
+CFG와 소유권 분석에 일관되게 적용되는 공통 MIR 패스([`call_site.rs`](../../../crates/avocet-mir/src/call_site.rs))가 계약, 트랩 가능 연산과 호출 관계를 고정점까지 분석한다. 위치가 필요한 `std` 본문에는 마지막 `u32` 지역 매개변수 `$call_site`를 추가하고, 사용자 호출에는 상수를, `std`의 중첩 호출과 계약 검사에는 받은 값을 전달한다. 모듈 내보내기 정보에도 필요 여부를 기록한다. 함수 값은 기존 공개 시그니처의 래퍼가 생성 위치 상수를 전달한다. 비동기 함수는 기존 프레임의 일반 매개변수 경로로 보존한다.
 
-CFG와 소유권 분석에 일관되게 적용되는 공통 MIR 패스가 계약, 트랩 가능 연산과 호출 관계를 고정점까지 분석한다. 위치가 필요한 `std` 본문에는 마지막 `u32` 지역 매개변수 `$call_site`를 추가하고, 사용자 호출에는 상수를, `std`의 중첩 호출과 계약 검사에는 받은 값을 전달한다. 모듈 내보내기 정보에도 필요 여부를 기록한다. 함수 값은 기존 공개 시그니처의 래퍼가 생성 위치 상수를 전달한다. 비동기 함수는 기존 프레임의 일반 매개변수 경로로 보존한다.
+위치 ID는 상위 12비트 모듈 번호와 하위 20비트 모듈 내 위치 번호로 구성한다. 0은 알 수 없는 위치이며 표현 한도를 넘으면 0을 쓴다.
 
-위치 ID는 모듈 번호와 해당 모듈의 위치 번호를 구분해 구성한다. 0은 알 수 없는 위치이며 표현 한도를 넘으면 0을 쓴다. 파일·줄·열 표는 진입 객체의 읽기 전용 데이터로 만들고 트랩에서만 조회한다. 표는 소스 위치가 변경될 때 새로 만들며, 다른 모듈의 객체를 불필요하게 무효화하지 않는다. Cranelift JIT·AOT 트랩은 ID를 받아 위 진단 규칙에 따라 출력한다. LLVM·WASM의 위치 출력은 후속 B2에서 다룬다.
+- **Cranelift JIT:** `std` 본문의 콜드 트랩만 `avocet_rt_trap_at(trap_id, $call_site)`로 호출하며, `$call_site` 피호출자에는 `avocet_rt_set_call_site`를 생략한다.
+- **Cranelift AOT / LLVM Release:** 진입 객체의 읽기 전용 `.rodata`에 정렬된 `CallSiteEntry` 표를 생성하고 `avocet_user_main`에서 `avocet_aot_set_call_site_table`로 한 번 등록한다(함수 캐시 밖이므로 줄 이동 시에도 항상 최신 줄 번호를 반영). 콜드 트랩은 `avocet_aot_trap_with_call_site` / `avocet_trap_list_bounds_with_call_site`를 호출해 트랩 시점에만 이진 탐색으로 호출 위치를 조회한다.
+- **WASM (`wasm32-wasip2`):** `wasm_link.rs`가 모듈별 `BodySource`를 `MirProgram.call_site_sources`에 보존하고, `wasm_emit.rs`가 선형 메모리 데이터 세그먼트에 20바이트/항목의 정렬된 위치 표를 기록한다. 콜드 트랩 분기에서만 `$trap_file_ptr`·`$trap_file_len`·`$trap_call_site` 전역을 설정해 `wasm_runtime.wat`의 `$lookup_call_site`로 네이티브와 동일한 형식을 출력한다(WASI stdio 없는 라이브러리 모듈은 `fd_write`를 임포트하지 않음).
 
 ### 연결 검사
 
@@ -158,9 +160,10 @@ CFG와 소유권 분석에 일관되게 적용되는 공통 MIR 패스가 계약
 
 ## Implementation Status
 
-RFC-0026의 1단계를 구현했다. 계약이 있는 함수의 생성은 [`std_contracts.rs`](../../../crates/avocet-hir/src/lower/std_contracts.rs), 검사 명령은 [`tools/xtask`](../../../tools/xtask/src/std_library.rs)에 있다. 2단계는 [ADR-0037](../../adr/0037-stdlib-avocet-bodies-and-call-site-locations.md)로 승인되어 구현 중이다. 3단계는 승인하지 않았다.
+RFC-0026의 1단계(선언 단일 원본화 및 내장 연결), 2단계(Avocet 본문 컴파일, 4백엔드 숨은 `$call_site` 위치 출력, 객체 캐시·SIMD·GPU 유지), 3단계(`std.mime.from_extension` 본문 이전, `std.path`·`std.url` 유지 판단)를 모두 구현하고 검증했다.
 
-JIT 테스트 실행기의 기존 계약 진단은 호출 지점이 다른 모듈에 있더라도 그 모듈의 소스로 위치를 해석한다. 이는 기존 호출 위치 기록을 사용하는 부분 수정이며, 위에서 정한 숨은 인자 전달이나 다른 백엔드의 위치 출력을 구현한 것은 아니다. 검증 범위는 [2단계 Windows 보고서](../../reports/rfc-0026-stage-2-windows-validation.md#호출-위치-진단-후속-검사)에 기록한다.
+- 계약이 있는 `extern fn` 래퍼 생성은 [`std_contracts.rs`](../../../crates/avocet-hir/src/lower/std_contracts.rs), 공통 `$call_site` 전파는 [`call_site.rs`](../../../crates/avocet-mir/src/call_site.rs), 검사 명령은 [`tools/xtask`](../../../tools/xtask/src/std_library.rs)에 있다.
+- 최종 통합 검증, 4백엔드 성능·CUDA GPU 비교, 3단계 평가 및 전체 워크스페이스 회귀 결과는 [최종 Windows 검증 보고서](../../reports/rfc-0026-final-windows-validation.md)에 기록한다.
 
 ## Known Limitations
 

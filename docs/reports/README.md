@@ -20,6 +20,8 @@
 
 [rfc-0026-wasm-par-validation.md](rfc-0026-wasm-par-validation.md)는 WASM `std.par` 공통 반복문과 네이티브 회귀를 검증한다.
 
+[rfc-0026-final-windows-validation.md](rfc-0026-final-windows-validation.md)는 RFC-0026 2·3단계 완료 시점의 4백엔드 진단 위치, 성능·SIMD·GPU 비교, 배포 패키지 스모크 및 전체 회귀 결과를 기록한다.
+
 ## 릴리스 검증
 
 | 보고서 | 대상 |

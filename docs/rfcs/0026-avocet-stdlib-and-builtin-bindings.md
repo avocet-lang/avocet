@@ -1,6 +1,6 @@
 # RFC-0026: Avocet 표준 라이브러리와 내장 구현 연결
 
-- **상태:** Accepted (1·2단계). 3단계는 따로 승인한다
+- **상태:** Accepted · Implemented (1·2·3단계 완료 — [최종 검증 보고서](../reports/rfc-0026-final-windows-validation.md))
 - **작성일:** 2026-12-25
 - **관련 구성 요소:** 표준 라이브러리, 파서와 포매터, 모듈 해석, HIR/MIR, 런타임, Cranelift, LLVM, WebAssembly, CLI, LSP, MCP
 - **관련 문서:** [표준 라이브러리](../../stdlib/README.md), [API 호환성](../design/stdlib/api-compatibility.md), [패키지 모듈 명세](../spec/avocet-spec.ko.md#패키지-모듈과-공개-범위), [외부 함수 선언](../spec/avocet-spec.ko.md#외부-함수-선언), [기술 부채](../roadmap/technical-debt.md), [RFC-0028](0028-struct-field-visibility.md)

@@ -1,6 +1,8 @@
 # RFC-0026 구현 진행 상황
 
-작성일: 2027-01-02 15:59 · 기준 커밋: `f58e0d86` (`hotfix` 브랜치) · 상태: 2단계 구현 중, 중간 결과를 `hotfix`에 커밋함
+작성일: 2027-01-02 · 최종 갱신: 2027-01-02 · 상태: **완료 (`#444`~`#452` 9/9 완료, `hotfix` 브랜치 로컬 커밋 완료)**
+
+> 모든 남은 작업(B1b Cranelift JIT·AOT, B2 LLVM·WASM, C 캐시 재검증, D 성능·SIMD·GPU 비교, E 3단계 `std.mime.from_extension` 이전, 문서 정리, 전체 워크스페이스 회귀)을 `#444`~`#452` 이슈로 분할해 완료했다. 상세 결과는 [최종 통합 검증 보고서](../reports/rfc-0026-final-windows-validation.md)를 참고한다.
 
 [RFC-0026](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md)의 남은 작업을 VS Code의 Codex 세션에 맡기고, Claude Code가 검토와 커밋을 맡아 진행했다. PC를 끄기 전의 상태와 이어서 할 일을 적는다. 규칙과 설계는 [설계 문서](../design/stdlib/declarations-and-bindings.md)와 [ADR-0037](../adr/0037-stdlib-avocet-bodies-and-call-site-locations.md)이 정한다.
 

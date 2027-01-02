@@ -3,7 +3,7 @@ title: 표준 라이브러리의 Avocet 본문을 사용하고 호출 위치를 
 id: ADR-0037
 type: adr
 status: active
-implementation: partial
+implementation: verified
 since: v0.1.9
 last-reviewed: 2027-01-02
 related: [RFC-0026, ADR-0036, DESIGN-STD-002]
@@ -17,7 +17,7 @@ related: [RFC-0026, ADR-0036, DESIGN-STD-002]
 
 ## Decision
 
-[RFC-0026](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md)의 2단계(Avocet 본문 컴파일과 진단 위치 전달)를 승인한다(2027-01-02). 3단계(기존 내장 함수의 본문 이전)는 2단계 검증 후 따로 승인한다. 승인하면서 다음을 확정한다.
+[RFC-0026](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md)의 2단계(Avocet 본문 컴파일과 4백엔드 진단 위치 전달)와 3단계(기존 내장 함수의 선별적 본문 이전)를 승인하고 구현을 완료했다(2027-01-02). 승인하면서 다음을 확정한다.
 
 | 항목 | 결정 |
 | --- | --- |
@@ -25,7 +25,7 @@ related: [RFC-0026, ADR-0036, DESIGN-STD-002]
 | 컴파일 범위 | 프로그램(단일 파일·작업 공간·MCP·LSP)이 실제로 참조하는 본문 보유 `std` 모듈과 그 추이 의존 모듈만 컴파일 그래프에 포함한다. 사용하지 않는 `std` 모듈은 컴파일하지 않는다 |
 | 캐시 무효화 | 작업 공간 빌드 캐시 지문에 내장 표준 라이브러리 소스의 SHA-256 지문을 포함하고, Cranelift·LLVM 객체 캐시는 생성된 함수/모듈 IR 해시로 본문 변경을 자동 무효화한다 |
 | 호출 위치 전달 | 호출 위치 전달이 필요한 `std` 본문 함수에만 마지막 숨은 `i32`/`u32` 위치 식별자 인자를 추가한다. 일반 사용자 공개 함수의 시그니처와 FFI ABI는 바꾸지 않으며, 정상 실행 경로에서 위치 테이블 조회나 별도 호출 스택을 두지 않는다. 비동기 함수는 작업 상태에 위치 식별자를 보존한다 |
-| 단계적 검증 | 2a(내장 `std` 본문 컴파일·캐시·xtask·`std.par` 7개 함수)를 먼저 검증·측정해 기준선으로 삼은 뒤, 2b(4백엔드 숨은 `u32` 위치 인자·보조 위치·전후 성능 비교)를 적용한다 |
+| 단계적 검증 | 2a(내장 `std` 본문 컴파일·캐시·xtask·`std.par` 7개 함수)를 기준선으로 삼아 2b(4백엔드 숨은 `u32` 위치 인자·보조 위치·전후 성능·GPU 비교)와 3단계(`std.mime.from_extension` 본문 이전, `std.path`·`std.url`은 `extern fn` 유지)를 순차 검증했다 |
 
 ## Alternatives
 
@@ -40,7 +40,7 @@ related: [RFC-0026, ADR-0036, DESIGN-STD-002]
 - `std` 본문 내부의 `requires` 위반 등 호출자 책임 오류는 사용자 호출 위치를 주 위치로, `std` 선언/본문 위치를 보조 정보로 보고한다.
 - 숨은 위치 인자의 정상 경로 비용은 2a 대비 2b의 4백엔드(Cranelift JIT, Cranelift AOT, LLVM Release, WASM) 전후 측정으로 3% 이내임을 검증한다.
 
-호출 위치 전달의 구현과 검증 현황은 [2단계 검증 보고서](../reports/rfc-0026-stage-2-windows-validation.md#호출-위치-진단-후속-검사)에 기록한다. 기존 JIT 계약 진단의 모듈 간 위치 수정만으로 이 결정의 숨은 인자 요구사항을 충족한 것은 아니다.
+4백엔드 숨은 인자 전달, 성능·SIMD·GPU 전후 비교, 3단계 `std.mime.from_extension` 이전 및 전체 회귀 검증 결과는 [최종 Windows 검증 보고서](../reports/rfc-0026-final-windows-validation.md)에 기록한다. 초기 2a 기준선 기록은 [2단계 검증 보고서](../reports/rfc-0026-stage-2-windows-validation.md)에 보존한다.
 
 ## Related Documents
 
