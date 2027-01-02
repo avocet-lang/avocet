@@ -74,7 +74,8 @@ Map 밖의 값 저장도 같은 방식의 행렬로 검증한다([`memory_storag
 | `std.io`의 `eprint`, `eprintln` | ● | — |
 | 비동기 파일 I/O | ● | — |
 | `std.net`, `std.http`, `std.process`, `std.env` | ● | — |
-| `std.json`, `std.db`, `std.par`, `std.tensor` | ● | — |
+| `std.par` | ● | ● 공통 MIR 반복문으로 실행 |
+| `std.json`, `std.db`, `std.tensor` | ● | — |
 
 함수마다의 지원 여부는 [연결 표](../../crates/avocet-hir/src/stdlib/bindings.rs)에 있고 `cargo xtask std verify-bindings`가 구현과 비교한다.
 

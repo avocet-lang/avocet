@@ -99,6 +99,14 @@ fn std$path$join$checked$0(base: str, child: str) -> str
 - **백엔드별 전달**: Cranelift JIT·AOT, LLVM Release(상수 전파·인라인 허용), WASM 모두 마지막 `i32` 인자로 전달한다. 비동기 함수는 프레임 상태 구조체에 위치 ID를 저장해 `await` 재개 이후 트랩에서도 원래 호출 위치를 보존한다. 간접 함수 값으로 쓰이는 `std` 본문 함수는 호출 지점의 위치 ID를 캡처하는 얇은 래퍼를 통해 전달한다.
 - **진단 위치 규칙**: `requires` 위반(`E3012`) 등 호출자 계약 오류는 사용자 호출 위치를 주 위치로, `std` 선언·본문 위치를 보조 정보로 보고한다. 내부 트랩과 `ensures` 위반(`E3013`)은 기존 규칙을 따르되 호출 위치를 보조 정보로 제공한다.
 
+#### 공통 MIR 전달과 Cranelift 출력 (B1)
+
+이 절은 구현 목표이며, 현재 숨은 인자 전달과 AOT 위치 표는 아직 구현되지 않았다.
+
+CFG와 소유권 분석에 일관되게 적용되는 공통 MIR 패스가 계약, 트랩 가능 연산과 호출 관계를 고정점까지 분석한다. 위치가 필요한 `std` 본문에는 마지막 `u32` 지역 매개변수 `$call_site`를 추가하고, 사용자 호출에는 상수를, `std`의 중첩 호출과 계약 검사에는 받은 값을 전달한다. 모듈 내보내기 정보에도 필요 여부를 기록한다. 함수 값은 기존 공개 시그니처의 래퍼가 생성 위치 상수를 전달한다. 비동기 함수는 기존 프레임의 일반 매개변수 경로로 보존한다.
+
+위치 ID는 모듈 번호와 해당 모듈의 위치 번호를 구분해 구성한다. 0은 알 수 없는 위치이며 표현 한도를 넘으면 0을 쓴다. 파일·줄·열 표는 진입 객체의 읽기 전용 데이터로 만들고 트랩에서만 조회한다. 표는 소스 위치가 변경될 때 새로 만들며, 다른 모듈의 객체를 불필요하게 무효화하지 않는다. Cranelift JIT·AOT 트랩은 ID를 받아 위 진단 규칙에 따라 출력한다. LLVM·WASM의 위치 출력은 후속 B2에서 다룬다.
+
 ### 연결 검사
 
 `cargo xtask std verify-bindings`는 다음을 비교한다.
@@ -142,12 +150,17 @@ fn std$path$join$checked$0(base: str, child: str) -> str
 - [`bindings/tests.rs`](../../../tools/xtask/src/std_library/bindings/tests.rs): 구현 누락, ABI, 필드 배치, WASI, 계약의 불일치가 실패하는지 확인
 - [`stdlib_contracts_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_contracts_e2e.rs): 계약을 추가한 라이브러리로 네 백엔드의 정상·위반, 인자 평가, `old`, 소유권, 취소, 진단 위치를 실행
 - [`stdlib_declarations_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_declarations_e2e.rs): 런타임이 만든 구조체, 내장 타입의 연산, 거부하는 코드, 타깃, 가리기 방지, 도구의 시그니처
+- [`stdlib_par_wasm_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_par_wasm_e2e.rs): `std.par` 본문과 커널의 WASM·네이티브 결과, 진단과 WASM 할당·해제
+- [`package-release.py`](../../../tools/package-release.py): 배포 아카이브를 저장소 밖에 풀어 단일 파일·작업 공간에서 표준 라이브러리 본문의 검사, 테스트, 실행과 빌드 결과 실행을 확인
+- [`verify-stdlib-body-cache.py`](../../../tools/verify-stdlib-body-cache.py): 서로 다른 표준 라이브러리 본문을 내장한 두 컴파일러로 작업 공간·객체 캐시와 미사용 표준 라이브러리 모듈을 확인
 - [`stdlib_api_coverage_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_api_coverage_e2e.rs): 카탈로그의 모든 공개 API와 테스트의 대응
 - [`lsp_stdlib_declaration_mode_tests.rs`](../../../crates/avocet-lsp/tests/lsp_stdlib_declaration_mode_tests.rs): `avocet-lsp`의 `stdlib/std/*.avo` 선언 모드 진단·심볼·호버·정의 이동·자동완성
 
 ## Implementation Status
 
 RFC-0026의 1단계를 구현했다. 계약이 있는 함수의 생성은 [`std_contracts.rs`](../../../crates/avocet-hir/src/lower/std_contracts.rs), 검사 명령은 [`tools/xtask`](../../../tools/xtask/src/std_library.rs)에 있다. 2단계는 [ADR-0037](../../adr/0037-stdlib-avocet-bodies-and-call-site-locations.md)로 승인되어 구현 중이다. 3단계는 승인하지 않았다.
+
+JIT 테스트 실행기의 기존 계약 진단은 호출 지점이 다른 모듈에 있더라도 그 모듈의 소스로 위치를 해석한다. 이는 기존 호출 위치 기록을 사용하는 부분 수정이며, 위에서 정한 숨은 인자 전달이나 다른 백엔드의 위치 출력을 구현한 것은 아니다. 검증 범위는 [2단계 Windows 보고서](../../reports/rfc-0026-stage-2-windows-validation.md#호출-위치-진단-후속-검사)에 기록한다.
 
 ## Known Limitations
 

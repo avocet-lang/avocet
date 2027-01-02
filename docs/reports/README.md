@@ -12,6 +12,14 @@
 
 [0.1.9-w6-stdlib-declaration-survey.md](0.1.9-w6-stdlib-declaration-survey.md)는 선언을 구현에 연결하기 전에 조사한 차이와 호환성 결정이다.
 
+[rfc-0026-stage-2-windows-validation.md](rfc-0026-stage-2-windows-validation.md)는 2단계의 네이티브 본문 실행, 진단 위치, WASM 빌드와 남은 검증을 기록한다.
+
+[rfc-0026-stage-2-package-smoke-windows.md](rfc-0026-stage-2-package-smoke-windows.md)는 Windows 배포 패키지로 표준 라이브러리 본문을 실행한 결과다.
+
+[rfc-0026-cache-and-gpu-baseline-windows.md](rfc-0026-cache-and-gpu-baseline-windows.md)는 본문 변경의 캐시 무효화와 CUDA 기준선 실행을 검증한다.
+
+[rfc-0026-wasm-par-validation.md](rfc-0026-wasm-par-validation.md)는 WASM `std.par` 공통 반복문과 네이티브 회귀를 검증한다.
+
 ## 릴리스 검증
 
 | 보고서 | 대상 |

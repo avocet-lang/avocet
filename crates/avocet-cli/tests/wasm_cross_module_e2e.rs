@@ -538,11 +538,11 @@ fn an_unsupported_body_is_reported_in_its_module() {
     }
     fs::remove_dir_all(dir).unwrap();
 
-    // An operation without a WASM lowering is reported at the function that contains it.
-    let lib = "pub fn ok() -> i64 { return 1 }\n\npub fn bad(n: i64) -> i64 {\n    let ys = std.par.map([n], |x| x * 2)\n    return ys[0]\n}\n";
+    // A WASM-unavailable operation is attributed to the function's defining module.
+    let lib = "pub fn ok() -> i64 { return 1 }\n\npub fn bad(n: i64) -> i64 {\n    let args = std.env.args()\n    return n + args.len\n}\n";
     let main = "use lib\n\npub fn main() { println(lib.ok() + lib.bad(2)) }\n";
     let dir = case(
-        "unsupported_kernel",
+        "unsupported_operation",
         &[("lib.avo", lib), ("main.avo", main)],
     );
     for command in ["check", "build"] {
@@ -552,7 +552,30 @@ fn an_unsupported_body_is_reported_in_its_module() {
         );
         assert!(!ok, "{text}");
         assert_eq!(text.matches("error[E4017]").count(), 1, "{text}");
-        assert!(text.contains("lib.avo:3:8"), "{text}");
+        assert!(
+            text.contains("std.env.args") && text.contains("lib.avo:3:8"),
+            "{text}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A previously unsupported std.par body in another module now executes on WASM.
+#[test]
+fn std_par_body_in_another_module_executes_on_wasm() {
+    let lib = "pub fn ok() -> i64 { return 1 }\n\npub fn bad(n: i64) -> i64 {\n    let ys = std.par.map([n], |x| x * 2)\n    return ys[0]\n}\n";
+    let main = "use lib\n\npub fn main() { println(lib.ok() + lib.bad(2)) }\n";
+    let dir = case("supported_kernel", &[("lib.avo", lib), ("main.avo", main)]);
+    let main = dir.join("main.avo");
+    let (ok, text) = avocet(&["check", "--target", "wasm32-wasip2"], &main);
+    assert!(ok, "{text}");
+    let (ok, native) = avocet(&["run"], &main);
+    assert!(ok, "{native}");
+    assert_eq!(native, "5\n");
+    let (wasm, _) = build_wasm(&dir, &main);
+    if let Some((ok, text)) = wasmtime(&wasm) {
+        assert!(ok, "{text}");
+        assert_eq!(text, native);
     }
     fs::remove_dir_all(dir).unwrap();
 }

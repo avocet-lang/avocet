@@ -193,14 +193,8 @@ pub(super) const EXAMPLES: &[(&str, &[&str])] = &[
         "std.net.write",
         &["let _ = await net.write(socket, bytes)?"],
     ),
-    (
-        "std.par.dot_f32",
-        &["let d = std.par.dot_f32(a, b)"],
-    ),
-    (
-        "std.par.dot_f64",
-        &["let d = std.par.dot_f64(a, b)"],
-    ),
+    ("std.par.dot_f32", &["let d = std.par.dot_f32(a, b)"]),
+    ("std.par.dot_f64", &["let d = std.par.dot_f64(a, b)"]),
     (
         "std.par.map",
         &["let scaled = std.par.map(data, |x| x * 2.0)"],
@@ -217,18 +211,9 @@ pub(super) const EXAMPLES: &[(&str, &[&str])] = &[
         "std.par.scale_add_f64",
         &["let out = std.par.scale_add_f64(a, b, 2.0)"],
     ),
-    (
-        "std.par.sum_f32",
-        &["let total = std.par.sum_f32(xs)"],
-    ),
-    (
-        "std.par.sum_f64",
-        &["let total = std.par.sum_f64(xs)"],
-    ),
-    (
-        "std.par.sum_i64",
-        &["let total = std.par.sum_i64(xs)"],
-    ),
+    ("std.par.sum_f32", &["let total = std.par.sum_f32(xs)"]),
+    ("std.par.sum_f64", &["let total = std.par.sum_f64(xs)"]),
+    ("std.par.sum_i64", &["let total = std.par.sum_i64(xs)"]),
     (
         "std.par.zip_map",
         &["let out = std.par.zip_map(a, b, |x, y| alpha * x + y)"],

@@ -634,11 +634,21 @@ pub(crate) fn compile_module_object(
     let mut imported_sigs: ImportedFnSigs = HashMap::new();
     for f in &mir.functions {
         if f.sig.generic_params.is_empty() {
-            collect_imported_calls(f, &project_structs, &mut imported_sigs);
+            collect_imported_calls(
+                f,
+                &project_structs,
+                &mir.call_site_imports,
+                &mut imported_sigs,
+            );
         }
     }
     for (_, m) in &method_entries {
-        collect_imported_calls(m, &project_structs, &mut imported_sigs);
+        collect_imported_calls(
+            m,
+            &project_structs,
+            &mir.call_site_imports,
+            &mut imported_sigs,
+        );
     }
 
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
@@ -732,7 +742,7 @@ pub(crate) fn compile_module_object(
             continue;
         }
         let mut fn_imports = HashMap::new();
-        collect_imported_calls(f, &project_structs, &mut fn_imports);
+        collect_imported_calls(f, &project_structs, &mir.call_site_imports, &mut fn_imports);
         // An FBIP body calls only imports that follow the native calling convention.
         let imports_native = fn_imports
             .keys()
@@ -991,7 +1001,12 @@ pub(crate) fn compile_single_unit_object(
     })?;
 
     let mut imported_sigs: ImportedFnSigs = HashMap::new();
-    collect_imported_calls(target_fn, &mir.structs, &mut imported_sigs);
+    collect_imported_calls(
+        target_fn,
+        &mir.structs,
+        &mir.call_site_imports,
+        &mut imported_sigs,
+    );
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
     let mut imported_native: HashMap<String, NativeExport> = HashMap::new();
     let mut imported_sigs: Vec<_> = imported_sigs.into_iter().collect();
@@ -1605,8 +1620,33 @@ fn collect_hir_strings(expr: &HirExpr, out: &mut BTreeSet<String>) {
 
 /// The functions of other modules that `f` calls. The calls that check invariants are only in
 /// its CFG.
-fn collect_imported_calls(f: &MirFn, structs: &[avocet_hir::HirStruct], out: &mut ImportedFnSigs) {
+fn collect_imported_calls(
+    f: &MirFn,
+    structs: &[avocet_hir::HirStruct],
+    call_site_imports: &std::collections::BTreeSet<String>,
+    out: &mut ImportedFnSigs,
+) {
     collect_imported_calls_in_block(&f.body, out);
+    for inst in f.cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+        let (callee, args) = match inst {
+            MirInst::Assign {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            }
+            | MirInst::Eval {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            } => (callee, args),
+            _ => continue,
+        };
+        if call_site_imports.contains(callee)
+            && let Some((module, function)) = callee.rsplit_once('.')
+            && let Some((params, _)) = out.get_mut(&(module.to_string(), function.to_string()))
+            && args.len() == params.len() + 1
+        {
+            params.push((Ty::U32, false));
+        }
+    }
     let field_ty = |name: &str, field: &str| {
         let def = structs.iter().find(|s| s.name == name)?;
         def.fields

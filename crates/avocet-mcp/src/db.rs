@@ -688,11 +688,7 @@ fn compiled_std_modules_for_hirs(hirs: &[&HirProgram]) -> Vec<Arc<CompiledStdMod
         }
         let mut modes = ImportedModes::new();
         for dep in &dep_mods {
-            modes.extend(
-                dep.param_modes
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone())),
-            );
+            modes.extend(dep.param_modes.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         let generics = CrossModuleGenerics::for_module(name);
         let kernels = ImportedKernelFns::new();
@@ -1235,6 +1231,14 @@ pub fn run_file_tests(
         let source = SourceFile::new(module.path(db).clone(), module.text(db).clone());
         modules.push((module.module(db).clone(), source, mir));
     }
+    for (index, (_, _, mir)) in modules.iter_mut().enumerate() {
+        avocet_mir::call_site::assign_module_number(mir, index + 1);
+    }
+    let refs: Vec<_> = modules
+        .iter()
+        .map(|(name, _, mir)| (name.as_str(), mir))
+        .collect();
+    avocet_mir::call_site::verify_project(&refs)?;
     let modules: Vec<_> = modules
         .iter()
         .map(|(name, source, mir)| (name.clone(), source, mir))

@@ -87,7 +87,8 @@ fn wasip2_reports_database_access_as_unavailable() {
     let text = build(&path);
     std::fs::remove_file(path).unwrap();
     assert!(
-        text.contains("'std.db.acquire' (in 'register_user') is not available on wasm32-wasip2"),
+        text.contains("'std.db.acquire', 'std.db.begin', 'std.db.release', 'std.db.insert', 'std.db.commit' (in 'register_user') are not available on wasm32-wasip2 yet")
+            && text.contains(".avo:3:10"),
         "{text}"
     );
 }

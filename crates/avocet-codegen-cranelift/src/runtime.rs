@@ -577,15 +577,17 @@ impl TrapTable {
                 contract_span,
                 callee_symbol,
             } => {
-                let call_span = trap
-                    .call_site
-                    .and_then(|id| self.call_sites.get(id as usize).copied());
+                let call = trap.call_site.and_then(|id| {
+                    let span = *self.call_sites.get(id as usize)?;
+                    let module = *self.call_site_modules.get(id as usize)?;
+                    Some((*sources.get(module)?, span))
+                });
                 build_precondition_violation(
-                    source,
+                    call.map_or(source, |(source, _)| source),
                     fn_name,
                     contract_text,
                     contract_span.source_in(sources),
-                    call_span,
+                    call.map(|(_, span)| span),
                     callee_symbol.clone(),
                 )
             }
@@ -684,17 +686,62 @@ impl TrapTable {
             .copied()
             .unwrap_or(0);
         let source = sources[trap_mod.min(sources.len().saturating_sub(1))];
-        let same_mod_call_site = trap.call_site.filter(|&id| {
-            self.call_site_modules
-                .get(id as usize)
-                .copied()
-                .unwrap_or(usize::MAX)
-                == trap_mod
-        });
-        let trap = Trap {
-            call_site: same_mod_call_site,
-            ..trap
-        };
         self.to_diagnostic_in(source, sources, trap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use avocet_diag::SpanRole;
+
+    #[test]
+    fn precondition_uses_the_call_sites_own_module() {
+        let definition = SourceFile::new("std.par.avo", "requires left == right\n");
+        let caller = SourceFile::new("main.avo", "\n    par.dot_f64(a, b)\n");
+        let mut table = TrapTable::default();
+        table.traps.push(TrapEntry::Precondition {
+            fn_name: "dot_f64".into(),
+            contract_text: "requires left == right".into(),
+            contract_span: ClauseSpan {
+                module: Some(0),
+                span: ByteSpan::new(0, 22),
+            },
+            callee_symbol: ContextSymbol {
+                name: "dot_f64".into(),
+                signature: String::new(),
+                contracts: Vec::new(),
+            },
+        });
+        table.trap_modules.push(0);
+        table.set_current_module(1);
+        let call_site = table.register_call_site(ByteSpan::new(5, 22));
+        let trap = Trap {
+            id: 0,
+            call_site: Some(call_site),
+            operands: TrapOperands::None,
+        };
+
+        let diag = table.to_diagnostic_multi(&[&definition, &caller], trap);
+        assert_eq!(diag.spans.len(), 2);
+        assert_eq!(diag.spans[0].role, SpanRole::Primary);
+        assert_eq!(
+            (
+                &*diag.spans[0].file,
+                diag.spans[0].line,
+                diag.spans[0].col_start
+            ),
+            ("main.avo", 2, 5)
+        );
+        assert_eq!(diag.spans[1].role, SpanRole::Secondary);
+        assert_eq!(&diag.spans[1].file, "std.par.avo");
+        assert_eq!(&diag.patches[0].edits[0].file, "main.avo");
+
+        // A missing source must not turn the span into a position in the definition.
+        let diag = table.to_diagnostic_multi(&[&definition], trap);
+        assert_eq!(diag.spans.len(), 1);
+        assert_eq!(diag.spans[0].role, SpanRole::Primary);
+        assert_eq!(&diag.spans[0].file, "std.par.avo");
+        assert!(diag.patches.is_empty());
     }
 }

@@ -18,7 +18,10 @@ use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, SourceFile, SpanRole};
 use avocet_parser as ast;
 use sha2::{Digest, Sha256};
 
-use crate::hir::{HirBlock, HirCallee, HirExpr, HirExprKind, HirProgram, HirStmt, HirStringPart, HirStruct, HirStructField, StructId};
+use crate::hir::{
+    HirBlock, HirCallee, HirExpr, HirExprKind, HirProgram, HirStmt, HirStringPart, HirStruct,
+    HirStructField, StructId,
+};
 use crate::ty::Ty;
 use resolve::Names;
 
@@ -472,7 +475,10 @@ impl Catalog {
                 ast::Item::Fn(f) => {
                     let scope = names.scope(&name, &f.generic_params);
                     let function = body_function_of(&name, &source, f, &scope, &mut problem);
-                    if functions.iter().any(|existing| existing.name == function.name) {
+                    if functions
+                        .iter()
+                        .any(|existing| existing.name == function.name)
+                    {
                         problem(
                             f.name.span,
                             format!("'{}' is declared twice.", function.qualified_name()),
@@ -821,9 +827,7 @@ pub fn uses_std_body_in_ast(program: &ast::Program) -> bool {
 
     fn walk_expr(expr: &ast::Expr, check: &dyn Fn(&ast::Expr, &ast::Ident) -> bool) -> bool {
         match &expr.kind {
-            ast::ExprKind::Field { base, field } => {
-                check(base, field) || walk_expr(base, check)
-            }
+            ast::ExprKind::Field { base, field } => check(base, field) || walk_expr(base, check),
             ast::ExprKind::Call { callee, args, .. } => {
                 walk_expr(callee, check) || args.iter().any(|a| walk_expr(a, check))
             }
@@ -902,16 +906,21 @@ pub fn uses_std_body_in_ast(program: &ast::Program) -> bool {
 
     fn walk_block(block: &ast::Block, check: &dyn Fn(&ast::Expr, &ast::Ident) -> bool) -> bool {
         block.stmts.iter().any(|s| walk_stmt(s, check))
-            || block.tail_expr.as_ref().is_some_and(|e| walk_expr(e, check))
+            || block
+                .tail_expr
+                .as_ref()
+                .is_some_and(|e| walk_expr(e, check))
     }
 
     let walk_fn = |f: &ast::FnDecl| {
         f.contracts
             .iter()
             .any(|c| walk_expr(&c.condition, &check_field))
-            || f.params
-                .iter()
-                .any(|p| p.default.as_ref().is_some_and(|d| walk_expr(d, &check_field)))
+            || f.params.iter().any(|p| {
+                p.default
+                    .as_ref()
+                    .is_some_and(|d| walk_expr(d, &check_field))
+            })
             || walk_block(&f.body, &check_field)
     };
 
@@ -921,12 +930,14 @@ pub fn uses_std_body_in_ast(program: &ast::Program) -> bool {
         ast::Item::Test(t) => walk_block(&t.body, &check_field),
         ast::Item::Const(c) => walk_expr(&c.value, &check_field),
         ast::Item::Struct(s) => {
-            s.fields
+            s.fields.iter().any(|f| {
+                f.default
+                    .as_ref()
+                    .is_some_and(|d| walk_expr(d, &check_field))
+            }) || s
+                .invariants
                 .iter()
-                .any(|f| f.default.as_ref().is_some_and(|d| walk_expr(d, &check_field)))
-                || s.invariants
-                    .iter()
-                    .any(|inv| walk_expr(&inv.condition, &check_field))
+                .any(|inv| walk_expr(&inv.condition, &check_field))
         }
         _ => false,
     })

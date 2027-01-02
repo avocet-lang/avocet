@@ -26,6 +26,15 @@ pub struct MirProgram {
     pub impls: Vec<MirImpl>,
     pub functions: Vec<MirFn>,
     pub tests: Vec<MirTest>,
+    /// Functions that need the originating call site for a runtime diagnostic.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub call_site_required: BTreeSet<String>,
+    /// Imported functions that take a hidden call-site parameter.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub call_site_imports: BTreeSet<String>,
+    /// Source positions of the call-site constants in this module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_sites: Vec<crate::call_site::CallSite>,
     /// Compiler-generated `00 -> 01` object-tree atomic RC promotion functions (Week 26).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promote_fns: Vec<PromoteFnSpec>,

@@ -511,6 +511,16 @@ pub fn expand_par_kernels(
     imported: &ImportedKernelFns,
     unsafe_kernels: &HashSet<ByteSpan>,
 ) -> KernelExpansionResult {
+    expand_par_kernels_for_target(program, imported, unsafe_kernels, false)
+}
+
+/// Expands kernels and lowers supported WASM launches to ordinary MIR loops.
+pub fn expand_par_kernels_for_target(
+    program: &mut MirProgram,
+    imported: &ImportedKernelFns,
+    unsafe_kernels: &HashSet<ByteSpan>,
+    wasm: bool,
+) -> KernelExpansionResult {
     let base_consts = eval_consts(program.imported_consts.iter().chain(&program.consts));
     let snapshot_fns: Vec<MirFn> = program.functions.clone();
     let mut cx = TemplateBuilder {
@@ -518,6 +528,7 @@ pub fn expand_par_kernels(
         base_consts: &base_consts,
         imported,
         unsafe_kernels,
+        wasm,
         cache: HashMap::new(),
         safety: HashMap::new(),
         visiting: HashSet::new(),
@@ -591,6 +602,7 @@ pub fn export_kernel_fns(
         base_consts: &base_consts,
         imported,
         unsafe_kernels: &HashSet::new(),
+        wasm: false,
         cache: HashMap::new(),
         safety: HashMap::new(),
         visiting: HashSet::new(),
@@ -607,6 +619,7 @@ pub fn export_kernel_fns(
 }
 
 struct TemplateBuilder<'a> {
+    wasm: bool,
     fns: &'a [MirFn],
     base_consts: &'a HashMap<String, ConstVal>,
     imported: &'a ImportedKernelFns,
@@ -1126,7 +1139,14 @@ fn expand_outer_expr(
                         expand_outer_expr(&mut arg.expr, caller_locals, cx, rejections, changed);
                     }
                 }
-                if needs_loop(name, args, expr.span, cx.unsafe_kernels, rejections) {
+                if needs_loop(
+                    name,
+                    args,
+                    expr.span,
+                    cx.unsafe_kernels,
+                    rejections,
+                    cx.wasm,
+                ) {
                     let (name, args) = (name.clone(), std::mem::take(args));
                     *expr = run_as_loop(&name, args, &expr.ty, expr.span, caller_locals);
                     *changed = true;
@@ -1218,6 +1238,7 @@ fn needs_loop(
     span: ByteSpan,
     unsafe_kernels: &HashSet<ByteSpan>,
     rejections: &HashMap<ByteSpan, KernelFnRejection>,
+    wasm: bool,
 ) -> bool {
     let is_unsafe = |span: &ByteSpan| {
         unsafe_kernels.contains(span)
@@ -1228,7 +1249,7 @@ fn needs_loop(
     }
     let mut errors = Vec::new();
     validate_kernel_call(name, args, span, rejections, &mut errors);
-    !errors.is_empty() && errors.iter().all(|error| error.as_loop)
+    (wasm || !errors.is_empty()) && errors.iter().all(|error| error.as_loop)
 }
 
 /// Builds the nodes of [`run_as_loop`], all at the span of the launch.

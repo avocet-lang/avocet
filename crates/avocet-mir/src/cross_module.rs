@@ -55,7 +55,17 @@ pub fn export_param_modes(module: &str, program: &MirProgram) -> ImportedModes {
             let methods = imp.methods.iter().filter(|m| callable(m));
             methods.map(move |m| (format!("{module}.{ty}::{}", m.sig.name), modes(m)))
         });
-    functions.chain(methods).collect()
+    let mut exports: ImportedModes = functions.chain(methods).collect();
+    for name in &program.call_site_required {
+        let qualified = format!("{module}.{name}");
+        if exports.contains_key(&qualified) {
+            exports.insert(
+                format!("{}{qualified}", crate::call_site::IMPORT_PREFIX),
+                Vec::new(),
+            );
+        }
+    }
+    exports
 }
 
 /// A concrete instance of a generic function that another module calls.

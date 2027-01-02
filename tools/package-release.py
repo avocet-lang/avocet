@@ -189,6 +189,32 @@ def smoke_test(archive, package, executable_name, version):
         banner = run(cli, "--version").stdout.strip()
         if not banner.endswith(f" {version}"):
             raise RuntimeError(f"unexpected package version: {banner}")
+
+        # The packaged compiler must load embedded Avocet stdlib bodies without a checkout.
+        body_source = (
+            'use std.par\n'
+            'pub fn main() { println("{par.sum_i64([1, 2, 3])}") }\n'
+            'test "std body" { assert par.sum_i64([1, 2, 3]) == 6 }\n'
+        )
+        single = location / "stdlib-body.avo"
+        single.write_text(body_source, encoding="utf-8")
+        workspace = location / "stdlib-workspace"
+        (workspace / "src").mkdir(parents=True)
+        manifest = workspace / "Avocet.toml"
+        manifest.write_text('[package]\nname = "app"\nversion = "0.1.0"\n', encoding="utf-8")
+        (workspace / "src/main.avo").write_text(body_source, encoding="utf-8")
+        for name, source in (("single", [single]), ("workspace", ["--manifest-path", manifest])):
+            run(cli, "check", *source)
+            tested = run(cli, "test", *source)
+            if "1 passed; 0 failed" not in tested.stdout:
+                raise RuntimeError(f"{name} stdlib body test did not run: {tested.stdout}")
+            if run(cli, "run", *source).stdout.strip() != "6":
+                raise RuntimeError(f"{name} stdlib body returned an unexpected result")
+            body_program = location / (f"stdlib-{name}" + (".exe" if cli.suffix == ".exe" else ""))
+            run(cli, "build", *source, "-o", body_program)
+            if run(body_program).stdout.strip() != "6":
+                raise RuntimeError(f"{name} built stdlib body returned an unexpected result")
+
         run(cli, "test", ROOT / "tests/ui/pass/bank_ok.avo")
         # The size gate uses the packaged Release runtime in both program profiles.
         size_source = location / "size-probe.avo"

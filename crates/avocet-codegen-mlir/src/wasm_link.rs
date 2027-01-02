@@ -43,6 +43,8 @@ pub fn link_wasm_modules(
     entry: usize,
     modules: &[(&str, &MirProgram)],
 ) -> Result<WasmLinked, String> {
+    let mut entry_program = modules[entry].1.clone();
+    avocet_mir::call_site::assign_module_number(&mut entry_program, entry + 1);
     // Another module's constants become literals: their names mean nothing in the entry module.
     let prepared: Vec<Option<MirProgram>> = modules
         .iter()
@@ -50,6 +52,7 @@ pub fn link_wasm_modules(
         .map(|(module, (_, mir))| {
             (module != entry).then(|| {
                 let mut mir = (*mir).clone();
+                avocet_mir::call_site::assign_module_number(&mut mir, module + 1);
                 lower::inline_program_consts(&mut mir);
                 mir
             })
@@ -58,9 +61,19 @@ pub fn link_wasm_modules(
     let modules: Vec<(&str, &MirProgram)> = modules
         .iter()
         .zip(&prepared)
-        .map(|((name, mir), prepared)| (*name, prepared.as_ref().unwrap_or(mir)))
+        .enumerate()
+        .map(|(index, ((name, _), prepared))| {
+            (
+                *name,
+                prepared.as_ref().unwrap_or_else(|| {
+                    debug_assert_eq!(index, entry);
+                    &entry_program
+                }),
+            )
+        })
         .collect();
     let modules = modules.as_slice();
+    avocet_mir::call_site::verify_project(modules)?;
     let mut program = modules[entry].1.clone();
     check_exported_parameters(&mut program);
     let (structs, enums) = foreign_types(entry, modules);
@@ -91,6 +104,18 @@ pub fn link_wasm_modules(
     let scopes: Vec<Scope> = (0..modules.len())
         .map(|module| Scope::new(module, entry, modules))
         .collect();
+    // Keep the origins of constants in imported bodies: a linked function still uses the
+    // call-site number assigned in its defining module.
+    for (index, (_, mir)) in modules.iter().enumerate() {
+        if index != entry {
+            program.call_sites.extend(mir.call_sites.iter().cloned());
+            for name in &mir.call_site_required {
+                if let Some(linked) = scopes[index].names.get(name) {
+                    program.call_site_required.insert(linked.clone());
+                }
+            }
+        }
+    }
     // Every method an importer can name, as `module.Type::method`.
     let methods: HashMap<&str, &str> = scopes
         .iter()
@@ -414,5 +439,41 @@ impl<'a> Scope<'a> {
                 *callee = self.path(callee);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod call_site_tests {
+    use super::*;
+    use avocet_diag::ByteSpan;
+    use avocet_mir::call_site::CallSite;
+
+    #[test]
+    fn linking_preserves_positions_from_every_module() {
+        let first = MirProgram {
+            call_sites: vec![CallSite {
+                id: 1,
+                module: "first".into(),
+                span: ByteSpan::new(4, 8),
+            }],
+            ..Default::default()
+        };
+        let second = MirProgram {
+            call_sites: vec![CallSite {
+                id: 1,
+                module: "second".into(),
+                span: ByteSpan::new(10, 14),
+            }],
+            ..Default::default()
+        };
+        let linked = link_wasm_modules(1, &[("first", &first), ("second", &second)]).unwrap();
+        let sites = &linked.program.call_sites;
+        assert_eq!(sites.len(), 2);
+        assert!(sites.iter().any(|site| site.module == "first"
+            && site.id == ((1 << 20) | 1)
+            && site.span == ByteSpan::new(4, 8)));
+        assert!(sites.iter().any(|site| site.module == "second"
+            && site.id == ((2 << 20) | 1)
+            && site.span == ByteSpan::new(10, 14)));
     }
 }

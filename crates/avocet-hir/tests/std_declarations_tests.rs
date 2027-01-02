@@ -543,10 +543,7 @@ fn check_module_declarations_validates_target_and_ignores_sibling_errors() {
             let edited = source
                 .content()
                 .replace("requires a.len == b.len", "requires missing_name == b.len");
-            *source = SourceFile::new(
-                par_path,
-                format!("{edited}\npub enum Illegal {{ A }}\n"),
-            );
+            *source = SourceFile::new(par_path, format!("{edited}\npub enum Illegal {{ A }}\n"));
         }
     }
     let (_, problems) = avocet_hir::stdlib::check_module_declarations("std.par", bad_par);

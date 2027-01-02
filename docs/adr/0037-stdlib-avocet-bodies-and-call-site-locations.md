@@ -40,6 +40,8 @@ related: [RFC-0026, ADR-0036, DESIGN-STD-002]
 - `std` 본문 내부의 `requires` 위반 등 호출자 책임 오류는 사용자 호출 위치를 주 위치로, `std` 선언/본문 위치를 보조 정보로 보고한다.
 - 숨은 위치 인자의 정상 경로 비용은 2a 대비 2b의 4백엔드(Cranelift JIT, Cranelift AOT, LLVM Release, WASM) 전후 측정으로 3% 이내임을 검증한다.
 
+호출 위치 전달의 구현과 검증 현황은 [2단계 검증 보고서](../reports/rfc-0026-stage-2-windows-validation.md#호출-위치-진단-후속-검사)에 기록한다. 기존 JIT 계약 진단의 모듈 간 위치 수정만으로 이 결정의 숨은 인자 요구사항을 충족한 것은 아니다.
+
 ## Related Documents
 
 - [RFC-0026](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md)

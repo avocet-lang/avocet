@@ -107,23 +107,35 @@ fn stdlib_declaration_mode_validates_edits_contracts_and_live_siblings() {
     assert!(open(&mut server, &http).is_empty());
     assert!(open(&mut server, &par).is_empty());
 
-    // 1. Disallowed executable function body inside a stdlib declaration file reports E4036.
+    // 1. Standard library function bodies are valid since RFC-0026 stage 2.
     let diags = change(
         &mut server,
         &http,
         2,
-        &format!("{http_orig}\npub fn illegal() -> i64 {{ return 1 }}\n"),
+        &format!("{http_orig}\npub fn legal_body() -> i64 {{ return 1 }}\n"),
     );
     assert!(
-        diags.iter().any(|d| d["code"] == "E4036"),
-        "expected E4036 for fn body in stdlib declaration: {diags:?}"
+        diags.is_empty(),
+        "expected a valid stdlib function body: {diags:?}"
+    );
+
+    // A body is still type checked; allowing a body does not allow an invalid return.
+    let diags = change(
+        &mut server,
+        &http,
+        3,
+        &format!("{http_orig}\npub fn bad_body() -> i64 {{ return \"not an integer\" }}\n"),
+    );
+    assert!(
+        diags.iter().any(|d| d["code"] == "E4001"),
+        "expected a type mismatch for the invalid function body: {diags:?}"
     );
 
     // 2. Undefined type inside a stdlib declaration file reports E4036.
     let diags = change(
         &mut server,
         &http,
-        3,
+        4,
         &format!("{http_orig}\npub extern fn broken(x: NoSuchType) -> str\n"),
     );
     assert!(
@@ -141,7 +153,7 @@ fn stdlib_declaration_mode_validates_edits_contracts_and_live_siblings() {
     let diags = change(
         &mut server,
         &http,
-        4,
+        5,
         &format!(
             "{http_orig}\npub extern fn decode_live<T: LiveCodec>(s: str) -> Result<T, str>\n"
         ),

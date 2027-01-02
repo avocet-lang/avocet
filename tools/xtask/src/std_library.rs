@@ -89,22 +89,33 @@ pub fn check() -> Outcome {
     // through HIR, MIR, and native selection.
     let installed = stdlib::catalog();
     let mut body_modules: Vec<(&str, &SourceFile, avocet_mir::MirProgram)> = Vec::new();
+    let mut modes = avocet_mir::ImportedModes::new();
     for module in installed.modules().iter().filter(|m| m.has_bodies()) {
         let hir = avocet_hir::lower_std_module(&module.name, &module.source, &module.program, None);
         problems.extend(hir.diagnostics.iter().map(describe));
         if !hir.has_errors() {
-            let mir = avocet_mir::lower_and_check(&module.source, &hir.program);
+            let generics = avocet_mir::CrossModuleGenerics::for_module(&module.name);
+            let (mir, _) = avocet_mir::lower_module_with_generics_and_kernels(
+                &module.source,
+                &hir.program,
+                &modes,
+                &generics,
+                &avocet_mir::ImportedKernelFns::new(),
+            );
             problems.extend(mir.diagnostics.iter().map(describe));
             if !mir.has_errors() {
+                modes.extend(avocet_mir::export_param_modes(&module.name, &mir.program));
                 body_modules.push((module.name.as_str(), &module.source, mir.program));
             }
         }
     }
     if !body_modules.is_empty() {
-        let refs: Vec<(&str, &SourceFile, &avocet_mir::MirProgram)> = body_modules
-            .iter()
-            .map(|(n, s, m)| (*n, *s, m))
-            .collect();
+        let refs: Vec<(&str, &SourceFile, &avocet_mir::MirProgram)> =
+            body_modules.iter().map(|(n, s, m)| (*n, *s, m)).collect();
+        let programs: Vec<_> = refs.iter().map(|(name, _, mir)| (*name, *mir)).collect();
+        if let Err(error) = avocet_mir::call_site::verify_project(&programs) {
+            problems.push(format!("internal compiler error: {error}"));
+        }
         let native_diags = avocet_codegen_cranelift::native_codegen_diagnostics(&refs);
         problems.extend(native_diags.iter().map(describe));
     }

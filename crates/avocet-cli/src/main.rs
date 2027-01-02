@@ -1598,9 +1598,10 @@ fn compile_workspace_to_mir(
     input: &WorkspaceInput,
     tests: Option<TestSelection<'_>>,
     builds: NativeBuilds,
+    wasm: bool,
 ) -> Result<CompiledWorkspace, CompileFailure> {
     profile::stage("frontend", || {
-        compile_workspace_to_mir_stages(input, tests, builds)
+        compile_workspace_to_mir_stages(input, tests, builds, wasm)
     })
 }
 
@@ -1608,6 +1609,7 @@ fn compile_workspace_to_mir_stages(
     input: &WorkspaceInput,
     tests: Option<TestSelection<'_>>,
     builds: NativeBuilds,
+    wasm: bool,
 ) -> Result<CompiledWorkspace, CompileFailure> {
     let workspace = profile::stage("resolve packages", || match input {
         WorkspaceInput::Manifest(manifest_path) => {
@@ -1691,7 +1693,8 @@ fn compile_workspace_to_mir_stages(
     }
     let hir_diagnostics = diagnostics;
 
-    let (mir_diagnostics, mut mir_programs) = lower_workspace_rounds(&inputs, &hirs, &exports)?;
+    let (mir_diagnostics, mut mir_programs) =
+        lower_workspace_rounds(&inputs, &hirs, &exports, wasm)?;
     let mut diagnostics = hir_diagnostics;
     diagnostics.extend(mir_diagnostics);
 
@@ -1716,7 +1719,7 @@ fn compile_workspace_to_mir_stages(
             selection.filter,
         );
         if isolated.is_some() {
-            let (again, programs) = lower_workspace_rounds(&inputs, &hirs, &exports)?;
+            let (again, programs) = lower_workspace_rounds(&inputs, &hirs, &exports, wasm)?;
             diagnostics.extend(again.into_iter().filter(is_error));
             mir_programs = programs;
         }
@@ -1725,6 +1728,16 @@ fn compile_workspace_to_mir_stages(
     // Warnings do not stop the workspace build or test run; the command reports them.
     if has_errors(&diagnostics) {
         return Err(CompileFailure::Diagnostics(diagnostics));
+    }
+
+    let modules: Vec<_> = inputs
+        .iter()
+        .zip(&mir_programs)
+        .map(|(input, program)| (input.module.name.as_str(), program))
+        .collect();
+    if let Err(error) = avocet_mir::call_site::verify_project(&modules) {
+        eprintln!("internal compiler error: {error}");
+        return Err(CompileFailure::Exit(ExitCode::from(2)));
     }
 
     // A package's `[native] libs` replace the libraries its `use c` headers imply, and a library
@@ -1881,6 +1894,7 @@ fn lower_workspace_rounds(
     inputs: &[workspace_modules::WorkspaceModule<'_>],
     hirs: &[avocet_hir::HirProgram],
     exports: &std::collections::HashMap<String, avocet_hir::ModuleExport>,
+    wasm: bool,
 ) -> Result<(Vec<avocet_diag::Diagnostic>, Vec<avocet_mir::MirProgram>), ExitCode> {
     // A module that calls another module's generic function requests a concrete instance of it,
     // which the defining module (lowered earlier) exports. Lower again until no module requests
@@ -1892,17 +1906,20 @@ fn lower_workspace_rounds(
     loop {
         round += 1;
         let (diagnostics, requests) = profile::stage("MIR", || {
-            lower_workspace_mir(inputs, hirs, exports, &instances, &mut lowered)
+            lower_workspace_mir(inputs, hirs, exports, &instances, &mut lowered, wasm)
         });
         let fresh: Vec<_> = requests
             .into_iter()
             .filter(|r| !instances.contains(r))
             .collect();
         if fresh.is_empty() {
-            let programs = lowered
+            let mut programs: Vec<_> = lowered
                 .into_iter()
                 .map(|module| module.expect("every module lowered").program)
                 .collect();
+            for (index, program) in programs.iter_mut().enumerate() {
+                avocet_mir::call_site::assign_module_number(program, index + 1);
+            }
             return Ok((diagnostics, programs));
         }
         if round == MAX_GENERIC_ROUNDS {
@@ -1961,7 +1978,13 @@ fn called_modes(
         .collect();
     callees
         .into_iter()
-        .map(|name| (name.to_string(), imported_modes.get(name).cloned()))
+        .flat_map(|name| {
+            let marker = format!("{}{name}", avocet_mir::call_site::IMPORT_PREFIX);
+            [
+                (name.to_string(), imported_modes.get(name).cloned()),
+                (marker.clone(), imported_modes.get(&marker).cloned()),
+            ]
+        })
         .collect()
 }
 
@@ -1976,6 +1999,7 @@ fn lower_workspace_mir(
     exports: &std::collections::HashMap<String, avocet_hir::ModuleExport>,
     instances: &[avocet_mir::GenericInstance],
     lowered: &mut [Option<LoweredModule>],
+    wasm: bool,
 ) -> (
     Vec<avocet_diag::Diagnostic>,
     Vec<avocet_mir::GenericInstance>,
@@ -2008,12 +2032,13 @@ fn lower_workspace_mir(
                 .collect();
         } else {
             let generics = avocet_mir::CrossModuleGenerics::new(module_name, exports, own.clone());
-            let (mir_res, needed) = avocet_mir::lower_module_with_generics_and_kernels(
+            let (mir_res, needed) = avocet_mir::lower_module_with_generics_and_kernels_for_target(
                 src,
                 hir,
                 &imported_modes,
                 &generics,
                 &imported_kernels,
+                wasm,
             );
             let exported_kernels =
                 avocet_mir::export_kernel_fns(module_name, &mir_res.program, &imported_kernels);
@@ -2055,7 +2080,8 @@ fn run_check_dispatch(
     match resolve_target_input(file, manifest_path) {
         Ok(TargetInput::SingleFile(p)) => run_check(&p, wasm, error_format, dump_mir),
         Ok(TargetInput::Workspace(mp)) => {
-            let compiled = match compile_workspace_to_mir(&mp, None, NativeBuilds::CheckOnly) {
+            let compiled = match compile_workspace_to_mir(&mp, None, NativeBuilds::CheckOnly, wasm)
+            {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
             };
@@ -2200,7 +2226,7 @@ fn run_test_dispatch(
         Ok(TargetInput::Workspace(mp)) => {
             let selection = TestSelection { package, filter };
             let native = NativeBuilds::Build { release: false };
-            let mut compiled = match compile_workspace_to_mir(&mp, Some(selection), native) {
+            let mut compiled = match compile_workspace_to_mir(&mp, Some(selection), native, false) {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
             };
@@ -2749,6 +2775,7 @@ fn run_build_dispatch(
                 &WorkspaceInput::Resolved(Box::new(workspace)),
                 None,
                 NativeBuilds::Done(plan),
+                is_wasm_target(target),
             ) {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
@@ -3034,6 +3061,7 @@ fn run_aot_dispatch(
                 &WorkspaceInput::Resolved(Box::new(workspace)),
                 None,
                 NativeBuilds::Done(plan),
+                false,
             ) {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
@@ -3658,7 +3686,11 @@ fn run_check(path: &Path, wasm: bool, error_format: ErrorFormat, dump_mir: bool)
         let hir = lower_hir(&source, &parsed.program);
         diagnostics.extend(hir.diagnostics);
 
-        let mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
+        let mir = if wasm {
+            avocet_mir::lower_and_check_for_wasm(&source, &hir.program)
+        } else {
+            avocet_mir::lower_and_check_for_codegen(&source, &hir.program)
+        };
         diagnostics.extend(mir.diagnostics);
         if !has_errors(&diagnostics) {
             if wasm {
@@ -3786,6 +3818,7 @@ fn compile_to_mir_or_emit(
     path: &Path,
     error_format: ErrorFormat,
     check_host_codegen: bool,
+    wasm: bool,
 ) -> Result<(avocet_mir::MirProgram, Vec<avocet_diag::Diagnostic>), ExitCode> {
     let (source, mir, mut diagnostics) = profile::stage("frontend", || {
         let (source, parsed) = profile::stage("load and parse", || {
@@ -3801,7 +3834,11 @@ fn compile_to_mir_or_emit(
         }
         let hir = profile::stage("HIR", || lower_hir(&source, &parsed.program));
         let mir = profile::stage("MIR", || {
-            avocet_mir::lower_and_check_for_codegen(&source, &hir.program)
+            if wasm {
+                avocet_mir::lower_and_check_for_wasm(&source, &hir.program)
+            } else {
+                avocet_mir::lower_and_check_for_codegen(&source, &hir.program)
+            }
         });
         let mut diagnostics = hir.diagnostics;
         diagnostics.extend(mir.diagnostics);
@@ -3854,7 +3891,7 @@ fn run_wasm_build(
     emit_wit: Option<&Path>,
     error_format: ErrorFormat,
 ) -> ExitCode {
-    let (mir, warnings) = match compile_to_mir_or_emit(path, error_format, false) {
+    let (mir, warnings) = match compile_to_mir_or_emit(path, error_format, false, true) {
         Ok(compiled) => compiled,
         Err(code) => return code,
     };
@@ -4095,7 +4132,7 @@ fn run_build(
     error_format: ErrorFormat,
 ) -> ExitCode {
     let (mir, warnings) =
-        match compile_to_mir_or_emit(path, error_format, opts.target_triple.is_none()) {
+        match compile_to_mir_or_emit(path, error_format, opts.target_triple.is_none(), false) {
             Ok(compiled) => compiled,
             Err(code) => return code,
         };
@@ -4950,7 +4987,7 @@ fn run_aot(
     error_format: ErrorFormat,
     args: &[String],
 ) -> ExitCode {
-    let (mir, warnings) = match compile_to_mir_or_emit(path, error_format, true) {
+    let (mir, warnings) = match compile_to_mir_or_emit(path, error_format, true, false) {
         Ok(compiled) => compiled,
         Err(code) => return code,
     };

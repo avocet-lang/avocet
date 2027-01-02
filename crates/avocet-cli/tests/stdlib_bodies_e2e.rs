@@ -14,10 +14,7 @@ use avocet_mcp::McpServer;
 use serde_json::json;
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "avocet_std_bodies_{name}_{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("avocet_std_bodies_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -101,6 +98,76 @@ fn std_par_avocet_helper_precondition_traps_across_native_backends() {
 }
 
 #[test]
+fn invalid_std_call_keeps_its_user_diagnostic() {
+    let source = "use std.par\npub fn main() { let _ = par.dot_f64([1.0]) }\n";
+    let (dir, file) = backends::case("invalid_std_call", source);
+    for command in ["check", "build"] {
+        let (ok, text) = backends::avocet(&[command], &file);
+        assert!(!ok, "{text}");
+        assert!(text.contains("error[E4003]"), "{text}");
+        assert!(!text.contains("internal compiler error"), "{text}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn jit_reports_std_preconditions_at_each_users_call_site() {
+    let source = "use std.par\n\ntest \"first\" {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n\ntest \"second\" {\n    let _ = par.dot_f64([1.0], [2.0])\n    let _ = par.dot_f64([1.0, 2.0], [3.0])\n}\n";
+    let (dir, file) = backends::case("std_precondition_locations", source);
+    let (ok, text) = backends::avocet(&["test"], &file);
+    assert!(!ok, "{text}");
+    assert_eq!(text.matches("error[E3012]").count(), 2, "{text}");
+    assert!(text.contains("case.avo:4:13"), "{text}");
+    assert!(text.contains("case.avo:9:13"), "{text}");
+    assert_eq!(text.matches("stdlib/std/par.avo:49:5").count(), 2, "{text}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn jit_reports_std_preconditions_in_the_calling_workspace_module() {
+    let dir = scratch("jit_workspace_location");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/math_ext.avo"),
+        "use std.par\n\npub fn fail() {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.avo"),
+        "use math_ext\n\ntest \"location\" {\n    math_ext.fail()\n}\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .args(["test", "--manifest-path"])
+        .arg(dir.join("Avocet.toml"))
+        .output()
+        .unwrap();
+    let (_, text) = backends::text(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("error[E3012]"), "{text}");
+    assert!(text.contains("math_ext.avo:4:13"), "{text}");
+    assert!(text.contains("stdlib/std/par.avo:49:5"), "{text}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn jit_reports_std_function_value_location() {
+    let source = "use std.par\nfn unrelated() -> i64 { return 5 }\nfn apply(f: fn([f64], [f64]) -> f64) -> f64 {\n    let _ = unrelated()\n    return f([1.0], [2.0, 3.0])\n}\ntest \"indirect\" {\n    let _ = apply(par.dot_f64)\n}\n";
+    let (dir, file) = backends::case("std_indirect_location", source);
+    let (ok, text) = backends::avocet(&["test"], &file);
+    assert!(!ok, "{text}");
+    assert!(text.contains("error[E3012]"), "{text}");
+    assert!(text.contains("case.avo:8:19"), "{text}");
+    assert!(text.contains("stdlib/std/par.avo:49:5"), "{text}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn workspace_package_calls_std_par_avocet_helpers_across_check_test_build_and_run() {
     let dir = scratch("workspace");
     fs::create_dir_all(dir.join("src")).unwrap();
@@ -181,7 +248,10 @@ fn workspace_package_calls_std_par_avocet_helpers_across_check_test_build_and_ru
     if !rel_text.contains("LLVM compiler unavailable")
         || std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_some()
     {
-        assert!(rel.status.success(), "workspace release run failed:\n{rel_text}");
+        assert!(
+            rel.status.success(),
+            "workspace release run failed:\n{rel_text}"
+        );
         assert_eq!(rel_text.replace("\r\n", "\n"), "13,60\n");
     }
 
