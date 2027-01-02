@@ -20,7 +20,7 @@
 //!      can fall back smoothly on minimal offline hosts.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
@@ -1276,6 +1276,14 @@ const LIST_HEADER_TBAA: &str = ", !tbaa !9001";
 const LIST_ELEM_TBAA: &str = ", !tbaa !9002";
 /// The TBAA nodes the two tags name, emitted once by a module that uses them.
 const LIST_TBAA_NODES: &str = "!9000 = !{!\"avocet tbaa\"}\n!9003 = !{!\"list.header\", !9000, i64 0}\n!9004 = !{!\"list.elem\", !9000, i64 0}\n!9001 = !{!9003, !9003, i64 0}\n!9002 = !{!9004, !9004, i64 0}\n";
+/// Branch-weight metadata marking the first target as the overwhelming fast path
+/// (used for FBIP reuse checks, COW unique fast paths, and non-trapping checks).
+const LIKELY_BRANCH_PROF: &str = ", !prof !9010";
+/// Branch-weight metadata node named by [`LIKELY_BRANCH_PROF`], emitted once by a module
+/// that references it.
+const LIKELY_BRANCH_PROF_NODE: &str = "!9010 = !{!\"branch_weights\", i32 2000, i32 1}\n";
+/// Common LLVM declaration for the cold `noreturn` AOT trap runtime entry point.
+const DECL_AOT_TRAP: &str = "declare void @avocet_aot_trap(i64) noreturn cold";
 
 pub(crate) fn emit_llvm_module(
     module: &MlirModule,
@@ -1307,9 +1315,16 @@ pub(crate) fn emit_llvm_module(
         full.push('\n');
     }
     full.push_str(&body);
-    if body.contains(LIST_HEADER_TBAA) || body.contains(LIST_ELEM_TBAA) {
+    let has_tbaa = body.contains(LIST_HEADER_TBAA) || body.contains(LIST_ELEM_TBAA);
+    let has_prof = body.contains(LIKELY_BRANCH_PROF);
+    if has_tbaa || has_prof {
         full.push('\n');
-        full.push_str(LIST_TBAA_NODES);
+        if has_tbaa {
+            full.push_str(LIST_TBAA_NODES);
+        }
+        if has_prof {
+            full.push_str(LIKELY_BRANCH_PROF_NODE);
+        }
     }
     (full, emitter.assume_count, emitter.bounds_trap_count)
 }
@@ -1395,6 +1410,9 @@ struct LlvmIrEmitter {
     async_state_offset: i64,
     async_exit_none: bool,
     task_adapters: usize,
+    /// MLIR `i1` values in the current function whose `CondBr` favors the `then` branch
+    /// (currently `avocet.token_is_valid` from `SwitchReuse`).
+    likely_conds: HashSet<String>,
 }
 
 impl LlvmIrEmitter {
@@ -1441,6 +1459,7 @@ impl LlvmIrEmitter {
             async_state_offset: 8,
             async_exit_none: false,
             task_adapters: 0,
+            likely_conds: HashSet::new(),
         }
     }
 
@@ -1773,8 +1792,7 @@ impl LlvmIrEmitter {
             .insert("declare void @avocet_task_restore_trap(i64)".into());
         self.decls
             .insert("declare i64 @avocet_task_current_cancelled()".into());
-        self.decls
-            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+        self.decls.insert(DECL_AOT_TRAP.into());
 
         let slot = self.fresh("await_slot");
         let _ = writeln!(self.entry_allocas, "  {slot} = alloca [2 x i64], align 8");
@@ -2196,6 +2214,7 @@ impl LlvmIrEmitter {
     }
 
     fn emit_func(&mut self, out: &mut String, func: &MlirFunc) {
+        self.likely_conds.clear();
         if self.executable && func_has_bool_attr(func, "avocet.async") {
             self.emit_async_func(out, func);
             return;
@@ -2916,11 +2935,12 @@ impl LlvmIrEmitter {
                     let align = generic_int_attr(layout_attrs, "align").max(1);
                     let result_name = format_llvm_val(result);
                     if token.is_some() {
-                        let header = self.fresh("alloc_at_header");
+                        // Every non-null reuse token from `drop_reuse` (inline `header == 0`
+                        // fast path or `avocet_drop_reuse[_sized]` slow path) already has a
+                        // zeroed thread-local unpinned header, so we omit rewriting `-8(%tok)`.
                         let _ = writeln!(
                             out,
-                            "  {result_name} = select i1 true, ptr {tok}, ptr {tok}\n  {header} = getelementptr i8, ptr {result_name}, i64 -{}\n  store atomic i64 0, ptr {header} monotonic, align 8",
-                            std::mem::size_of::<avocet_rt::ObjHeader>()
+                            "  {result_name} = select i1 true, ptr {tok}, ptr {tok}"
                         );
                     } else {
                         self.decls
@@ -4634,10 +4654,11 @@ impl LlvmIrEmitter {
                             );
                             let _ = writeln!(
                                 out,
-                                "  store {value_ty_ir} {value}, ptr {slot}, align {align}\n  {status} = call i64 @avocet_list_insert_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})\n  {ok} = icmp eq i64 {status}, 1\n  br i1 {ok}, label {good}, label {fail}\n{}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  {trap}\n  unreachable\n{}:",
+                                "  store {value_ty_ir} {value}, ptr {slot}, align {align}\n  {status} = call i64 @avocet_list_insert_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})\n  {ok} = icmp eq i64 {status}, 1\n  br i1 {ok}, label {good}, label {fail}{LIKELY_BRANCH_PROF}\n{}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  {trap}\n  unreachable\n{}:",
                                 fail.trim_start_matches('%'),
                                 good.trim_start_matches('%'),
                             );
+                            *cur_label = good.trim_start_matches('%').to_string();
                         }
                     }
                     "avocet.list_remove" | "avocet.list_pop" => {
@@ -4708,6 +4729,7 @@ impl LlvmIrEmitter {
                                     join.trim_start_matches('%'),
                                     format_llvm_val(result_value),
                                 );
+                                *cur_label = join.trim_start_matches('%').to_string();
                             } else {
                                 self.decls
                                     .insert("declare ptr @avocet_tagged_new1(i64, i64)".into());
@@ -4745,6 +4767,7 @@ impl LlvmIrEmitter {
                                     join.trim_start_matches('%'),
                                     format_llvm_val(result_value),
                                 );
+                                *cur_label = join.trim_start_matches('%').to_string();
                             }
                         }
                     }
@@ -4804,6 +4827,7 @@ impl LlvmIrEmitter {
                                 "  br label {head}\n{}:",
                                 done.trim_start_matches('%')
                             );
+                            *cur_label = done.trim_start_matches('%').to_string();
                         }
                     }
                     "avocet.len" if matches!(operands.as_slice(), [(_, MlirType::AvocetStr)]) => {
@@ -4910,8 +4934,7 @@ impl LlvmIrEmitter {
                         self.bounds_trap_count += 1;
                     }
                     "avocet.bounds_trap" | "avocet.trap" if self.executable => {
-                        self.decls
-                            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+                        self.decls.insert(DECL_AOT_TRAP.into());
                         let trap = if op_name == "avocet.bounds_trap" {
                             9001
                         } else {
@@ -4920,8 +4943,7 @@ impl LlvmIrEmitter {
                         let _ = writeln!(out, "  call void @avocet_aot_trap(i64 {trap})");
                     }
                     "avocet.bounds_trap" => {
-                        self.decls
-                            .insert("declare void @avocet_aot_trap(i64) noreturn".to_string());
+                        self.decls.insert(DECL_AOT_TRAP.to_string());
                         let _ = writeln!(out, "  call void @avocet_aot_trap(i64 9001)");
                         self.bounds_trap_count += 1;
                     }
@@ -5058,6 +5080,7 @@ impl LlvmIrEmitter {
                             let t = self.resolve_val(tok, remap);
                             let _ =
                                 writeln!(out, "  {} = icmp ne ptr {t}, null", format_llvm_val(res));
+                            self.likely_conds.insert(res.0.clone());
                         }
                     }
                     // A closure (Week 95): the captures in an environment laid out like a tuple of
@@ -5427,8 +5450,7 @@ impl LlvmIrEmitter {
                         }
                     }
                     "avocet.trap" => {
-                        self.decls
-                            .insert("declare void @avocet_aot_trap(i64) noreturn".to_string());
+                        self.decls.insert(DECL_AOT_TRAP.to_string());
                         let _ = writeln!(out, "  call void @avocet_aot_trap(i64 9999)");
                     }
                     _ => {
@@ -6168,7 +6190,7 @@ impl LlvmIrEmitter {
         let entry = cur_label.clone();
         let _ = writeln!(
             out,
-            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {unique} = icmp eq i64 {word}, 0\n  br i1 {unique}, label %cow_done_{id}, label %cow_shared_{id}\ncow_shared_{id}:\n  {status} = call i32 @{symbol}(ptr {value}, ptr {slot})\n  {ok} = icmp eq i32 {status}, 0",
+            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {unique} = icmp eq i64 {word}, 0\n  br i1 {unique}, label %cow_done_{id}, label %cow_shared_{id}{LIKELY_BRANCH_PROF}\ncow_shared_{id}:\n  {status} = call i32 @{symbol}(ptr {value}, ptr {slot})\n  {ok} = icmp eq i32 {status}, 0",
             std::mem::size_of::<avocet_rt::ObjHeader>()
         );
         *cur_label = format!("cow_shared_{id}");
@@ -6207,7 +6229,7 @@ impl LlvmIrEmitter {
         let call = call_template.replace("$v", value);
         let _ = writeln!(
             out,
-            "  {nonnull} = icmp ne ptr {value}, null\n  br i1 {nonnull}, label %cow_check_{id}, label %cow_done_{id}\ncow_check_{id}:\n  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} monotonic, align 8\n  {unique} = icmp eq i64 {word}, 0\n  br i1 {unique}, label %cow_done_{id}, label %cow_shared_{id}\ncow_shared_{id}:\n  {copy} = call ptr {call}\n  br label %cow_done_{id}\ncow_done_{id}:\n  {result} = phi ptr [ {value}, %{entry} ], [ {value}, %cow_check_{id} ], [ {copy}, %cow_shared_{id} ]",
+            "  {nonnull} = icmp ne ptr {value}, null\n  br i1 {nonnull}, label %cow_check_{id}, label %cow_done_{id}\ncow_check_{id}:\n  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} monotonic, align 8\n  {unique} = icmp eq i64 {word}, 0\n  br i1 {unique}, label %cow_done_{id}, label %cow_shared_{id}{LIKELY_BRANCH_PROF}\ncow_shared_{id}:\n  {copy} = call ptr {call}\n  br label %cow_done_{id}\ncow_done_{id}:\n  {result} = phi ptr [ {value}, %{entry} ], [ {value}, %cow_check_{id} ], [ {copy}, %cow_shared_{id} ]",
             std::mem::size_of::<avocet_rt::ObjHeader>()
         );
         *cur_label = format!("cow_done_{id}");
@@ -6225,8 +6247,7 @@ impl LlvmIrEmitter {
     ) {
         self.decls
             .insert("declare void @avocet_record_pool_exhaustion_context(i64, i64)".into());
-        self.decls
-            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+        self.decls.insert(DECL_AOT_TRAP.into());
         let id = self.tmp_seq;
         self.tmp_seq += 1;
         let (succeeded, exhausted) = (self.fresh("pool_status_ok"), self.fresh("pool_exhausted"));
@@ -7595,7 +7616,7 @@ entry:
     fn trap_call(&mut self, trap: i64) -> String {
         if let Some((pre, cs32)) = self.materialize_call_site_i32() {
             self.decls.insert(
-                "declare void @avocet_aot_trap_with_call_site(i64, ptr, ptr, i64, i32) noreturn"
+                "declare void @avocet_aot_trap_with_call_site(i64, ptr, ptr, i64, i32) noreturn cold"
                     .into(),
             );
             let code_word = trap & !0xffff_ffff_i64;
@@ -7612,13 +7633,12 @@ entry:
             DIVISION_BY_ZERO_TRAP | INTEGER_OVERFLOW_TRAP | SHIFT | CLAMP
         ) {
             self.decls
-                .insert("declare void @avocet_aot_trap_at(i32, i32, i32) noreturn".into());
+                .insert("declare void @avocet_aot_trap_at(i32, i32, i32) noreturn cold".into());
             let (line, col) = self.trap_site;
             let code = trap >> 32;
             format!("call void @avocet_aot_trap_at(i32 {code}, i32 {line}, i32 {col})")
         } else {
-            self.decls
-                .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+            self.decls.insert(DECL_AOT_TRAP.into());
             format!("call void @avocet_aot_trap(i64 {trap})")
         }
     }
@@ -7637,7 +7657,7 @@ entry:
         let fail = format!("check_fail_{id}");
         let _ = writeln!(
             out,
-            "  br i1 {cond}, label %{ok}, label %{fail}\n{fail}:\n  {trap}\n  unreachable\n{ok}:"
+            "  br i1 {cond}, label %{ok}, label %{fail}{LIKELY_BRANCH_PROF}\n{fail}:\n  {trap}\n  unreachable\n{ok}:"
         );
         *cur_label = ok;
     }
@@ -8293,11 +8313,11 @@ entry:
     ) {
         let slow_call = if size > 0 && align > 0 {
             self.decls
-                .insert("declare ptr @avocet_drop_reuse_sized(ptr, i64, i64)".into());
+                .insert("declare ptr @avocet_drop_reuse_sized(ptr, i64, i64) cold".into());
             format!("@avocet_drop_reuse_sized(ptr {value}, i64 {size}, i64 {align})")
         } else {
             self.decls
-                .insert("declare ptr @avocet_drop_reuse(ptr)".into());
+                .insert("declare ptr @avocet_drop_reuse(ptr) cold".into());
             format!("@avocet_drop_reuse(ptr {value})")
         };
         let id = self.tmp_seq;
@@ -8311,7 +8331,7 @@ entry:
         let slow_value = self.fresh("reuse_slow_value");
         let _ = writeln!(
             out,
-            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {valid} = icmp eq i64 {word}, 0\n  br i1 {valid}, label %{fast}, label %{slow}\n{fast}:\n  br label %{done}\n{slow}:\n  {slow_value} = call ptr {slow_call}\n  br label %{done}\n{done}:\n  {} = phi ptr [ {value}, %{fast} ], [ {slow_value}, %{slow} ]",
+            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} monotonic, align 8\n  {valid} = icmp eq i64 {word}, 0\n  br i1 {valid}, label %{fast}, label %{slow}{LIKELY_BRANCH_PROF}\n{fast}:\n  br label %{done}\n{slow}:\n  {slow_value} = call ptr {slow_call}\n  br label %{done}\n{done}:\n  {} = phi ptr [ {value}, %{fast} ], [ {slow_value}, %{slow} ]",
             std::mem::size_of::<avocet_rt::ObjHeader>(),
             format_llvm_val(result)
         );
@@ -8370,9 +8390,14 @@ entry:
                 else_target,
             } => {
                 let c = self.resolve_val(cond, remap);
+                let prof = if self.likely_conds.contains(&cond.0) {
+                    LIKELY_BRANCH_PROF
+                } else {
+                    ""
+                };
                 let _ = writeln!(
                     out,
-                    "  br i1 {c}, label %{then_target}, label %{else_target}"
+                    "  br i1 {c}, label %{then_target}, label %{else_target}{prof}"
                 );
             }
             MlirTerminator::Return {

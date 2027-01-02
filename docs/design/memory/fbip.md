@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-27
+last-reviewed: 2027-01-02
 related: [DESIGN-MEM-002, DESIGN-MEM-001, DESIGN-MIR-001, RFC-0001]
 ---
 
@@ -32,6 +32,7 @@ related: [DESIGN-MEM-002, DESIGN-MEM-001, DESIGN-MIR-001, RFC-0001]
 - 고정된 객체는 재사용하지 않는다.
 - 두 경로의 결과 값은 같다. 차이는 할당 여부뿐이다.
 - 옮겨 간 필드를 이전 객체의 소멸자가 다시 해제하지 않는다.
+- `drop_reuse`가 반환하는 모든 non-null 재사용 토큰은 반환 시점에 이미 스레드 지역·단독 소유·비고정 헤더(`0`) 상태다. 인라인 빠른 경로는 헤더가 `0`임을 확인하고 그대로 반환하며, 런타임 느린 경로(`avocet_drop_reuse`·`avocet_drop_reuse_sized`)는 `SharedAtomic` 또는 디버그 플래그가 남아 있던 객체를 반환하기 전에 헤더를 `0`으로 초기화한다. 따라서 LLVM `alloc_at` 빠른 경로는 헤더를 다시 쓰지 않고 바뀐 필드만 덮어쓴다.
 
 수신 객체의 사용을 빠뜨리면 풀에서 꺼낸 값을 읽는 도중에 메모리를 덮어쓴다. 0.1.1에서 이 결함을 고치고 아래 회귀 테스트를 추가했다.
 

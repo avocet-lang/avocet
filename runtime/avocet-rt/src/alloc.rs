@@ -814,10 +814,15 @@ unsafe fn move_out_of_pinned(payload_ptr: *mut u8, size: usize, align: usize) ->
 /// Perceus FBIP `drop_reuse(old)` primitive.
 ///
 /// - If `payload_ptr` is uniquely owned (`rc == 0`), NOT `StaticConst`, and NOT pinned (`flags.pinned == 0`):
-///   returns `payload_ptr` directly as a live reuse token (zero `free` / `malloc` calls!).
+///   resets its header to a fresh thread-local object (`0`) and returns `payload_ptr` directly
+///   as a live reuse token (zero `free` / `malloc` calls!).
 /// - Otherwise (shared `rc > 0`, pinned across FFI, or `StaticConst`):
 ///   decrements the reference count if shared and returns `null` so [`avocet_alloc_at`]
 ///   allocates a fresh copy (Copy-on-Write slow path).
+///
+/// Every non-null token returned by `avocet_drop_reuse` or [`avocet_drop_reuse_sized`] already
+/// has a zeroed thread-local unpinned header (`0`), so LLVM's in-place `alloc_at` fast path
+/// does not rewrite the header word.
 ///
 /// Note: if a uniquely owned object is **pinned** (`rc == 0 && pinned == 1`), its memory cannot
 /// be reused or freed while pinned; `avocet_drop_reuse` returns `null` (forcing CoW allocation)
@@ -834,6 +839,7 @@ pub unsafe extern "C" fn avocet_drop_reuse(payload_ptr: *mut u8) -> *mut u8 {
     }
     let hdr = unsafe { &*header_ptr_const(payload_ptr) };
     if hdr.is_reusable() {
+        hdr.reset_for_reuse();
         return payload_ptr;
     }
     if hdr.kind() == HeaderKind::StaticConst {
@@ -849,6 +855,7 @@ pub unsafe extern "C" fn avocet_drop_reuse(payload_ptr: *mut u8) -> *mut u8 {
     // decrement our reference; if sibling owners dropped concurrently so we became the sole
     // owner (`DropAction::Free`), return `payload_ptr` as a live reuse token to avoid leaking!
     if hdr.drop_ref() == DropAction::Free && !hdr.is_pinned() {
+        hdr.reset_for_reuse();
         return payload_ptr;
     }
     ptr::null_mut()
@@ -1155,5 +1162,51 @@ mod copy_on_write_tests {
             release_after_the_other_owner(words, false);
             release_after_the_other_owner(words, true);
         }
+    }
+
+    /// Issue #382: every non-null reuse token returned by `avocet_drop_reuse` /
+    /// `avocet_drop_reuse_sized` must already have a zeroed thread-local unpinned header (`0`),
+    /// even when the incoming object had `SharedAtomic` or `FLAG_DEBUG_INVARIANT` bits set.
+    #[test]
+    fn drop_reuse_resets_header_to_zero_before_returning_token() {
+        let audit = AuditScope::enter();
+        unsafe {
+            // 1. Unique SharedAtomic object (`kind = 0b01`, `rc = 0`).
+            let atomic_obj = avocet_alloc(24, 8);
+            avocet_promote_atomic(atomic_obj);
+            assert_ne!(avocet_header_raw(atomic_obj), 0);
+            let tok = avocet_drop_reuse_sized(atomic_obj, 24, 8);
+            assert_eq!(tok, atomic_obj);
+            assert_eq!(
+                avocet_header_raw(tok),
+                0,
+                "reused SharedAtomic token must have zeroed header"
+            );
+            assert!(avocet_drop(tok, 24, 8));
+
+            // 2. Thread-local object with `FLAG_DEBUG_INVARIANT` set.
+            let dbg_obj = avocet_alloc(24, 8);
+            (*header_ptr_const(dbg_obj)).set_debug_invariant(true);
+            assert_ne!(avocet_header_raw(dbg_obj), 0);
+            let tok = avocet_drop_reuse(dbg_obj);
+            assert_eq!(tok, dbg_obj);
+            assert_eq!(
+                avocet_header_raw(tok),
+                0,
+                "reused debug-flagged token must have zeroed header"
+            );
+            assert!(avocet_drop(tok, 24, 8));
+
+            // 3. Shared object (`rc = 1`) must NOT be reused and retains one live owner.
+            let shared = avocet_alloc(24, 8);
+            avocet_dup(shared);
+            let tok = avocet_drop_reuse_sized(shared, 24, 8);
+            assert!(tok.is_null());
+            assert_eq!(avocet_header_raw(shared), 0);
+            assert!(avocet_drop(shared, 24, 8));
+        }
+        let report = audit.finish();
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(report.allocs, report.frees, "{report:?}");
     }
 }

@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-30
+last-reviewed: 2027-01-02
 related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0012, ADR-0026, RFC-0003, RFC-0012]
 ---
 
@@ -61,6 +61,8 @@ C 구조체 포인터 필드 읽기는 HIR이 대상 데이터 모델에서 계�
 [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)에 따라 리스트 읽기·쓰기 검사는 원본 위치를 보존하고 실패하면 인덱스와 실제 길이를 공통 헬퍼로 전달한다. 인덱스 쓰기는 범위 검사 성공 뒤에만 원소 저장소와 참조 카운트를 변경한다. 같은 리스트와 인덱스의 이전 검사 증명은 LLVM 하강에서도 공통 BCE 결과를 따른다.
 
 [ADR-0012](../../adr/0012-llvm-list-tbaa.md)에 따라 리스트 접근에 TBAA 메타데이터를 붙인다. 모듈은 루트 `avocet tbaa` 아래 `list.header`와 `list.elem` 스칼라 타입과 두 접근 태그를 한 번 내보낸다. 리스트 길이 적재, `push` 빠른 경로의 길이·용량 적재와 길이 저장, 원소 경로의 데이터 포인터 적재는 `list.header`를 받는다. 인라인 원소 읽기, `i64` 원소 쓰기, `push` 빠른 경로의 원소 저장은 `list.elem`을 받는다. 레코드 필드, 스택 슬롯, 스택 리스트 초기화, 참조 카운트 헤더, FFI 고정 경로처럼 그 밖의 접근은 태그 없이 둔다. 원소 쓰기가 헤더를 바꿀 수 없다는 사실로 LLVM은 반복문 안의 헤더 적재를 재사용하고 같은 길이를 쓰는 범위 검사를 정리한다. 런타임 호출은 여전히 메모리를 바꿀 수 있으므로 버퍼를 다시 할당하는 경로 뒤에는 헤더를 다시 읽는다.
+
+FBIP 재사용(`drop_reuse`의 `header == 0` 빠른 경로와 `switch_reuse`의 유효 토큰 분기), COW 단독 소유 빠른 경로(`make_unique`), 수치·경계·불변식 트랩 검사는 공통 분기 가중치 메타데이터(`!prof !9010`, `2000:1`)를 붙여 LLVM이 빠른 경로를 직선 fallthrough로 배치하도록 유도하며, 트랩과 느린 재사용 런타임 선언에는 `cold` 속성을 붙인다. [FBIP 불변식](../memory/fbip.md#invariants)에 따라 `drop_reuse`가 반환하는 모든 non-null 재사용 토큰은 헤더가 이미 `0`이므로, LLVM `alloc_at`의 토큰 경로는 헤더 `0`을 다시 쓰지 않고 바뀐 필드만 저장한다. `drop_reuse` 인라인 빠른 경로의 헤더 읽기는 `monotonic` 원자 적재를 사용하며, `SharedAtomic` 객체는 `kind` 비트가 `0`이 아니므로 항상 느린 런타임 경로의 `Acquire` 동기화를 거친다.
 
 네이티브 리스트 읽기는 [공통 값 배치](../memory/value-layout.md)와 런타임의 리스트 헤더 오프셋을 사용한다. 범위 검사가 통과하거나 앞선 패스가 유효한 범위를 증명하면, 원소 버퍼에 `index × stride`를 더해 원소를 해당 타입의 폭과 정렬로 읽는다. 중첩 리스트의 바깥 원소는 행 포인터다. 행을 읽은 뒤 행의 배치를 사용해 안쪽 원소를 읽는다. 읽기는 값을 빌리며, 원소가 읽기 이후에도 살아 있어야 할 때 필요한 참조 카운트 조작은 MIR이 결정한다.
 

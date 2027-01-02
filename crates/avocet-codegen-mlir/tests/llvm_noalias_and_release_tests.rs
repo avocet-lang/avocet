@@ -653,3 +653,52 @@ fn count_c(s: str) -> i64 {
         "expected exactly one entry and one latch edge to loop header bb1:\n{ir}"
     );
 }
+
+/// Issue #382: FBIP `alloc_at(tok)` does not rewrite the already-zeroed Perceus header on the
+/// reuse fast path, `drop_reuse` uses a `monotonic` header check with `!prof !9010` branch
+/// weights, and `switch_reuse` + trap checks carry `!prof !9010` so LLVM keeps the reuse fast
+/// path in straight-line fallthrough order.
+#[test]
+fn fbip_reuse_omits_redundant_header_store_and_emits_branch_weights() {
+    let code = r#"
+pub struct TreeNode {
+    pub val: i64
+    pub left: TreeNode?
+    pub right: TreeNode?
+}
+
+pub fn bump_node(node: TreeNode, delta: i64) -> TreeNode {
+    return TreeNode { val: node.val + delta, left: node.left, right: node.right }
+}
+"#;
+    let report = compile_release("fbip_tree_update_ir.avo", code);
+    let ir = &report.llvm.llvm_ir;
+    assert!(
+        !ir.contains("alloc_at_header"),
+        "alloc_at fast path must not rewrite the already-zeroed header:\n{ir}"
+    );
+    assert!(
+        ir.contains("load atomic i64, ptr %reuse_header") && ir.contains("monotonic, align 8"),
+        "drop_reuse inline fast path should use a monotonic header load:\n{ir}"
+    );
+    assert!(
+        ir.contains("declare ptr @avocet_drop_reuse_sized(ptr, i64, i64) cold"),
+        "slow drop_reuse runtime helper should be declared cold:\n{ir}"
+    );
+    assert!(
+        ir.contains("!9010 = !{!\"branch_weights\", i32 2000, i32 1}"),
+        "module should emit branch_weights metadata node !9010:\n{ir}"
+    );
+    assert!(
+        ir.contains("br i1 %reuse_valid") && ir.contains(", !prof !9010"),
+        "drop_reuse fast/slow branch should carry !prof !9010:\n{ir}"
+    );
+    let token_branch = ir
+        .lines()
+        .find(|line| line.contains("label %bb1, label %bb2"))
+        .unwrap_or_default();
+    assert!(
+        token_branch.contains(", !prof !9010"),
+        "switch_reuse token validity branch should carry !prof !9010:\n{ir}"
+    );
+}
