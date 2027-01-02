@@ -190,20 +190,71 @@ pub unsafe extern "C" fn avocet_str_concat(a: *const u8, b: *const u8) -> *mut u
 pub unsafe extern "C" fn avocet_str_append_owned(a: *mut u8, b: *const u8) -> *mut u8 {
     // The zero header also rules out static, atomic, and pinned values.
     if !a.is_null() && unsafe { (*header_ptr_const(a)).load_raw() } == 0 {
-        let len = unsafe { a.cast::<u64>().read() } as usize;
-        let suffix = unsafe { avocet_str_bytes(b) };
-        let total = len + suffix.len();
-        if total <= str_capacity(len) {
-            unsafe {
-                let data = a.add(size_of::<u64>());
-                // Even for self-append, the source ends where the destination begins.
-                ptr::copy_nonoverlapping(suffix.as_ptr(), data.add(len), suffix.len());
-                data.add(total).write(0);
-                a.cast::<u64>().write(total as u64);
-            }
+        if b.is_null() {
             return a;
         }
+        let suffix_len = unsafe { b.cast::<u64>().read() } as usize;
+        if suffix_len == 0 {
+            return a;
+        }
+        let len = unsafe { a.cast::<u64>().read() } as usize;
+        let Some(total) = len.checked_add(suffix_len) else {
+            return unsafe { avocet_str_append_owned_slow(a, b) };
+        };
+        // Fast power-of-two capacity check matching `str_capacity(len)`:
+        // - for `len > 0` and `total <= isize::MAX / 2`, `total <= next_power_of_two(len)` iff
+        //   `((len - 1) ^ (total - 1)) < len`.
+        // - for `len == 0`, `str_capacity(0) == 1`, so `suffix_len == 1` fits in place.
+        let fits = total <= isize::MAX as usize / 2
+            && if len == 0 {
+                suffix_len == 1
+            } else {
+                ((len - 1) ^ (total - 1)) < len
+            };
+        if fits {
+            unsafe {
+                // Copy small suffixes inline so the fast path stays a leaf with no stack frame
+                // or callee-saved spills; larger suffixes tail-call out of line (4 register args).
+                if suffix_len <= 8 {
+                    let dst = a.add(size_of::<u64>() + len);
+                    let src = b.add(size_of::<u64>());
+                    let mut i = 0;
+                    while i < suffix_len {
+                        dst.add(i).write(src.add(i).read());
+                        i += 1;
+                    }
+                    dst.add(suffix_len).write(0);
+                    a.cast::<u64>().write(total as u64);
+                    return a;
+                }
+                return avocet_str_append_in_place_large(a, b, len, suffix_len);
+            }
+        }
     }
+    unsafe { avocet_str_append_owned_slow(a, b) }
+}
+
+#[inline(never)]
+unsafe fn avocet_str_append_in_place_large(
+    a: *mut u8,
+    b: *const u8,
+    len: usize,
+    suffix_len: usize,
+) -> *mut u8 {
+    unsafe {
+        let dst = a.add(size_of::<u64>() + len);
+        let src = b.add(size_of::<u64>());
+        // Even for self-append, the source ends where the destination begins.
+        ptr::copy_nonoverlapping(src, dst, suffix_len);
+        dst.add(suffix_len).write(0);
+        a.cast::<u64>().write((len + suffix_len) as u64);
+    }
+    a
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn avocet_str_append_owned_slow(a: *mut u8, b: *const u8) -> *mut u8 {
     unsafe {
         let result = avocet_str_concat(a, b);
         avocet_str_drop(a);
