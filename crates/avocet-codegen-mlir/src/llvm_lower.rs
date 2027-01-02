@@ -8586,11 +8586,19 @@ pub fn compile_llvm_ir_with(tool: &str, llvm_ir: &str) -> Result<Vec<u8>, String
     } else {
         let mut command = Command::new(tool);
         command.args(["-O3", "-c", "-x", "ir", "-Wno-override-module"]);
-        if let Some(triple) = llvm_ir
+        let target_triple = llvm_ir
             .lines()
-            .find_map(|line| line.strip_prefix("target triple = \"")?.strip_suffix('"'))
-        {
+            .find_map(|line| line.strip_prefix("target triple = \"")?.strip_suffix('"'));
+        if let Some(triple) = target_triple {
             command.arg("-target").arg(triple);
+        }
+        let is_x86_64 = target_triple
+            .map(|triple| triple.starts_with("x86_64"))
+            .unwrap_or(cfg!(target_arch = "x86_64"));
+        if is_x86_64 {
+            // Avoid Intel Skylake/Coffee Lake JCC erratum stalls when link-time section
+            // placement aligns a hot loop's branch onto a 32-byte boundary.
+            command.arg("-mbranches-within-32B-boundaries");
         }
         command.arg(&ll_path).arg("-o").arg(&obj_path).output()
     };

@@ -627,3 +627,29 @@ fn push_sum(n: i64) -> i64 {
         "expected slow-path call to avocet_cow_list:\n{ir}"
     );
 }
+
+/// Issue #467: `for ch in s.chars()` routes skipped UTF-8 continuation bytes through a common
+/// latch block rather than jumping directly back to the loop header, giving LLVM a canonical
+/// single-latch loop.
+#[test]
+fn string_chars_loop_uses_a_single_latch_backedge() {
+    let code = r#"
+fn count_c(s: str) -> i64 {
+    let mut c = 0
+    for ch in s.chars() {
+        if ch == "c" {
+            c += 1
+        }
+    }
+    return c
+}
+"#;
+    let report = compile_release("string_chars_single_latch.avo", code);
+    let ir = &report.llvm.llvm_ir;
+    let backedges = ir.matches("label %bb1").count();
+    // bb0 enters bb1 once, and only the single common latch jumps back to bb1.
+    assert_eq!(
+        backedges, 2,
+        "expected exactly one entry and one latch edge to loop header bb1:\n{ir}"
+    );
+}
