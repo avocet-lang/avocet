@@ -104,7 +104,7 @@ fn std$path$join$checked$0(base: str, child: str) -> str
 ## Error Handling and Edge Cases
 
 - 내장 소스가 잘못되면 컴파일러가 시작할 때 중단한다. `xtask std check`와 단위 테스트가 먼저 찾는다.
-- `stdlib/std/*.avo`를 사용자 파일처럼 열거나 검사하면 `E4036`이 나온다. 이 파일은 `cargo xtask std check`로 검사한다.
+- `stdlib/std/*.avo`를 `avocet check`로 사용자 파일처럼 검사하면 `E4036`이 나온다. `avocet-lsp`는 `Avocet.toml` 밖의 `stdlib/std/*.avo`를 표준 라이브러리 선언 모드로 인식해 선언과 계약을 검사하며(프로세스의 내장 카탈로그는 바꾸지 않는다), 전체 형식과 바인딩 검증은 `cargo xtask std check`로 한다.
 - `std` 또는 `std.`으로 시작하는 패키지 이름은 매니페스트 오류다. 사용자의 `std/` 폴더는 모듈 탐색에서 제외한다.
 
 ## Backend-specific Considerations
@@ -123,6 +123,7 @@ fn std$path$join$checked$0(base: str, child: str) -> str
 - [`stdlib_contracts_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_contracts_e2e.rs): 계약을 추가한 라이브러리로 네 백엔드의 정상·위반, 인자 평가, `old`, 소유권, 취소, 진단 위치를 실행
 - [`stdlib_declarations_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_declarations_e2e.rs): 런타임이 만든 구조체, 내장 타입의 연산, 거부하는 코드, 타깃, 가리기 방지, 도구의 시그니처
 - [`stdlib_api_coverage_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_api_coverage_e2e.rs): 카탈로그의 모든 공개 API와 테스트의 대응
+- [`lsp_stdlib_declaration_mode_tests.rs`](../../../crates/avocet-lsp/tests/lsp_stdlib_declaration_mode_tests.rs): `avocet-lsp`의 `stdlib/std/*.avo` 선언 모드 진단·심볼·호버·정의 이동·자동완성
 
 ## Implementation Status
 

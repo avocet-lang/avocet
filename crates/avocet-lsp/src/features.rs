@@ -1,11 +1,11 @@
 //! LSP 3.17 language features powered by Avocet's shared `salsa` HIR/MIR/Index queries.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, Severity, SourceFile, SpanRole};
 use avocet_hir::{
     ApiStatus, HirFn, HirProgram, LocalInfo, ModuleIndex, ProjectSymbolIndex, SymbolKind,
-    SymbolMember, SymbolQueryMatch, Ty,
+    SymbolMember, SymbolQueryMatch, Ty, index_module_documentation,
 };
 use avocet_parser::{Item, Program, TypeKind};
 use serde_json::{Value, json};
@@ -637,17 +637,19 @@ fn declared_member_at(
 ) -> Option<(String, String)> {
     for item in &program.items {
         let member = match item {
-            Item::Struct(declaration) => declaration.fields.iter().find_map(|field| {
-                (field.name.span == word_span).then(|| {
-                    (
-                        format!(
-                            "{module_name}.{}.{}",
-                            declaration.name.name, field.name.name
-                        ),
-                        source.slice(field.span).trim().to_string(),
-                    )
+            Item::Struct(declaration) | Item::ExternStruct(declaration) => {
+                declaration.fields.iter().find_map(|field| {
+                    (field.name.span == word_span).then(|| {
+                        (
+                            format!(
+                                "{module_name}.{}.{}",
+                                declaration.name.name, field.name.name
+                            ),
+                            source.slice(field.span).trim().to_string(),
+                        )
+                    })
                 })
-            }),
+            }
             Item::Enum(declaration) => declaration.variants.iter().find_map(|variant| {
                 let avocet_parser::EnumVariantKind::Struct(fields) = &variant.kind else {
                     return None;
@@ -949,6 +951,377 @@ pub fn build_document_symbols(
         }
     }
     out
+}
+
+/// Computes `textDocument/documentSymbol` outline symbols for a `stdlib/std/*.avo` declaration file.
+pub fn build_stdlib_document_symbols(source: &SourceFile, ast: &Program) -> Vec<Value> {
+    let mut out = Vec::new();
+    for item in &ast.items {
+        let entry = match item {
+            Item::Struct(s) | Item::ExternStruct(s) => Some((
+                s.name.name.as_str(),
+                stdlib_type_signature(source, s.span),
+                SymbolKind::Struct,
+                s.span,
+                s.name.span,
+            )),
+            Item::ExternFn(f) => Some((
+                f.signature.name.name.as_str(),
+                stdlib_fn_signature(source, f),
+                SymbolKind::Function,
+                f.span,
+                f.signature.name.span,
+            )),
+            Item::Trait(t) => Some((
+                t.name.name.as_str(),
+                stdlib_type_signature(source, t.span),
+                SymbolKind::Trait,
+                t.span,
+                t.name.span,
+            )),
+            _ => None,
+        };
+        if let Some((name, detail, kind, span, name_span)) = entry {
+            out.push(json!({
+                "name": name,
+                "detail": detail,
+                "kind": lsp_symbol_kind(kind),
+                "range": byte_span_to_lsp_range(source, span),
+                "selectionRange": byte_span_to_lsp_range(source, name_span),
+            }));
+        }
+    }
+    out
+}
+
+/// Computes Markdown hover information for a `stdlib/std/*.avo` declaration file.
+pub fn build_stdlib_hover(
+    source: &SourceFile,
+    program: &Program,
+    module_name: &str,
+    project_index: &ProjectSymbolIndex,
+    pos: LspPosition,
+) -> Option<Value> {
+    let offset = lsp_pos_to_byte_offset(source, pos);
+    let (word, word_span) = extract_word_at(source.content(), offset)?;
+    let hover_range = byte_span_to_lsp_range(source, word_span);
+    let live_docs = index_module_documentation(module_name, source, program);
+
+    if let Some((qualified_name, signature)) =
+        declared_member_at(source, program, module_name, word_span)
+    {
+        let mut markdown = format!("```avocet\n{signature}\n```");
+        if let Some(documentation) = live_docs
+            .get(&qualified_name)
+            .map(String::as_str)
+            .or_else(|| project_index.documentation(&qualified_name))
+        {
+            markdown.push_str("\n\n");
+            markdown.push_str(documentation);
+        }
+        return Some(hover_value(markdown, hover_range));
+    }
+
+    let prefix_chain = extract_dot_prefix_before(source.content(), word_span.start);
+    if let Some(prefix) = &prefix_chain {
+        let qualified_try = format!("{prefix}.{word}");
+        if let Some(sym) = find_exact_symbol(project_index, &qualified_try, module_name) {
+            return Some(hover_value(
+                format_symbol_markdown(&sym, project_index),
+                hover_range,
+            ));
+        }
+    } else if let Some(markdown) = stdlib_item_hover_markdown(
+        source,
+        program,
+        module_name,
+        &word,
+        &live_docs,
+        project_index,
+    ) {
+        return Some(hover_value(markdown, hover_range));
+    }
+
+    if let Some(sym) = find_exact_symbol(project_index, &word, module_name) {
+        return Some(hover_value(
+            format_symbol_markdown(&sym, project_index),
+            hover_range,
+        ));
+    }
+
+    None
+}
+
+/// Computes LSP completion items for a `stdlib/std/*.avo` declaration file.
+pub fn build_stdlib_completion(
+    source: &SourceFile,
+    program: &Program,
+    module_name: &str,
+    project_index: &ProjectSymbolIndex,
+    pos: LspPosition,
+) -> Vec<Value> {
+    let offset = lsp_pos_to_byte_offset(source, pos);
+    let text = source.content();
+    let mut word_start = offset.min(text.len());
+    while word_start > 0 && is_ident_byte(text.as_bytes()[word_start - 1]) {
+        word_start -= 1;
+    }
+    let partial = text[word_start..offset.min(text.len())].to_ascii_lowercase();
+    let dot_prefix = extract_dot_prefix_before(text, word_start);
+
+    let mut items = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if let Some(prefix) = dot_prefix {
+        let q = project_index.query(&prefix, 1);
+        for m in q.matches {
+            if m.module != prefix {
+                continue;
+            }
+            let short = m.name.as_str();
+            if short.contains('.') {
+                continue;
+            }
+            if !partial.is_empty() && !short.to_ascii_lowercase().starts_with(&partial) {
+                continue;
+            }
+            if seen.insert(short.to_string()) {
+                let doc = completion_documentation(
+                    project_index,
+                    &m.qualified_name,
+                    &m.contracts,
+                    &m.invariants,
+                );
+                items.push(completion_item(
+                    short,
+                    lsp_completion_kind(m.kind),
+                    &m.signature,
+                    &doc,
+                ));
+            }
+        }
+        return items;
+    }
+
+    let live_docs = index_module_documentation(module_name, source, program);
+    for item in &program.items {
+        let entry = match item {
+            Item::Struct(s) | Item::ExternStruct(s) => Some((
+                s.name.name.as_str(),
+                SymbolKind::Struct,
+                stdlib_type_signature(source, s.span),
+            )),
+            Item::Trait(t) => Some((
+                t.name.name.as_str(),
+                SymbolKind::Trait,
+                stdlib_type_signature(source, t.span),
+            )),
+            Item::ExternFn(f) => Some((
+                f.signature.name.name.as_str(),
+                SymbolKind::Function,
+                stdlib_fn_signature(source, f),
+            )),
+            _ => None,
+        };
+        if let Some((name, kind, signature)) = entry {
+            if !partial.is_empty() && !name.to_ascii_lowercase().starts_with(&partial) {
+                continue;
+            }
+            if seen.insert(name.to_string()) {
+                let qualified = format!("{module_name}.{name}");
+                let doc = live_docs.get(&qualified).map(String::as_str).unwrap_or("");
+                items.push(completion_item(
+                    name,
+                    lsp_completion_kind(kind),
+                    &signature,
+                    doc,
+                ));
+            }
+        }
+    }
+
+    for &ty_name in AVOCET_PRIMITIVES {
+        if !partial.is_empty() && !ty_name.to_ascii_lowercase().starts_with(&partial) {
+            continue;
+        }
+        if seen.insert(ty_name.to_string()) {
+            items.push(completion_item(ty_name, 25, "built-in type", ""));
+        }
+    }
+    for &kw in AVOCET_KEYWORDS {
+        if !partial.is_empty() && !kw.to_ascii_lowercase().starts_with(&partial) {
+            continue;
+        }
+        if seen.insert(kw.to_string()) {
+            items.push(completion_item(kw, 14, "keyword", ""));
+        }
+    }
+
+    items
+}
+
+/// Identifies what a cursor inside a `stdlib/std/*.avo` declaration file refers to for
+/// `textDocument/definition`.
+pub enum StdlibDefinitionQuery {
+    /// `use std.foo`
+    Module(String),
+    /// Qualified reference `std.io.IoError`
+    Qualified { module: String, name: String },
+    /// Unqualified type or trait reference (`Request`, `Deserialize`)
+    Unqualified(String),
+}
+
+pub fn stdlib_definition_query(
+    source: &SourceFile,
+    program: &Program,
+    pos: LspPosition,
+) -> Option<StdlibDefinitionQuery> {
+    let offset = lsp_pos_to_byte_offset(source, pos);
+    if let Some(import) = program.items.iter().find_map(|item| match item {
+        Item::Use(import)
+            if import.foreign.is_none()
+                && (import.span.start..=import.span.end).contains(&offset) =>
+        {
+            Some(import)
+        }
+        _ => None,
+    }) {
+        let written = import
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.name.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        return Some(StdlibDefinitionQuery::Module(written));
+    }
+
+    let (word, word_span) = extract_word_at(source.content(), offset)?;
+    if let Some(prefix) = extract_dot_prefix_before(source.content(), word_span.start)
+        && prefix.starts_with("std.")
+    {
+        return Some(StdlibDefinitionQuery::Qualified {
+            module: prefix,
+            name: word,
+        });
+    }
+    Some(StdlibDefinitionQuery::Unqualified(word))
+}
+
+/// Finds the declaration name span of a top-level item in a `stdlib/std/*.avo` AST.
+pub fn find_stdlib_item_span(program: &Program, name: &str, traits_only: bool) -> Option<ByteSpan> {
+    for item in &program.items {
+        match item {
+            Item::Struct(s) | Item::ExternStruct(s) if !traits_only && s.name.name == name => {
+                return Some(s.name.span);
+            }
+            Item::Trait(t) if t.name.name == name => return Some(t.name.span),
+            Item::ExternFn(f) if !traits_only && f.signature.name.name == name => {
+                return Some(f.signature.name.span);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn stdlib_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn stdlib_type_signature(source: &SourceFile, span: ByteSpan) -> String {
+    let text = source.slice(span);
+    stdlib_one_line(text.split('{').next().unwrap_or(text))
+}
+
+fn stdlib_fn_signature(source: &SourceFile, decl: &avocet_parser::ExternFnDecl) -> String {
+    let end = decl
+        .signature
+        .contracts
+        .first()
+        .map_or(decl.signature.span.end, |c| c.span.start);
+    stdlib_one_line(source.slice(ByteSpan::new(decl.span.start, end)))
+}
+
+fn stdlib_item_hover_markdown(
+    source: &SourceFile,
+    program: &Program,
+    module_name: &str,
+    name: &str,
+    live_docs: &BTreeMap<String, String>,
+    project_index: &ProjectSymbolIndex,
+) -> Option<String> {
+    let qualified = format!("{module_name}.{name}");
+    for item in &program.items {
+        let (signature, contracts, fields) = match item {
+            Item::Struct(s) | Item::ExternStruct(s) if s.name.name == name => {
+                let fields: Vec<(String, String)> = s
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.name.clone(), stdlib_one_line(source.slice(f.span))))
+                    .collect();
+                (stdlib_type_signature(source, s.span), Vec::new(), fields)
+            }
+            Item::ExternFn(f) if f.signature.name.name == name => {
+                let contracts: Vec<String> = f
+                    .signature
+                    .contracts
+                    .iter()
+                    .map(|c| {
+                        let kw = match c.kind {
+                            avocet_parser::ContractKind::Requires => "requires",
+                            avocet_parser::ContractKind::Ensures => "ensures",
+                        };
+                        format!("{kw} {}", c.raw_text)
+                    })
+                    .collect();
+                (stdlib_fn_signature(source, f), contracts, Vec::new())
+            }
+            Item::Trait(t) if t.name.name == name => (
+                stdlib_type_signature(source, t.span),
+                Vec::new(),
+                Vec::new(),
+            ),
+            _ => continue,
+        };
+
+        let mut md = format!("```avocet\n{signature}\n```");
+        if let Some(doc) = live_docs
+            .get(&qualified)
+            .map(String::as_str)
+            .or_else(|| project_index.documentation(&qualified))
+        {
+            md.push_str("\n\n");
+            md.push_str(doc);
+        }
+        if !contracts.is_empty() {
+            md.push_str("\n\n**Contracts**\n");
+            for contract in &contracts {
+                md.push_str(&format!("- `{contract}`\n"));
+            }
+        }
+        if !fields.is_empty() {
+            md.push_str("\n\n**Members**\n");
+            for (field_name, field_sig) in fields.iter().take(8) {
+                md.push_str(&format!("- `{field_sig}`\n"));
+                let field_q = format!("{qualified}.{field_name}");
+                if let Some(doc) = live_docs
+                    .get(&field_q)
+                    .map(String::as_str)
+                    .or_else(|| project_index.documentation(&field_q))
+                {
+                    md.push_str(&format!("  {doc}\n"));
+                }
+            }
+        }
+        if let Some(sym) = find_exact_symbol(project_index, &qualified, module_name)
+            && let Some(example) = sym.usage_examples.first()
+        {
+            md.push_str(&format!("\n\n**Example**\n```avocet\n{example}\n```"));
+        }
+        return Some(md);
+    }
+    None
 }
 
 pub(crate) fn lsp_symbol_kind(kind: SymbolKind) -> u32 {

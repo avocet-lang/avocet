@@ -171,6 +171,34 @@ pub fn contract_problems() -> Vec<Diagnostic> {
     crate::lower::std_contracts::contract_problems(catalog())
 }
 
+/// Checks the declarations and contracts of one standard library module (`module_name`) inside
+/// `sources` without replacing the process-wide built-in [`catalog`].
+///
+/// Only diagnostics whose primary span belongs to `module_name`'s file are returned so edits to
+/// one `stdlib/std/*.avo` file do not surface unrelated issues from sibling modules or
+/// `builtin_methods/*.avo`.
+pub fn check_module_declarations(
+    module_name: &str,
+    sources: Vec<(String, SourceFile)>,
+) -> (Option<Module>, Vec<Diagnostic>) {
+    let (catalog, mut problems) = Catalog::read_with_diagnostics(sources);
+    let Some(module) = catalog.modules.into_iter().find(|m| m.name == module_name) else {
+        return (None, Vec::new());
+    };
+    problems.extend(crate::lower::std_contracts::module_contract_problems(
+        &module,
+    ));
+    let target_file = module.source.name();
+    problems.retain(|diag| {
+        diag.spans
+            .iter()
+            .find(|span| span.role == SpanRole::Primary)
+            .or_else(|| diag.spans.first())
+            .is_some_and(|span| span.file == target_file)
+    });
+    (Some(module), problems)
+}
+
 /// The declaration files built into the compiler, with their modules.
 pub fn embedded_sources() -> Vec<(String, SourceFile)> {
     DECLARATIONS
@@ -312,6 +340,16 @@ impl Catalog {
     /// Reads `sources`, the files of the `std` modules named with them, or reports what they may
     /// not contain.
     pub fn read(sources: Vec<(String, SourceFile)>) -> Result<Self, Vec<Diagnostic>> {
+        let (catalog, problems) = Self::read_with_diagnostics(sources);
+        if problems.is_empty() {
+            Ok(catalog)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// Reads `sources` into a partial [`Catalog`] alongside every diagnostic found.
+    pub fn read_with_diagnostics(sources: Vec<(String, SourceFile)>) -> (Self, Vec<Diagnostic>) {
         let mut problems = Vec::new();
         let mut parsed = Vec::new();
         for (module, source) in sources {
@@ -337,11 +375,7 @@ impl Catalog {
             problems.extend(result.diagnostics);
             catalog.add_methods(module, &source, &result.program, &names, &mut problems);
         }
-        if problems.is_empty() {
-            Ok(catalog)
-        } else {
-            Err(problems)
-        }
+        (catalog, problems)
     }
 
     pub fn modules(&self) -> &[Module] {

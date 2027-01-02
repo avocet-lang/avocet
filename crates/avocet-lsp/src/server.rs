@@ -1,6 +1,6 @@
 //! Avocet Language Server Protocol (LSP 3.17) server sharing `avocet-mcp::db`'s `salsa` cache.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -18,8 +18,10 @@ use salsa::Setter;
 use serde_json::{Value, json};
 
 use crate::features::{
-    RelatedFile, build_code_actions, build_code_lenses, build_completion, build_document_symbols,
-    build_formatting_edits, build_hover, location_json, lsp_symbol_kind, to_lsp_diagnostics,
+    RelatedFile, StdlibDefinitionQuery, build_code_actions, build_code_lenses, build_completion,
+    build_document_symbols, build_formatting_edits, build_hover, build_stdlib_completion,
+    build_stdlib_document_symbols, build_stdlib_hover, find_stdlib_item_span, location_json,
+    lsp_symbol_kind, stdlib_definition_query, to_lsp_diagnostics,
 };
 use crate::protocol::{
     LspPosition, LspRange, byte_span_to_lsp_range, json_rpc_error, json_rpc_notification,
@@ -774,11 +776,112 @@ impl LspServer {
         }
     }
 
-    /// Checks an open document. A diagnostic that the document causes in a module it uses, by
+    /// Returns `Some("std.<stem>")` when `key` is a standard library declaration file
+    /// (`.../stdlib/std/<stem>.avo`) outside any user `Avocet.toml` package.
+    fn stdlib_declaration_module(&self, key: &str) -> Option<String> {
+        let path = Path::new(key);
+        if path.extension().and_then(|s| s.to_str()) != Some("avo") {
+            return None;
+        }
+        let stem = path.file_stem()?.to_str()?;
+        if stem.is_empty() {
+            return None;
+        }
+        let std_dir = path.parent()?;
+        if std_dir.file_name().and_then(|s| s.to_str()) != Some("std") {
+            return None;
+        }
+        let stdlib_dir = std_dir.parent()?;
+        if stdlib_dir.file_name().and_then(|s| s.to_str()) != Some("stdlib") {
+            return None;
+        }
+        if avocet_pkg::discover_manifest(std_dir).is_ok() {
+            return None;
+        }
+        Some(format!("std.{stem}"))
+    }
+
+    /// Collects all sibling `stdlib/std/*.avo` files from disk and open LSP buffers,
+    /// keyed by `"std.<stem>"` -> `(file_key, text)`. Open buffers take precedence over disk.
+    fn stdlib_sibling_files(&self, key: &str) -> BTreeMap<String, (String, String)> {
+        let mut siblings = BTreeMap::new();
+        let Some(std_dir) = Path::new(key).parent() else {
+            return siblings;
+        };
+        if let Ok(entries) = fs::read_dir(std_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("avo") {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let sibling_key = path_to_key(&path);
+                let text = self
+                    .files
+                    .get(&sibling_key)
+                    .map(|vf| vf.text(&self.db).clone())
+                    .or_else(|| fs::read_to_string(&path).ok());
+                if let Some(text) = text {
+                    siblings.insert(format!("std.{stem}"), (sibling_key, text));
+                }
+            }
+        }
+        let std_dir_key = path_to_key(std_dir);
+        for (other_key, &other_file) in &self.files {
+            let other_path = Path::new(other_key);
+            if other_path.extension().and_then(|s| s.to_str()) != Some("avo") {
+                continue;
+            }
+            let Some(other_parent) = other_path.parent() else {
+                continue;
+            };
+            if path_to_key(other_parent) != std_dir_key {
+                continue;
+            }
+            if let Some(other_stem) = other_path.file_stem().and_then(|s| s.to_str()) {
+                siblings.insert(
+                    format!("std.{other_stem}"),
+                    (other_key.clone(), other_file.text(&self.db).clone()),
+                );
+            }
+        }
+        siblings
+    }
+
+    /// Builds the full `std.*` declaration source set for checking a `stdlib/std/*.avo` buffer,
+    /// using embedded declarations as a baseline overlaid with sibling files and live buffers.
+    fn stdlib_declaration_sources(
+        &self,
+        key: &str,
+        module_name: &str,
+        vfile: VirtualFile,
+    ) -> Vec<(String, SourceFile)> {
+        let mut sources: BTreeMap<String, SourceFile> =
+            avocet_hir::stdlib::embedded_sources().into_iter().collect();
+        for (sibling_mod, (sibling_key, text)) in self.stdlib_sibling_files(key) {
+            sources.insert(sibling_mod, SourceFile::new(sibling_key, text));
+        }
+        sources.insert(
+            module_name.to_string(),
+            SourceFile::new(key.to_string(), vfile.text(&self.db).clone()),
+        );
+        sources.into_iter().collect()
+    }
+
+    /// Checks an open document. Standard library declaration files (`stdlib/std/*.avo`) are
+    /// validated through the standard library declaration catalog and contract checker instead
+    /// of user-code lowering. A diagnostic that a user document causes in a module it uses, by
     /// the types it calls a generic function with, is shown at the `use` that leads there and
     /// keeps its own location as related information: the protocol places every diagnostic of a
     /// document inside that document.
     fn check_document(&self, file: VirtualFile, deps: VirtualDeps) -> Vec<Diagnostic> {
+        let key = file.path(&self.db);
+        if let Some(module_name) = self.stdlib_declaration_module(key) {
+            let sources = self.stdlib_declaration_sources(key, &module_name, file);
+            return avocet_hir::stdlib::check_module_declarations(&module_name, sources).1;
+        }
         let mut diagnostics = check_virtual_file(&self.db, file, deps).diagnostics;
         for diagnostic in &mut diagnostics {
             let Some(elsewhere) = diagnostic
@@ -843,6 +946,12 @@ impl LspServer {
         let uri = params.pointer("/textDocument/uri")?.as_str()?;
         let pos: LspPosition = serde_json::from_value(params.get("position")?.clone()).ok()?;
         let (key, vfile) = self.ensure_uri_loaded(uri)?;
+        if let Some(module_name) = self.stdlib_declaration_module(&key) {
+            let parsed = parse_virtual_file(&self.db, vfile);
+            let project_index = self.project_index();
+            let source = SourceFile::new(&key, vfile.text(&self.db).clone());
+            return build_stdlib_hover(&source, &parsed.program, &module_name, &project_index, pos);
+        }
         let vdeps = self.deps_for(vfile);
         let analyzed = analyze_virtual_file(&self.db, vfile, vdeps);
         let parsed = parse_virtual_file(&self.db, vfile);
@@ -864,6 +973,56 @@ impl LspServer {
         let uri = params.pointer("/textDocument/uri")?.as_str()?;
         let pos: LspPosition = serde_json::from_value(params.get("position")?.clone()).ok()?;
         let (key, vfile) = self.ensure_uri_loaded(uri)?;
+        if let Some(module_name) = self.stdlib_declaration_module(&key) {
+            let parsed = parse_virtual_file(&self.db, vfile);
+            let source = SourceFile::new(&key, vfile.text(&self.db).clone());
+            let query = stdlib_definition_query(&source, &parsed.program, pos)?;
+            let siblings = self.stdlib_sibling_files(&key);
+            match query {
+                StdlibDefinitionQuery::Module(target_mod) => {
+                    let (target_key, _) = siblings.get(&target_mod)?;
+                    return Some(location_json(
+                        &self.resolve_uri_for_key(target_key),
+                        LspRange::default(),
+                    ));
+                }
+                StdlibDefinitionQuery::Qualified { module, name } => {
+                    if module == module_name {
+                        let span = find_stdlib_item_span(&parsed.program, &name, false)?;
+                        return Some(location_json(uri, byte_span_to_lsp_range(&source, span)));
+                    }
+                    let (target_key, target_text) = siblings.get(&module)?;
+                    let target_source = SourceFile::new(target_key, target_text.clone());
+                    let target_parsed = avocet_parser::parse(&target_source);
+                    let span = find_stdlib_item_span(&target_parsed.program, &name, false)?;
+                    return Some(location_json(
+                        &self.resolve_uri_for_key(target_key),
+                        byte_span_to_lsp_range(&target_source, span),
+                    ));
+                }
+                StdlibDefinitionQuery::Unqualified(name) => {
+                    if let Some(span) = find_stdlib_item_span(&parsed.program, &name, false) {
+                        return Some(location_json(uri, byte_span_to_lsp_range(&source, span)));
+                    }
+                    for (sibling_mod, (target_key, target_text)) in &siblings {
+                        if sibling_mod == &module_name {
+                            continue;
+                        }
+                        let target_source = SourceFile::new(target_key, target_text.clone());
+                        let target_parsed = avocet_parser::parse(&target_source);
+                        if let Some(span) =
+                            find_stdlib_item_span(&target_parsed.program, &name, true)
+                        {
+                            return Some(location_json(
+                                &self.resolve_uri_for_key(target_key),
+                                byte_span_to_lsp_range(&target_source, span),
+                            ));
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
         let vdeps = self.deps_for(vfile);
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
         let offset = lsp_pos_to_byte_offset(&source, pos);
@@ -934,6 +1093,18 @@ impl LspServer {
         let Some((key, vfile)) = self.ensure_uri_loaded(uri) else {
             return Vec::new();
         };
+        if let Some(module_name) = self.stdlib_declaration_module(&key) {
+            let parsed = parse_virtual_file(&self.db, vfile);
+            let project_index = self.project_index();
+            let source = SourceFile::new(&key, vfile.text(&self.db).clone());
+            return build_stdlib_completion(
+                &source,
+                &parsed.program,
+                &module_name,
+                &project_index,
+                pos,
+            );
+        }
         let vdeps = self.deps_for(vfile);
         let analyzed = analyze_virtual_file(&self.db, vfile, vdeps);
         let mod_index = index_virtual_file(&self.db, vfile, vdeps);
@@ -995,10 +1166,13 @@ impl LspServer {
         let Some((key, vfile)) = self.ensure_uri_loaded(uri) else {
             return Vec::new();
         };
-        let vdeps = self.deps_for(vfile);
         let parsed = parse_virtual_file(&self.db, vfile);
-        let mod_index = index_virtual_file(&self.db, vfile, vdeps);
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
+        if self.stdlib_declaration_module(&key).is_some() {
+            return build_stdlib_document_symbols(&source, &parsed.program);
+        }
+        let vdeps = self.deps_for(vfile);
+        let mod_index = index_virtual_file(&self.db, vfile, vdeps);
         build_document_symbols(&source, &mod_index, &parsed.program)
     }
 

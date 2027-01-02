@@ -62,7 +62,7 @@ impl BodyChecker<'_, '_> {
 
 impl Lowerer<'_> {
     /// Generates the function that checks the contracts of `function` for the call at `span`.
-    fn checked_std_fn(&mut self, function: &'static Function, span: ByteSpan) -> FnId {
+    fn checked_std_fn(&mut self, function: &Function, span: ByteSpan) -> FnId {
         let id = FnId(self.fn_sigs.len());
         let name = function.qualified_name();
         let index = self.std_calls.known.len();
@@ -168,21 +168,27 @@ impl Lowerer<'_> {
     }
 }
 
+/// The problems in the contracts that `module` declares: names and types that do not exist, and
+/// operations that a contract clause cannot use. A call never reports them.
+pub(crate) fn module_contract_problems(module: &crate::stdlib::Module) -> Vec<Diagnostic> {
+    let mut lowerer = Lowerer::new(&module.source, None);
+    for function in module.functions.iter().filter(|f| !f.contracts.is_empty()) {
+        lowerer.checked_std_fn(function, function.span);
+    }
+    let mut functions = std::mem::take(&mut lowerer.std_calls.functions);
+    for clause in functions.iter_mut().flat_map(|f| &mut f.contracts) {
+        clause.inherited = None;
+    }
+    lowerer.check_contract_calls(&mut functions, &mut [], &[]);
+    lowerer.diagnostics
+}
+
 /// The problems in the contracts that `catalog` declares: names and types that do not exist, and
 /// operations that a contract clause cannot use. A call never reports them.
 pub(crate) fn contract_problems(catalog: &'static crate::stdlib::Catalog) -> Vec<Diagnostic> {
-    let mut problems = Vec::new();
-    for module in catalog.modules() {
-        let mut lowerer = Lowerer::new(&module.source, None);
-        for function in module.functions.iter().filter(|f| !f.contracts.is_empty()) {
-            lowerer.checked_std_fn(function, function.span);
-        }
-        let mut functions = std::mem::take(&mut lowerer.std_calls.functions);
-        for clause in functions.iter_mut().flat_map(|f| &mut f.contracts) {
-            clause.inherited = None;
-        }
-        lowerer.check_contract_calls(&mut functions, &mut [], &[]);
-        problems.append(&mut lowerer.diagnostics);
-    }
-    problems
+    catalog
+        .modules()
+        .iter()
+        .flat_map(module_contract_problems)
+        .collect()
 }

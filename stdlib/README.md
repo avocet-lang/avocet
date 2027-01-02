@@ -13,7 +13,7 @@ Avocet 언어로 작성되는 공식 표준 라이브러리 디렉터리입니�
 3. `cargo xtask std check`와 `cargo xtask std verify-bindings`로 선언과 구현을 비교합니다.
 4. `cargo xtask std test`로 수정한 선언을 넣은 컴파일러를 따로 빌드해 시험합니다.
 
-`std/*.avo`는 표준 라이브러리의 소스이므로 `avocet check`나 편집기로 열면 `E4036`이 나옵니다. 배포 패키지의 `stdlib/`는 읽기 위한 사본이며 컴파일러가 쓰지 않습니다.
+`std/*.avo`는 표준 라이브러리의 소스이므로 `avocet check`로 사용자 파일처럼 검사하면 `E4036`이 나옵니다. 편집기(`avocet-lsp`)는 `Avocet.toml` 밖의 `stdlib/std/*.avo`를 표준 라이브러리 선언 모드로 인식해 선언과 계약을 검사합니다. 배포 패키지의 `stdlib/`는 읽기 위한 사본이며 컴파일러가 쓰지 않습니다.
 
 ## 핵심 모듈 구성 계획 (`stdlib/std/`)
 

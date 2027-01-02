@@ -506,3 +506,51 @@ fn a_changed_declaration_no_longer_matches_its_binding() {
         );
     }
 }
+
+#[test]
+fn check_module_declarations_validates_target_and_ignores_sibling_errors() {
+    let mut sources = embedded_sources();
+    let http_path = "C:/workspace/stdlib/std/http.avo";
+    for (module, source) in &mut sources {
+        if module == "std.http" {
+            *source = SourceFile::new(http_path, source.content().to_string());
+        }
+        if module == "std.fs" {
+            // Unrelated error in another stdlib module must not be reported for `std.http`.
+            *source = SourceFile::new(
+                "C:/workspace/stdlib/std/fs.avo",
+                format!("{}\npub fn illegal() {{}}\n", source.content()),
+            );
+        }
+    }
+    let (module, problems) = avocet_hir::stdlib::check_module_declarations("std.http", sources);
+    assert!(module.is_some());
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    // Contract and declaration errors inside the target module are reported on its file.
+    let mut bad_par = embedded_sources();
+    let par_path = "C:/workspace/stdlib/std/par.avo";
+    for (module, source) in &mut bad_par {
+        if module == "std.par" {
+            let edited = source
+                .content()
+                .replace("requires a.len == b.len", "requires missing_name == b.len");
+            *source = SourceFile::new(
+                par_path,
+                format!("{edited}\npub fn helper() -> i64 {{ return 1 }}\n"),
+            );
+        }
+    }
+    let (_, problems) = avocet_hir::stdlib::check_module_declarations("std.par", bad_par);
+    assert!(problems.iter().any(|d| d.code == "E4036"), "{problems:#?}");
+    assert!(
+        problems.iter().any(|d| d.message.contains("missing_name")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .all(|d| d.spans.first().is_some_and(|s| s.file == par_path)),
+        "{problems:#?}"
+    );
+}
