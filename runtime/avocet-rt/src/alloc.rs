@@ -629,6 +629,24 @@ unsafe fn cow_object(
     }
     // SAFETY: the caller passes a live payload.
     let hdr = unsafe { &*header_ptr_const(payload_ptr) };
+    // Only a thread-local object with one owner and no pin has a zero header: the common case.
+    if hdr.load_raw() == 0 {
+        return payload_ptr;
+    }
+    unsafe { cow_object_slow(payload_ptr, size, align, children) }
+}
+
+/// Slow path of [`cow_object`] for non-zero headers (shared, atomic, or pinned objects).
+#[cold]
+#[inline(never)]
+unsafe fn cow_object_slow(
+    payload_ptr: *mut u8,
+    size: usize,
+    align: usize,
+    children: impl Iterator<Item = usize> + Clone,
+) -> *mut u8 {
+    // SAFETY: the caller passes a live payload.
+    let hdr = unsafe { &*header_ptr_const(payload_ptr) };
     if hdr.is_unique() {
         // RFC-0004 rule 2: a pinned record is not changed in place.
         if hdr.is_pinned()

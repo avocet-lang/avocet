@@ -743,6 +743,15 @@ pub unsafe extern "C" fn avocet_cow_list(list: *mut u8, elem_rc: i64) -> *mut u8
     if hdr.load_raw() == 0 {
         return list;
     }
+    unsafe { avocet_cow_list_slow(list, elem_rc) }
+}
+
+/// Slow path of [`avocet_cow_list`] for non-zero headers (shared, atomic, or pinned lists).
+/// Kept out of line so the common unique-list fast path stays a leaf with no register spills.
+#[cold]
+#[inline(never)]
+unsafe fn avocet_cow_list_slow(list: *mut u8, elem_rc: i64) -> *mut u8 {
+    let hdr = unsafe { &*crate::alloc::header_ptr_const(list) };
     if hdr.is_unique() {
         if hdr.is_pinned()
             && let Some(fresh) = unsafe { move_out_of_pinned_list(list) }
