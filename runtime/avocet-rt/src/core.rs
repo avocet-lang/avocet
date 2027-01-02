@@ -32,7 +32,7 @@ use crate::collections::{
     avocet_list_new_layout, avocet_list_push_bytes, avocet_list_remove_bytes,
     avocet_par_alloc_list, avocet_str_bytes, avocet_str_new, list_elems_raw,
 };
-use crate::sys::media::{avocet_mime_from_extension, avocet_url_parse};
+use crate::sys::media::avocet_url_parse;
 use crate::sys::{
     avocet_duration_fmt, avocet_fs_append_text, avocet_fs_copy, avocet_fs_create_dir,
     avocet_fs_current_dir, avocet_fs_exists, avocet_fs_file_size, avocet_fs_is_dir,
@@ -333,7 +333,6 @@ core_fns! {
     avocet_fs_read_bytes(I64) -> I64;
     avocet_fs_write_bytes(I64, I64) -> I64;
     avocet_url_parse(I64) -> I64;
-    avocet_mime_from_extension(I64) -> I64;
     avocet_fs_read_lines(I64) -> I64;
     avocet_fs_write_text(I64, I64) -> I64;
     avocet_fs_write_new(I64, I64) -> I64;

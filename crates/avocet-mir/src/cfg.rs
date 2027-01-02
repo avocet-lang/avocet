@@ -883,6 +883,11 @@ impl BodySource {
         Self(Some(source))
     }
 
+    /// The source file name, if this body carries a source.
+    pub fn file_name(&self) -> Option<&str> {
+        self.0.as_ref().map(|source| source.name())
+    }
+
     /// The 1-based line and column where `span` starts, or `(0, 0)` when they are not known.
     pub fn site(&self, span: ByteSpan) -> (u32, u32) {
         self.0.as_ref().map_or((0, 0), |source| {

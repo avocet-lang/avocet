@@ -271,7 +271,7 @@ pub fn zip_unchecked(a: [f32], b: [f32]) -> [f32] {
         u_lower.lowered_bounds_traps, 1,
         "uncontracted zip_map must keep bounds check:\n{u_text}"
     );
-    let check = r#""avocet.assert"(%3) {contract = "requires", expr = "a.len == b.len"}"#;
+    let check = r#""avocet.assert"(%3) {contract = "requires", expr = "a.len == b.len", line = 3 : i64, col = 12 : i64}"#;
     assert!(u_text.contains(check), "{u_text}");
     assert!(!text.contains("avocet.assert"), "{text}");
 

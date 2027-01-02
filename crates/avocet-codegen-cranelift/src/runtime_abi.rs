@@ -6,8 +6,14 @@ use cranelift_module::{FuncId, Linkage, Module};
 pub(crate) struct RtFuncs {
     pub(crate) set_call_site: FuncId,
     pub(crate) trap: FuncId,
+    /// JIT trap helper that receives a `$call_site` identifier directly.
+    pub(crate) trap_at: Option<FuncId>,
     /// The trap function that takes a table of positions, in native objects.
     pub(crate) trap_in: Option<FuncId>,
+    /// AOT trap function for `$call_site`-bearing `std` bodies (`trap, sites, file_ptr, file_len, call_site`).
+    pub(crate) trap_with_call_site: Option<FuncId>,
+    /// AOT list bounds trap for `$call_site`-bearing `std` bodies.
+    pub(crate) list_bounds_with_call_site: Option<FuncId>,
     pub(crate) has_trap: FuncId,
     pub(crate) record_shift_context: FuncId,
     pub(crate) record_clamp_context: FuncId,
@@ -345,12 +351,52 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
     Ok(RtFuncs {
         set_call_site: declare_import(module, set_cs_name, &[i64t], (!is_aot).then_some(i64t))?,
         trap: declare_import(module, trap_name, &[i64t], None)?,
+        trap_at: if !is_aot {
+            Some(declare_import(
+                module,
+                "avocet_rt_trap_at",
+                &[i64t, i64t],
+                None,
+            )?)
+        } else {
+            None
+        },
         trap_in: if is_aot {
             let ptr_ty = module.target_config().pointer_type();
             Some(declare_import(
                 module,
                 "avocet_aot_trap_in",
                 &[i64t, ptr_ty],
+                None,
+            )?)
+        } else {
+            None
+        },
+        trap_with_call_site: if is_aot {
+            let ptr_ty = module.target_config().pointer_type();
+            Some(declare_import(
+                module,
+                "avocet_aot_trap_with_call_site",
+                &[i64t, ptr_ty, ptr_ty, ptr_ty, types::I32],
+                None,
+            )?)
+        } else {
+            None
+        },
+        list_bounds_with_call_site: if is_aot {
+            let ptr_ty = module.target_config().pointer_type();
+            Some(declare_import(
+                module,
+                "avocet_trap_list_bounds_with_call_site",
+                &[
+                    i64t,
+                    i64t,
+                    types::I32,
+                    types::I32,
+                    ptr_ty,
+                    ptr_ty,
+                    types::I32,
+                ],
                 None,
             )?)
         } else {

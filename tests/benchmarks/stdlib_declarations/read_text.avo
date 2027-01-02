@@ -1,0 +1,19 @@
+use std.fs
+
+// Reads one 4 KiB file through the linked `std.fs.read_text`.
+pub fn main() {
+    let text = "0123456789abcde\n".repeat(256)
+    let path = "read_text.tmp"
+    let _written = fs.write_text(path, text)
+    let mut total = 0
+    for _ in 0..1200 {
+        match fs.read_text(path) {
+            Ok(read) => {
+                total += read.len
+            }
+            Err(problem) => println(problem)
+        }
+    }
+    let _removed = fs.remove_file(path)
+    println(total)
+}

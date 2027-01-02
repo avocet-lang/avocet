@@ -500,3 +500,123 @@ fn a_line_shift_recompiles_only_the_functions_that_report_a_position() {
     let (fresh, context) = ws.build(&[]);
     assert_eq!(fresh.output, moved.output, "{context}");
 }
+
+/// Moving a `std` body call down by blank lines must reuse every cached Cranelift function
+/// (including `std.par` and `main`) while regenerating the entry object's read-only call-site
+/// table so the trap prints the updated line number (RFC-0026 #448).
+#[test]
+fn std_call_site_line_shift_reuses_object_cache_and_updates_line_number() {
+    let ws = Workspace::new("std-call-site-positions");
+    fs::write(
+        ws.root.join("app/src/main.avo"),
+        "use std.par\n\npub fn main() {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n",
+    )
+    .unwrap();
+
+    let (clean, context) = ws.build(&[]);
+    let all = clean.defined;
+    assert!(all > 0, "{context}");
+    assert!(
+        clean.output.contains("E3012")
+            && clean.output.contains("main.avo:4:13")
+            && clean.output.contains("stdlib/std/par.avo:49:5"),
+        "{context}\n{}",
+        clean.output
+    );
+
+    // Insert two blank lines before the `par.dot_f64` call.
+    fs::write(
+        ws.root.join("app/src/main.avo"),
+        "use std.par\n\npub fn main() {\n\n\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n",
+    )
+    .unwrap();
+
+    let (moved, context) = ws.build(&[]);
+    assert_eq!(
+        (moved.reused, moved.defined),
+        (all, all),
+        "blank-line shift before std call must reuse every cached function:\n{context}"
+    );
+    assert!(
+        moved.output.contains("E3012")
+            && moved.output.contains("main.avo:6:13")
+            && moved.output.contains("stdlib/std/par.avo:49:5"),
+        "rebuilt binary must report the updated line number 6:\n{context}\n{}",
+        moved.output
+    );
+
+    fs::remove_dir_all(ws.cache_dir()).unwrap();
+    let (fresh, context) = ws.build(&[]);
+    assert_eq!(fresh.output, moved.output, "{context}");
+}
+
+/// Moving a `std` body call down by blank lines in `--release` mode reuses LLVM objects while
+/// updating the entry object's call-site table so the trap prints the new line number (#449).
+#[test]
+fn llvm_release_cache_reuses_object_and_updates_std_call_site_line_number() {
+    let ws = Workspace::new("llvm-std-call-site-positions");
+    let manifest = ws.root.join("app/Avocet.toml");
+    let bin = ws.root.join(if cfg!(windows) { "rel.exe" } else { "rel" });
+    fs::write(
+        ws.root.join("app/src/main.avo"),
+        "use std.par\n\npub fn main() {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n",
+    )
+    .unwrap();
+
+    let build_and_run = || {
+        let out = cli()
+            .args(["build", "--release", "--manifest-path"])
+            .arg(&manifest)
+            .args(["-o"])
+            .arg(&bin)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if text.contains("LLVM compiler unavailable")
+            && std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none()
+        {
+            return None;
+        }
+        assert!(out.status.success(), "release build failed:\n{text}");
+        let run = Command::new(&bin).output().unwrap();
+        let run_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(!run.status.success(), "expected trap:\n{run_text}");
+        Some((text, run_text))
+    };
+
+    let Some((_, first_run)) = build_and_run() else {
+        return;
+    };
+    assert!(
+        first_run.contains("E3012")
+            && first_run.contains("main.avo:4:13")
+            && first_run.contains("stdlib/std/par.avo:49:5"),
+        "{first_run}"
+    );
+
+    fs::write(
+        ws.root.join("app/src/main.avo"),
+        "use std.par\n\npub fn main() {\n\n\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n",
+    )
+    .unwrap();
+
+    let (second_build, second_run) = build_and_run().unwrap();
+    assert!(
+        second_build.contains("llvm-cache="),
+        "expected LLVM cache telemetry:\n{second_build}"
+    );
+    assert!(
+        second_run.contains("E3012")
+            && second_run.contains("main.avo:6:13")
+            && second_run.contains("stdlib/std/par.avo:49:5"),
+        "rebuilt Release binary must report line 6:\n{second_build}\n{second_run}"
+    );
+}

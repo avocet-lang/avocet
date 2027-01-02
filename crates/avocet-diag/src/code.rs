@@ -115,6 +115,10 @@ pub enum ErrorCode {
     E4033,
     E4034,
     E4035,
+    /// A built-in declaration outside the standard library, or an invalid one in it (RFC-0026).
+    E4036,
+    /// A value of a built-in type that a program builds, changes or takes apart (RFC-0026).
+    E4037,
 
     // E5xxx: GPU / Parallel
     E5010,
@@ -208,6 +212,8 @@ impl ErrorCode {
             Self::E4033 => "E4033",
             Self::E4034 => "E4034",
             Self::E4035 => "E4035",
+            Self::E4036 => "E4036",
+            Self::E4037 => "E4037",
             Self::W4025 => "W4025",
             Self::W4026 => "W4026",
             Self::E5010 => "E5010",
@@ -302,6 +308,8 @@ impl ErrorCode {
             Self::E4033 => "dependency_lock_missing",
             Self::E4034 => "dependency_lock_stale",
             Self::E4035 => "dependency_snapshot_missing",
+            Self::E4036 => "invalid_builtin_declaration",
+            Self::E4037 => "builtin_value_is_opaque",
             Self::W4025 => "deprecated_use",
             Self::W4026 => "experimental_use",
             Self::E5010 => "dynamic_rc_in_kernel",

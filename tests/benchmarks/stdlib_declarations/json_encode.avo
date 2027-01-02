@@ -1,0 +1,19 @@
+use std.json
+
+struct Row {
+    id: i64
+    name: str
+    score: f64
+    tags: [str]
+}
+
+// Encodes a record with the code that the compiler generates for `std.json.encode`.
+pub fn main() {
+    let mut row = Row { id: 0, name: "a name", score: 0.5, tags: ["a", "b"] }
+    let mut total = 0
+    for i in 0..200000 {
+        row.id = i
+        total += json.encode(row).len
+    }
+    println(total)
+}

@@ -1,0 +1,29 @@
+trait Duration {
+    /// Returns the nanoseconds.
+    fn as_nanos(self) -> i64
+    /// Returns the whole microseconds.
+    fn as_micros(self) -> i64
+    /// Returns the whole milliseconds.
+    fn as_millis(self) -> i64
+    /// Returns the whole seconds.
+    fn as_secs(self) -> i64
+    /// Returns the seconds with their fraction.
+    fn as_secs_f64(self) -> f64
+    /// Returns the duration multiplied by `k`.
+    fn mul(self, k: i64) -> Duration
+    /// Returns the duration divided by `k`. Zero traps.
+    fn div(self, k: i64) -> Duration
+    /// Returns the duration without its sign.
+    fn abs(self) -> Duration
+    /// Returns the duration as text with a unit, such as `1.5s`.
+    fn to_str(self) -> str
+}
+
+trait Instant {
+    /// Returns the time since this instant.
+    fn elapsed(self) -> Duration
+    /// Returns the time from `earlier` to this instant.
+    fn since(self, earlier: Instant) -> Duration
+    /// Returns the instant `d` later.
+    fn plus(self, d: Duration) -> Instant
+}

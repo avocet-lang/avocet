@@ -119,10 +119,10 @@
 - [ ] FFI-13: `DLTensor` 매개변수를 투영하고 툴체인 헤더를 배포한다.
 - [ ] FFI-14: 공통 MIR과 두 네이티브 백엔드에 대여를 통합한다.
 - [ ] FFI-15: Windows와 Linux에서 별도로 빌드한 C 라이브러리와 `ml` 패키지의 실제 커널로 검증한다.
-- [ ] STD-2: 공개 API의 선언과 실제 동작의 차이를 조사하고 호환성을 결정한다.
-- [ ] STD-3: `extern fn`과 `extern struct` 선언을 내장 구현에 연결하고 불일치를 CI에서 거부한다.
-- [ ] STD-4: 연결된 함수의 계약을 모든 백엔드에서 검사한다.
-- [ ] STD-5: 중복 정의와 선언 없는 노출을 없애고 문서, LSP, MCP가 같은 선언을 쓰게 한다.
+- [x] STD-2: 공개 API의 선언과 실제 동작의 차이를 조사하고 호환성을 결정한다.
+- [x] STD-3: `extern fn`과 `extern struct` 선언을 내장 구현에 연결하고 불일치를 CI에서 거부한다.
+- [x] STD-4: 연결된 함수의 계약을 모든 백엔드에서 검사한다.
+- [x] STD-5: 중복 정의와 선언 없는 노출을 없애고 문서, LSP, MCP가 같은 선언을 쓰게 한다.
 - [x] LLVM Release가 [C 구조체 포인터의 필드 읽기](../hotfix/completed/2026-12-28-llvm-c-struct-field-read.md)를 지원한다.
 - [x] LLVM Release가 [재귀 `enum`](../hotfix/completed/2026-12-28-llvm-recursive-enum.md)을 지원한다.
 - [x] [`std.par` 커널의 함수 호출과 부동소수점 `min`·`max`](../hotfix/completed/2026-12-28-par-kernel-calls.md)가 빌드되고, 지원하지 않는 호출은 `check`가 진단한다.

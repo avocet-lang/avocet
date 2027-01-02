@@ -21,3 +21,11 @@ pub struct JsonError {
     /// One-based column containing the error.
     pub column: i64
 }
+
+/// Encodes `value` as compact JSON. `T` is inferred from the argument.
+/// `T` must satisfy `Serialize`; for example, `json.encode(true)` returns `"true"`.
+pub extern fn encode<T: Serialize>(value: T) -> str
+
+/// Decodes `text` into a value of the explicitly written type `T`, which must satisfy `Deserialize`.
+/// Malformed input or a value that does not match `T` returns `Err` with its position.
+pub extern fn decode<T: Deserialize>(text: str) -> Result<T, JsonError>

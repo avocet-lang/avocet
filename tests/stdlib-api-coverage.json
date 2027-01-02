@@ -1,43 +1,9 @@
 {
   "extra_apis": [
-    "Range.enumerate",
     "print",
-    "println",
-    "std.task.TaskScope.cancel",
-    "std.task.TaskScope.spawn",
-    "std.task.is_cancelled",
-    "std.task.sleep_ms",
-    "std.task.timeout",
-    "{K: V}.contains",
-    "{K: V}.enumerate",
-    "{K: V}.get",
-    "{K: V}.keys",
-    "{K: V}.remove"
+    "println"
   ],
-  "excluded": {
-    "str.clone": "The specification does not define it.",
-    "[T].clone": "The specification does not define it."
-  },
   "extra_contracts": {
-    "err": [
-      "std.task.timeout"
-    ],
-    "none": [
-      "[T].find",
-      "[T].first",
-      "[T].get",
-      "[T].index_of",
-      "[T].last",
-      "[T].max",
-      "[T].min",
-      "[T].pop",
-      "[T].remove",
-      "str.find",
-      "str.parse_float",
-      "str.parse_int",
-      "{K: V}.get",
-      "{K: V}.remove"
-    ],
     "trap": [
       "Range.enumerate",
       "[T].insert",
@@ -48,17 +14,6 @@
       "std.json.decode",
       "std.time.Duration.div"
     ]
-  },
-  "not_callable": {
-    "std.arena.ArenaSlot.generation": "let _ = ArenaSlot { generation: u32(1), value: Some(3) }.generation",
-    "std.arena.ArenaSlot.value": "let _ = ArenaSlot { generation: u32(1), value: Some(3) }.value",
-    "std.par.dot_f32": "let _ = par.dot_f32([], [])",
-    "std.par.dot_f64": "let _ = par.dot_f64([], [])",
-    "std.par.scale_add": "let _ = par.scale_add([], [], f32(1.0))",
-    "std.par.scale_add_f64": "let _ = par.scale_add_f64([], [], 1.0)",
-    "std.par.sum_f32": "let _ = par.sum_f32([])",
-    "std.par.sum_f64": "let _ = par.sum_f64([])",
-    "std.par.sum_i64": "let _ = par.sum_i64([])"
   },
   "conditional": {
     "tests/db/postgres.avo": "PostgreSQL",
@@ -469,11 +424,36 @@
     "std.net.write": {
       "result": "tests/net/plain.avo::TCP reads and writes binary bytes"
     },
+    "std.par.dot_f32": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends",
+      "trap": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::std_par_avocet_helper_precondition_traps_across_native_backends"
+    },
+    "std.par.dot_f64": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends",
+      "trap": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::std_par_avocet_helper_precondition_traps_across_native_backends"
+    },
     "std.par.map": {
       "result": "crates/avocet-cli/tests/benchmark_simd_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
     },
     "std.par.reduce": {
       "result": "crates/avocet-cli/tests/benchmark_simd_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
+    },
+    "std.par.scale_add": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends",
+      "trap": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::std_par_avocet_helper_precondition_traps_across_native_backends"
+    },
+    "std.par.scale_add_f64": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends",
+      "trap": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::std_par_avocet_helper_precondition_traps_across_native_backends"
+    },
+    "std.par.sum_f32": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends"
+    },
+    "std.par.sum_f64": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends"
+    },
+    "std.par.sum_i64": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends"
     },
     "std.par.zip_map": {
       "result": "crates/avocet-cli/tests/benchmark_simd_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately",
@@ -530,22 +510,22 @@
       "result": "tests/process/run.avo::process captures both pipes, preserves bytes and reports a nonzero exit",
       "err": "tests/process/run.avo::process reports start failure, invalid limits, output limit and timeout"
     },
-    "std.task.TaskScope.cancel": {
+    "TaskScope.cancel": {
       "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
-    "std.task.TaskScope.spawn": {
+    "TaskScope.spawn": {
       "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
-    "std.task.is_cancelled": {
+    "task.is_cancelled": {
       "result": "crates/avocet-cli/tests/async_frames_and_timeouts_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion"
     },
-    "std.task.scope": {
+    "task.scope": {
       "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
-    "std.task.sleep_ms": {
+    "task.sleep_ms": {
       "result": "crates/avocet-cli/tests/async_task_scope_cancellation_e2e.rs::scoped_cancellation_runs_defer_lifo_across_jit_and_aot"
     },
-    "std.task.timeout": {
+    "task.timeout": {
       "result": "crates/avocet-cli/tests/async_frames_and_timeouts_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion",
       "err": "crates/avocet-cli/tests/async_frames_and_timeouts_e2e.rs::task_timeout_api_real_time_expiry_and_fast_completion"
     },

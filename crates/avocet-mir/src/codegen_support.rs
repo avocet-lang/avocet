@@ -342,6 +342,9 @@ impl Visitor<'_, '_> {
 }
 
 /// `E4017` at the source of unsupported function values and Map storage.
+///
+/// WASM-target MIR has already expanded accepted `std.par` kernels to ordinary loops. Rejected
+/// kernels retain the shared native diagnostic, rather than being accepted by this target pass.
 pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec<Diagnostic> {
     use crate::cfg::{MirInst, MirPlace, MirRvalue};
     let structs: Vec<_> = program

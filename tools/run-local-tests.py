@@ -220,6 +220,12 @@ CHECKS = {
     "format": (lambda: failures(["cargo", "fmt", "--all", "--", "--check"]), True),
     "docs": (lambda: failures([sys.executable, "tools/check-docs.py"]), True),
     "extension": (lambda: failures(["node", "tools/vscode-avocet/test/mcp-config.test.js"]), True),
+    "stdlib": (
+        lambda: failures(
+            ["cargo", "xtask", "std", "check"], ["cargo", "xtask", "std", "verify-bindings"]
+        ),
+        True,
+    ),
     "clippy": (
         lambda: failures(
             ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]

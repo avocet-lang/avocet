@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use avocet_diag::SourceFile;
 
-use crate::pkg::{PackageSource, ResolvedPackage, ResolvedWorkspace, SnapshotUse};
+use super::pkg::{PackageSource, ResolvedPackage, ResolvedWorkspace, SnapshotUse};
 
 /// The module a `use` path names, unless it is a standard library or foreign import.
 fn module_path(decl: &avocet_parser::ast::UseDecl) -> Option<String> {
@@ -61,6 +61,7 @@ pub fn sibling_workspace(entry: &Path) -> Result<Option<ResolvedWorkspace>, Stri
     let mut ordered: Vec<Module> = Vec::new();
     let mut visiting = HashSet::new();
     let mut done = HashSet::new();
+    let mut uses_std_body = false;
     visit(
         &root,
         entry_name.clone(),
@@ -68,8 +69,9 @@ pub fn sibling_workspace(entry: &Path) -> Result<Option<ResolvedWorkspace>, Stri
         &mut visiting,
         &mut done,
         &mut ordered,
+        &mut uses_std_body,
     )?;
-    if ordered.len() == 1 {
+    if ordered.len() == 1 && !uses_std_body {
         return Ok(None);
     }
 
@@ -119,6 +121,7 @@ fn visit(
     visiting: &mut HashSet<String>,
     done: &mut HashSet<String>,
     ordered: &mut Vec<Module>,
+    uses_std_body: &mut bool,
 ) -> Result<(), String> {
     if done.contains(&name) || !visiting.insert(name.clone()) {
         return Ok(());
@@ -127,6 +130,9 @@ fn visit(
         .map_err(|e| format!("failed to read '{}': {e}", file.display()))?;
     let source = SourceFile::new(file.to_string_lossy().replace('\\', "/"), text);
     let parsed = avocet_parser::parse(&source);
+    if !*uses_std_body && avocet_hir::stdlib::uses_std_body_in_ast(&parsed.program) {
+        *uses_std_body = true;
+    }
     let mut dependencies = Vec::new();
     let mut has_main = false;
     for item in &parsed.program.items {
@@ -137,7 +143,15 @@ fn visit(
                     && !dependencies.contains(&module)
                 {
                     dependencies.push(module.clone());
-                    visit(root, module, dep_file, visiting, done, ordered)?;
+                    visit(
+                        root,
+                        module,
+                        dep_file,
+                        visiting,
+                        done,
+                        ordered,
+                        uses_std_body,
+                    )?;
                 }
             }
             avocet_parser::ast::Item::Fn(f) if f.name.name == "main" => has_main = true,

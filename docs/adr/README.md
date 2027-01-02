@@ -39,3 +39,5 @@
 | [0033](0033-numeric-semantics.md) | 수치 연산의 결과와 트랩을 모든 백엔드에서 같게 정한다 |
 | [0034](0034-tag-based-git-dependencies.md) | Git 의존성은 버전 태그로 고르고 잠긴 커밋으로 고정한다 |
 | [0035](0035-cpp-in-native-builds.md) | 네이티브 빌드의 C++는 공유 런타임에 연결하고 C 소스와 함께 빌드한다 |
+| [0036](0036-stdlib-declarations-as-source.md) | 표준 라이브러리의 선언은 내장 소스 한 곳에만 둔다 |
+| [0037](0037-stdlib-avocet-bodies-and-call-site-locations.md) | 표준 라이브러리의 Avocet 본문을 사용하고 호출 위치를 숨은 인자로 전달한다 |

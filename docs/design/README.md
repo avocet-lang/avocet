@@ -34,6 +34,7 @@ Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 �
 | 코드 생성 | [function-values.md](codegen/function-values.md) | 클로저와 간접 호출 |
 | 런타임 | [ffi.md](runtime/ffi.md) | 고정(pin), 리스트와 구조체 전달, 콜백 |
 | 표준 라이브러리 | [api-compatibility.md](stdlib/api-compatibility.md) | 공개 API를 확장하는 규칙 |
+| 표준 라이브러리 | [declarations-and-bindings.md](stdlib/declarations-and-bindings.md) | `.avo` 선언과 내장 구현의 연결, 계약 검사, 연결 검사 |
 | 도구 | [package-manager.md](tooling/package-manager.md) | 의존성 해석, 공개 모듈, `[native]` 전파 |
 | 도구 | [native-build.md](tooling/native-build.md) | 패키지 C 소스의 빌드, 캐시, 링크 전달 |
 | 도구 | [incremental-native-selection.md](tooling/incremental-native-selection.md) | MCP·LSP 증분 네이티브 선택 요약과 무효화 |

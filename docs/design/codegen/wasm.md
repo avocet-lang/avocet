@@ -41,6 +41,17 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 ## Interfaces and Contracts
 
+### `std.par` 실행 경로
+
+WASM은 `std.par.map`, `zip_map`, `reduce`를 공통 MIR의 일반 반복문으로 실행한다.
+
+- 세 연산은 공통 커널 검사와 일반 WASM 값·호출·리스트 하강을 재사용한다. 네이티브와 같은 커널 안전성 및 지원 범위는 [`par_kernel.rs`](../../../crates/avocet-mir/src/par_kernel.rs)와 [`kernel_safety.rs`](../../../crates/avocet-mir/src/kernel_safety.rs)에서 검사한다. 네이티브가 허용하지 않는 임의의 저장된 커널 함수 값은 WASM에서도 허용하지 않는다.
+- WASM 타깃은 모듈별 MIR에서 커널 안전성 검사와 함수 확장을 수행한 뒤, CFG·소유권 분석 전에 세 연산을 공통 `run_as_loop` 경로로 변환한다. 변환은 모듈의 타입·상수 범위 안에서 수행하므로 기존 CFG 기반 링크와 도달성 검사를 유지한다. 네이티브 타깃의 SIMD·GPU 커널 경로는 바꾸지 않는다.
+- 작업 공간의 MIR 재사용은 한 번의 타깃별 컴파일과 제네릭 라운드 안으로 제한된다. 작업 공간 빌드 캐시 지문은 타깃을 포함하며, 현재 WASM 빌드는 그 빌드 캐시를 사용하지 않는다. [`main.rs`](../../../crates/avocet-cli/src/main.rs)
+- 세 연산의 입력과 커널 캡처는 기존 호출 규약에 따라 한 번 평가한다. WASM의 리스트 배치, 클로저 호출 규약과 `ReleasePlan`을 사용해 입력·캡처·결과의 수명을 보존한다. `map`과 `zip_map`은 결과 리스트를 만들고, `reduce`는 누적값을 다음 호출로 전달한다. 빈 입력과 `zip_map`의 길이 계약도 기존 선언과 일치해야 한다.
+- 수치 연산·트랩·소유권은 공통 의미론을 따른다. 미지원 커널이나 표현할 수 없는 타입은 `check --target`과 `build --target`에서 같은 위치의 진단으로 거부하며, 잘못된 실행 코드를 생성하지 않는다.
+- 직접 호출과 `std.par` 본문에서의 호출, 커널 캡처, 빈 입력, 계약 위반, 정수 경계와 정리 경로는 [`stdlib_par_wasm_e2e.rs`](../../../crates/avocet-cli/tests/stdlib_par_wasm_e2e.rs)에서 Wasmtime과 네이티브를 비교한다. 사용하지 않는 함수의 미지원 연산은 기존 도달성 규칙을 따른다.
+
 - WIT 이름은 기존 `to_wit_ident` 변환과 예약어 이스케이프를 유지하며 자동으로 바꾸지 않는다. 진입 모듈이 선언한 타입의 이름은 그대로 두고, 다른 모듈의 타입은 별칭이 아니라 정규 모듈 경로를 포함한 `<모듈>.<타입>` 전체에서 `.`을 `-` 구분자로 바꿔 kebab-case로 만든다(예: `lib.Out` → `lib-out`, `geo.shapes.Sq` → `geo-shapes-sq`, `a.Item`·`b.Item` → `a-item`·`b-item`). 기존 합성 표준 라이브러리 레코드 `std.io.IoError`(`std-io-error`)와 `std.url.Url`(`std-url`)의 이름은 그대로 유지한다.
 - 다른 모듈의 `pub struct`와 `pub enum`은 진입 모듈의 공개 선언(비제네릭 `pub struct`, `pub enum`, `main`을 제외한 `pub fn`, 진입 모듈 공개 타입의 `pub` 메서드) 시그니처나 필드·분기가 리스트·`Option`·`Result`·튜플·레코드·enum을 거쳐 직접 또는 간접으로 참조할 때만 WIT에 싣는다. 공개 인터페이스에서 도달하지 않는 다른 모듈 타입은 WIT에 넣지 않고 이름 충돌이나 미지원 타입 검사의 대상에서도 제외한다.
 - WIT에 싣는 구조체의 필드는 모두 공개여야 한다. 비공개 필드가 있으면 아래의 미지원 타입과 같은 위치에 `E4017` 한 건으로 보고한다. 검사 방법은 [필드 공개 범위 설계](../frontend/struct-field-visibility.md#wit-거부)에 있다.

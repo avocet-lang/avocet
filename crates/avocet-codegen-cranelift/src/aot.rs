@@ -304,15 +304,16 @@ pub(crate) fn compile_to_object(
         enums: &mir.enums,
         enum_by_name,
         methods,
-        imported_fns: HashMap::new(),
+        imported_fns: std::borrow::Cow::Owned(HashMap::new()),
         fn_ids,
         foreign_fns: declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
         owned_method_params: HashMap::new(),
-        imported_native: HashMap::new(),
+        imported_native: std::borrow::Cow::Owned(HashMap::new()),
         owned_imports: &mir.owned_imports,
+        call_site_callees: HashSet::new(),
         release_planner: avocet_mir::ReleasePlanner::from_defs(&mir.structs, &mir.enums),
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
@@ -411,6 +412,7 @@ pub(crate) fn compile_to_object(
 
     // Emit exported `avocet_user_main() -> i64` (and optional C `main() -> i32`) when `fn main` exists.
     let hal_data = emit_hal_sections(&mut module, fat)?;
+    let call_site_table = emit_call_site_table(&mut module, [&mir])?;
     let has_main = main_fn_entry.is_some();
     if let Some((main_fid, main_fn)) = main_fn_entry {
         let user_main_id = emit_user_main_wrapper(
@@ -420,6 +422,7 @@ pub(crate) fn compile_to_object(
             main_fid,
             &main_fn.sig.return_type,
             hal_data,
+            call_site_table,
         )?;
         if opts.emit_c_main {
             emit_c_main_wrapper(&mut module, &mut ctx, &mut builder_ctx, user_main_id)?;
@@ -634,11 +637,21 @@ pub(crate) fn compile_module_object(
     let mut imported_sigs: ImportedFnSigs = HashMap::new();
     for f in &mir.functions {
         if f.sig.generic_params.is_empty() {
-            collect_imported_calls(f, &project_structs, &mut imported_sigs);
+            collect_imported_calls(
+                f,
+                &project_structs,
+                &mir.call_site_imports,
+                &mut imported_sigs,
+            );
         }
     }
     for (_, m) in &method_entries {
-        collect_imported_calls(m, &project_structs, &mut imported_sigs);
+        collect_imported_calls(
+            m,
+            &project_structs,
+            &mir.call_site_imports,
+            &mut imported_sigs,
+        );
     }
 
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
@@ -703,15 +716,16 @@ pub(crate) fn compile_module_object(
         enums: &project_enums,
         enum_by_name,
         methods,
-        imported_fns,
+        imported_fns: std::borrow::Cow::Owned(imported_fns),
         fn_ids,
         foreign_fns: declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
         owned_method_params,
-        imported_native: imported_native.clone(),
+        imported_native: std::borrow::Cow::Borrowed(imported_native),
         owned_imports: &mir.owned_imports,
+        call_site_callees: HashSet::new(),
         release_planner: avocet_mir::ReleasePlanner::from_defs(&project_structs, &project_enums),
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
@@ -732,7 +746,7 @@ pub(crate) fn compile_module_object(
             continue;
         }
         let mut fn_imports = HashMap::new();
-        collect_imported_calls(f, &project_structs, &mut fn_imports);
+        collect_imported_calls(f, &project_structs, &mir.call_site_imports, &mut fn_imports);
         // An FBIP body calls only imports that follow the native calling convention.
         let imports_native = fn_imports
             .keys()
@@ -788,6 +802,11 @@ pub(crate) fn compile_module_object(
     }
 
     let hal_data = emit_hal_sections(&mut module, if is_entry { fat } else { None })?;
+    let call_site_table = if is_entry {
+        emit_call_site_table(&mut module, project.iter().map(|(_, m)| *m))?
+    } else {
+        None
+    };
     let has_main = main_fn_entry.is_some();
     if let Some((main_fid, main_fn)) = main_fn_entry {
         let user_main_id = emit_user_main_wrapper(
@@ -797,6 +816,7 @@ pub(crate) fn compile_module_object(
             main_fid,
             &main_fn.sig.return_type,
             hal_data,
+            call_site_table,
         )?;
         if opts.emit_c_main {
             emit_c_main_wrapper(&mut module, &mut ctx, &mut builder_ctx, user_main_id)?;
@@ -991,7 +1011,12 @@ pub(crate) fn compile_single_unit_object(
     })?;
 
     let mut imported_sigs: ImportedFnSigs = HashMap::new();
-    collect_imported_calls(target_fn, &mir.structs, &mut imported_sigs);
+    collect_imported_calls(
+        target_fn,
+        &mir.structs,
+        &mir.call_site_imports,
+        &mut imported_sigs,
+    );
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
     let mut imported_native: HashMap<String, NativeExport> = HashMap::new();
     let mut imported_sigs: Vec<_> = imported_sigs.into_iter().collect();
@@ -1026,15 +1051,16 @@ pub(crate) fn compile_single_unit_object(
         enums: &mir.enums,
         enum_by_name,
         methods,
-        imported_fns,
+        imported_fns: std::borrow::Cow::Owned(imported_fns),
         fn_ids,
         foreign_fns: declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
         owned_method_params: HashMap::new(),
-        imported_native,
+        imported_native: std::borrow::Cow::Owned(imported_native),
         owned_imports: &mir.owned_imports,
+        call_site_callees: HashSet::new(),
         release_planner: avocet_mir::ReleasePlanner::from_defs(&mir.structs, &mir.enums),
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
@@ -1172,6 +1198,91 @@ fn emit_hal_sections(
     Ok(Some(sections))
 }
 
+/// Emits the read-only `CallSiteEntry` table for all `MirProgram.call_sites` in the entry
+/// object. Data objects bypass the Cranelift function cache, so line numbers are always fresh
+/// from the current sources even when every function hits the cache.
+fn emit_call_site_table<'a>(
+    module: &mut impl Module,
+    programs: impl IntoIterator<Item = &'a MirProgram>,
+) -> Result<Option<(DataId, usize)>, String> {
+    let mut rows: Vec<(u32, u32, u32, String)> = Vec::new();
+    for prog in programs {
+        if prog.call_sites.is_empty() {
+            continue;
+        }
+        let source = prog.source();
+        let file = source.and_then(|s| s.file_name()).unwrap_or("").to_string();
+        for site in &prog.call_sites {
+            if site.id == 0 {
+                continue;
+            }
+            let (line, col) = source.map_or((0, 0), |s| s.site(site.span));
+            rows.push((site.id, line, col, file.clone()));
+        }
+    }
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    rows.sort_by_key(|(id, _, _, _)| *id);
+    rows.dedup_by_key(|(id, _, _, _)| *id);
+
+    let mut file_ids: std::collections::BTreeMap<String, DataId> =
+        std::collections::BTreeMap::new();
+    for (_, _, _, file) in &rows {
+        if file.is_empty() || file_ids.contains_key(file) {
+            continue;
+        }
+        let mut desc = DataDescription::new();
+        desc.define(file.as_bytes().to_vec().into_boxed_slice());
+        desc.set_align(1);
+        let id = module
+            .declare_anonymous_data(false, false)
+            .map_err(|e| format!("failed to declare call-site file name: {e}"))?;
+        module
+            .define_data(id, &desc)
+            .map_err(|e| format!("failed to define call-site file name: {e}"))?;
+        file_ids.insert(file.clone(), id);
+    }
+
+    let endian = module.isa().endianness();
+    let ptr_bytes = usize::from(module.target_config().pointer_bytes());
+    let entry_size = 16 + ptr_bytes;
+    let mut bytes = Vec::with_capacity(rows.len() * entry_size);
+    let mut relocs: Vec<(u32, DataId)> = Vec::new();
+    let push_u32 = |buf: &mut Vec<u8>, v: u32| match endian {
+        cranelift_codegen::ir::Endianness::Little => buf.extend_from_slice(&v.to_le_bytes()),
+        cranelift_codegen::ir::Endianness::Big => buf.extend_from_slice(&v.to_be_bytes()),
+    };
+
+    for (index, (id, line, col, file)) in rows.iter().enumerate() {
+        push_u32(&mut bytes, *id);
+        push_u32(&mut bytes, *line);
+        push_u32(&mut bytes, *col);
+        push_u32(&mut bytes, u32::try_from(file.len()).unwrap_or(0));
+        if let Some(&file_id) = file_ids.get(file) {
+            let offset = u32::try_from(index * entry_size + 16)
+                .map_err(|_| "call-site table exceeds 4 GiB")?;
+            relocs.push((offset, file_id));
+        }
+        bytes.resize(bytes.len() + ptr_bytes, 0);
+    }
+
+    let mut desc = DataDescription::new();
+    desc.define(bytes.into_boxed_slice());
+    desc.set_align(ptr_bytes as u64);
+    for (offset, file_id) in relocs {
+        let gv = module.declare_data_in_data(file_id, &mut desc);
+        desc.write_data_addr(offset, gv, 0);
+    }
+    let table_id = module
+        .declare_anonymous_data(false, false)
+        .map_err(|e| format!("failed to declare call-site table: {e}"))?;
+    module
+        .define_data(table_id, &desc)
+        .map_err(|e| format!("failed to define call-site table: {e}"))?;
+    Ok(Some((table_id, rows.len())))
+}
+
 fn emit_user_main_wrapper(
     module: &mut impl Module,
     ctx: &mut cranelift_codegen::Context,
@@ -1179,6 +1290,7 @@ fn emit_user_main_wrapper(
     user_main_fid: FuncId,
     ret_ty: &Ty,
     hal_data: Option<HalSections>,
+    call_site_table: Option<(DataId, usize)>,
 ) -> Result<FuncId, String> {
     let mut sig = module.make_signature();
     sig.returns.push(AbiParam::new(types::I64));
@@ -1193,6 +1305,20 @@ fn emit_user_main_wrapper(
         let mut builder = FunctionBuilder::new(&mut ctx.func, builder_ctx);
         let entry = builder.create_block();
         builder.switch_to_block(entry);
+        if let Some((table_id, count)) = call_site_table {
+            let ptr_ty = module.target_config().pointer_type();
+            let mut init_sig = module.make_signature();
+            init_sig.params.push(AbiParam::new(ptr_ty));
+            init_sig.params.push(AbiParam::new(ptr_ty));
+            let init = module
+                .declare_function("avocet_aot_set_call_site_table", Linkage::Import, &init_sig)
+                .map_err(|err| format!("declare call-site table init: {err}"))?;
+            let init = module.declare_func_in_func(init, builder.func);
+            let data = module.declare_data_in_func(table_id, builder.func);
+            let ptr = builder.ins().global_value(ptr_ty, data);
+            let len = builder.ins().iconst(ptr_ty, count as i64);
+            builder.ins().call(init, &[ptr, len]);
+        }
         if let Some(sections) = hal_data {
             let ptr_ty = module.target_config().pointer_type();
             let mut init_sig = module.make_signature();
@@ -1605,8 +1731,33 @@ fn collect_hir_strings(expr: &HirExpr, out: &mut BTreeSet<String>) {
 
 /// The functions of other modules that `f` calls. The calls that check invariants are only in
 /// its CFG.
-fn collect_imported_calls(f: &MirFn, structs: &[avocet_hir::HirStruct], out: &mut ImportedFnSigs) {
+fn collect_imported_calls(
+    f: &MirFn,
+    structs: &[avocet_hir::HirStruct],
+    call_site_imports: &std::collections::BTreeSet<String>,
+    out: &mut ImportedFnSigs,
+) {
     collect_imported_calls_in_block(&f.body, out);
+    for inst in f.cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+        let (callee, args) = match inst {
+            MirInst::Assign {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            }
+            | MirInst::Eval {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            } => (callee, args),
+            _ => continue,
+        };
+        if call_site_imports.contains(callee)
+            && let Some((module, function)) = callee.rsplit_once('.')
+            && let Some((params, _)) = out.get_mut(&(module.to_string(), function.to_string()))
+            && args.len() == params.len() + 1
+        {
+            params.push((Ty::U32, false));
+        }
+    }
     let field_ty = |name: &str, field: &str| {
         let def = structs.iter().find(|s| s.name == name)?;
         def.fields
@@ -1681,11 +1832,7 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
             if let MirCallee::ImportedFunction { module, name } = callee
                 && kernel_arg_index(module, name).is_none()
                 && !is_native_builtin_import(module, name)
-                && !matches!(
-                    module.as_str(),
-                    "std.json" | "std.net" | "std.http" | "std.db" | "std.tensor"
-                )
-                && !(module == "std.process" && name == "run")
+                && avocet_hir::stdlib::bindings::binding(&format!("{module}.{name}")).is_none()
                 && module != avocet_ffi::PY_BUILTIN_MODULE
                 && !module.starts_with(avocet_ffi::PY_MODULE_PREFIX)
                 // `use c` functions and the `ffi` builtins are C symbols, not other modules'.

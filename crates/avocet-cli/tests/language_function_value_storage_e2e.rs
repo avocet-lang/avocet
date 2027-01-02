@@ -222,7 +222,7 @@ fn wasi_builds_inline_closures_and_function_values() {
     let source = dir.join("apply.avo");
     write(
         &source,
-        "fn inc(x: i64) -> i64 {\n    return x + 1\n}\n\nfn apply(f: fn(i64) -> i64, x: i64) -> i64 {\n    return f(x)\n}\n\nfn main() {\n    println([1, 2].map(|x| x + 1).len())\n    println(apply(inc, 1))\n}\n",
+        "fn inc(x: i64) -> i64 {\n    return x + 1\n}\n\nfn apply(f: fn(i64) -> i64, x: i64) -> i64 {\n    return f(x)\n}\n\nfn main() {\n    let offset = 7\n    let add = |x: i64| x + offset\n    println([1, 2].map(|x| x + 1).len())\n    println(apply(inc, 1))\n    println(apply(add, 3))\n}\n",
     );
     let build = avocet()
         .args(["build", "--target", "wasm32-wasip2", "-o"])
@@ -232,4 +232,30 @@ fn wasi_builds_inline_closures_and_function_values() {
         .unwrap();
     let out = text(&build);
     assert!(build.status.success(), "{out}");
+    let available = Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+        "Wasmtime CLI is required"
+    );
+    if available {
+        let component = dir.join("apply.component.wasm");
+        let module = dir.join("apply.wasm");
+        let run = Command::new("wasmtime")
+            .args(["run", "-C", "cache=n"])
+            .arg(if component.exists() {
+                component
+            } else {
+                module
+            })
+            .output()
+            .expect("run WASM function values");
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+            "2\n2\n10\n"
+        );
+    }
 }

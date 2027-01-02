@@ -1417,7 +1417,7 @@ fn emit_direct_callee_call(
             *value = builder.ins().uextend(types::I128, *value);
         }
     }
-    let caller_site = (!is_aot).then(|| {
+    let caller_site = (!is_aot && !config.meta.takes_call_site(callee)).then(|| {
         let site = traps.register_call_site(span);
         let site = builder.ins().iconst(types::I64, i64::from(site));
         let previous = builder.ins().call(rt.set_cs, &[site]);

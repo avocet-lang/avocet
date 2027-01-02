@@ -831,10 +831,17 @@ fn std_function_values_need_one_synchronous_type() {
         ),
         (
             r#"fn main() {
-    let f = std.json.stringify
+    let f = std.json.encode
 }"#,
             "E4001",
-            "std.json.stringify",
+            "std.json.encode",
+        ),
+        (
+            r#"fn main() {
+    let f = std.json.stringify
+}"#,
+            "E4002",
+            "stringify",
         ),
         (
             r#"use std.path as path

@@ -9,7 +9,7 @@ Avocet의 문법은 **AI의 코드 생성·수정 정확도(AST 안정성)**와 
 ```ebnf
 (* 1. 프로그램 및 최상위 선언 *)
 Program        = { TopLevelDecl } ;
-TopLevelDecl   = Attributes ( UseDecl | FnDecl | ExternFnDecl | StructDecl | EnumDecl | TraitDecl | ImplDecl | ConstDecl | TestDecl ) ;
+TopLevelDecl   = Attributes ( UseDecl | FnDecl | ExternFnDecl | StructDecl | ExternStructDecl | EnumDecl | TraitDecl | ImplDecl | ConstDecl | TestDecl ) ;
 
 (* 선언 Attribute (RFC-0020). 문법은 모든 선언 앞에 Attribute를 받고,
    허용 대상과 인자는 명세의 "선언 Attribute" 표가 정한다. 그 밖의 대상은 E4022다. *)
@@ -29,7 +29,7 @@ FnDecl         = [ "pub" ] [ "async" ] "fn" IDENT [ GenericParams ]
                  Block ;
 ExternFnDecl   = [ "pub" ] "extern" [ "async" ] "fn" IDENT [ GenericParams ]
                  "(" [ ParamList ] ")" [ "->" Type ]
-                 { ContractClause } ; (* 본문 없는 최상위 문서용 선언 *)
+                 { ContractClause } ; (* 본문 없는 최상위 선언 *)
 
 ParamList      = Param { "," Param } [ "," ] ;
 Param          = IDENT ":" [ "mut" ] Type [ "=" Expr ] ;
@@ -40,6 +40,9 @@ StructDecl     = [ "pub" ] "struct" IDENT [ GenericParams ]
                  "{" { Attributes StructField | InvariantClause } "}" ;
 StructField    = [ "pub" ] IDENT ":" Type [ "=" Expr ] ;
 InvariantClause= "invariant" Expr ;
+ExternStructDecl = [ "pub" ] "extern" "struct" IDENT [ GenericParams ]
+                 "{" { Attributes ExternField } "}" ;   (* 표준 라이브러리에서만 쓴다. 그 밖에는 E4036 *)
+ExternField    = [ "pub" ] IDENT ":" Type ;
 
 EnumDecl       = [ "pub" ] "enum" IDENT [ GenericParams ]
                  "{" { Attributes EnumVariant } "}" ;
@@ -205,7 +208,7 @@ fn connect(host: str) {
 
 ### 2.2. 함수, 계약(Contract) 및 인라인 테스트
 
-함수는 기본적으로 값 전달(Copy-on-Write 최적화)을 사용하며, 호출자의 원본을 수정할 때만 매개변수에 `mut`를 명시합니다. `requires`(사전 조건)와 `ensures`(사후 조건)는 컴파일러 정적 검증과 런타임 단언(디버그 모드)에 동시 활용됩니다.
+함수는 기본적으로 값 전달(Copy-on-Write 최적화)을 사용하며, 호출자의 원본을 수정할 때만 매개변수에 `mut`를 명시합니다. `requires`(사전 조건)와 `ensures`(사후 조건)는 Debug와 Release에서 실행 시 검사하며, 컴파일러는 검사한 조건을 최적화에 사용합니다.
 
 ```avocet
 // 계약이 포함된 함수: AI가 구현할 때 의도를 명확히 제약
@@ -239,7 +242,7 @@ pub extern fn first<T>(items: [T]) -> T
     requires items.len > 0
 ```
 
-위 선언은 문서 메타데이터이며 호출 가능한 심볼이나 런타임 계약 검사를 생성하지 않습니다. C·Python 함수의 가져오기 문법은 압축 명세서에서 확인할 수 있습니다. [외부 함수 선언과 FFI](avocet-spec.ko.md#외부-함수-선언)
+프로그램에 쓴 위 선언은 문서 메타데이터이며 호출 가능한 심볼이나 런타임 계약 검사를 생성하지 않습니다. 표준 라이브러리의 소스에서는 내장 구현에 연결됩니다. C·Python 함수의 가져오기 문법은 압축 명세서에서 확인할 수 있습니다. [외부 함수 선언과 FFI](avocet-spec.ko.md#외부-함수-선언)
 
 ### 2.3. 구조체, 불변식(Invariant), 열거형 및 트레이트
 

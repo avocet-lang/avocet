@@ -17,6 +17,7 @@ members = [
     "runtime/avocet-rt",
     "runtime/avocet-hal",
     "tools/transpile/rust",
+    "tools/xtask",
 ]
 
 [workspace.package]

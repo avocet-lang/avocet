@@ -1,0 +1,20 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+avocet-codegen-cranelift.workspace = true
+avocet-codegen-mlir.workspace = true
+avocet-diag.workspace = true
+avocet-ffi.workspace = true
+avocet-hir.workspace = true
+avocet-mir.workspace = true
+avocet-parser.workspace = true
+avocet-rt.workspace = true
+
+[lints]
+workspace = true

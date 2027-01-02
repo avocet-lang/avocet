@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [`avocet-lsp`가 `stdlib/std/*.avo`를 표준 라이브러리 선언 모드로 인식하지 못함](2027-01-02-lsp-stdlib-declaration-mode.md) | 도구. `Avocet.toml` 밖의 `stdlib/std/*.avo`를 선언 모드로 검사하고 심볼·호버·자동완성·정의 이동 지원 | 완료 |
 | [수치 트랩 위치 테스트가 Windows에서 항상 실패함](2026-12-30-windows-diagnostic-path-test.md) | 검증. 테스트가 `/`로 쓰는 진단 경로를 `\`로 검색함 | 완료 |
 | [복사하는 동안 다른 스레드가 놓은 공유 리스트가 누수됨](2026-12-30-shared-list-cow-leak.md) | LLVM Release의 `avocet_cow_list`가 마지막 참조를 놓고도 원본을 해제하지 않음 | 완료 |
 | [다른 모듈의 수정이나 `--verbose` 때문에 LLVM 오브젝트 캐시가 빗나감](2026-12-30-llvm-object-cache-global-names.md) | 앞 모듈에 레코드 하나를 더하면 `avo`의 `llvm-cache`가 `55/55`에서 `2/55`로 떨어짐 | 완료 |

@@ -2003,13 +2003,18 @@ impl Closure {
     }
 }
 
-unsafe extern "C" fn drop_captures(closure: *mut u8) {
-    let (_, captures) = unsafe { Closure::env(closure) };
+#[inline(always)]
+unsafe fn drop_captures_slice(closure: *mut u8, captures: &[ClosureCaptureV1]) {
     for capture in captures {
         if let Some(drop_at) = unsafe { &*capture.descriptor }.drop_at {
             unsafe { drop_at(closure.add(CLOSURE_HEADER + capture.offset)) };
         }
     }
+}
+
+unsafe extern "C" fn drop_captures(closure: *mut u8) {
+    let (_, captures) = unsafe { Closure::env(closure) };
+    unsafe { drop_captures_slice(closure, captures) };
 }
 
 /// A closure that runs `entry` and owns the captured values at `values`, which are moved into it.
@@ -2068,13 +2073,16 @@ pub unsafe extern "C" fn avocet_closure_drop(closure: *mut u8) {
         return;
     }
     let hdr = unsafe { &*crate::alloc::header_ptr_const(closure) };
-    if hdr.drop_ref() == crate::header::DropAction::Alive {
-        return;
-    }
+    let maybe_pinned = match hdr.drop_ref_outcome() {
+        crate::header::DropOutcome::Alive => return,
+        crate::header::DropOutcome::FreeUnpinned => false,
+        crate::header::DropOutcome::FreeMaybePinned => true,
+    };
     let (size, captures) = unsafe { Closure::env(closure) };
     let payload_size = CLOSURE_HEADER + size;
     let align = align_of::<Closure>();
-    if hdr.is_pinned()
+    if maybe_pinned
+        && hdr.is_pinned()
         && crate::pin::park_with_dtor(closure, payload_size, align, Some(drop_captures))
     {
         return;
@@ -2087,7 +2095,7 @@ pub unsafe extern "C" fn avocet_closure_drop(closure: *mut u8) {
         if may_chain {
             crate::deferred::release_dead_object(closure, payload_size, align, Some(drop_captures));
         } else {
-            drop_captures(closure);
+            drop_captures_slice(closure, captures);
             avocet_free(closure, payload_size, align);
         }
     }

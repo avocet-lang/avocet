@@ -6,6 +6,7 @@ Avocet은 **AI-JSON 우선 개발(Diagnostic-First)** 원칙에 따라 컴파일
 
 - [`tests/ui/`](ui/README.md): 컴파일 성공 및 AI-JSON 에러(`--error-format=ai-json`) 스냅샷 회귀 테스트 (`insta` / `trybuild` 스타일)
 - `tests/workspaces/`: 여러 패키지로 된 작업 공간 픽스처 (예: 모듈 간 호출의 메모리 회수 탐침)
+- `tests/stdlib_reference/`: `Pool`과 `std.par` 함수를 Avocet으로 쓴 참조 구현. 표준 라이브러리에 포함되지 않으며, 네이티브 구현과 SIMD 코드를 비교하는 테스트가 컴파일한다
 - [`tests/benchmarks/`](benchmarks/README.md): C(`-O3`)/Rust 대비 실행 속도 벤치마크 및 AI 에이전트 1~2회 자가 치유율 평가 스위트
 
 ## 실행

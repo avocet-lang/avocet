@@ -1,7 +1,7 @@
 //! Week 37 End-to-End SIMD Auto-Vectorization & Benchmark Suite (`avocet-cli`).
 //!
 //! Verifies:
-//! 1. `avocet check stdlib/std/par.avo` succeeds cleanly with 0 diagnostics.
+//! 1. `avocet check tests/stdlib_reference/par.avo` succeeds cleanly with 0 diagnostics.
 //! 2. `avocet emit-mlir --lower-linalg`, `--simd avx512`, `--simd neon`, `--simd rvv`, and
 //!    `--simd avx512 --emit-llvm` emit verified MLIR/LLVM SIMD IR (`linalg.generic`,
 //!    `affine.for`, `vector.fma`, `vector.vscale`, `<16 x float>`, `@llvm.fma.v16f32`).
@@ -72,17 +72,17 @@ fn measure_median_ms(bin: &Path, runs: usize) -> (String, f64) {
 
 #[test]
 fn stdlib_par_kernels_pass_check_and_simd_ir_is_available() {
-    let par_avo = workspace_root().join("stdlib/std/par.avo");
+    let par_avo = workspace_root().join("tests/stdlib_reference/par.avo");
     let chk = Command::new(avocet_bin())
         .arg("check")
         .arg(&par_avo)
         .output()
-        .expect("run avocet check stdlib/std/par.avo");
+        .expect("run avocet check tests/stdlib_reference/par.avo");
     // Inline kernel lambdas (`std.par.zip_map(a, b, |x, y| ...)`) are not callable values,
     // so `check` accepts the module that `run` and `build` compile.
     assert!(
         chk.status.success(),
-        "expected avocet check stdlib/std/par.avo to pass:\nstdout: {}\nstderr: {}",
+        "expected avocet check tests/stdlib_reference/par.avo to pass:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&chk.stdout),
         String::from_utf8_lossy(&chk.stderr)
     );

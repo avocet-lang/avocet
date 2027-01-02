@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, Severity};
 
@@ -395,9 +396,9 @@ impl From<String> for ImportError {
 }
 
 /// Registry of available modules for cross-file `use` path resolution.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleRegistry {
-    pub modules: HashMap<String, ModuleExport>,
+    pub modules: HashMap<String, Arc<ModuleExport>>,
     import_names: HashMap<String, String>,
     import_errors: HashMap<String, ImportError>,
     /// Directories searched for `use c "header.h"` after the importing file's directory: a
@@ -413,11 +414,15 @@ impl ModuleRegistry {
     }
 
     pub fn register(&mut self, export: ModuleExport) {
+        self.register_shared(Arc::new(export));
+    }
+
+    pub fn register_shared(&mut self, export: Arc<ModuleExport>) {
         self.modules.insert(export.module_path.clone(), export);
     }
 
     pub fn get(&self, module_path: &str) -> Option<&ModuleExport> {
-        self.modules.get(module_path)
+        self.modules.get(module_path).map(Arc::as_ref)
     }
 
     pub fn bind_import(&mut self, written: String, module: String) {

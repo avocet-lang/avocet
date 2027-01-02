@@ -1,6 +1,7 @@
 //! Executable host lowering for inline std.par kernels. The inspection and GPU dialect
 //! pipelines still use ParKernelRegion, which does not model checked scalar control flow.
 
+use crate::dialect::CmpIPred;
 use crate::trap_site::set_trap_sites;
 use avocet_hir::LocalId;
 use avocet_mir::MirCfgArg;
@@ -561,7 +562,45 @@ impl FnLowerer<'_> {
             }
             _ => return None,
         };
-        Some(self.emit_par_runtime(symbol, operands, result_ty.clone(), ops))
+        let result = self.emit_par_runtime(symbol, operands, result_ty.clone(), ops);
+        if init.is_none() {
+            self.check_result_length(&result, &inputs[0], ops);
+        }
+        Some(result)
+    }
+
+    /// Checks `ensures result.len == items.len` of `map`, or the same of `zip_map`, for a list
+    /// that the runtime made. A generated loop allocates its result with that length instead.
+    fn check_result_length(&mut self, result: &Value, input: &Value, ops: &mut Vec<MlirOp>) {
+        let zero = self.fresh_val();
+        ops.push(MlirOp::ConstIndex {
+            result: zero.clone(),
+            value: 0,
+        });
+        let [found, expected] = [result, input].map(|(list, ty)| {
+            let len = self.fresh_val();
+            ops.push(MlirOp::MemRefDim {
+                result: len.clone(),
+                memref: list.clone(),
+                memref_ty: ty.clone(),
+                dim_idx: zero.clone(),
+            });
+            len
+        });
+        let equal = self.fresh_val();
+        ops.push(MlirOp::CmpI {
+            result: equal.clone(),
+            pred: CmpIPred::Eq,
+            lhs: found,
+            rhs: expected,
+            ty: MlirType::Index,
+        });
+        ops.push(MlirOp::AvocetAssert {
+            cond: equal,
+            contract_kind: "ensures".to_string(),
+            expr_text: "result.len == items.len".to_string(),
+            site: None,
+        });
     }
 
     fn emit_par_runtime(

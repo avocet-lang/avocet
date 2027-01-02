@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::async_lower::AsyncStateMachine;
 use crate::cfg::MirCfgBody;
@@ -26,6 +26,19 @@ pub struct MirProgram {
     pub impls: Vec<MirImpl>,
     pub functions: Vec<MirFn>,
     pub tests: Vec<MirTest>,
+    /// Functions that need the originating call site for a runtime diagnostic.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub call_site_required: BTreeSet<String>,
+    /// Imported functions that take a hidden call-site parameter.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub call_site_imports: BTreeSet<String>,
+    /// Source positions of the call-site constants in this module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_sites: Vec<crate::call_site::CallSite>,
+    /// Source files for modules linked into this program (keyed by module name), so
+    /// single-program emitters (such as WASM) can resolve multi-module `call_sites`.
+    #[serde(skip)]
+    pub call_site_sources: BTreeMap<String, crate::cfg::BodySource>,
     /// Compiler-generated `00 -> 01` object-tree atomic RC promotion functions (Week 26).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promote_fns: Vec<PromoteFnSpec>,
@@ -118,6 +131,20 @@ impl MirProgram {
     }
 
     /// Verifies structural well-formedness of every lowered CFG in this program.
+    /// The module's source file information, taken from its lowered CFG bodies.
+    pub fn source(&self) -> Option<&crate::BodySource> {
+        self.functions
+            .iter()
+            .map(|f| &f.cfg.source)
+            .chain(
+                self.impls
+                    .iter()
+                    .flat_map(|imp| imp.methods.iter().map(|m| &m.cfg.source)),
+            )
+            .chain(self.tests.iter().map(|t| &t.cfg.source))
+            .find(|src| src.file_name().is_some())
+    }
+
     pub fn verify_cfgs(&self) -> Result<(), String> {
         for f in &self.functions {
             f.cfg.verify()?;

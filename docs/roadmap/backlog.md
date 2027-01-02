@@ -2,12 +2,19 @@
 
 기존 미배정 작업은 이슈별 [hotfix 계획](../hotfix/README.md)으로 옮겼다. 계획은 초안이며 실행·승인·일정 배정을 의미하지 않는다. 기존 항목의 순서와 분류는 아래 목록에 유지한다. 각 계획에서 이전 관찰과 검증되지 않은 사항을 확인할 수 있다.
 
+> [!NOTE]
+> **GitHub Issues 및 Projects 이전 안내 (2027-01-02):**
+> 2027-01-02부터 모든 백로그 항목은 [GitHub Issues](https://github.com/avocet-lang/avocet/issues)와 [Avocet Development (Project #2)](https://github.com/orgs/avocet-lang/projects/2)에서 관리한다.
+>
+> - `docs/hotfix/`로 옮겨졌던 항목들은 `hotfix` 라벨로, 본문에만 남아 있던 미해결 항목 3건은 `backlog` 라벨(`needs-decision` 포함)로 모두 GitHub Issues와 Project #2에 등록했다.
+> - 이 문서는 과거 분류 이력 아카이브로 유지하며, 신규 미배정 작업이나 검토 사안은 이 문서 대신 GitHub Issues(`backlog` 또는 `hotfix` 라벨)에 등록한다.
+
 ## 검토 필요
 
 hotfix를 진행하면서 찾았으나 언어 규칙이나 설계의 결정이 먼저 필요한 사안이다. 결정되면 hotfix 계획이나 마일스톤으로 옮긴다.
 
-- **연속한 튜플 인덱스 `v.0.0`:** 어휘 분석이 `0.0`을 실수로 읽어 `E1021`로 거부한다. `(v.0).0`은 통과한다. 두 명세가 이 표기를 허용하는지 정하고, 허용하지 않으면 괄호를 제안하는 진단을 검토한다. [숫자 변환 hotfix](../hotfix/completed/2026-12-26-typed-numeric-conversion.md)에서 발견했다.
-- **변환 인자로 쓴 큰 정수 리터럴:** `u64(18446744073709551615)`와 `f64(18446744073709551615)`는 인자를 `i64`로 읽어 `E4001`로 거부한다. `let n: u64 = 18446744073709551615`는 통과한다. 명세는 `f64(18446744073709551615)`를 변환의 예로 들지만 변환 인자인 리터럴의 타입은 정하지 않는다. 변환 대상 타입을 따를지, `i64`를 넘으면 `u64`로 볼지, 현재처럼 거부하고 명세의 예를 고칠지 정한다. [시프트 횟수 hotfix](../hotfix/completed/2026-12-26-compound-shift-count-type.md)에서 발견했다.
+- **연속한 튜플 인덱스 `v.0.0` (해결됨):** 어휘 분석이 `0.0`을 실수로 읽어 `E1021`로 거부하던 문제. [중첩 튜플 인덱스 hotfix](../hotfix/completed/2026-12-28-nested-tuple-index.md)에서 해결했다.
+- **변환 인자로 쓴 큰 정수 리터럴 (해결됨):** `u64(18446744073709551615)`와 `f64(18446744073709551615)`가 `E4001`로 거부되던 문제. [큰 정수 리터럴 변환 hotfix](../hotfix/completed/2026-12-28-u64-literal-conversion.md)에서 해결했다.
 - **취소된 태스크를 `await`한 결과:** 완료 전에 취소된 자식의 핸들을 취소되지 않은 부모가 `await h`로 기다리면 트랩한다. 네이티브 문구가 `contract or assertion failed`이고 오류 코드가 없으며 명세도 이 경우를 정하지 않는다. 전용 코드의 트랩으로 둘지, `Result`로 돌려줄지 정한다. [hotfix](../hotfix/completed/2026-12-26-cancelled-task-async-call.md)에서 발견했다.
 - **공개 타입 안의 비공개 타입:** `pub struct`의 필드와 `pub enum`의 payload에는 비공개 타입을 쓸 수 있다. 네이티브에서는 통과하지만 공개 함수가 그 타입을 쓰면 WASM은 WIT에 타입이 없다는 내부 오류를 `E4017`로 보고한다. 함수 시그니처처럼 `E4028`로 거부할지, 비공개 필드를 감춘 타입으로 허용하고 WASM 진단만 고칠지 정한다. `pub fn`의 비공개 트레이트 제한도 함께 정한다. [공개 시그니처 hotfix](../hotfix/completed/2026-12-26-public-function-private-types.md)에서 확인했다.
 

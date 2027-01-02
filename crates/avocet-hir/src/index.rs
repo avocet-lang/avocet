@@ -17,7 +17,7 @@ use crate::attributes::{ApiKey, ApiStatus};
 use crate::hir::{
     FnSig, HirBlock, HirCallee, HirConst, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirFn,
     HirPattern, HirPatternKind, HirProgram, HirStmt, HirStringPart, HirStruct, HirTrait, IMPL_FN,
-    source_method_name,
+    linked_function, source_method_name,
 };
 use crate::ty::{Ty, decode_symbol};
 
@@ -172,7 +172,7 @@ pub fn index_module_documentation(
                 source,
                 &comments,
             ),
-            Item::Struct(declaration) => {
+            Item::Struct(declaration) | Item::ExternStruct(declaration) => {
                 let owner = format!("{module_name}.{}", declaration.name.name);
                 add_documentation(
                     &mut documentation,
@@ -271,17 +271,6 @@ pub fn index_module_documentation(
                 }
             }
             Item::Use(_) | Item::Test(_) => {}
-        }
-    }
-    if module_name == "std.json" {
-        // JSON codec functions are built-ins, so their documentation lives on the marker traits.
-        for (function, marker) in [("encode", "Serialize"), ("decode", "Deserialize")] {
-            if let Some(description) = documentation
-                .get(&format!("{module_name}.{marker}"))
-                .cloned()
-            {
-                documentation.insert(format!("{module_name}.{function}"), description);
-            }
         }
     }
     documentation
@@ -572,7 +561,8 @@ pub fn build_module_index(source: &SourceFile, hir: &HirProgram) -> ModuleIndex 
     }
 
     // 5. Functions
-    for f in hir.functions.iter().filter(|f| !f.sig.is_synthesized()) {
+    let written = |f: &&HirFn| !f.sig.is_synthesized() && linked_function(&f.sig.name).is_none();
+    for f in hir.functions.iter().filter(written) {
         symbols.push(index_fn(
             source,
             &file,
@@ -1810,7 +1800,10 @@ impl ProjectSymbolIndex {
 
     /// Returns documentation indexed for a fully qualified symbol or member name.
     pub fn documentation(&self, qualified_name: &str) -> Option<&str> {
-        self.documentation.get(qualified_name).map(String::as_str)
+        self.documentation
+            .get(qualified_name)
+            .map(String::as_str)
+            .or_else(|| crate::stdlib::documentation(qualified_name))
     }
 
     pub fn symbol_count(&self) -> usize {
@@ -2330,909 +2323,119 @@ fn truncate_to_token_budget(text: &str, max_tokens: usize) -> String {
 // Built-In Standard Library Catalog (`std.*` from Avocet Spec v0.3.0)
 // ============================================================================
 
-fn std_fn(
-    module: &str,
-    name: &str,
-    signature: &str,
-    contracts: &[&str],
-    example: &str,
-) -> IndexedSymbol {
+/// A function, struct or trait that `stdlib/std` or the built-in method catalog declares.
+fn std_symbol(kind: SymbolKind, module: &str, name: &str, signature: &str) -> IndexedSymbol {
     let qualified_name = format!("{module}.{name}");
-    let mut compact = signature.to_string();
-    for c in contracts {
-        compact.push_str("\n    ");
-        compact.push_str(c);
-    }
     IndexedSymbol {
-        kind: SymbolKind::Function,
+        kind,
         name: name.to_string(),
-        qualified_name,
         module: module.to_string(),
         file: format!("stdlib/{}.avo", module.replace('.', "/")),
         line: 1,
         end_line: 1,
         is_pub: true,
         signature: signature.to_string(),
-        compact_decl: compact.clone(),
-        contracts: contracts.iter().map(|s| (*s).to_string()).collect(),
+        compact_decl: signature.to_string(),
+        contracts: Vec::new(),
         invariants: Vec::new(),
         members: Vec::new(),
-        usage_examples: vec![example.to_string()],
+        usage_examples: crate::stdlib::examples(&qualified_name),
         direct_calls: Vec::new(),
         referenced_types: Vec::new(),
         referenced_consts: Vec::new(),
-        source_text: compact,
+        source_text: signature.to_string(),
         span: ByteSpan::new(0, 0),
         is_builtin_std: true,
         api_status: None,
         member_api_status: BTreeMap::new(),
+        qualified_name,
     }
 }
 
-fn builtin_std_symbols() -> Vec<IndexedSymbol> {
-    let mut symbols = vec![
-        std_fn(
-            "std.math",
-            "sqrt",
-            "pub fn sqrt<T>(x: T) -> T",
-            &[],
-            "let root = std.math.sqrt(2.0)",
-        ),
-        // std.http
-        std_fn(
-            "std.http",
-            "get_json",
-            "pub async fn get_json<T: Deserialize>(url: str) -> Result<T, str>",
-            &[],
-            "let user = await std.http.get_json<User>(\"https://example.com/users/1\")?",
-        ),
-        std_fn(
-            "std.http",
-            "get_text",
-            "pub async fn get_text(url: str) -> Result<str, str>",
-            &[],
-            "let body = await std.http.get_text(\"https://example.com\")?",
-        ),
-        // std.fs / std.path / std.time (Week 50): see `std_sys_symbols`
-        // std.json
-        std_fn(
-            "std.json",
-            "decode",
-            "pub fn decode<T: Deserialize>(text: str) -> Result<T, JsonError>",
-            &[],
-            "let cfg = std.json.decode<AppConfig>(raw)?",
-        ),
-        std_fn(
-            "std.json",
-            "encode",
-            "pub fn encode<T: Serialize>(value: T) -> str",
-            &[],
-            "let json_str = std.json.encode(user)",
-        ),
-        // std.par
-        std_fn(
-            "std.par",
-            "map",
-            "pub fn map<T, U>(items: [T], f: fn(T) -> U) -> [U]",
-            &["ensures result.len == items.len"],
-            "let scaled = std.par.map(data, |x| x * 2.0)",
-        ),
-        std_fn(
-            "std.par",
-            "zip_map",
-            "pub fn zip_map<A, B, U>(a: [A], b: [B], f: fn(A, B) -> U) -> [U]",
-            &["requires a.len == b.len", "ensures result.len == a.len"],
-            "let out = std.par.zip_map(a, b, |x, y| alpha * x + y)",
-        ),
-        std_fn(
-            "std.par",
-            "reduce",
-            "pub fn reduce<T>(items: [T], init: T, f: fn(T, T) -> T) -> T",
-            &[],
-            "let sum = std.par.reduce(xs, 0.0, |acc, x| acc + x)",
-        ),
-        // std.task
-        std_fn(
-            "std.task",
-            "scope",
-            "pub async fn scope<T>(f: fn(TaskScope) -> T) -> T",
-            &[],
-            "await task.scope(|s| async { let t = s.spawn(|| work())\n return await t })",
-        ),
-        // std.arena (mirrors stdlib/std/arena.avo when workspace hasn't loaded stdlib)
-        IndexedSymbol {
-            kind: SymbolKind::Struct,
-            name: "Pool".to_string(),
-            qualified_name: "std.arena.Pool".to_string(),
-            module: "std.arena".to_string(),
-            file: "stdlib/std/arena.avo".to_string(),
-            line: 20,
-            end_line: 25,
-            is_pub: true,
-            signature: "pub struct Pool<T>".to_string(),
-            compact_decl: "pub struct Pool<T> {\n    slots: [ArenaSlot<T>]\n    free_list: [u32]\n    count: i64\n    invariant count >= 0\n}".to_string(),
-            contracts: Vec::new(),
-            invariants: vec!["invariant count >= 0".to_string()],
-            members: vec![
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "new".to_string(),
-                    signature: "pub fn new() -> Pool<T>".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "insert".to_string(),
-                    signature: "pub fn insert(mut self, value: T) -> Id<T>".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "get".to_string(),
-                    signature: "pub fn get(self, id: Id<T>) -> T?".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "contains".to_string(),
-                    signature: "pub fn contains(self, id: Id<T>) -> bool".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "with_capacity".to_string(),
-                    signature: "pub fn with_capacity(capacity: i64) -> Pool<T>".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "len".to_string(),
-                    signature: "pub fn len(self) -> i64".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "is_empty".to_string(),
-                    signature: "pub fn is_empty(self) -> bool".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "set".to_string(),
-                    signature: "pub fn set(mut self, id: Id<T>, value: T) -> bool".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "remove".to_string(),
-                    signature: "pub fn remove(mut self, id: Id<T>) -> T?".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "method".to_string(),
-                    name: "clear".to_string(),
-                    signature: "pub fn clear(mut self)".to_string(),
-                    contracts: Vec::new(),
-                },
-            ],
-            usage_examples: vec![
-                "let mut pool = std.arena.Pool.new<Node>()".to_string(),
-                "let id = pool.insert(node)".to_string(),
-                "let node = pool.get(id) ?? fallback".to_string(),
-                "pool.remove(id)".to_string(),
-            ],
-            direct_calls: Vec::new(),
-            referenced_types: vec!["Id".to_string()],
-            referenced_consts: Vec::new(),
-            source_text: "pub struct Pool<T> { ... }".to_string(),
-            span: ByteSpan::new(0, 0),
-            is_builtin_std: true,
-            api_status: None,
-            member_api_status: BTreeMap::new(),
-        },
-        IndexedSymbol {
-            kind: SymbolKind::Struct,
-            name: "Id".to_string(),
-            qualified_name: "std.arena.Id".to_string(),
-            module: "std.arena".to_string(),
-            file: "stdlib/std/arena.avo".to_string(),
-            line: 10,
-            end_line: 13,
-            is_pub: true,
-            signature: "pub struct Id<T>".to_string(),
-            compact_decl: "pub struct Id<T> {\n    pub index: u32\n    pub generation: u32\n}".to_string(),
-            contracts: Vec::new(),
-            invariants: Vec::new(),
-            members: vec![
-                SymbolMember {
-                    is_pub: true,
-                    kind: "field".to_string(),
-                    name: "index".to_string(),
-                    signature: "pub index: u32".to_string(),
-                    contracts: Vec::new(),
-                },
-                SymbolMember {
-                    is_pub: true,
-                    kind: "field".to_string(),
-                    name: "generation".to_string(),
-                    signature: "pub generation: u32".to_string(),
-                    contracts: Vec::new(),
-                },
-            ],
-            usage_examples: vec!["let node = pool.get(id)".to_string()],
-            direct_calls: Vec::new(),
-            referenced_types: Vec::new(),
-            referenced_consts: Vec::new(),
-            source_text: "pub struct Id<T> { pub index: u32\n pub generation: u32 }".to_string(),
-            span: ByteSpan::new(0, 0),
-            is_builtin_std: true,
-            api_status: None,
-            member_api_status: BTreeMap::new(),
-        },
-    ];
-    symbols.extend(std_sys_symbols());
-    symbols.extend(db_handle_symbols());
-    symbols.push(tensor_symbol());
-    symbols
-}
-
-fn tensor_symbol() -> IndexedSymbol {
-    let mut symbol = std_fn(
-        "std.tensor",
-        "Tensor",
-        "pub struct Tensor<T>",
-        &[],
-        "let out = matrix.matmul(vector)?",
-    );
-    symbol.kind = SymbolKind::Struct;
-    symbol.members = [
-        ("shape", "pub fn shape(self) -> [i64]"),
-        ("to_list", "pub fn to_list(self) -> Result<[T], str>"),
-        (
-            "add",
-            "pub fn add(self, rhs: Tensor<T>) -> Result<Tensor<T>, str>",
-        ),
-        (
-            "matmul",
-            "pub fn matmul(self, rhs: Tensor<T>) -> Result<Tensor<T>, str>",
-        ),
-        ("to_cpu", "pub fn to_cpu(self) -> Result<Tensor<T>, str>"),
-        (
-            "to_cuda",
-            "pub fn to_cuda(self, ordinal: i64) -> Result<Tensor<T>, str>",
-        ),
-        ("device_type", "pub fn device_type(self) -> i64"),
-        ("device_id", "pub fn device_id(self) -> i64"),
-        (
-            "to_dlpack",
-            "pub fn to_dlpack(self) -> Result<py.Object, PyError>",
-        ),
-    ]
-    .into_iter()
-    .map(|(name, signature)| SymbolMember {
+fn method_members(methods: &[crate::stdlib::Method]) -> Vec<SymbolMember> {
+    let member = |method: &crate::stdlib::Method| SymbolMember {
         is_pub: true,
-        kind: "method".into(),
-        name: name.into(),
-        signature: signature.into(),
+        kind: "method".to_string(),
+        name: method.name.clone(),
+        signature: method.signature.clone(),
         contracts: Vec::new(),
-    })
-    .collect();
-    symbol
+    };
+    methods.iter().map(member).collect()
 }
 
-fn db_handle_symbols() -> Vec<IndexedSymbol> {
-    const QUERY: (&str, &str) = (
-        "query",
-        "pub async fn query(self, sql: str, params: [str?]) -> Result<[[str?]], str>",
-    );
-    type Methods = &'static [(&'static str, &'static str)];
-    const HANDLES: &[(&str, &str, Methods)] = &[
-        (
-            "Pool",
-            "let conn = await pool.acquire()?",
-            &[(
-                "acquire",
-                "pub async fn acquire(self) -> Result<Connection, str>",
-            )],
-        ),
-        (
-            "Connection",
-            "defer conn.release()",
-            &[
-                ("release", "pub fn release(self)"),
-                (
-                    "begin",
-                    "pub async fn begin(self) -> Result<Transaction, str>",
-                ),
-                QUERY,
-            ],
-        ),
-        (
-            "Transaction",
-            "let id = await tx.insert(\"users\", {\"email\": email, \"age\": age})?",
-            &[
-                (
-                    "insert",
-                    "pub async fn insert(self, table: str, row) -> Result<i64, str>",
-                ),
-                QUERY,
-                ("commit", "pub async fn commit(self) -> Result<(), str>"),
-                ("rollback", "pub async fn rollback(self) -> Result<(), str>"),
-            ],
-        ),
-    ];
-    HANDLES
-        .iter()
-        .map(|(name, example, methods)| {
-            let mut symbol = std_fn("std.db", name, &format!("pub struct {name}"), &[], example);
-            symbol.kind = SymbolKind::Struct;
-            symbol.members = methods
+/// The public declarations of [`crate::stdlib`].
+fn builtin_std_symbols() -> Vec<IndexedSymbol> {
+    let catalog = crate::stdlib::catalog();
+    let mut symbols = Vec::new();
+    for module in catalog.modules() {
+        let source = &module.source;
+        let locate = |symbol: &mut IndexedSymbol, span: ByteSpan| {
+            symbol.line = source.line_col(span.start).line;
+            symbol.end_line = source.line_col(span.end).line;
+            symbol.span = span;
+            symbol.source_text = source.slice(span).replace("\r\n", "\n");
+            symbol.compact_decl.clone_from(&symbol.source_text);
+        };
+        for f in module.functions.iter().filter(|f| f.is_pub) {
+            let mut symbol = std_symbol(SymbolKind::Function, &module.name, &f.name, &f.signature);
+            locate(&mut symbol, f.span);
+            symbol.contracts = f.contracts.iter().map(|c| c.raw_text.clone()).collect();
+            symbols.push(symbol);
+        }
+        for ty in module.types.iter().filter(|ty| ty.def.is_pub) {
+            let name = ty.def.name.rsplit('.').next().expect("a name has a part");
+            let mut symbol = std_symbol(SymbolKind::Struct, &module.name, name, &ty.signature);
+            locate(&mut symbol, ty.span);
+            symbol.members = ty
+                .def
+                .fields
                 .iter()
-                .map(|(name, signature)| SymbolMember {
+                .filter(|field| field.is_pub)
+                .map(|field| SymbolMember {
                     is_pub: true,
-                    kind: "method".into(),
-                    name: (*name).into(),
-                    signature: (*signature).into(),
+                    kind: "field".to_string(),
+                    name: field.name.clone(),
+                    signature: if ty.is_extern {
+                        format!("pub {}: {} // read-only", field.name, field.ty)
+                    } else {
+                        format!("pub {}: {}", field.name, field.ty)
+                    },
                     contracts: Vec::new(),
                 })
                 .collect();
             symbol
-        })
-        .collect()
-}
-
-/// Built-in system and network functions as typed in `lower/std_sys.rs`.
-fn std_sys_symbols() -> Vec<IndexedSymbol> {
-    const ENTRIES: &[(&str, &str, &str, &str)] = &[
-        (
-            "std.tensor",
-            "from_list",
-            "pub fn from_list<T>(values: [T], shape: [i64]) -> Result<Tensor<T>, str>",
-            "let m = tensor.from_list<f32>(values, [rows, cols])?",
-        ),
-        (
-            "std.tensor",
-            "from_dlpack",
-            "pub fn from_dlpack<T>(value: py.Object) -> Result<Tensor<T>, PyError>",
-            "let t = tensor.from_dlpack<f32>(py_tensor)?",
-        ),
-        (
-            "std.db",
-            "sqlite",
-            "pub fn sqlite(path: str, capacity: i64) -> Result<Pool, str>",
-            "let pool = db.sqlite(\":memory:\", 1)?",
-        ),
-        (
-            "std.db",
-            "postgres",
-            "pub fn postgres(dsn: str, capacity: i64) -> Result<Pool, str>",
-            "let pool = db.postgres(dsn, 4)?",
-        ),
-        (
-            "std.net",
-            "connect",
-            "pub async fn connect(address: str) -> Result<Stream, str>",
-            "let socket = await net.connect(address)?",
-        ),
-        (
-            "std.net",
-            "connect_tls",
-            "pub async fn connect_tls(address: str, server_name: str, ca_file: str) -> Result<Stream, str>",
-            "let socket = await net.connect_tls(address, host, ca)?",
-        ),
-        (
-            "std.net",
-            "listen",
-            "pub fn listen(address: str) -> Result<Listener, str>",
-            "let listener = net.listen(\"127.0.0.1:0\")?",
-        ),
-        (
-            "std.net",
-            "listen_tls",
-            "pub fn listen_tls(address: str, cert_file: str, key_file: str) -> Result<Listener, str>",
-            "let listener = net.listen_tls(address, cert, key)?",
-        ),
-        (
-            "std.net",
-            "accept",
-            "pub async fn accept(listener: Listener) -> Result<Stream, str>",
-            "let socket = await net.accept(listener)?",
-        ),
-        (
-            "std.net",
-            "address",
-            "pub fn address(listener: Listener) -> Result<str, str>",
-            "let address = net.address(listener)?",
-        ),
-        (
-            "std.net",
-            "read",
-            "pub async fn read(stream: Stream, max_bytes: i64) -> Result<[i64], str>",
-            "let bytes = await net.read(socket, 1024)?",
-        ),
-        (
-            "std.net",
-            "write",
-            "pub async fn write(stream: Stream, bytes: [i64]) -> Result<(), str>",
-            "let _ = await net.write(socket, bytes)?",
-        ),
-        (
-            "std.http",
-            "request",
-            "pub async fn request(method: str, url: str, body: str) -> Result<(i64, str), str>",
-            "let response = await http.request(\"POST\", url, body)?",
-        ),
-        (
-            "std.http",
-            "request_with_options",
-            "pub async fn request_with_options(method: str, url: str, body: str, ca_file: str, http2_prior_knowledge: bool) -> Result<(i64, str), str>",
-            "let response = await http.request_with_options(\"GET\", url, \"\", ca, false)?",
-        ),
-        (
-            "std.http",
-            "listen",
-            "pub fn listen(address: str) -> Result<Server, str>",
-            "let server = http.listen(\"127.0.0.1:0\")?",
-        ),
-        (
-            "std.http",
-            "listen_tls",
-            "pub fn listen_tls(address: str, cert_file: str, key_file: str) -> Result<Server, str>",
-            "let server = http.listen_tls(address, cert, key)?",
-        ),
-        (
-            "std.http",
-            "accept",
-            "pub async fn accept(server: Server) -> Result<Request, str>",
-            "let request = await http.accept(server)?",
-        ),
-        (
-            "std.http",
-            "address",
-            "pub fn address(server: Server) -> Result<str, str>",
-            "let address = http.address(server)?",
-        ),
-        (
-            "std.http",
-            "method",
-            "pub fn method(request: Request) -> str",
-            "let method = http.method(request)",
-        ),
-        (
-            "std.http",
-            "target",
-            "pub fn target(request: Request) -> str",
-            "let target = http.target(request)",
-        ),
-        (
-            "std.http",
-            "body",
-            "pub fn body(request: Request) -> Result<str, str>",
-            "let body = http.body(request)?",
-        ),
-        (
-            "std.http",
-            "protocol",
-            "pub fn protocol(request: Request) -> str",
-            "let protocol = http.protocol(request)",
-        ),
-        (
-            "std.http",
-            "respond",
-            "pub fn respond(request: Request, status: i64, body: str) -> Result<(), str>",
-            "let _ = http.respond(request, 200, body)?",
-        ),
-        (
-            "std.http",
-            "request_bytes",
-            "pub async fn request_bytes(method: str, url: str, headers: [(str, str)], body: [u8]) -> Result<(i64, [(str, str)], [u8]), str>",
-            "let response = await http.request_bytes(\"POST\", url, headers, bytes)?",
-        ),
-        (
-            "std.http",
-            "request_bytes_with_options",
-            "pub async fn request_bytes_with_options(method: str, url: str, headers: [(str, str)], body: [u8], ca_file: str, http2_prior_knowledge: bool) -> Result<(i64, [(str, str)], [u8]), str>",
-            "let response = await http.request_bytes_with_options(\"POST\", url, headers, bytes, \"\", true)?",
-        ),
-        (
-            "std.http",
-            "body_bytes",
-            "pub fn body_bytes(request: Request) -> [u8]",
-            "let bytes = http.body_bytes(request)",
-        ),
-        (
-            "std.http",
-            "headers",
-            "pub fn headers(request: Request) -> Result<[(str, str)], str>",
-            "let headers = http.headers(request)?",
-        ),
-        (
-            "std.http",
-            "respond_bytes",
-            "pub fn respond_bytes(request: Request, status: i64, headers: [(str, str)], body: [u8]) -> Result<(), str>",
-            "http.respond_bytes(request, 200, headers, bytes)?",
-        ),
-        (
-            "std.http",
-            "respond_with_content_type",
-            "pub fn respond_with_content_type(request: Request, status: i64, content_type: str, body: str) -> Result<(), str>",
-            "let _ = http.respond_with_content_type(request, 200, \"text/html; charset=utf-8\", body)?",
-        ),
-        (
-            "std.env",
-            "args",
-            "pub fn args() -> [str]",
-            "let argv = env.args() // argv[0] is the program",
-        ),
-        (
-            "std.env",
-            "var",
-            "pub fn var(name: str) -> str?",
-            "let home = env.var(\"HOME\") ?? \".\"",
-        ),
-        (
-            "std.io",
-            "eprint",
-            "pub fn eprint(text: str)",
-            "io.eprint(\"progress: \")",
-        ),
-        (
-            "std.io",
-            "eprintln",
-            "pub fn eprintln(text: str)",
-            "io.eprintln(\"error: {msg}\")",
-        ),
-        (
-            "std.io",
-            "read_line",
-            "pub fn read_line() -> Result<str?, std.io.IoError>",
-            "let line = std.io.read_line()",
-        ),
-        (
-            "std.process",
-            "run",
-            "pub async fn run(program: str, args: [str], input: [u8]?, timeout_ms: i64, max_output_bytes: i64) -> Result<std.process.ProcessOutput, str>",
-            "let output = await std.process.run(\"tool\", [\"--version\"], none, 5000, 4096)?",
-        ),
-        (
-            "std.process",
-            "exit",
-            "pub fn exit(code: i64)",
-            "process.exit(2)",
-        ),
-        (
-            "std.fs",
-            "read_bytes",
-            "pub fn read_bytes(path: str) -> Result<[u8], str>",
-            "let bytes = fs.read_bytes(\"image.png\")?",
-        ),
-        (
-            "std.fs",
-            "write_bytes",
-            "pub fn write_bytes(path: str, bytes: [u8]) -> Result<(), str>",
-            "fs.write_bytes(\"image.png\", bytes)?",
-        ),
-        (
-            "std.url",
-            "parse",
-            "pub fn parse(input: str) -> Result<Url, str>",
-            "let parsed = url.parse(\"https://example.com/image.png\")?",
-        ),
-        (
-            "std.mime",
-            "from_extension",
-            "pub fn from_extension(extension: str) -> str?",
-            "let mime = std.mime.from_extension(\"png\")",
-        ),
-        (
-            "std.fs",
-            "read_text",
-            "pub fn read_text(path: str) -> Result<str, str>",
-            "let raw = fs.read_text(\"config.json\")?",
-        ),
-        (
-            "std.fs",
-            "read_text_async",
-            "pub async fn read_text_async(path: str) -> Result<str, str>",
-            "let text = await fs.read_text_async(path)?",
-        ),
-        (
-            "std.fs",
-            "write_text_async",
-            "pub async fn write_text_async(path: str, text: str) -> Result<(), str>",
-            "let _ = await fs.write_text_async(path, text)?",
-        ),
-        (
-            "std.fs",
-            "read_lines",
-            "pub fn read_lines(path: str) -> Result<[str], str>",
-            "let lines = fs.read_lines(p) ?? []",
-        ),
-        (
-            "std.fs",
-            "write_text",
-            "pub fn write_text(path: str, text: str) -> Result<(), str>",
-            "fs.write_text(\"out.txt\", \"hello\")?",
-        ),
-        (
-            "std.fs",
-            "write_new",
-            "pub fn write_new(path: str, text: str) -> Result<(), str>",
-            "fs.write_new(\"out.txt\", \"hello\")? // AlreadyExists if present",
-        ),
-        (
-            "std.fs",
-            "rename_new",
-            "pub fn rename_new(from: str, to: str) -> Result<(), str>",
-            "fs.rename_new(tmp, \"out.txt\")? // never replaces \"out.txt\"",
-        ),
-        (
-            "std.fs",
-            "append_text",
-            "pub fn append_text(path: str, text: str) -> Result<(), str>",
-            "fs.append_text(log, \"line\n\")?",
-        ),
-        (
-            "std.fs",
-            "exists",
-            "pub fn exists(path: str) -> bool",
-            "if fs.exists(p) { ... }",
-        ),
-        (
-            "std.fs",
-            "is_file",
-            "pub fn is_file(path: str) -> bool",
-            "fs.is_file(p)",
-        ),
-        (
-            "std.fs",
-            "is_dir",
-            "pub fn is_dir(path: str) -> bool",
-            "fs.is_dir(p)",
-        ),
-        (
-            "std.fs",
-            "create_dir",
-            "pub fn create_dir(path: str) -> Result<(), str>",
-            "fs.create_dir(path.join(root, \"a/b\"))?",
-        ),
-        (
-            "std.fs",
-            "list_dir",
-            "pub fn list_dir(path: str) -> Result<[str], str>",
-            "let names = fs.list_dir(dir)?",
-        ),
-        (
-            "std.fs",
-            "file_size",
-            "pub fn file_size(path: str) -> Result<i64, str>",
-            "let bytes = fs.file_size(p)?",
-        ),
-        (
-            "std.fs",
-            "modified_ms",
-            "pub fn modified_ms(path: str) -> Result<i64, str>",
-            "let ms = fs.modified_ms(p)?",
-        ),
-        (
-            "std.fs",
-            "copy",
-            "pub fn copy(from: str, to: str) -> Result<i64, str>",
-            "fs.copy(src, dst)?",
-        ),
-        (
-            "std.fs",
-            "rename",
-            "pub fn rename(from: str, to: str) -> Result<(), str>",
-            "fs.rename(tmp, final_path)?",
-        ),
-        (
-            "std.fs",
-            "remove_file",
-            "pub fn remove_file(path: str) -> Result<(), str>",
-            "fs.remove_file(p)?",
-        ),
-        (
-            "std.fs",
-            "remove_dir",
-            "pub fn remove_dir(path: str) -> Result<(), str>",
-            "fs.remove_dir(empty_dir)?",
-        ),
-        (
-            "std.fs",
-            "remove_dir_all",
-            "pub fn remove_dir_all(path: str) -> Result<(), str>",
-            "fs.remove_dir_all(scratch)?",
-        ),
-        (
-            "std.fs",
-            "temp_dir",
-            "pub fn temp_dir() -> str",
-            "let tmp = path.join(fs.temp_dir(), \"work\")",
-        ),
-        (
-            "std.fs",
-            "current_dir",
-            "pub fn current_dir() -> Result<str, str>",
-            "let cwd = fs.current_dir()?",
-        ),
-        (
-            "std.path",
-            "join",
-            "pub fn join(base: str, child: str) -> str",
-            "let p = path.join(dir, \"notes.txt\")",
-        ),
-        (
-            "std.path",
-            "parent",
-            "pub fn parent(path: str) -> str?",
-            "let dir = path.parent(p) ?? \".\"",
-        ),
-        (
-            "std.path",
-            "file_name",
-            "pub fn file_name(path: str) -> str?",
-            "path.file_name(\"a/b.txt\") == Some(\"b.txt\")",
-        ),
-        (
-            "std.path",
-            "stem",
-            "pub fn stem(path: str) -> str?",
-            "path.stem(\"a/b.tar.gz\") == Some(\"b.tar\")",
-        ),
-        (
-            "std.path",
-            "extension",
-            "pub fn extension(path: str) -> str?",
-            "path.extension(\"a/b.tar.gz\") == Some(\"gz\")",
-        ),
-        (
-            "std.path",
-            "with_extension",
-            "pub fn with_extension(path: str, ext: str) -> str",
-            "path.with_extension(\"r.txt\", \"md\")",
-        ),
-        (
-            "std.path",
-            "is_absolute",
-            "pub fn is_absolute(path: str) -> bool",
-            "path.is_absolute(\"/tmp\")",
-        ),
-        (
-            "std.path",
-            "normalize",
-            "pub fn normalize(path: str) -> str",
-            "path.normalize(\"a/./b/../c\") == \"a/c\"",
-        ),
-        (
-            "std.path",
-            "components",
-            "pub fn components(path: str) -> [str]",
-            "path.components(\"/usr/bin\")",
-        ),
-        (
-            "std.path",
-            "to_native",
-            "pub fn to_native(path: str) -> str",
-            "let shown = path.to_native(p)",
-        ),
-        (
-            "std.path",
-            "separator",
-            "pub fn separator() -> str",
-            "path.separator()",
-        ),
-        (
-            "std.time",
-            "now",
-            "pub fn now() -> Instant",
-            "let start = time.now()",
-        ),
-        (
-            "std.time",
-            "unix_ms",
-            "pub fn unix_ms() -> i64",
-            "let stamp = time.unix_ms()",
-        ),
-        (
-            "std.time",
-            "sleep",
-            "pub fn sleep(d: Duration)",
-            "time.sleep(time.ms(20))",
-        ),
-        (
-            "std.time",
-            "sec",
-            "pub fn sec(n: i64) -> Duration",
-            "let d = time.sec(3)",
-        ),
-        (
-            "std.time",
-            "ms",
-            "pub fn ms(n: i64) -> Duration",
-            "let d = time.ms(250)",
-        ),
-        (
-            "std.time",
-            "us",
-            "pub fn us(n: i64) -> Duration",
-            "let d = time.us(12)",
-        ),
-        (
-            "std.time",
-            "ns",
-            "pub fn ns(n: i64) -> Duration",
-            "let d = time.ns(800)",
-        ),
-        (
-            "std.time",
-            "secs_f64",
-            "pub fn secs_f64(s: f64) -> Duration",
-            "let d = time.secs_f64(0.25)",
-        ),
-    ];
-    let mut out: Vec<IndexedSymbol> = ENTRIES
-        .iter()
-        .map(|(module, name, sig, example)| std_fn(module, name, sig, &[], example))
-        .collect();
-    for (name, decl, members, example) in [
-        (
-            "Duration",
-            "pub struct Duration  // signed nanoseconds; +, -, ==, <",
-            &[
-                "pub fn as_nanos(self) -> i64",
-                "pub fn as_micros(self) -> i64",
-                "pub fn as_millis(self) -> i64",
-                "pub fn as_secs(self) -> i64",
-                "pub fn as_secs_f64(self) -> f64",
-                "pub fn mul(self, k: i64) -> Duration",
-                "pub fn div(self, k: i64) -> Duration",
-                "pub fn abs(self) -> Duration",
-                "pub fn to_str(self) -> str",
-            ][..],
-            "let budget = time.sec(1) + time.ms(500)",
-        ),
-        (
-            "Instant",
-            "pub struct Instant  // monotonic clock reading; ==, <",
-            &[
-                "pub fn elapsed(self) -> Duration",
-                "pub fn since(self, earlier: Instant) -> Duration",
-                "pub fn plus(self, d: Duration) -> Instant",
-            ][..],
-            "let took = start.elapsed()",
-        ),
-    ] {
-        let mut sym = std_fn("std.time", name, decl, &[], example);
-        sym.kind = SymbolKind::Struct;
-        sym.members = members
-            .iter()
-            .map(|sig| SymbolMember {
-                is_pub: true,
-                kind: "method".to_string(),
-                name: sig
-                    .trim_start_matches("pub fn ")
-                    .split('(')
-                    .next()
-                    .unwrap_or("")
-                    .to_string(),
-                signature: sig.to_string(),
-                contracts: Vec::new(),
-            })
-            .collect();
-        out.push(sym);
+                .members
+                .extend(method_members(crate::stdlib::methods(&ty.def.name)));
+            symbols.push(symbol);
+        }
+        for tr in &module.traits {
+            let name = tr.rsplit('.').next().expect("a name has a part");
+            let signature = format!("pub trait {name}");
+            symbols.push(std_symbol(
+                SymbolKind::Trait,
+                &module.name,
+                name,
+                &signature,
+            ));
+        }
     }
-    out
+    for receiver in catalog.receivers().iter().filter(|r| r.module == "task") {
+        let signature = format!("pub extern struct {}", receiver.name);
+        let mut symbol = std_symbol(SymbolKind::Struct, "task", &receiver.name, &signature);
+        symbol.qualified_name.clone_from(&receiver.name);
+        symbol.members = method_members(&receiver.methods);
+        symbols.push(symbol);
+    }
+    for (f, _) in catalog.namespace_functions() {
+        let signature = f.signature.replace("extern ", "");
+        symbols.push(std_symbol(
+            SymbolKind::Function,
+            &f.module,
+            &f.name,
+            &signature,
+        ));
+    }
+    symbols
 }
 
 #[cfg(test)]

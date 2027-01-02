@@ -85,6 +85,17 @@ pub enum DropAction {
     Free,
 }
 
+/// Fast-path outcome of decrementing an [`ObjHeader`] for callers that also check pin status.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DropOutcome {
+    /// Object remains live (either `ref_count > 0` after decrement or `StaticConst`).
+    Alive,
+    /// Last owner, thread-local, and guaranteed unpinned (`raw == 0`).
+    FreeUnpinned,
+    /// Last owner, possibly pinned (flagged or atomic); caller must check [`ObjHeader::is_pinned`].
+    FreeMaybePinned,
+}
+
 /// Single 8-byte Perceus object header.
 ///
 /// Uses `UnsafeCell<u64>` internally so `ThreadLocal` paths perform zero-cost plain loads/stores
@@ -256,6 +267,20 @@ impl ObjHeader {
     #[inline]
     pub fn dup(&self) {
         let word = self.load_raw();
+        // Common path: thread-local, unflagged (`kind == 00`, `flags == 00`), below saturation.
+        if word < RC_MAX {
+            // SAFETY: Thread-local object is accessed exclusively on its owning thread.
+            unsafe {
+                *self.raw.get() = word + 1;
+            }
+            return;
+        }
+        self.dup_slow(word);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn dup_slow(&self, word: u64) {
         match HeaderKind::from_bits(word) {
             HeaderKind::ThreadLocal => {
                 let rc = word & RC_MASK;
@@ -308,17 +333,43 @@ impl ObjHeader {
     /// - `StaticConst` (`10`): complete no-op; always returns [`DropAction::Alive`].
     #[inline]
     pub fn drop_ref(&self) -> DropAction {
+        match self.drop_ref_outcome() {
+            DropOutcome::Alive => DropAction::Alive,
+            DropOutcome::FreeUnpinned | DropOutcome::FreeMaybePinned => DropAction::Free,
+        }
+    }
+
+    /// Like [`Self::drop_ref`], but distinguishes an unpinned thread-local free (`raw == 0`)
+    /// so callers can skip a redundant pin check on the hot path.
+    #[inline]
+    pub(crate) fn drop_ref_outcome(&self) -> DropOutcome {
         let word = self.load_raw();
+        if word == 0 {
+            return DropOutcome::FreeUnpinned;
+        }
+        if word <= RC_MAX {
+            // SAFETY: Thread-local, unflagged (`kind == 00`, `flags == 00`), `rc >= 1`.
+            unsafe {
+                *self.raw.get() = word - 1;
+            }
+            return DropOutcome::Alive;
+        }
+        self.drop_ref_slow(word)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drop_ref_slow(&self, word: u64) -> DropOutcome {
         match HeaderKind::from_bits(word) {
             HeaderKind::ThreadLocal => {
                 if (word & RC_MASK) == 0 {
-                    DropAction::Free
+                    DropOutcome::FreeMaybePinned
                 } else {
                     // SAFETY: Thread-local object is accessed exclusively on its owning thread.
                     unsafe {
                         *self.raw.get() = word - 1;
                     }
-                    DropAction::Alive
+                    DropOutcome::Alive
                 }
             }
             HeaderKind::SharedAtomic => {
@@ -326,12 +377,12 @@ impl ObjHeader {
                 let mut cur = word;
                 loop {
                     if HeaderKind::from_bits(cur) == HeaderKind::StaticConst {
-                        return DropAction::Alive;
+                        return DropOutcome::Alive;
                     }
                     if (cur & RC_MASK) == 0 {
                         let _ = atomic.load(Ordering::Acquire);
                         fence(Ordering::Acquire);
-                        return DropAction::Free;
+                        return DropOutcome::FreeMaybePinned;
                     }
                     let next = cur - 1;
                     match atomic.compare_exchange_weak(
@@ -340,12 +391,12 @@ impl ObjHeader {
                         Ordering::Release,
                         Ordering::Relaxed,
                     ) {
-                        Ok(_) => return DropAction::Alive,
+                        Ok(_) => return DropOutcome::Alive,
                         Err(actual) => cur = actual,
                     }
                 }
             }
-            HeaderKind::StaticConst | HeaderKind::Reserved => DropAction::Alive,
+            HeaderKind::StaticConst | HeaderKind::Reserved => DropOutcome::Alive,
         }
     }
 

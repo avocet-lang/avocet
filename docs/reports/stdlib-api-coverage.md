@@ -5,10 +5,9 @@
 ## 결론
 
 - 공개 API: 227개
-- 정상 결과를 확인하는 테스트가 있는 API: 208/227 (91.6%)
-- 실패 계약(`Err`, `none`, 트랩)의 검증: 53/106 (50.0%)
-- 계약이 모두 검증된 API: 165/227 (72.7%)
-- 목록에는 있지만 호출할 수 없는 API: 9개
+- 정상 결과를 확인하는 테스트가 있는 API: 215/227 (94.7%)
+- 실패 계약(`Err`, `none`, 트랩)의 검증: 57/105 (54.3%)
+- 계약이 모두 검증된 API: 172/227 (75.8%)
 
 ## 모듈별 결과
 
@@ -17,39 +16,39 @@
 | 모듈·타입 | API | 정상 결과 | `Err` | `none` | 트랩 |
 | --- | --- | --- | --- | --- | --- |
 | `Range` | 1 | 1/1 | – | – | 1/1 |
+| `TaskScope` | 2 | 2/2 | – | – | – |
 | `[T]` | 29 | 29/29 | – | 7/9 | 1/1 |
 | `number` | 7 | 7/7 | – | – | 1/1 |
 | `print, println` | 2 | 2/2 | – | – | – |
-| `std.arena` | 14 | 12/14 | – | 2/3 | 3/3 |
+| `std.arena` | 12 | 12/12 | – | 2/2 | 3/3 |
 | `std.db` | 10 | 9/10 | 2/9 | – | – |
 | `std.env` | 2 | 2/2 | – | 1/1 | – |
 | `std.fs` | 24 | 22/24 | 5/20 | – | – |
 | `std.http` | 19 | 16/19 | 7/15 | – | – |
-| `std.io` | 4 | 4/4 | 1/1 | 1/1 | – |
+| `std.io` | 6 | 4/6 | 1/1 | 1/1 | – |
 | `std.json` | 7 | 7/7 | 1/1 | – | 1/1 |
 | `std.math` | 1 | 1/1 | – | – | – |
 | `std.mime` | 1 | 1/1 | – | 1/1 | – |
 | `std.net` | 8 | 8/8 | 0/8 | – | – |
-| `std.par` | 10 | 3/10 | – | – | 1/5 |
+| `std.par` | 10 | 10/10 | – | – | 5/5 |
 | `std.path` | 11 | 10/11 | – | 2/4 | – |
 | `std.process` | 6 | 6/6 | 1/1 | – | – |
-| `std.task` | 6 | 6/6 | 1/1 | – | – |
 | `std.tensor` | 11 | 8/11 | 2/8 | – | – |
 | `std.time` | 20 | 20/20 | – | – | 1/1 |
 | `std.url` | 7 | 7/7 | 1/1 | 4/4 | – |
 | `str` | 22 | 22/22 | – | 3/3 | – |
+| `task` | 4 | 4/4 | 1/1 | – | – |
 | `{K: V}` | 5 | 5/5 | – | 2/2 | – |
-| **합계** | 227 | 208/227 | 21/65 | 23/28 | 9/13 |
+| **합계** | 227 | 215/227 | 21/65 | 23/27 | 13/13 |
 
 ## 테스트가 없는 계약
 
-### 정상 결과: 19개
+### 정상 결과: 12개
 
-- `std.arena`: `ArenaSlot.generation`, `ArenaSlot.value`
 - `std.db`: `Transaction.query`
 - `std.fs`: `current_dir`, `remove_dir`
 - `std.http`: `get_text`, `request`, `respond_with_content_type`
-- `std.par`: `dot_f32`, `dot_f64`, `scale_add`, `scale_add_f64`, `sum_f32`, `sum_f64`, `sum_i64`
+- `std.io`: `print`, `println`
 - `std.path`: `to_native`
 - `std.tensor`: `Tensor.device_id`, `Tensor.to_cpu`, `Tensor.to_cuda`
 
@@ -61,27 +60,18 @@
 - `std.net`: `accept`, `address`, `connect`, `connect_tls`, `listen`, `listen_tls`, `read`, `write`
 - `std.tensor`: `Tensor.add`, `Tensor.to_cpu`, `Tensor.to_cuda`, `Tensor.to_dlpack`, `Tensor.to_list`, `from_dlpack`
 
-### `none`: 5개
+### `none`: 4개
 
 - `[T]`: `last`, `min`
-- `std.arena`: `ArenaSlot.value`
 - `std.path`: `file_name`, `stem`
 
-### 트랩: 4개
+### 트랩: 0개
 
-- `std.par`: `dot_f32`, `dot_f64`, `scale_add`, `scale_add_f64`
-
-## 호출할 수 없는 API
-
-`avocet doc --stdlib`에 나오지만 사용하면 `E4002`가 난다. 위의 수치에는 테스트가 없는 API로 포함했다.
-
-`std.arena.ArenaSlot.generation`, `std.arena.ArenaSlot.value`, `std.par.dot_f32`, `std.par.dot_f64`, `std.par.scale_add`, `std.par.scale_add_f64`, `std.par.sum_f32`, `std.par.sum_f64`, `std.par.sum_i64`
+없음
 
 ## 생성 문서에 이름이 없는 API
 
-동작하는 내장 API 55개의 이름이 `avocet doc --stdlib`에 나오지 않는다. 다른 타입에 같은 이름이 있으면 세지 않으므로 실제로는 더 많을 수 있다.
-
-`Range.enumerate`, `[T].all`, `[T].any`, `[T].clear`, `[T].concat`, `[T].contains`, `[T].count`, `[T].enumerate`, `[T].filter`, `[T].find`, `[T].first`, `[T].fold`, `[T].get`, `[T].index_of`, `[T].insert`, `[T].is_empty`, `[T].join`, `[T].last`, `[T].map`, `[T].pop`, `[T].remove`, `[T].reversed`, `[T].slice`, `[T].sort_by`, `[T].sorted`, `[T].sum`, `print`, `println`, `std.task.TaskScope.cancel`, `std.task.TaskScope.spawn`, `std.task.is_cancelled`, `std.task.sleep_ms`, `std.task.timeout`, `str.chars`, `str.compare`, `str.contains`, `str.ends_with`, `str.find`, `str.is_empty`, `str.lines`, `str.pad_left`, `str.pad_right`, `str.repeat`, `str.replace`, `str.slice`, `str.starts_with`, `str.to_lower`, `str.to_upper`, `str.trim_end`, `str.trim_start`, `{K: V}.contains`, `{K: V}.enumerate`, `{K: V}.get`, `{K: V}.keys`, `{K: V}.remove`
+동작하는 내장 API 0개의 이름이 `avocet doc --stdlib`에 나오지 않는다.
 
 ## 조건부 증거
 

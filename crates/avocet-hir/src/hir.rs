@@ -429,6 +429,10 @@ pub const IMPL_FN: &str = "$impl$";
 /// The part of the name of a function for a clause of a trait method.
 pub(crate) const TRAIT_CLAUSE_FN: &str = "$contract$";
 
+/// The part of the name of a function that checks the contracts of a linked function of the
+/// standard library for one call (`std$path$join$checked$0`).
+pub const STD_CALL_FN: &str = "$checked$";
+
 /// The part of the name of a function that evaluates an `invariant` of a struct.
 pub const INVARIANT_FN: &str = "$invariant$";
 
@@ -439,10 +443,21 @@ pub fn invariant_fn(struct_name: &str, index: usize) -> String {
 }
 
 /// The name in the source of a function or method that MIR calls `name`: `label` for
-/// `lib--Named-label` and for `lib--Named-label$impl$i64`.
+/// `lib--Named-label` and for `lib--Named-label$impl$i64`, `std.path.join` for
+/// `std$path$join$checked$0`.
 pub fn source_method_name(name: &str) -> &str {
+    if let Some(linked) = linked_function(name) {
+        return linked;
+    }
     let name = name.split(IMPL_FN).next().unwrap_or(name);
     name.rsplit('-').next().unwrap_or(name)
+}
+
+/// The linked function whose contracts the function `name` checks, if it is one of
+/// [`STD_CALL_FN`].
+pub fn linked_function(name: &str) -> Option<&'static str> {
+    let (function, _) = name.split_once(STD_CALL_FN)?;
+    crate::stdlib::bindings::binding(&function.replace('$', ".")).map(|b| b.name)
 }
 
 /// A trait method that a function implements, for calls whose receiver has a type parameter's

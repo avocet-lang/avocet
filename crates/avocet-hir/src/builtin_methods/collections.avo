@@ -1,0 +1,81 @@
+// `[T]`: a list with copy-on-write value semantics.
+trait List<T> {
+    /// Returns the number of elements.
+    fn len(self) -> i64
+    /// Returns whether the list has no elements.
+    fn is_empty(self) -> bool
+    /// Appends `value`.
+    fn push(self: mut [T], value: T)
+    /// Removes and returns the last element, or returns `none` for an empty list.
+    fn pop(self: mut [T]) -> T?
+    /// Inserts `value` before `index`. An index outside `0..=len` traps with `E3023`.
+    fn insert(self: mut [T], index: i64, value: T)
+    /// Removes and returns the element at `index`, or returns `none` when it is out of range.
+    fn remove(self: mut [T], index: i64) -> T?
+    /// Removes every element.
+    fn clear(self: mut [T])
+    /// Returns the element at `index`, or `none` when it is out of range.
+    fn get(self, index: i64) -> T?
+    /// Returns the first element, or `none`.
+    fn first(self) -> T?
+    /// Returns the last element, or `none`.
+    fn last(self) -> T?
+    /// Returns whether an element equals `value`.
+    fn contains(self, value: T) -> bool
+    /// Returns the index of the first element that equals `value`, or `none`.
+    fn index_of(self, value: T) -> i64?
+    /// Returns the elements in reverse order.
+    fn reversed(self) -> [T]
+    /// Returns the elements from `start` up to `end`, without `end`.
+    fn slice(self, start: i64, end: i64) -> [T]
+    /// Returns the elements followed by those of `other`.
+    fn concat(self, other: [T]) -> [T]
+    /// Returns the elements in ascending order. `T` is a number, `bool` or `str`.
+    fn sorted(self) -> [T]
+    /// Returns the elements in the order of `before`, which tells whether `a` precedes `b`. The sort is stable.
+    fn sort_by(self, before: fn(T, T) -> bool) -> [T]
+    /// Returns the sum. `T` is a number; an empty list gives zero.
+    fn sum(self) -> T
+    /// Returns the smallest element, or `none`.
+    fn min(self) -> T?
+    /// Returns the largest element, or `none`.
+    fn max(self) -> T?
+    /// Joins the strings of a `[str]` with `separator`.
+    fn join(self, separator: str) -> str
+    /// Returns each element with its index.
+    fn enumerate(self) -> [(i64, T)]
+    /// Returns the results of `f` for each element.
+    fn map<U>(self, f: fn(T) -> U) -> [U]
+    /// Returns the elements for which `f` is true.
+    fn filter(self, f: fn(T) -> bool) -> [T]
+    /// Returns whether `f` is true for an element. It stops at the first one.
+    fn any(self, f: fn(T) -> bool) -> bool
+    /// Returns whether `f` is true for every element. It stops at the first that is not.
+    fn all(self, f: fn(T) -> bool) -> bool
+    /// Returns the number of elements for which `f` is true.
+    fn count(self, f: fn(T) -> bool) -> i64
+    /// Returns the first element for which `f` is true, or `none`.
+    fn find(self, f: fn(T) -> bool) -> T?
+    /// Combines the elements from the left, starting with `init`.
+    fn fold<A>(self, init: A, f: fn(A, T) -> A) -> A
+}
+
+// `{K: V}`: a map with `i64`, `bool` or `str` keys and no defined order.
+trait Map<K, V> {
+    /// Returns whether the map has `key`, without reading its value.
+    fn contains(self, key: K) -> bool
+    /// Returns the value of `key`, or `none`.
+    fn get(self, key: K) -> V?
+    /// Removes `key` and returns its value, or returns `none`.
+    fn remove(self: mut {K: V}, key: K) -> V?
+    /// Returns the keys.
+    fn keys(self) -> [K]
+    /// Returns each entry with a running index.
+    fn enumerate(self) -> [(i64, (K, V))]
+}
+
+// An integer range such as `0..n`.
+trait Range<T> {
+    /// Returns each value with its index. A zero step traps.
+    fn enumerate(self) -> [(i64, T)]
+}

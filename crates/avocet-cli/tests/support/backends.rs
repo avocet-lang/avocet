@@ -81,9 +81,15 @@ pub(crate) fn check(name: &str, source: &str, expected: &str, trap: Option<&str>
             "Wasmtime CLI is required"
         );
         if available {
+            // A program that calls the system is a component next to its module.
+            let component = dir.join("case.component.wasm");
             let output = Command::new("wasmtime")
                 .args(["run", "-C", "cache=n"])
-                .arg(&module)
+                .arg(if component.exists() {
+                    &component
+                } else {
+                    &module
+                })
                 .output()
                 .unwrap();
             // Wasmtime reports a trap in its own words.

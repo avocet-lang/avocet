@@ -1,8 +1,11 @@
+use std::collections::HashMap;
+
 use avocet_diag::{ByteSpan, ErrorCode};
 use avocet_parser as ast;
 
-use super::{BodyChecker, Lowerer, py};
-use crate::hir::{HirCallee, HirExpr, HirExprKind};
+use super::std_sys::runtime_call;
+use super::{BodyChecker, Lowerer};
+use crate::hir::{HirExpr, HirExprKind};
 use crate::ty::{TENSOR, Ty};
 
 fn element_kind(ty: &Ty) -> Option<i64> {
@@ -22,36 +25,10 @@ fn tensor(elem: Ty) -> Ty {
     }
 }
 
-fn list(elem: Ty) -> Ty {
-    Ty::List(Box::new(elem))
-}
-
-fn result(ok: Ty, err: Ty) -> Ty {
-    Ty::Result {
-        ok: Box::new(ok),
-        err: Box::new(err),
-    }
-}
-
 fn error(span: ByteSpan) -> HirExpr {
     HirExpr {
         kind: HirExprKind::Error,
         ty: Ty::Error,
-        span,
-    }
-}
-
-fn call(name: &str, args: Vec<HirExpr>, ty: Ty, span: ByteSpan) -> HirExpr {
-    HirExpr {
-        kind: HirExprKind::Call {
-            callee: HirCallee::ImportedFunction {
-                module: "std.tensor".into(),
-                name: name.into(),
-                param_muts: vec![false; args.len()],
-            },
-            args,
-        },
-        ty,
         span,
     }
 }
@@ -81,19 +58,8 @@ impl BodyChecker<'_, '_> {
         args: &[ast::Expr],
         span: ByteSpan,
     ) -> HirExpr {
-        let (params, err) = match name.name.as_str() {
-            "from_list" => (2, Ty::Str),
-            "from_dlpack" => (1, py::py_error_ty()),
-            _ => {
-                self.lowerer.emit_error(
-                    ErrorCode::E4002,
-                    format!("Unknown function 'std.tensor.{}'.", name.name),
-                    name.span,
-                    "available: from_list, from_dlpack",
-                );
-                return error(span);
-            }
-        };
+        let function = crate::stdlib::function("std.tensor", &name.name)
+            .expect("the caller looked the function up");
         let [elem] = type_args else {
             self.lowerer.emit_error(
                 ErrorCode::E4003,
@@ -112,50 +78,20 @@ impl BodyChecker<'_, '_> {
             );
             return error(span);
         };
-        let expected = if params == 2 {
-            vec![list(elem.clone()), list(Ty::I64)]
-        } else {
-            vec![py::py_object_ty()]
-        };
-        let mut lowered = self.check_args(name, args, &expected);
+        let subst = HashMap::from([(function.generic_params[0].clone(), elem.clone())]);
+        let params: Vec<Ty> = function
+            .params
+            .iter()
+            .map(|p| p.ty.substitute(&subst))
+            .collect();
+        let mut lowered = self.check_args(name, args, &params);
+        // `HiddenArgument::TensorElement`.
         lowered.push(HirExpr {
             kind: HirExprKind::IntLit(kind.to_string()),
             ty: Ty::I64,
             span: name.span,
         });
-        call(&name.name, lowered, result(tensor(elem.clone()), err), span)
-    }
-
-    #[allow(clippy::result_large_err)]
-    pub(super) fn check_tensor_method(
-        &mut self,
-        recv: HirExpr,
-        name: &ast::Ident,
-        args: &[ast::Expr],
-        span: ByteSpan,
-    ) -> Result<HirExpr, HirExpr> {
-        let Ty::Named { args: types, .. } = &recv.ty else {
-            unreachable!()
-        };
-        let elem = &types[0];
-        let receiver = recv.ty.clone();
-        let same = result(receiver.clone(), Ty::Str);
-        let (params, ret) = match name.name.as_str() {
-            "shape" => (vec![], list(Ty::I64)),
-            "device_type" | "device_id" => (vec![], Ty::I64),
-            "to_list" => (vec![], result(list(elem.clone()), Ty::Str)),
-            "to_cpu" => (vec![], same),
-            "to_cuda" => (vec![Ty::I64], same),
-            "to_dlpack" => (vec![], result(py::py_object_ty(), py::py_error_ty())),
-            "add" | "matmul" => (vec![receiver], same),
-            _ if !self.declared_methods(&recv.ty, &name.name).is_empty() => return Err(recv),
-            _ => {
-                self.lowerer.emit_error(ErrorCode::E4008, format!("Unknown tensor method '{}'.", name.name), name.span, "available: shape, device_type, device_id, to_list, to_cpu, to_cuda, to_dlpack, add, matmul");
-                return Ok(error(span));
-            }
-        };
-        let mut lowered = vec![recv];
-        lowered.extend(self.check_args(name, args, &params));
-        Ok(call(&name.name, lowered, ret, span))
+        let ret = function.ret.substitute(&subst);
+        runtime_call(&function.qualified_name(), lowered, ret, span)
     }
 }

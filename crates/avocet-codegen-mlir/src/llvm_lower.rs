@@ -1330,6 +1330,38 @@ pub(crate) fn host_llvm_triple() -> &'static str {
     }
 }
 
+#[derive(Clone, Debug)]
+enum LlvmCallSite {
+    Param {
+        value: String,
+        ty: String,
+    },
+    AsyncFrame {
+        offset: i64,
+        ty: String,
+        align: usize,
+    },
+}
+
+fn find_str_attr(attrs: &[(String, MlirAttr)], key: &str) -> Option<String> {
+    attrs.iter().find_map(|(k, v)| match (k.as_str(), v) {
+        (k, MlirAttr::Str(s)) if k == key => Some(s.clone()),
+        _ => None,
+    })
+}
+
+fn escape_llvm_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\' {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "\\{b:02X}");
+        }
+    }
+    out
+}
+
 struct LlvmIrEmitter {
     decls: BTreeSet<String>,
     globals: Vec<String>,
@@ -1349,6 +1381,14 @@ struct LlvmIrEmitter {
     tmp_seq: usize,
     /// The position of the operation being emitted, for a numeric trap.
     trap_site: TrapSite,
+    /// Active `$call_site` source inside a `std` body function (`None` for user functions).
+    call_site: Option<LlvmCallSite>,
+    /// Source file name of the active `$call_site`-bearing function.
+    source_file: Option<String>,
+    /// Deduplicated `.rodata` globals for `std` source file names (`file -> @.cs_file_N`).
+    call_site_file_globals: HashMap<String, String>,
+    /// Deduplicated `.rodata` globals for `TrapSite { line, col }` (`(line, col) -> @.cs_site_N`).
+    call_site_pos_globals: HashMap<(u32, u32), String>,
     assume_count: usize,
     bounds_trap_count: usize,
     in_async_poll: bool,
@@ -1391,6 +1431,10 @@ impl LlvmIrEmitter {
             fn_sigs,
             tmp_seq: 0,
             trap_site: (0, 0),
+            call_site: None,
+            source_file: None,
+            call_site_file_globals: HashMap::new(),
+            call_site_pos_globals: HashMap::new(),
             assume_count: 0,
             bounds_trap_count: 0,
             in_async_poll: false,
@@ -1670,9 +1714,23 @@ impl LlvmIrEmitter {
 
         let prev_poll = self.in_async_poll;
         let prev_state_off = self.async_state_offset;
+        let prev_call_site = self.call_site.take();
+        let prev_source_file = self.source_file.take();
         self.in_async_poll = true;
         self.async_state_offset = state_offset;
         self.async_exit_none = false;
+        if let Some(idx) = find_int_attr(&func.attrs, "avocet.call_site_param")
+            && let Some(p) = func.params.get(idx as usize)
+            && let Some(offset) =
+                find_int_attr(&func.attrs, &format!("avocet.async_param_offset_{idx}"))
+        {
+            self.call_site = Some(LlvmCallSite::AsyncFrame {
+                offset,
+                ty: mlir_ty_to_llvm_ir(&p.ty).into_owned(),
+                align: llvm_align_for_ty(&p.ty),
+            });
+            self.source_file = find_str_attr(&func.attrs, "avocet.source_file");
+        }
 
         let mut value_remap: HashMap<String, String> = HashMap::new();
         for bb in &func.blocks {
@@ -1685,6 +1743,8 @@ impl LlvmIrEmitter {
 
         self.in_async_poll = prev_poll;
         self.async_state_offset = prev_state_off;
+        self.call_site = prev_call_site;
+        self.source_file = prev_source_file;
         self.async_exit_none = false;
 
         if !self.entry_allocas.is_empty()
@@ -2203,6 +2263,18 @@ impl LlvmIrEmitter {
         let body_start = out.len();
         self.entry_allocas.clear();
 
+        let prev_call_site = self.call_site.take();
+        let prev_source_file = self.source_file.take();
+        if let Some(idx) = find_int_attr(&func.attrs, "avocet.call_site_param")
+            && let Some(p) = func.params.get(idx as usize)
+        {
+            self.call_site = Some(LlvmCallSite::Param {
+                value: format_llvm_val(&p.value),
+                ty: llvm_abi_ty(&p.ty).into_owned(),
+            });
+            self.source_file = find_str_attr(&func.attrs, "avocet.source_file");
+        }
+
         let mut value_remap: HashMap<String, String> = HashMap::new();
 
         for (bb_idx, bb) in func.blocks.iter().enumerate() {
@@ -2232,6 +2304,8 @@ impl LlvmIrEmitter {
             self.emit_ops(out, &bb.ops, &mut cur_label, &mut value_remap);
             self.emit_terminator(out, &bb.terminator, &value_remap);
         }
+        self.call_site = prev_call_site;
+        self.source_file = prev_source_file;
         if !self.entry_allocas.is_empty()
             && let Some(label_end) = out[body_start..].find('\n')
         {
@@ -3876,7 +3950,6 @@ impl LlvmIrEmitter {
                             let src = self.resolve_val(src, remap);
                             let src_index = self.resolve_val(src_index, remap);
                             if !bool_attr(attrs, "in_bounds") {
-                                self.decls.insert("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into());
                                 let line = generic_int_attr(attrs, "line");
                                 let col = generic_int_attr(attrs, "col");
                                 for (list, index) in [(&dst, &dst_index), (&src, &src_index)] {
@@ -3885,9 +3958,10 @@ impl LlvmIrEmitter {
                                     let valid = self.fresh("move_bounds");
                                     let ok = self.fresh("move_bounds_ok");
                                     let fail = self.fresh("move_bounds_fail");
+                                    let trap = self.list_bounds_trap_call(index, &len, line, col);
                                     let _ = writeln!(
                                         out,
-                                        "  {len_ptr} = getelementptr i8, ptr {list}, i64 {}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {valid} = icmp ult i64 {index}, {len}\n  br i1 {valid}, label {ok}, label {fail}\n{}:\n  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})\n  unreachable\n{}:",
+                                        "  {len_ptr} = getelementptr i8, ptr {list}, i64 {}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {valid} = icmp ult i64 {index}, {len}\n  br i1 {valid}, label {ok}, label {fail}\n{}:\n  {trap}\n  unreachable\n{}:",
                                         avocet_rt::AVOCET_LIST_LEN_OFFSET,
                                         fail.trim_start_matches('%'),
                                         ok.trim_start_matches('%')
@@ -4541,9 +4615,6 @@ impl LlvmIrEmitter {
                             );
                             self.decls
                                 .insert("declare i64 @avocet_list_len(ptr)".into());
-                            self.decls.insert(
-                                "declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into(),
-                            );
                             let list = self.resolve_val(list, remap);
                             let index = self.resolve_val(index, remap);
                             let value = self.resolve_val(value, remap);
@@ -4556,13 +4627,14 @@ impl LlvmIrEmitter {
                             let len = self.fresh("list_insert_len");
                             let good = self.fresh("list_insert_good");
                             let fail = self.fresh("list_insert_fail");
+                            let trap = self.list_bounds_trap_call(&index, &len, 0, 0);
                             let _ = writeln!(
                                 self.entry_allocas,
                                 "  {slot} = alloca {value_ty_ir}, align {align}"
                             );
                             let _ = writeln!(
                                 out,
-                                "  store {value_ty_ir} {value}, ptr {slot}, align {align}\n  {status} = call i64 @avocet_list_insert_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})\n  {ok} = icmp eq i64 {status}, 1\n  br i1 {ok}, label {good}, label {fail}\n{}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 0, i32 0)\n  unreachable\n{}:",
+                                "  store {value_ty_ir} {value}, ptr {slot}, align {align}\n  {status} = call i64 @avocet_list_insert_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})\n  {ok} = icmp eq i64 {status}, 1\n  br i1 {ok}, label {good}, label {fail}\n{}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  {trap}\n  unreachable\n{}:",
                                 fail.trim_start_matches('%'),
                                 good.trim_start_matches('%'),
                             );
@@ -4837,18 +4909,12 @@ impl LlvmIrEmitter {
                         }
                     }
                     "avocet.bounds_trap" if operands.len() == 2 => {
-                        self.decls.insert(
-                            "declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn"
-                                .into(),
-                        );
                         let index = format_llvm_val(&operands[0].0);
                         let len = format_llvm_val(&operands[1].0);
                         let line = generic_int_attr(attrs, "line");
                         let col = generic_int_attr(attrs, "col");
-                        let _ = writeln!(
-                            out,
-                            "  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})"
-                        );
+                        let trap = self.list_bounds_trap_call(&index, &len, line, col);
+                        let _ = writeln!(out, "  {trap}");
                         self.bounds_trap_count += 1;
                     }
                     "avocet.bounds_trap" | "avocet.trap" if self.executable => {
@@ -6148,9 +6214,11 @@ impl LlvmIrEmitter {
         let exhausted_code = avocet_rt::ARENA_EXHAUSTED;
         let trap = avocet_rt::aot::AotTrapKind::PoolIdentityExhausted.with_id(0);
         let invariant = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+        let exhausted_trap = self.trap_call(trap);
+        let invariant_trap = self.trap_call(invariant);
         let _ = writeln!(
             out,
-            "  {succeeded} = icmp eq i32 {status}, 0\n  br i1 {succeeded}, label %{ok}, label %pool_failed_{id}\npool_failed_{id}:\n  {exhausted} = icmp eq i32 {status}, {exhausted_code}\n  br i1 {exhausted}, label %pool_exhausted_{id}, label %pool_invariant_{id}\npool_exhausted_{id}:\n  call void @avocet_record_pool_exhaustion_context(i64 {kind_code}, i64 {op_code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\npool_invariant_{id}:\n  call void @avocet_aot_trap(i64 {invariant})\n  unreachable\n{ok}:"
+            "  {succeeded} = icmp eq i32 {status}, 0\n  br i1 {succeeded}, label %{ok}, label %pool_failed_{id}\npool_failed_{id}:\n  {exhausted} = icmp eq i32 {status}, {exhausted_code}\n  br i1 {exhausted}, label %pool_exhausted_{id}, label %pool_invariant_{id}\npool_exhausted_{id}:\n  call void @avocet_record_pool_exhaustion_context(i64 {kind_code}, i64 {op_code})\n  {exhausted_trap}\n  unreachable\npool_invariant_{id}:\n  {invariant_trap}\n  unreachable\n{ok}:"
         );
         *cur_label = ok;
     }
@@ -7415,9 +7483,108 @@ entry:
         }
     }
 
+    /// Interns a read-only LLVM global byte string for a `std` source file name.
+    fn call_site_file_global(&mut self) -> (String, usize) {
+        let Some(file) = self.source_file.clone() else {
+            return ("null".to_string(), 0);
+        };
+        if file.is_empty() {
+            return ("null".to_string(), 0);
+        }
+        let len = file.len();
+        if let Some(sym) = self.call_site_file_globals.get(&file) {
+            return (sym.clone(), len);
+        }
+        let id = self.call_site_file_globals.len();
+        let sym = format!("@.cs_file_{id}");
+        let escaped = escape_llvm_bytes(file.as_bytes());
+        self.globals.push(format!(
+            "{sym} = private unnamed_addr constant [{len} x i8] c\"{escaped}\", align 1"
+        ));
+        self.call_site_file_globals.insert(file, sym.clone());
+        (sym, len)
+    }
+
+    /// Interns a 1-element read-only `TrapSite { line, col }` constant for LLVM `$call_site` traps.
+    fn call_site_pos_global(&mut self, site: TrapSite) -> String {
+        if let Some(sym) = self.call_site_pos_globals.get(&site) {
+            return sym.clone();
+        }
+        let id = self.call_site_pos_globals.len();
+        let sym = format!("@.cs_site_{id}");
+        let (line, col) = site;
+        self.globals.push(format!(
+            "{sym} = private unnamed_addr constant {{ i32, i32 }} {{ i32 {line}, i32 {col} }}, align 4"
+        ));
+        self.call_site_pos_globals.insert(site, sym.clone());
+        sym
+    }
+
+    /// Emits any cold-path instructions needed to materialize the active `$call_site` as an `i32`.
+    fn materialize_call_site_i32(&mut self) -> Option<(String, String)> {
+        if !self.executable {
+            return None;
+        }
+        let cs = self.call_site.clone()?;
+        match cs {
+            LlvmCallSite::Param { value, ty } => {
+                if ty == "i32" {
+                    Some((String::new(), value))
+                } else {
+                    let cs32 = self.fresh("cs32");
+                    Some((format!("{cs32} = trunc {ty} {value} to i32\n  "), cs32))
+                }
+            }
+            LlvmCallSite::AsyncFrame { offset, ty, align } => {
+                let slot = self.fresh("cs_slot");
+                let raw = self.fresh("cs_raw");
+                let mut pre = format!(
+                    "{slot} = getelementptr i8, ptr %frame, i64 {offset}\n  {raw} = load {ty}, ptr {slot}, align {align}\n  "
+                );
+                if ty == "i32" {
+                    Some((pre, raw))
+                } else {
+                    let cs32 = self.fresh("cs32");
+                    let _ = write!(pre, "{cs32} = trunc {ty} {raw} to i32\n  ");
+                    Some((pre, cs32))
+                }
+            }
+        }
+    }
+
+    /// The call that raises `avocet_trap_list_bounds` (or `_with_call_site` inside a `std` body).
+    fn list_bounds_trap_call(&mut self, index: &str, len: &str, line: i64, col: i64) -> String {
+        if let Some((pre, cs32)) = self.materialize_call_site_i32() {
+            self.decls.insert(
+                "declare void @avocet_trap_list_bounds_with_call_site(i64, i64, i32, i32, ptr, i64, i32) noreturn"
+                    .into(),
+            );
+            let (file_gv, file_len) = self.call_site_file_global();
+            return format!(
+                "{pre}call void @avocet_trap_list_bounds_with_call_site(i64 {index}, i64 {len}, i32 {line}, i32 {col}, ptr {file_gv}, i64 {file_len}, i32 {cs32})"
+            );
+        }
+        self.decls
+            .insert("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into());
+        format!("call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})")
+    }
+
     /// The call that raises `trap`, an operand of `avocet_aot_trap`. A numeric trap also reports
-    /// the position of the current operation.
+    /// the position of the current operation; inside a `$call_site`-bearing `std` body every trap
+    /// reports both the `std` location and the originating call site.
     fn trap_call(&mut self, trap: i64) -> String {
+        if let Some((pre, cs32)) = self.materialize_call_site_i32() {
+            self.decls.insert(
+                "declare void @avocet_aot_trap_with_call_site(i64, ptr, ptr, i64, i32) noreturn"
+                    .into(),
+            );
+            let code_word = trap & !0xffff_ffff_i64;
+            let site_gv = self.call_site_pos_global(self.trap_site);
+            let (file_gv, file_len) = self.call_site_file_global();
+            return format!(
+                "{pre}call void @avocet_aot_trap_with_call_site(i64 {code_word}, ptr {site_gv}, ptr {file_gv}, i64 {file_len}, i32 {cs32})"
+            );
+        }
         const SHIFT: i64 = AotTrapKind::InvalidShiftCount.with_id(0);
         const CLAMP: i64 = AotTrapKind::InvalidClampBounds.with_id(0);
         if matches!(

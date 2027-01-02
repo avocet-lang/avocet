@@ -17,7 +17,9 @@ use avocet_rt::{
 };
 use cranelift_jit::JITBuilder;
 
-use crate::runtime::{avocet_rt_has_trap, avocet_rt_set_call_site, avocet_rt_trap};
+use crate::runtime::{
+    avocet_rt_has_trap, avocet_rt_set_call_site, avocet_rt_trap, avocet_rt_trap_at,
+};
 use crate::support::ffi::{FfiLinkOptions, has_foreign_calls};
 
 pub(super) fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
@@ -42,6 +44,7 @@ fn for_each_runtime_symbol(mut register: impl FnMut(&str, *const u8)) {
         avocet_rt::aot::avocet_record_pool_exhaustion_context as *const u8,
     );
     register("avocet_rt_trap", avocet_rt_trap as *const u8);
+    register("avocet_rt_trap_at", avocet_rt_trap_at as *const u8);
     register("avocet_rt_has_trap", avocet_rt_has_trap as *const u8);
     register(
         "avocet_record_shift_context",

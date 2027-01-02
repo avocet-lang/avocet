@@ -83,24 +83,24 @@ w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이�
 
 ### 0.1.9-w6 — 표준 라이브러리 선언의 조사와 승인 (STD-2)
 
-- [ ] 공개 API, 계약, 지원 타깃, 내장 생성 경로를 조사하고 선언과 실제 동작의 차이와 호환성 결정을 기록한다.
-- [ ] RFC-0026을 승인하고 결정 이유를 ADR에 남긴다. 승인하지 않으면 w7과 w8을 시작하지 않는다.
-- [ ] 설계 문서를 만들고, `extern fn`의 연결과 `extern struct`를 영문·한국어 명세와 문법에 미구현으로 표시해 쓴다.
+- [x] 공개 API, 계약, 지원 타깃, 내장 생성 경로를 조사하고 선언과 실제 동작의 차이와 호환성 결정을 기록한다.
+- [x] RFC-0026을 승인하고 결정 이유를 ADR에 남긴다. 승인하지 않으면 w7과 w8을 시작하지 않는다.
+- [x] 설계 문서를 만들고, `extern fn`의 연결과 `extern struct`를 영문·한국어 명세와 문법에 쓴다.
   - 검증: 조사 결과와 [API 계약 집계](../reports/stdlib-api-coverage.md)의 대조; `python tools/check-docs.py`
 
 ### 0.1.9-w7 — 선언과 내장 구현의 연결 (STD-3)
 
-- [ ] `extern struct`를 파서와 포매터에 추가하고, 사용자 코드의 선언과 리터럴 생성, 필드 대입을 `check`에서 거부한다.
-- [ ] `extern fn`과 `extern struct`를 내장 구현에 연결하고 ABI, 배치, 소유권의 불일치를 거부한다.
-- [ ] `cargo xtask std`의 `check`, `test`, `verify-bindings`를 추가하고 일반 CI에서 실행한다.
+- [x] `extern struct`를 파서와 포매터에 추가하고, 사용자 코드의 선언과 리터럴 생성, 필드 대입을 `check`에서 거부한다.
+- [x] `extern fn`과 `extern struct`를 내장 구현에 연결하고 ABI, 배치, 소유권의 불일치를 거부한다.
+- [x] `cargo xtask std`의 `check`, `test`, `verify-bindings`를 추가하고 일반 CI에서 실행한다.
   - 검증: 구현 누락과 ABI·배치 불일치가 실패하는 테스트; 기존 표준 라이브러리 회귀를 JIT, Debug, LLVM Release, WASI에서 실행
 
 ### 0.1.9-w8 — 계약 검사와 중복 제거 (STD-4, STD-5)
 
-- [ ] 연결된 함수의 `requires`와 `ensures`를 지원하는 모든 백엔드에서 검사한다.
-- [ ] 빠진 선언을 추가하고 중복 정의와 선언 없는 노출을 없앤다. 이름이 `std`인 패키지를 거부한다.
-- [ ] `avocet doc --stdlib`, LSP, MCP가 같은 선언을 쓰게 하고 [기술 부채](technical-debt.md)의 해당 항목을 지운다.
-- [ ] 단계별 [성능 기준](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md#성능)에 맞는지 재고 보고서에 남긴다.
+- [x] 연결된 함수의 `requires`와 `ensures`를 지원하는 모든 백엔드에서 검사한다.
+- [x] 빠진 선언을 추가하고 중복 정의와 선언 없는 노출을 없앤다. 이름이 `std`인 패키지를 거부한다.
+- [x] `avocet doc --stdlib`, LSP, MCP가 같은 선언을 쓰게 하고 [기술 부채](technical-debt.md)의 해당 항목을 지운다.
+- [x] 단계별 [성능 기준](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md#성능)에 맞는지 재고 보고서에 남긴다.
   - 검증: [RFC-0026의 1단계 검증](../rfcs/0026-avocet-stdlib-and-builtin-bindings.md#verification)
 
 ### 0.1.9-w9 — 검증과 릴리스 (FFI-15)
@@ -108,7 +108,7 @@ w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이�
 - [ ] [RFC-0031의 1단계 검증 표](../rfcs/0031-native-tensor-abi.md#verification)를 Windows와 Linux에서 통과한다. 할당 감사와 ASan에서 누수와 해제 후 사용이 없다.
 - [ ] `ml` 패키지의 실제 커널 하나를 미리 빌드한 라이브러리로 실행하고, 리스트를 거치는 방법과 결과와 시간을 비교한다. 커널은 패키지 저장소와 정한다.
 - [ ] 배포 패키지로 텐서를 넘기는 프로그램을 빌드하고 실행한다. Windows에서는 Rust가 없는 환경에서도 확인한다.
-- [ ] w1과 w6에 쓴 영문·한국어 명세의 미구현 표시를 지우고, 명세, 진단 레퍼런스, 타깃 지원 표, 변경 기록을 구현과 맞춘다.
+- [ ] w1에 쓴 영문·한국어 명세의 미구현 표시를 지우고, 명세, 진단 레퍼런스, 타깃 지원 표, 변경 기록을 구현과 맞춘다.
 - [ ] 결과를 보고서에 남기고 설계 문서의 구현 상태를 근거에 맞게 갱신한다.
   - 검증: 공통 릴리스 기준의 전체 테스트; `python tools/verify-map-asan.py`와 같은 방식의 텐서 대여 ASan 검사
 
@@ -123,4 +123,6 @@ w4의 재귀 `enum`과 w5의 `std.par` 수정은 텐서 접근과 독립적이�
 
 ## Status
 
-제안. 구현을 시작하지 않았다. RFC-0031은 검토 중(Proposed)이며 w1에서, RFC-0026은 초안(Draft)이며 w6에서 승인 여부를 정한다. 검증에는 별도로 빌드한 라이브러리를 사용한다.
+w6~w8의 RFC-0026 1단계를 구현했다(2027-01-02). 결과는 [조사 보고서](../reports/0.1.9-w6-stdlib-declaration-survey.md), [설계](../design/stdlib/declarations-and-bindings.md), [성능 측정](../reports/benchmarks/0.1.9-stdlib-declarations-windows.md)에 있다. macOS와 원격 CI는 확인하지 않았다.
+
+w1~w5와 w9는 시작하지 않았다. RFC-0031은 검토 중(Proposed)이며 w1에서 승인 여부를 정한다. 검증에는 별도로 빌드한 라이브러리를 사용한다.

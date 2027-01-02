@@ -1040,10 +1040,15 @@ fn wit_builtin_origin_uses_stdlib_file() {
     let d = &report["diagnostics"][0];
     assert_eq!(d["code"], "E4027", "{report}");
     let spans = d["spans"].as_array().unwrap();
+    let io = include_str!("../../../stdlib/std/io.avo");
+    let io_error = 1 + io
+        .lines()
+        .position(|line| line.contains("struct IoError"))
+        .expect("the module declares IoError");
     assert!(
-        spans
-            .iter()
-            .any(|s| s["file"].as_str().unwrap().ends_with("stdlib/std/io.avo") && s["line"] == 2),
+        spans.iter().any(
+            |s| s["file"].as_str().unwrap().ends_with("stdlib/std/io.avo") && s["line"] == io_error
+        ),
         "{report}"
     );
     assert!(

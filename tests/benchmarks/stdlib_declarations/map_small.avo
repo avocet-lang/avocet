@@ -1,0 +1,10 @@
+// `std.par.map` declares `ensures result.len == items.len`.
+pub fn main() {
+    let a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    let mut total = 0.0
+    for _ in 0..1000000 {
+        let b = std.par.map(a, |x| x * 2.0)
+        total += b[7]
+    }
+    println(total)
+}

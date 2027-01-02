@@ -1,12 +1,13 @@
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use avocet_diag::{
     ByteSpan, ContextSymbol, Diagnostic, SourceFile, build_assertion_violation,
-    build_builtin_precondition_violation, build_callback_released, build_division_by_zero,
-    build_integer_overflow, build_invalid_clamp_bounds, build_invalid_shift_count,
-    build_invariant_violation, build_pool_identity_exhausted, build_postcondition_violation,
-    build_precondition_violation,
+    build_builtin_postcondition_violation, build_builtin_precondition_violation,
+    build_callback_released, build_division_by_zero, build_integer_overflow,
+    build_invalid_clamp_bounds, build_invalid_shift_count, build_invariant_violation,
+    build_pool_identity_exhausted, build_postcondition_violation, build_precondition_violation,
 };
 use avocet_mir::MirContract;
 
@@ -15,8 +16,17 @@ use avocet_mir::MirContract;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Trap {
     id: u32,
-    call_site: Option<u32>,
+    call_site: TrapCallSite,
     operands: TrapOperands,
+}
+
+/// How a JIT trap identified its calling site.
+#[derive(Clone, Copy, Debug)]
+enum TrapCallSite {
+    /// Legacy JIT user-function call-site index recorded via `CURRENT_CALL_SITE`.
+    Legacy(Option<u32>),
+    /// Hidden `$call_site` MIR identifier passed into a `std` body (`0` = unknown).
+    Mir(u32),
 }
 
 /// The values that a check compared, for the traps whose diagnostics name them.
@@ -129,7 +139,20 @@ pub(crate) extern "C" fn avocet_rt_trap(trap_id: i64) {
     if avocet_rt_has_trap() == 0 {
         ACTIVE_TRAP.set(Some(Trap {
             id: trap_id as u32,
-            call_site: u32::try_from(CURRENT_CALL_SITE.get()).ok(),
+            call_site: TrapCallSite::Legacy(u32::try_from(CURRENT_CALL_SITE.get()).ok()),
+            operands,
+        }));
+    }
+}
+
+/// Called from JIT-compiled `std` body code with its hidden `$call_site` identifier.
+/// Does not read `CURRENT_CALL_SITE`.
+pub(crate) extern "C" fn avocet_rt_trap_at(trap_id: i64, call_site: i64) {
+    let operands = TrapOperands::take_recorded();
+    if avocet_rt_has_trap() == 0 {
+        ACTIVE_TRAP.set(Some(Trap {
+            id: trap_id as u32,
+            call_site: TrapCallSite::Mir(u32::try_from(call_site).unwrap_or(0)),
             operands,
         }));
     }
@@ -167,6 +190,12 @@ pub(crate) enum TrapEntry {
     },
     /// A `requires` of a built-in function, checked at the call; `span` covers the call.
     BuiltinPrecondition {
+        fn_name: String,
+        condition: String,
+        span: ByteSpan,
+    },
+    /// An `ensures` of a built-in function; `span` covers the call.
+    BuiltinPostcondition {
         fn_name: String,
         condition: String,
         span: ByteSpan,
@@ -236,6 +265,26 @@ impl TrapEntry {
             _ => None,
         }
     }
+
+    /// Source span of any trap in its defining module (`None` only for `ListBounds`, whose
+    /// line/col arrive as direct call arguments).
+    fn source_span(&self) -> Option<ByteSpan> {
+        match self {
+            Self::Precondition { contract_span, .. }
+            | Self::Postcondition { contract_span, .. } => Some(contract_span.span),
+            Self::BuiltinPrecondition { span, .. }
+            | Self::BuiltinPostcondition { span, .. }
+            | Self::DivisionByZero { span }
+            | Self::CallbackReleased { span }
+            | Self::IntegerOverflow { span, .. }
+            | Self::InvalidShiftCount { span, .. }
+            | Self::InvalidClampBounds { span, .. }
+            | Self::PoolIdentityExhausted { span, .. } => Some(*span),
+            Self::Assertion { assert_span, .. } => Some(*assert_span),
+            Self::Invariant { site_span, .. } => Some(*site_span),
+            Self::ListBounds => None,
+        }
+    }
 }
 
 /// The location of a contract clause. Its module is `None` when its source is not compiled.
@@ -257,6 +306,8 @@ pub(crate) struct TrapTable {
     trap_modules: Vec<usize>,
     call_sites: Vec<ByteSpan>,
     call_site_modules: Vec<usize>,
+    /// MIR `$call_site` identifiers (`(module_number << 20) | local_id`) to `(module_idx, span)`.
+    mir_call_sites: HashMap<u32, (usize, ByteSpan)>,
     current_module: usize,
     /// Project module names by index; empty when a single module is compiled.
     module_names: Vec<String>,
@@ -296,7 +347,9 @@ impl TrapTable {
             TrapEntry::Precondition { .. } | TrapEntry::BuiltinPrecondition { .. } => {
                 AotTrapKind::Precondition.with_id(id)
             }
-            TrapEntry::Postcondition { .. } => AotTrapKind::Postcondition.with_id(id),
+            TrapEntry::Postcondition { .. } | TrapEntry::BuiltinPostcondition { .. } => {
+                AotTrapKind::Postcondition.with_id(id)
+            }
             TrapEntry::CallbackReleased { .. } => AotTrapKind::CallbackReleased.with_id(id),
             _ => i64::from(id),
         }
@@ -305,6 +358,11 @@ impl TrapTable {
     /// Where each trap of this table is, if it is a numeric one, by its number.
     pub(crate) fn numeric_spans(&self) -> impl Iterator<Item = Option<ByteSpan>> {
         self.traps.iter().map(TrapEntry::numeric_span)
+    }
+
+    /// Source span of every trap registered in this table, indexed by trap number.
+    pub(crate) fn all_spans(&self) -> impl Iterator<Item = Option<ByteSpan>> {
+        self.traps.iter().map(TrapEntry::source_span)
     }
 
     /// Whether `operand` is the [`Self::aot_operand`] of a numeric trap of this table.
@@ -357,6 +415,40 @@ impl TrapTable {
         id
     }
 
+    pub(crate) fn register_mir_call_sites(
+        &mut self,
+        module_idx: usize,
+        sites: &[avocet_mir::call_site::CallSite],
+    ) {
+        for site in sites {
+            if site.id != 0 {
+                self.mir_call_sites.insert(site.id, (module_idx, site.span));
+            }
+        }
+    }
+
+    fn resolve_call_site<'a>(
+        &self,
+        sources: &[&'a SourceFile],
+        call_site: TrapCallSite,
+    ) -> Option<(&'a SourceFile, ByteSpan)> {
+        match call_site {
+            TrapCallSite::Legacy(id) => {
+                let id = id? as usize;
+                let span = *self.call_sites.get(id)?;
+                let module = *self.call_site_modules.get(id)?;
+                Some((*sources.get(module)?, span))
+            }
+            TrapCallSite::Mir(id) => {
+                if id == 0 {
+                    return None;
+                }
+                let &(module, span) = self.mir_call_sites.get(&id)?;
+                Some((*sources.get(module)?, span))
+            }
+        }
+    }
+
     pub(crate) fn register_precondition(
         &mut self,
         fn_name: String,
@@ -383,6 +475,22 @@ impl TrapTable {
     ) -> u32 {
         let id = self.traps.len() as u32;
         self.traps.push(TrapEntry::BuiltinPrecondition {
+            fn_name,
+            condition,
+            span,
+        });
+        self.trap_modules.push(self.current_module);
+        id
+    }
+
+    pub(crate) fn register_builtin_postcondition(
+        &mut self,
+        fn_name: String,
+        condition: String,
+        span: ByteSpan,
+    ) -> u32 {
+        let id = self.traps.len() as u32;
+        self.traps.push(TrapEntry::BuiltinPostcondition {
             fn_name,
             condition,
             span,
@@ -525,7 +633,7 @@ impl TrapTable {
         sources: &[&SourceFile],
         trap: Trap,
     ) -> Diagnostic {
-        match &self.traps[trap.id as usize] {
+        let mut diag = match &self.traps[trap.id as usize] {
             TrapEntry::ListBounds => {
                 use avocet_diag::{ErrorCode, SpanRole};
                 let mut message = String::from("index_out_of_bounds");
@@ -553,23 +661,26 @@ impl TrapTable {
                 contract_span,
                 callee_symbol,
             } => {
-                let call_span = trap
-                    .call_site
-                    .and_then(|id| self.call_sites.get(id as usize).copied());
-                build_precondition_violation(
-                    source,
+                let call = self.resolve_call_site(sources, trap.call_site);
+                return build_precondition_violation(
+                    call.map_or(source, |(source, _)| source),
                     fn_name,
                     contract_text,
                     contract_span.source_in(sources),
-                    call_span,
+                    call.map(|(_, span)| span),
                     callee_symbol.clone(),
-                )
+                );
             }
             TrapEntry::BuiltinPrecondition {
                 fn_name,
                 condition,
                 span,
             } => build_builtin_precondition_violation(source, fn_name, condition, *span),
+            TrapEntry::BuiltinPostcondition {
+                fn_name,
+                condition,
+                span,
+            } => build_builtin_postcondition_violation(source, fn_name, condition, *span),
             TrapEntry::Postcondition {
                 fn_name,
                 contract_text,
@@ -641,7 +752,19 @@ impl TrapTable {
                 *site_span,
                 phase,
             ),
+        };
+        if matches!(trap.call_site, TrapCallSite::Mir(_))
+            && let Some((caller_source, caller_span)) =
+                self.resolve_call_site(sources, trap.call_site)
+        {
+            diag.spans.push(caller_source.diagnostic_span(
+                caller_span,
+                avocet_diag::SpanRole::Secondary,
+                Some("called from here".to_string()),
+                false,
+            ));
         }
+        diag
     }
 
     pub(crate) fn to_diagnostic(&self, source: &SourceFile, trap: Trap) -> Diagnostic {
@@ -655,17 +778,227 @@ impl TrapTable {
             .copied()
             .unwrap_or(0);
         let source = sources[trap_mod.min(sources.len().saturating_sub(1))];
-        let same_mod_call_site = trap.call_site.filter(|&id| {
-            self.call_site_modules
-                .get(id as usize)
-                .copied()
-                .unwrap_or(usize::MAX)
-                == trap_mod
-        });
-        let trap = Trap {
-            call_site: same_mod_call_site,
-            ..trap
-        };
         self.to_diagnostic_in(source, sources, trap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use avocet_diag::SpanRole;
+
+    #[test]
+    fn precondition_uses_the_call_sites_own_module() {
+        let definition = SourceFile::new("std.par.avo", "requires left == right\n");
+        let caller = SourceFile::new("main.avo", "\n    par.dot_f64(a, b)\n");
+        let mut table = TrapTable::default();
+        table.traps.push(TrapEntry::Precondition {
+            fn_name: "dot_f64".into(),
+            contract_text: "requires left == right".into(),
+            contract_span: ClauseSpan {
+                module: Some(0),
+                span: ByteSpan::new(0, 22),
+            },
+            callee_symbol: ContextSymbol {
+                name: "dot_f64".into(),
+                signature: String::new(),
+                contracts: Vec::new(),
+            },
+        });
+        table.trap_modules.push(0);
+        table.set_current_module(1);
+        let call_site = table.register_call_site(ByteSpan::new(5, 22));
+        let trap = Trap {
+            id: 0,
+            call_site: TrapCallSite::Legacy(Some(call_site)),
+            operands: TrapOperands::None,
+        };
+
+        let diag = table.to_diagnostic_multi(&[&definition, &caller], trap);
+        assert_eq!(diag.spans.len(), 2);
+        assert_eq!(diag.spans[0].role, SpanRole::Primary);
+        assert_eq!(
+            (
+                &*diag.spans[0].file,
+                diag.spans[0].line,
+                diag.spans[0].col_start
+            ),
+            ("main.avo", 2, 5)
+        );
+        assert_eq!(diag.spans[1].role, SpanRole::Secondary);
+        assert_eq!(&diag.spans[1].file, "std.par.avo");
+        assert_eq!(&diag.patches[0].edits[0].file, "main.avo");
+
+        // A missing source must not turn the span into a position in the definition.
+        let diag = table.to_diagnostic_multi(&[&definition], trap);
+        assert_eq!(diag.spans.len(), 1);
+        assert_eq!(diag.spans[0].role, SpanRole::Primary);
+        assert_eq!(&diag.spans[0].file, "std.par.avo");
+        assert!(diag.patches.is_empty());
+    }
+
+    #[test]
+    fn mir_precondition_uses_mir_call_site_and_ignores_current_call_site() {
+        let definition = SourceFile::new("stdlib/std/par.avo", "requires a.len == b.len\n");
+        let caller = SourceFile::new("case.avo", "\n    par.dot_f64(a, b)\n");
+        let decoy = SourceFile::new("decoy.avo", "other()\n");
+        let mut table = TrapTable::default();
+        table.traps.push(TrapEntry::Precondition {
+            fn_name: "dot_f64".into(),
+            contract_text: "requires a.len == b.len".into(),
+            contract_span: ClauseSpan {
+                module: Some(0),
+                span: ByteSpan::new(0, 23),
+            },
+            callee_symbol: ContextSymbol {
+                name: "dot_f64".into(),
+                signature: String::new(),
+                contracts: Vec::new(),
+            },
+        });
+        table.trap_modules.push(0);
+        // Register a decoy legacy call site in module 2 and set CURRENT_CALL_SITE to it.
+        table.set_current_module(2);
+        let decoy_legacy = table.register_call_site(ByteSpan::new(0, 7));
+        let mir_site_id = (2u32 << 20) | 1;
+        table.register_mir_call_sites(
+            1,
+            &[avocet_mir::call_site::CallSite {
+                id: mir_site_id,
+                module: "case".into(),
+                span: ByteSpan::new(5, 22),
+            }],
+        );
+
+        clear_trap_state();
+        avocet_rt_set_call_site(i64::from(decoy_legacy));
+        avocet_rt_trap_at(0, i64::from(mir_site_id));
+        let trap = take_trap().expect("recorded trap");
+
+        let diag = table.to_diagnostic_multi(&[&definition, &caller, &decoy], trap);
+        assert_eq!(diag.spans.len(), 2);
+        assert_eq!(diag.spans[0].role, SpanRole::Primary);
+        assert_eq!(
+            (
+                &*diag.spans[0].file,
+                diag.spans[0].line,
+                diag.spans[0].col_start
+            ),
+            ("case.avo", 2, 5)
+        );
+        assert_eq!(diag.spans[1].role, SpanRole::Secondary);
+        assert_eq!(&diag.spans[1].file, "stdlib/std/par.avo");
+
+        // Site ID 0 or an unregistered ID must omit the caller location.
+        for unknown in [0u32, (9u32 << 20) | 42] {
+            let unknown_trap = Trap {
+                id: 0,
+                call_site: TrapCallSite::Mir(unknown),
+                operands: TrapOperands::None,
+            };
+            let diag = table.to_diagnostic_multi(&[&definition, &caller, &decoy], unknown_trap);
+            assert_eq!(diag.spans.len(), 1);
+            assert_eq!(diag.spans[0].role, SpanRole::Primary);
+            assert_eq!(&diag.spans[0].file, "stdlib/std/par.avo");
+            assert!(diag.patches.is_empty());
+        }
+    }
+
+    #[test]
+    fn mir_postcondition_and_internal_traps_keep_primary_and_add_caller_secondary() {
+        let std_src = SourceFile::new(
+            "stdlib/std/example.avo",
+            "fn f(x: i64) -> i64\n    ensures result > 0\n{ return x + 1 }\n",
+        );
+        let caller = SourceFile::new("main.avo", "\n    example.f(x)\n");
+        let mut table = TrapTable::default();
+        table.traps.push(TrapEntry::Postcondition {
+            fn_name: "f".into(),
+            contract_text: "ensures result > 0".into(),
+            contract_span: ClauseSpan {
+                module: Some(0),
+                span: ByteSpan::new(24, 42),
+            },
+            fn_span: ByteSpan::new(0, 19),
+            fn_symbol: ContextSymbol {
+                name: "f".into(),
+                signature: String::new(),
+                contracts: Vec::new(),
+            },
+        });
+        table.trap_modules.push(0);
+        let post_id = 0;
+        let ovf_id = table.register_integer_overflow(ByteSpan::new(52, 57), "i64".into());
+        let mir_site_id = (2u32 << 20) | 3;
+        table.register_mir_call_sites(
+            1,
+            &[avocet_mir::call_site::CallSite {
+                id: mir_site_id,
+                module: "main".into(),
+                span: ByteSpan::new(5, 17),
+            }],
+        );
+        table.set_current_module(1);
+        let legacy_site = table.register_call_site(ByteSpan::new(5, 17));
+
+        // ensures violation with MIR site: keeps std primary and appends caller secondary.
+        let post_diag = table.to_diagnostic_multi(
+            &[&std_src, &caller],
+            Trap {
+                id: post_id,
+                call_site: TrapCallSite::Mir(mir_site_id),
+                operands: TrapOperands::None,
+            },
+        );
+        assert_eq!(post_diag.spans[0].role, SpanRole::Primary);
+        assert_eq!(&post_diag.spans[0].file, "stdlib/std/example.avo");
+        let last = post_diag.spans.last().unwrap();
+        assert_eq!(last.role, SpanRole::Secondary);
+        assert_eq!((&*last.file, last.line, last.col_start), ("main.avo", 2, 5));
+        assert_eq!(last.label.as_deref(), Some("called from here"));
+
+        // Internal overflow trap with MIR site: keeps std primary and appends caller secondary.
+        let ovf_diag = table.to_diagnostic_multi(
+            &[&std_src, &caller],
+            Trap {
+                id: ovf_id,
+                call_site: TrapCallSite::Mir(mir_site_id),
+                operands: TrapOperands::None,
+            },
+        );
+        assert_eq!(ovf_diag.spans.len(), 2);
+        assert_eq!(ovf_diag.spans[0].role, SpanRole::Primary);
+        assert_eq!(&ovf_diag.spans[0].file, "stdlib/std/example.avo");
+        assert_eq!(ovf_diag.spans[1].role, SpanRole::Secondary);
+        assert_eq!(
+            (
+                &*ovf_diag.spans[1].file,
+                ovf_diag.spans[1].line,
+                ovf_diag.spans[1].col_start
+            ),
+            ("main.avo", 2, 5)
+        );
+
+        // Site ID 0 omits the secondary caller span.
+        let ovf_zero = table.to_diagnostic_multi(
+            &[&std_src, &caller],
+            Trap {
+                id: ovf_id,
+                call_site: TrapCallSite::Mir(0),
+                operands: TrapOperands::None,
+            },
+        );
+        assert_eq!(ovf_zero.spans.len(), 1);
+
+        // Legacy traps without $call_site keep their existing format unchanged.
+        let ovf_legacy = table.to_diagnostic_multi(
+            &[&std_src, &caller],
+            Trap {
+                id: ovf_id,
+                call_site: TrapCallSite::Legacy(Some(legacy_site)),
+                operands: TrapOperands::None,
+            },
+        );
+        assert_eq!(ovf_legacy.spans.len(), 1);
     }
 }

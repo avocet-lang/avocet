@@ -1,0 +1,720 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 158 Stepping 13, GenuineIntel",
+  "runs": 15,
+  "build_runs": 9,
+  "builds": {
+    "check": {
+      "baseline": {
+        "median": 18.2283,
+        "min": 17.8929,
+        "max": 18.962
+      },
+      "candidate": {
+        "median": 19.369,
+        "min": 19.1015,
+        "max": 19.8261
+      },
+      "change_percent": 6.26,
+      "paired_change_percent": 6.21
+    },
+    "first_build/release": {
+      "baseline": {
+        "median": 477.4928,
+        "min": 470.6577,
+        "max": 552.4976
+      },
+      "candidate": {
+        "median": 469.2624,
+        "min": 463.1781,
+        "max": 474.5021
+      },
+      "change_percent": -1.72,
+      "paired_change_percent": -1.9
+    },
+    "rebuild/release": {
+      "baseline": {
+        "median": 402.7921,
+        "min": 397.2649,
+        "max": 408.8855
+      },
+      "candidate": {
+        "median": 396.4767,
+        "min": 390.1478,
+        "max": 425.1831
+      },
+      "change_percent": -1.57,
+      "paired_change_percent": -0.71
+    },
+    "first_build/debug": {
+      "baseline": {
+        "median": 270.6187,
+        "min": 266.8403,
+        "max": 273.8778
+      },
+      "candidate": {
+        "median": 269.1939,
+        "min": 267.3502,
+        "max": 273.8438
+      },
+      "change_percent": -0.53,
+      "paired_change_percent": -0.51
+    },
+    "rebuild/debug": {
+      "baseline": {
+        "median": 272.5022,
+        "min": 269.6574,
+        "max": 276.9337
+      },
+      "candidate": {
+        "median": 269.7944,
+        "min": 266.5516,
+        "max": 289.3468
+      },
+      "change_percent": -0.99,
+      "paired_change_percent": -0.99
+    }
+  },
+  "programs": {
+    "id_property/release": {
+      "backend": {
+        "baseline": "LLVM 1/1",
+        "candidate": "LLVM 1/1"
+      },
+      "output": "25100000000",
+      "time_ms": {
+        "baseline": {
+          "median": 52.3096,
+          "min": 51.8252,
+          "max": 54.3488
+        },
+        "candidate": {
+          "median": 52.1827,
+          "min": 51.9949,
+          "max": 52.5695
+        },
+        "change_percent": -0.24,
+        "paired_change_percent": -0.29
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4652,
+          "min": 4636,
+          "max": 4692
+        },
+        "candidate": {
+          "median": 4648,
+          "min": 4624,
+          "max": 4660
+        },
+        "change_percent": -0.09,
+        "paired_change_percent": -0.17
+      },
+      "size_bytes": {
+        "baseline": 529920,
+        "candidate": 529920,
+        "change_percent": 0.0
+      }
+    },
+    "id_property/debug": {
+      "backend": {
+        "baseline": "Cranelift",
+        "candidate": "Cranelift"
+      },
+      "output": "25100000000",
+      "time_ms": {
+        "baseline": {
+          "median": 483.3435,
+          "min": 476.2735,
+          "max": 506.7739
+        },
+        "candidate": {
+          "median": 483.9228,
+          "min": 480.5998,
+          "max": 499.8652
+        },
+        "change_percent": 0.12,
+        "paired_change_percent": -0.09
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4636,
+          "min": 4620,
+          "max": 4680
+        },
+        "candidate": {
+          "median": 4644,
+          "min": 4624,
+          "max": 4684
+        },
+        "change_percent": 0.17,
+        "paired_change_percent": 0.17
+      },
+      "size_bytes": {
+        "baseline": 531456,
+        "candidate": 531968,
+        "change_percent": 0.1
+      }
+    },
+    "json_decode/release": {
+      "backend": {
+        "baseline": "LLVM 1/1",
+        "candidate": "LLVM 1/1"
+      },
+      "output": "900000",
+      "time_ms": {
+        "baseline": {
+          "median": 114.5614,
+          "min": 114.1922,
+          "max": 117.1343
+        },
+        "candidate": {
+          "median": 112.7814,
+          "min": 111.9276,
+          "max": 113.7303
+        },
+        "change_percent": -1.55,
+        "paired_change_percent": -1.65
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4760,
+          "min": 4744,
+          "max": 4772
+        },
+        "candidate": {
+          "median": 4768,
+          "min": 4752,
+          "max": 4776
+        },
+        "change_percent": 0.17,
+        "paired_change_percent": 0.17
+      },
+      "size_bytes": {
+        "baseline": 767488,
+        "candidate": 763392,
+        "change_percent": -0.53
+      }
+    },
+    "json_decode/debug": {
+      "backend": {
+        "baseline": "Cranelift",
+        "candidate": "Cranelift"
+      },
+      "output": "900000",
+      "time_ms": {
+        "baseline": {
+          "median": 114.0209,
+          "min": 113.2093,
+          "max": 115.6472
+        },
+        "candidate": {
+          "median": 114.667,
+          "min": 113.4274,
+          "max": 116.2304
+        },
+        "change_percent": 0.57,
+        "paired_change_percent": 0.51
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4764,
+          "min": 4740,
+          "max": 4768
+        },
+        "candidate": {
+          "median": 4752,
+          "min": 4744,
+          "max": 4760
+        },
+        "change_percent": -0.25,
+        "paired_change_percent": -0.17
+      },
+      "size_bytes": {
+        "baseline": 768512,
+        "candidate": 764416,
+        "change_percent": -0.53
+      }
+    },
+    "json_encode/release": {
+      "backend": {
+        "baseline": "LLVM 1/1",
+        "candidate": "LLVM 1/1"
+      },
+      "output": "11488890",
+      "time_ms": {
+        "baseline": {
+          "median": 70.9405,
+          "min": 69.5521,
+          "max": 72.733
+        },
+        "candidate": {
+          "median": 70.2714,
+          "min": 70.0849,
+          "max": 71.6061
+        },
+        "change_percent": -0.94,
+        "paired_change_percent": -0.7
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4704,
+          "min": 4696,
+          "max": 4716
+        },
+        "candidate": {
+          "median": 4716,
+          "min": 4712,
+          "max": 4720
+        },
+        "change_percent": 0.26,
+        "paired_change_percent": 0.26
+      },
+      "size_bytes": {
+        "baseline": 661504,
+        "candidate": 660992,
+        "change_percent": -0.08
+      }
+    },
+    "json_encode/debug": {
+      "backend": {
+        "baseline": "Cranelift",
+        "candidate": "Cranelift"
+      },
+      "output": "11488890",
+      "time_ms": {
+        "baseline": {
+          "median": 69.6669,
+          "min": 68.9576,
+          "max": 70.368
+        },
+        "candidate": {
+          "median": 69.4143,
+          "min": 69.0324,
+          "max": 71.1273
+        },
+        "change_percent": -0.36,
+        "paired_change_percent": -0.27
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4716,
+          "min": 4708,
+          "max": 4720
+        },
+        "candidate": {
+          "median": 4712,
+          "min": 4708,
+          "max": 4720
+        },
+        "change_percent": -0.08,
+        "paired_change_percent": -0.08
+      },
+      "size_bytes": {
+        "baseline": 656896,
+        "candidate": 655360,
+        "change_percent": -0.23
+      }
+    },
+    "map_small/release": {
+      "backend": {
+        "baseline": "LLVM 1/1",
+        "candidate": "LLVM 1/1"
+      },
+      "output": "16000000",
+      "time_ms": {
+        "baseline": {
+          "median": 99.7861,
+          "min": 98.7952,
+          "max": 101.7479
+        },
+        "candidate": {
+          "median": 99.7394,
+          "min": 98.9647,
+          "max": 101.2716
+        },
+        "change_percent": -0.05,
+        "paired_change_percent": -0.01
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4620,
+          "min": 4600,
+          "max": 4628
+        },
+        "candidate": {
+          "median": 4624,
+          "min": 4620,
+          "max": 4632
+        },
+        "change_percent": 0.09,
+        "paired_change_percent": 0.09
+      },
+      "size_bytes": {
+        "baseline": 500224,
+        "candidate": 515584,
+        "change_percent": 3.07
+      }
+    },
+    "map_small/debug": {
+      "backend": {
+        "baseline": "Cranelift",
+        "candidate": "Cranelift"
+      },
+      "output": "16000000",
+      "time_ms": {
+        "baseline": {
+          "median": 101.6585,
+          "min": 100.1386,
+          "max": 120.6695
+        },
+        "candidate": {
+          "median": 102.4635,
+          "min": 101.224,
+          "max": 112.2953
+        },
+        "change_percent": 0.79,
+        "paired_change_percent": 0.0
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4620,
+          "min": 4616,
+          "max": 4636
+        },
+        "candidate": {
+          "median": 4628,
+          "min": 4620,
+          "max": 4636
+        },
+        "change_percent": 0.17,
+        "paired_change_percent": 0.17
+      },
+      "size_bytes": {
+        "baseline": 511488,
+        "candidate": 512512,
+        "change_percent": 0.2
+      }
+    },
+    "read_text/release": {
+      "backend": {
+        "baseline": "LLVM 1/1",
+        "candidate": "LLVM 1/1"
+      },
+      "output": "4915200",
+      "time_ms": {
+        "baseline": {
+          "median": 102.0281,
+          "min": 100.8769,
+          "max": 135.8208
+        },
+        "candidate": {
+          "median": 101.9884,
+          "min": 100.3863,
+          "max": 108.8356
+        },
+        "change_percent": -0.04,
+        "paired_change_percent": -0.14
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4656,
+          "min": 4648,
+          "max": 4660
+        },
+        "candidate": {
+          "median": 4656,
+          "min": 4652,
+          "max": 4664
+        },
+        "change_percent": 0.0,
+        "paired_change_percent": 0.09
+      },
+      "size_bytes": {
+        "baseline": 526848,
+        "candidate": 527360,
+        "change_percent": 0.1
+      }
+    },
+    "read_text/debug": {
+      "backend": {
+        "baseline": "Cranelift",
+        "candidate": "Cranelift"
+      },
+      "output": "4915200",
+      "time_ms": {
+        "baseline": {
+          "median": 100.8608,
+          "min": 99.9382,
+          "max": 108.775
+        },
+        "candidate": {
+          "median": 101.8385,
+          "min": 100.0079,
+          "max": 117.6533
+        },
+        "change_percent": 0.97,
+        "paired_change_percent": 1.08
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4660,
+          "min": 4652,
+          "max": 4664
+        },
+        "candidate": {
+          "median": 4660,
+          "min": 4656,
+          "max": 4672
+        },
+        "change_percent": 0.0,
+        "paired_change_percent": 0.0
+      },
+      "size_bytes": {
+        "baseline": 527872,
+        "candidate": 528384,
+        "change_percent": 0.1
+      }
+    },
+    "url_parse/release": {
+      "backend": {
+        "baseline": "LLVM 1/1",
+        "candidate": "LLVM 1/1"
+      },
+      "output": "645160000",
+      "time_ms": {
+        "baseline": {
+          "median": 128.2432,
+          "min": 127.3085,
+          "max": 129.2657
+        },
+        "candidate": {
+          "median": 128.2714,
+          "min": 127.0268,
+          "max": 130.3694
+        },
+        "change_percent": 0.02,
+        "paired_change_percent": 0.18
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4708,
+          "min": 4704,
+          "max": 4716
+        },
+        "candidate": {
+          "median": 4708,
+          "min": 4700,
+          "max": 4716
+        },
+        "change_percent": 0.0,
+        "paired_change_percent": 0.0
+      },
+      "size_bytes": {
+        "baseline": 759808,
+        "candidate": 759808,
+        "change_percent": 0.0
+      }
+    },
+    "url_parse/debug": {
+      "backend": {
+        "baseline": "Cranelift",
+        "candidate": "Cranelift"
+      },
+      "output": "645160000",
+      "time_ms": {
+        "baseline": {
+          "median": 132.5028,
+          "min": 131.8962,
+          "max": 134.3274
+        },
+        "candidate": {
+          "median": 133.0078,
+          "min": 131.8489,
+          "max": 135.2079
+        },
+        "change_percent": 0.38,
+        "paired_change_percent": -0.18
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4696,
+          "min": 4692,
+          "max": 4704
+        },
+        "candidate": {
+          "median": 4696,
+          "min": 4688,
+          "max": 4704
+        },
+        "change_percent": 0.0,
+        "paired_change_percent": 0.0
+      },
+      "size_bytes": {
+        "baseline": 761344,
+        "candidate": 761344,
+        "change_percent": 0.0
+      }
+    },
+    "zip_map_large/release": {
+      "backend": {
+        "baseline": "LLVM 1/1",
+        "candidate": "LLVM 1/1"
+      },
+      "output": "149999850",
+      "time_ms": {
+        "baseline": {
+          "median": 225.4009,
+          "min": 215.2658,
+          "max": 254.6486
+        },
+        "candidate": {
+          "median": 224.8466,
+          "min": 214.4198,
+          "max": 236.3389
+        },
+        "change_percent": -0.25,
+        "paired_change_percent": -0.87
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 20612,
+          "min": 20588,
+          "max": 20764
+        },
+        "candidate": {
+          "median": 20644,
+          "min": 20596,
+          "max": 20788
+        },
+        "change_percent": 0.16,
+        "paired_change_percent": 0.12
+      },
+      "size_bytes": {
+        "baseline": 502272,
+        "candidate": 516608,
+        "change_percent": 2.85
+      }
+    },
+    "zip_map_large/debug": {
+      "backend": {
+        "baseline": "Cranelift",
+        "candidate": "Cranelift"
+      },
+      "output": "149999850",
+      "time_ms": {
+        "baseline": {
+          "median": 221.5282,
+          "min": 214.1526,
+          "max": 232.98
+        },
+        "candidate": {
+          "median": 222.492,
+          "min": 213.6978,
+          "max": 229.6057
+        },
+        "change_percent": 0.44,
+        "paired_change_percent": 0.05
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 20732,
+          "min": 20580,
+          "max": 20772
+        },
+        "candidate": {
+          "median": 20620,
+          "min": 20596,
+          "max": 20652
+        },
+        "change_percent": -0.54,
+        "paired_change_percent": -0.58
+      },
+      "size_bytes": {
+        "baseline": 516096,
+        "candidate": 516608,
+        "change_percent": 0.1
+      }
+    },
+    "zip_map_small/release": {
+      "backend": {
+        "baseline": "LLVM 1/1",
+        "candidate": "LLVM 1/1"
+      },
+      "output": "24000000",
+      "time_ms": {
+        "baseline": {
+          "median": 100.1174,
+          "min": 99.3251,
+          "max": 102.1238
+        },
+        "candidate": {
+          "median": 100.2637,
+          "min": 99.5637,
+          "max": 101.3424
+        },
+        "change_percent": 0.15,
+        "paired_change_percent": 0.04
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4624,
+          "min": 4616,
+          "max": 4632
+        },
+        "candidate": {
+          "median": 4624,
+          "min": 4616,
+          "max": 4628
+        },
+        "change_percent": 0.0,
+        "paired_change_percent": 0.0
+      },
+      "size_bytes": {
+        "baseline": 500224,
+        "candidate": 515584,
+        "change_percent": 3.07
+      }
+    },
+    "zip_map_small/debug": {
+      "backend": {
+        "baseline": "Cranelift",
+        "candidate": "Cranelift"
+      },
+      "output": "24000000",
+      "time_ms": {
+        "baseline": {
+          "median": 101.7298,
+          "min": 100.6877,
+          "max": 103.5986
+        },
+        "candidate": {
+          "median": 101.6302,
+          "min": 100.8794,
+          "max": 103.261
+        },
+        "change_percent": -0.1,
+        "paired_change_percent": 0.13
+      },
+      "peak_memory_kib": {
+        "baseline": {
+          "median": 4620,
+          "min": 4604,
+          "max": 4624
+        },
+        "candidate": {
+          "median": 4624,
+          "min": 4616,
+          "max": 4632
+        },
+        "change_percent": 0.09,
+        "paired_change_percent": 0.09
+      },
+      "size_bytes": {
+        "baseline": 511488,
+        "candidate": 512512,
+        "change_percent": 0.2
+      }
+    }
+  }
+}

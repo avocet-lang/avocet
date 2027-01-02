@@ -3,6 +3,7 @@
 
 pub mod aliasing;
 pub mod async_lower;
+pub mod call_site;
 pub mod capture_table;
 pub mod cfg;
 mod cfg_builder;
@@ -116,6 +117,7 @@ pub fn lower_and_check(source: &SourceFile, hir: &HirProgram) -> MirResult {
         false,
         &CrossModuleGenerics::default(),
         &ImportedKernelFns::new(),
+        false,
     )
     .result
 }
@@ -134,6 +136,7 @@ fn lower_with_imports(
     for_codegen: bool,
     generics: &CrossModuleGenerics,
     imported_kernels: &ImportedKernelFns,
+    wasm: bool,
 ) -> LoweredMir {
     // Instances of this module's generics may use other modules' types.
     let with_foreign;
@@ -188,8 +191,12 @@ fn lower_with_imports(
     }
     // Expand non-recursive pure scalar user function calls inside `std.par` kernels in common
     // MIR so both native backends lower the exact same scalar kernel body.
-    let kernel_expansion =
-        par_kernel::expand_par_kernels(&mut program, imported_kernels, &e5010_kernels);
+    let kernel_expansion = par_kernel::expand_par_kernels_for_target(
+        &mut program,
+        imported_kernels,
+        &e5010_kernels,
+        wasm,
+    );
     // Every plan is concrete now: generate the equality function of each compared type before
     // ownership analysis infers their borrowed parameters (DESIGN-FE-003).
     value_eq_glue::run_value_eq_glue_pass(source, &mut program);
@@ -204,10 +211,23 @@ fn lower_with_imports(
     if (!requests.is_empty() || kernel_expansion.changed) && !for_codegen {
         rebuild_cfgs(source, &mut program, false);
     }
+    let call_site_imports = imported_modes
+        .keys()
+        .filter_map(|name| {
+            name.strip_prefix(call_site::IMPORT_PREFIX)
+                .map(str::to_owned)
+        })
+        .collect();
     if for_codegen {
-        task_outline::outline_tasks(&mut program);
+        let value_targets = if generics.module.starts_with("std.") {
+            call_site::required_functions(&program, &call_site_imports)
+        } else {
+            Default::default()
+        };
+        task_outline::outline_tasks(&mut program, &value_targets);
         rebuild_cfgs(source, &mut program, true);
     }
+    call_site::propagate(&mut program, &generics.module, &call_site_imports);
     perceus::run_perceus_with_imports(&mut program, imported_modes);
     program.owned_imports = imported_modes
         .iter()
@@ -310,6 +330,19 @@ pub fn lower_and_check_for_codegen(source: &SourceFile, hir: &HirProgram) -> Mir
     lower_module_for_codegen(source, hir, &std::collections::HashMap::new())
 }
 
+/// Lowers and checks a single module for the WASM target.
+pub fn lower_and_check_for_wasm(source: &SourceFile, hir: &HirProgram) -> MirResult {
+    lower_module_with_generics_and_kernels_for_target(
+        source,
+        hir,
+        &ImportedModes::new(),
+        &CrossModuleGenerics::default(),
+        &ImportedKernelFns::new(),
+        true,
+    )
+    .0
+}
+
 /// Lowers a module after its dependencies have inferred the argument modes of their exports.
 pub fn lower_module_for_codegen(
     source: &SourceFile,
@@ -363,6 +396,25 @@ pub fn lower_module_with_generics_and_kernels(
     generics: &CrossModuleGenerics,
     imported_kernels: &ImportedKernelFns,
 ) -> (MirResult, Vec<GenericInstance>) {
+    lower_module_with_generics_and_kernels_for_target(
+        source,
+        hir,
+        imported_modes,
+        generics,
+        imported_kernels,
+        false,
+    )
+}
+
+/// Lowers a module for native or WASM code generation.
+pub fn lower_module_with_generics_and_kernels_for_target(
+    source: &SourceFile,
+    hir: &HirProgram,
+    imported_modes: &ImportedModes,
+    generics: &CrossModuleGenerics,
+    imported_kernels: &ImportedKernelFns,
+    wasm: bool,
+) -> (MirResult, Vec<GenericInstance>) {
     let mut lowered = lower_with_imports(
         source,
         hir,
@@ -370,6 +422,7 @@ pub fn lower_module_with_generics_and_kernels(
         true,
         generics,
         imported_kernels,
+        wasm,
     );
     codegen_support::run_codegen_support_pass_with_kernels(
         source,

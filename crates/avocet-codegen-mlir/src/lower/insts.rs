@@ -99,13 +99,18 @@ impl FnLowerer<'_> {
                 condition,
                 operand,
                 target,
+                site,
+                span,
                 ..
             } => {
+                let pos = cfg.source.site(site.unwrap_or(*span));
+                let pos = (pos.0 != 0).then_some(pos);
                 self.lower_contract_check(
                     kind,
                     condition,
                     operand.as_ref(),
                     target.as_deref(),
+                    pos,
                     ops,
                 );
             }

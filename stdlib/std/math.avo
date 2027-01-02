@@ -1,0 +1,3 @@
+/// Returns the IEEE 754 square root of an `f32` or `f64`; a negative input gives NaN.
+/// `x.sqrt()` is the same operation.
+pub extern fn sqrt<T>(x: T) -> T

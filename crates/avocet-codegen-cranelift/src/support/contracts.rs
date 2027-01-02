@@ -19,6 +19,9 @@ use crate::checked_ops::emit_native_check;
 use crate::meta::ProgramMeta;
 use crate::runtime::TrapTable;
 use crate::runtime_abi::RtFuncs;
+use crate::support::trap_sites::{
+    JitCallSiteSource, attach_aot_call_site_traps, attach_jit_call_site_traps,
+};
 use crate::value_ops::{clif_val_ty, zero_value};
 
 /// Registers the trap of `clause`, a `requires` or `ensures` of `f`, and returns the operand to
@@ -33,7 +36,17 @@ pub(crate) fn register_clause_trap(
     sig.name = avocet_mir::source_method_name(&f.sig.name).to_string();
     let symbol = sig.to_context_symbol();
     let (name, text) = (sig.name, clause.raw_text.clone());
+    let linked = avocet_hir::linked_function(&f.sig.name).is_some();
     let id = match clause.kind {
+        // The function was generated for a call of a built-in one and has the location of it.
+        ContractKind::Requires if linked => {
+            let condition = text.trim_start_matches("requires").trim().to_string();
+            traps.register_builtin_precondition(name, condition, f.sig.span)
+        }
+        ContractKind::Ensures if linked => {
+            let condition = text.trim_start_matches("ensures").trim().to_string();
+            traps.register_builtin_postcondition(name, condition, f.sig.span)
+        }
         ContractKind::Requires => traps.register_precondition(name, text, clause, symbol),
         ContractKind::Ensures => {
             traps.register_postcondition(name, text, clause, f.sig.span, symbol)
@@ -130,6 +143,7 @@ pub(crate) fn compile_requires_wrapper<M: Module>(
         .zip(&values)
         .map(|(p, value)| (p.local_id, (p, *value)))
         .collect();
+    let call_site_param = f.sig.params.iter().position(|p| p.name == "$call_site");
     for (callee, args, trap) in checks {
         let mut clause_args = Vec::new();
         for arg in args {
@@ -145,7 +159,7 @@ pub(crate) fn compile_requires_wrapper<M: Module>(
             });
         }
         // A violation names the call of `f`, not one that the clause makes.
-        let caller_site = (!is_aot).then(|| {
+        let caller_site = (!is_aot && call_site_param.is_none()).then(|| {
             let none = builder.ins().iconst(types::I64, -1);
             let previous = builder.ins().call(rt.set_cs, &[none]);
             builder.inst_results(previous)[0]
@@ -154,6 +168,8 @@ pub(crate) fn compile_requires_wrapper<M: Module>(
         let holds = builder.inst_results(call)[0];
         if let Some(site) = caller_site {
             builder.ins().call(rt.set_cs, &[site]);
+        }
+        if !is_aot {
             let call = builder.ins().call(rt.has_trap, &[]);
             let trapped = builder.inst_results(call)[0];
             let (stop, resume) = (builder.create_block(), builder.create_block());
@@ -171,6 +187,25 @@ pub(crate) fn compile_requires_wrapper<M: Module>(
     builder.ins().return_(&[result]);
     builder.seal_all_blocks();
     builder.finalize();
+
+    if is_aot {
+        attach_aot_call_site_traps(
+            module,
+            &mut ctx.func,
+            call_site_param.map(JitCallSiteSource::Param),
+            rt_funcs,
+            traps,
+            &f.cfg.source,
+            ptr_ty,
+        )?;
+    } else {
+        attach_jit_call_site_traps(
+            module,
+            &mut ctx.func,
+            call_site_param.map(JitCallSiteSource::Param),
+            rt_funcs,
+        )?;
+    }
 
     module.define_function(func_id, ctx).map_err(|e| {
         format!(

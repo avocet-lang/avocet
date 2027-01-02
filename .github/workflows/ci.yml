@@ -81,6 +81,11 @@ jobs:
         if: runner.os == 'Linux' && matrix.part == 1
         run: node tools/vscode-avocet/test/mcp-config.test.js
 
+      # Every library declaration has an implementation with the same ABI and field layout.
+      - name: Check the standard library declarations
+        if: matrix.part == 1
+        run: cargo xtask std check && cargo xtask std verify-bindings
+
       - name: Run Clippy
         if: matrix.part == 1
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings

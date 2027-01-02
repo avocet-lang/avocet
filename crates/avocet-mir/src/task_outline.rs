@@ -9,7 +9,10 @@ use crate::{
     MirStringPart,
 };
 
-pub(crate) fn outline_tasks(program: &mut MirProgram) -> bool {
+pub(crate) fn outline_tasks(
+    program: &mut MirProgram,
+    call_site_targets: &BTreeSet<String>,
+) -> bool {
     let mut outliner = Outliner {
         first: program.functions.len(),
         outlined: Vec::new(),
@@ -18,6 +21,12 @@ pub(crate) fn outline_tasks(program: &mut MirProgram) -> bool {
             .iter()
             .filter(|f| !f.sig.is_async && f.sig.generic_params.is_empty())
             .map(|f| (f.sig.id, f.sig.name.clone()))
+            .collect(),
+        call_site_targets: program
+            .functions
+            .iter()
+            .filter(|f| call_site_targets.contains(&f.cfg.name))
+            .map(|f| f.sig.id)
             .collect(),
     };
     for f in program
@@ -82,6 +91,7 @@ struct Outliner {
     first: usize,
     outlined: Vec<MirFn>,
     value_targets: std::collections::HashMap<FnId, String>,
+    call_site_targets: HashSet<FnId>,
 }
 
 impl Outliner {
@@ -239,10 +249,21 @@ impl Outliner {
                 };
             }
             MirExprKind::FnRef(id) if self.value_targets.contains_key(id) => {
+                let target = if self.call_site_targets.contains(id) {
+                    self.outline_forwarder(
+                        MirCallee::Function(*id),
+                        &expr.ty,
+                        expr.span,
+                        locals,
+                        cfg,
+                    )
+                } else {
+                    self.value_targets[id].clone()
+                };
                 expr.kind = MirExprKind::Call {
                     callee: MirCallee::ImportedFunction {
                         module: "value".into(),
-                        name: format!("__closure${}", self.value_targets[id]),
+                        name: format!("__closure${target}"),
                     },
                     args: Vec::new(),
                 };

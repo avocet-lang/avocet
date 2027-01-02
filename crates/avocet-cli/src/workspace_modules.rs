@@ -18,8 +18,8 @@ pub(crate) struct WorkspaceModule<'a> {
 impl WorkspaceModule<'_> {
     pub fn lower(&self, exports: &mut HashMap<String, ModuleExport>) -> HirResult {
         let mut registry = ModuleRegistry::new();
-        registry.c_include_dirs = crate::ffi_include_dirs();
-        registry.c_target = crate::c_target_triple();
+        registry.c_include_dirs = super::ffi_include_dirs();
+        registry.c_target = super::c_target_triple();
         let mut pending = Vec::new();
         for (written, resolved) in &self.imports {
             match resolved {

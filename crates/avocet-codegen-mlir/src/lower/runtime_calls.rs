@@ -330,108 +330,61 @@ impl FnLowerer<'_> {
             ));
         }
 
-        // 2. `std.time.*` constructors, clock, and sleep (matching `jit_sys`).
-        if let Some(op) = callee.strip_prefix("std.time.") {
-            if args.iter().any(|a| a.pass_by_mut) {
-                return None;
-            }
-            match (op, args) {
-                ("now", []) => {
-                    return Some(self.emit_rt_call_op(
-                        "avocet_time_now_ns",
-                        Vec::new(),
-                        Some(MlirType::I64),
-                        false,
-                        ops,
-                    ));
-                }
-                ("unix_ms", []) => {
-                    return Some(self.emit_rt_call_op(
-                        "avocet_time_unix_ms",
-                        Vec::new(),
-                        Some(MlirType::I64),
-                        false,
-                        ops,
-                    ));
-                }
-                ("sleep", [dur]) => {
-                    let d = self.lower_operand(&dur.operand, ops);
-                    return Some(self.emit_rt_call_op(
-                        "avocet_time_sleep_ns",
-                        vec![d],
-                        None,
-                        false,
-                        ops,
-                    ));
-                }
-                ("secs_f64", [f]) => {
-                    let (v, ty) = self.lower_operand(&f.operand, ops);
-                    let v = self.coerce_type(v, &ty, &MlirType::F64, ops);
-                    let scale = self.fresh_val();
-                    ops.push(MlirOp::ConstFloat {
-                        result: scale.clone(),
-                        raw: "1000000000.0".to_string(),
-                        ty: MlirType::F64,
-                    });
-                    let ns = self.fresh_val();
-                    ops.push(MlirOp::ArithFloatBin {
-                        result: ns.clone(),
-                        op: ArithFloatBinOp::MulF,
-                        lhs: v,
-                        rhs: scale,
-                        ty: MlirType::F64,
-                    });
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.numeric_convert".to_string(),
-                        result: Some((res.clone(), MlirType::I64)),
-                        operands: vec![(ns, MlirType::F64)],
-                        attrs: vec![
-                            ("target".into(), MlirAttr::Type(MlirType::I64)),
-                            ("saturating".into(), MlirAttr::Bool(true)),
-                        ],
-                    });
-                    return Some((res, MlirType::I64));
-                }
-                _ => {}
-            }
+        // 2. `std.time.secs_f64`. The other constructors are integer arithmetic in MIR.
+        if callee == "std.time.secs_f64"
+            && let [f] = args
+            && !f.pass_by_mut
+        {
+            let (v, ty) = self.lower_operand(&f.operand, ops);
+            let v = self.coerce_type(v, &ty, &MlirType::F64, ops);
+            let scale = self.fresh_val();
+            ops.push(MlirOp::ConstFloat {
+                result: scale.clone(),
+                raw: "1000000000.0".to_string(),
+                ty: MlirType::F64,
+            });
+            let ns = self.fresh_val();
+            ops.push(MlirOp::ArithFloatBin {
+                result: ns.clone(),
+                op: ArithFloatBinOp::MulF,
+                lhs: v,
+                rhs: scale,
+                ty: MlirType::F64,
+            });
+            let res = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.numeric_convert".to_string(),
+                result: Some((res.clone(), MlirType::I64)),
+                operands: vec![(ns, MlirType::F64)],
+                attrs: vec![
+                    ("target".into(), MlirAttr::Type(MlirType::I64)),
+                    ("saturating".into(), MlirAttr::Bool(true)),
+                ],
+            });
+            return Some((res, MlirType::I64));
         }
 
-        // 3. Synchronous `std.*` runtime module calls backed by `avocet_rt::CORE_FNS`.
-        for (module, prefix) in [
-            ("std.fs.", "avocet_fs_"),
-            ("std.url.", "avocet_url_"),
-            ("std.mime.", "avocet_mime_"),
-            ("std.path.", "avocet_path_"),
-            ("std.env.", "avocet_env_"),
-            ("std.io.", "avocet_io_"),
-            ("std.process.", "avocet_process_"),
-            ("std.net.", "avocet_net_"),
-            ("std.http.", "avocet_http_"),
-            ("std.db.", "avocet_db_"),
-            ("std.tensor.", "avocet_tensor_"),
-        ] {
-            if let Some(name) = callee.strip_prefix(module)
-                && !args.iter().any(|a| a.pass_by_mut)
-                && let Some(idx) = avocet_rt::core_fn_index(&format!("{prefix}{name}"))
-            {
-                let desc = &avocet_rt::CORE_FNS[idx];
-                if args.len() != desc.params.len() {
-                    return None;
-                }
-                let lowered: Vec<(MlirValue, MlirType)> = args
-                    .iter()
-                    .map(|a| self.lower_operand(&a.operand, ops))
-                    .collect();
-                let ret_ty = desc.ret.map(|abi| {
-                    expected_ty.cloned().unwrap_or(match abi {
-                        avocet_rt::CoreAbi::I64 => MlirType::I64,
-                        avocet_rt::CoreAbi::I32 => MlirType::I32,
-                        avocet_rt::CoreAbi::F64 => MlirType::F64,
-                    })
-                });
-                return Some(self.emit_rt_call_op(desc.name, lowered, ret_ty, false, ops));
+        // 3. Standard library functions backed by `avocet_rt::CORE_FNS`.
+        if let Some(symbol) = avocet_hir::stdlib::bindings::runtime_symbol(callee)
+            && !args.iter().any(|a| a.pass_by_mut)
+            && let Some(idx) = avocet_rt::core_fn_index(symbol)
+        {
+            let desc = &avocet_rt::CORE_FNS[idx];
+            if args.len() != desc.params.len() {
+                return None;
             }
+            let lowered: Vec<(MlirValue, MlirType)> = args
+                .iter()
+                .map(|a| self.lower_operand(&a.operand, ops))
+                .collect();
+            let ret_ty = desc.ret.map(|abi| {
+                expected_ty.cloned().unwrap_or(match abi {
+                    avocet_rt::CoreAbi::I64 => MlirType::I64,
+                    avocet_rt::CoreAbi::I32 => MlirType::I32,
+                    avocet_rt::CoreAbi::F64 => MlirType::F64,
+                })
+            });
+            return Some(self.emit_rt_call_op(desc.name, lowered, ret_ty, false, ops));
         }
 
         // 4. Built-in methods on locals, temps, and projected places:

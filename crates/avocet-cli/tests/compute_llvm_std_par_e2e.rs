@@ -239,7 +239,7 @@ fn assert_parallel_ir(ir: &str) {
 
 #[cfg(feature = "mlir")]
 #[test]
-fn std_par_wasm_rejection() {
+fn std_par_wasm_runs_common_loops() {
     let scratch = Scratch::new("wasm");
     let src = scratch.0.join("parallel.avo");
     let wasm = scratch.0.join("parallel.wasm");
@@ -262,22 +262,30 @@ pub fn main() { println(reduced(zipped(mapped([1, 2])))) }
             invocation.arg("-o").arg(&wasm);
         }
         let output = invocation.output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
-        let report = format!(
-            "{}{}",
-            stdout(&output),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            report.contains("E4017")
-                && report.contains("avocet.closure")
-                && ["mapped", "zipped", "reduced"]
-                    .iter()
-                    .all(|name| report.contains(name)),
-            "{command}: {report}"
-        );
+        assert!(output.status.success(), "{command}: {output:?}");
     }
-    assert!(!wasm.exists());
+    let available = Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    assert!(
+        available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+        "Wasmtime CLI is required"
+    );
+    if available {
+        let component = scratch.0.join("parallel.component.wasm");
+        let output = Command::new("wasmtime")
+            .args(["run", "-C", "cache=n"])
+            .arg(if component.exists() {
+                &component
+            } else {
+                &wasm
+            })
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(stdout(&output), "10\n");
+    }
 }
 
 #[test]

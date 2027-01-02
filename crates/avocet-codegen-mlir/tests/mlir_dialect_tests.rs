@@ -357,6 +357,7 @@ fn verifier_catches_ssa_dominance_and_type_violations() {
                     cond: MlirValue("arg0".to_string()),
                     contract_kind: "requires".to_string(),
                     expr_text: "arg0".to_string(),
+                    site: None,
                 }],
                 terminator: MlirTerminator::Return { value: None },
             }],

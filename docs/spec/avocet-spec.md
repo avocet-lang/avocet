@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.23
+spec_version: 0.4.24
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -47,7 +47,7 @@ Avocet is a statically typed, natively compiled, heterogeneous language (CPU, WA
 | Imports & Privacy | `use std.http` / `use std.json as j` | Cross-module access requires `pub` (`E4011`). When the CLI takes a `.avo` path directly, `use geo.shapes` resolves to `geo/shapes.avo` relative to the entry file's directory. The current manifest build resolves `use geo` to the dependency package's entry module. Qualify imported types with the module name or alias (`sh.Box`, `sh.Shape.Dot(p)`). An unresolved `use` normally reports `E4002`. For Git lock and cache diagnostics in LSP and MCP, see the [package guide](../guides/avocet-pkg.md#잠금-파일이-바뀌는-시점). |
 | Build & Run | `avocet build [--release] [--allow-cranelift-fallback]` / `avocet run [--release] [--allow-cranelift-fallback] [-- ARGS]` | Debug uses Cranelift AOT. Host native executable Release compiles every function with MLIR and LLVM `-O3` (including `async` coroutines and `task.scope`), reporting `llvm-modules=i/m` and `llvm-fns=k/n`; if no LLVM compiler is found or any function cannot lower to LLVM, Release fails closed (exit code 2) with diagnostics and install/config guidance. Passing `--allow-cranelift-fallback` opts into the warning-based mixed LLVM/Cranelift or full Cranelift fallback (in workspaces, each module gets its own LLVM object and unlowered functions are reported as `module.function`). Non-host `--target`, `--emit-obj`, and `--fat`/`--strict-gpu` keep their Cranelift paths. |
 | Entry Point | `pub fn main()` / `pub fn main() -> i32` | No parameters: read arguments with `std.env.args()`. The returned `i32` is the exit status; `std.process.exit(code)` ends the process early. `main` can be `async`; any other parameter, type parameter or return type is `E4001` |
-| API Signature | `pub extern fn read_text(path: str) -> Result<str, str>` | Top-level metadata declaration. `avocet doc` includes declarations marked `pub` |
+| API Signature | `pub extern fn read_text(path: str) -> Result<str, str>` | Top-level metadata declaration. `avocet doc` includes declarations marked `pub`. [Declarations of the standard library](#external-function-declarations) are linked to a built-in implementation |
 | Packages | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | Local path and Git dependencies, multi-package workspaces, and native C library settings |
 | Canonical Format | `avocet fmt <paths> [--check]` | Idempotent One-Obvious-Way AST formatter. Preserves one blank line between sibling statements, fields, and variants as a visual separator; collapses runs of blank lines to one. Puts one blank line between top-level declarations, except that consecutive `use` or consecutive `const` declarations get one only where the source has one. Blank lines before and after comments are also kept as one, but those right after an opening delimiter, right before a closing one, and between a documentation comment and its declaration are removed. Files whose line endings are all CRLF keep CRLF. When a comment that ends or occupies a line sits between delimited items, each item gets its own line and the comment stays beside it. When a line exceeds 100 characters, not counting a trailing comment, its delimited lists are split from the outside in, with one item per line and a trailing comma. If the only argument ends with a list, as in `Ok(Report { ... })`, the inner list is split. Operator expressions and strings are not split |
 
@@ -57,7 +57,7 @@ Avocet is a statically typed, natively compiled, heterogeneous language (CPU, WA
 
 `Avocet.lock` is a deterministic generated lockfile for the resolved graph; each package entry records its name, version, source, release tag and commit of a Git package, checksum, and dependencies. `avocet pkg lock` refreshes it.
 
-`[package]` requires `name`; `version` defaults to `"0.1.0"`, `edition` to `"2026"`, `entry` to `src/main.avo` or `src/lib.avo` when the former is absent, and `exports` to `[]`. The package name becomes its module name with hyphens changed to underscores. `entry` and exported submodule paths are resolved from the manifest and entry directories respectively. `[workspace].members` defaults to `[]`; each member has its own package manifest. `default-member` (also `default_member`) selects the member for `build` and `run` when `--package` is omitted. A root manifest containing both tables is itself a workspace member. `check` and `test` cover every member; dependencies are resolved but are not workspace members.
+`[package]` requires `name`, which cannot be `std` or start with `std.`; `version` defaults to `"0.1.0"`, `edition` to `"2026"`, `entry` to `src/main.avo` or `src/lib.avo` when the former is absent, and `exports` to `[]`. The package name becomes its module name with hyphens changed to underscores. `entry` and exported submodule paths are resolved from the manifest and entry directories respectively. `[workspace].members` defaults to `[]`; each member has its own package manifest. `default-member` (also `default_member`) selects the member for `build` and `run` when `--package` is omitted. A root manifest containing both tables is itself a workspace member. `check` and `test` cover every member; dependencies are resolved but are not workspace members.
 
 Each `[dependencies]` value is a version string or a table containing `path`, or `git` and optionally `tag`; the same fields may be written in `[dependencies.name]`. A dependency must specify `path` or `git`, and its manifest package name must match the dependency key. A Git dependency is the commit of a release tag, `MAJOR.MINOR.PATCH` with an optional leading `v` and pre-release suffix. Without `tag`, the highest stable release tag is selected when the dependency is first locked; `branch` and `rev` are errors. Registry-only version dependencies are rejected until a registry is enabled. Dependency paths are relative to the declaring manifest. In a non-member dependency, native include, library and runtime paths must remain inside that package after resolution. Workspace members may use paths outside their package.
 
@@ -168,7 +168,20 @@ pub extern async fn get_json<T: Deserialize>(url: str) -> Result<T, str>
 pub extern fn sleep(d: Duration)
 ```
 
-`avocet doc` includes public signatures and their contract text. The compiler treats these declarations as metadata, with no callable symbol or runtime contract check. Import a standard-library module such as `use std.fs` to call its built-in API. Import C and Python functions with `use c` and `use py`. [Zero-Cost C & Python FFI](#7-zero-cost-c--python-ffi)
+`avocet doc` includes public signatures and their contract text. In a program these declarations are metadata, with no callable symbol or runtime contract check. Import a standard-library module such as `use std.fs` to call its built-in API. Import C and Python functions with `use c` and `use py`. [Zero-Cost C & Python FFI](#7-zero-cost-c--python-ffi)
+
+In the sources of the standard library, the same declarations are linked to implementations in the toolchain. `use std.*` always resolves to the sources built into the toolchain; a `std/` folder or a package of the program cannot replace them. A function or type that a `std` module does not declare `pub` does not exist (`E4002`). The `requires` and `ensures` of a linked function are checked by the rules of any function (`E3012`, `E3013`), and a violation points at the call in the program. An async function checks `requires` when it first runs and `ensures` when it completes normally.
+
+An `extern struct` is a type whose layout the toolchain defines. Only the standard library can declare one (`E4036`).
+
+```text
+pub extern struct Id<T> {
+    pub index: u32
+    pub generation: u32
+}
+```
+
+Only functions and methods of the standard library create its values. Its fields are read-only properties: a literal, an assignment to a field, and a struct pattern that takes the value apart are `E4037`. These types are `Pool` and `Id` of `std.arena`, `Duration` and `Instant` of `std.time`, the handles of `std.net`, `std.http` and `std.db`, and `std.tensor.Tensor`. `std.url.Url`, `std.io.IoError`, `std.json.JsonError` and `std.process.ProcessOutput` are ordinary `pub struct` types.
 
 ### Data Definitions & Control Flow
 
@@ -294,7 +307,7 @@ The native codec supports unit as `null`, booleans, strings, integers through `i
 
 Record fields encode in declaration order, and map keys encode in bytewise order. Decode requires every record field, including fields with declaration defaults, and rejects unknown or duplicate fields, duplicate map keys, malformed input, and out-of-range numbers. `JsonError` exposes `msg: str`, `line: i64`, and `column: i64` from the parser. Non-finite float values encode as `null`. Decoded records run their construction invariants before returning, and a failed invariant raises the usual `E3014` contract trap.
 
-Core WebAssembly sends `print` and `println` output to WASI Preview 1 `fd_write`. The WASI Preview 2 component adapts that output to the Preview 2 stdout stream and exposes public functions through the canonical ABI. Both functions support strings, integers other than `u64`, and booleans on WebAssembly. The guest uses growable linear memory for lists, strings, enum payloads, pools, and maps, and frees an object for reuse when its last reference goes away. Floating-point and `u64` output, explicit interpolation formats, and WASM `std.par` kernels remain future work.
+Core WebAssembly sends `print` and `println` output to WASI Preview 1 `fd_write`. The WASI Preview 2 component adapts that output to the Preview 2 stdout stream and exposes public functions through the canonical ABI. Both functions support strings, integers other than `u64`, and booleans on WebAssembly. The guest uses growable linear memory for lists, strings, enum payloads, pools, and maps, and frees an object for reuse when its last reference goes away. WASM executes `std.par` operations as ordinary loops. Floating-point and `u64` output and explicit interpolation formats remain future work.
 
 ```avocet fragment=collections
 let names = scores.filter(|s| s.points > 5).sort_by(|a, b| a.points > b.points).map(|s| s.name)

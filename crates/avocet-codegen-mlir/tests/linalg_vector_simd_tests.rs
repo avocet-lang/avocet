@@ -328,21 +328,21 @@ pub fn fused_dot(a: [f64], b: [f64]) -> f64
 }
 
 #[test]
-fn stdlib_par_module_compiles_and_lowers_all_simd_kernels_cleanly() {
+fn reference_par_module_compiles_and_lowers_all_simd_kernels_cleanly() {
     let par_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
         .unwrap()
-        .join("stdlib/std/par.avo");
-    let src = fs::read_to_string(&par_path).expect("stdlib/std/par.avo exists");
-    let mir = compile_mir("stdlib/std/par.avo", &src);
+        .join("tests/stdlib_reference/par.avo");
+    let src = fs::read_to_string(&par_path).expect("tests/stdlib_reference/par.avo exists");
+    let mir = compile_mir("tests/stdlib_reference/par.avo", &src);
 
     let opts = MlirLowerOptions {
         module_name: "std_par".to_string(),
         include_tests: false,
     };
-    let rel = emit_llvm_release(&mir, &opts).expect("std/par.avo MLIR->SIMD->LLVM release");
-    let simd = rel.simd.expect("std/par.avo triggers SIMD pipeline");
+    let rel = emit_llvm_release(&mir, &opts).expect("par.avo MLIR->SIMD->LLVM release");
+    let simd = rel.simd.expect("par.avo triggers SIMD pipeline");
     assert!(simd.vectorize.parallel_loops_vectorized >= 2);
     assert!(simd.vectorize.reduction_loops_vectorized >= 5);
     assert!(simd.vectorize.fma_ops_emitted >= 4);

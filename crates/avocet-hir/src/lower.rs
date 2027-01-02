@@ -28,7 +28,8 @@ mod core_methods;
 mod ffi;
 mod invariants;
 mod public_api;
-mod py;
+pub(crate) mod py;
+pub(crate) mod std_contracts;
 mod std_json;
 mod std_sys;
 mod std_tensor;
@@ -256,10 +257,11 @@ pub(crate) struct Lowerer<'a> {
     /// `(Struct or Enum.Variant, field)`; a literal that omits the field gets it checked in place.
     field_defaults: HashMap<(String, String), ast::Expr>,
     pub(crate) diagnostics: Vec<Diagnostic>,
-    uses_json: bool,
-    uses_io_error: bool,
-    uses_process_output: bool,
-    uses_url: bool,
+    /// The structs of the standard library that the program uses.
+    std_records: BTreeSet<&'static str>,
+    std_calls: std_contracts::StdCallFns,
+    /// Set to `"std.<name>"` when lowering an embedded standard library module (RFC-0026 stage 2).
+    std_module: Option<String>,
     pub(crate) definitions: Option<Vec<crate::Definition>>,
     type_definitions: HashMap<String, ByteSpan>,
     generic_scopes: Vec<(ByteSpan, Vec<ast::Ident>)>,
@@ -314,10 +316,9 @@ impl<'a> Lowerer<'a> {
             c_struct_layouts: HashMap::new(),
             py_stubs: None,
             diagnostics: Vec::new(),
-            uses_json: false,
-            uses_io_error: false,
-            uses_process_output: false,
-            uses_url: false,
+            std_records: BTreeSet::new(),
+            std_calls: std_contracts::StdCallFns::default(),
+            std_module: None,
             definitions: None,
             type_definitions: HashMap::new(),
             generic_scopes: Vec::new(),
@@ -330,6 +331,10 @@ impl<'a> Lowerer<'a> {
             value_eq_plans: HashMap::new(),
             value_eq_requirements: HashMap::new(),
         }
+    }
+
+    pub(crate) fn set_std_module(&mut self, module: String) {
+        self.std_module = Some(module);
     }
 
     pub(crate) fn enable_definitions(&mut self, program: &ast::Program) {
@@ -423,7 +428,7 @@ impl<'a> Lowerer<'a> {
                         |n| ApiKey::ExternFn(n.to_string()),
                     );
                 }
-                ast::Item::Struct(st) => {
+                ast::Item::Struct(st) | ast::Item::ExternStruct(st) => {
                     self.apply_attributes(&st.attrs, AttrTarget::Struct, &st.name, st.span, |n| {
                         ApiKey::Type(n.to_string())
                     });
@@ -870,6 +875,19 @@ impl<'a> Lowerer<'a> {
                 // Metadata-only native API signatures are valid declarations. They do not
                 // produce executable Avocet bodies; executable FFI remains `use c` / `use py`.
                 ast::Item::ExternFn(_) => {}
+                ast::Item::ExternStruct(s) => {
+                    if self.std_module.is_none() {
+                        self.emit_error(
+                            ErrorCode::E4036,
+                            format!(
+                                "'extern struct {}' is outside the standard library.",
+                                s.name.name
+                            ),
+                            s.name.span,
+                            "only the standard library can declare a built-in type; write 'struct'",
+                        );
+                    }
+                }
                 ast::Item::Struct(s) => {
                     let id = StructId(self.structs.len());
                     let mut fields = Vec::with_capacity(s.fields.len());
@@ -1228,25 +1246,18 @@ impl<'a> Lowerer<'a> {
                     tests.push(hir_test);
                 }
                 ast::Item::Const(_) | ast::Item::Use(_) => {}
-                ast::Item::ExternFn(_) => {}
+                ast::Item::ExternFn(_) | ast::Item::ExternStruct(_) => {}
             }
         }
 
         self.attach_foreign_functions();
         let (mut imported_structs, imported_enums) = self.imported_types();
         imported_structs.extend(self.c_structs.values().cloned());
-        if self.uses_json {
-            imported_structs.push(std_json::error_struct());
-        }
-        if self.uses_io_error {
-            imported_structs.push(std_sys::io_error_struct());
-        }
-        if self.uses_url {
-            imported_structs.push(std_sys::url_struct());
-        }
-        if self.uses_process_output {
-            imported_structs.push(std_sys::process_output_struct());
-        }
+        let records = self
+            .std_records
+            .iter()
+            .filter_map(|r| crate::stdlib::data_struct(r));
+        imported_structs.extend(records.cloned());
         for imp in &impls {
             for (id, m) in imp.functions.iter().zip(&imp.methods) {
                 let Some(id) = id else {
@@ -1259,6 +1270,9 @@ impl<'a> Lowerer<'a> {
         }
         functions.extend(conditions.functions);
         functions.extend(self.default_thunks(program, &impls, &structs, &enums));
+        // Checking a body can add a function for a call in it, between other functions.
+        functions.append(&mut self.std_calls.functions);
+        functions.sort_by_key(|f| f.sig.id.0);
         self.check_contract_calls(&mut functions, &mut impls, &conditions.owners);
         self.check_type_bounds(program);
         // A default is checked at its declaration and again wherever it fills an omitted
@@ -2570,36 +2584,8 @@ impl<'a> Lowerer<'a> {
                     );
                     return Ty::Error;
                 }
-                if canonical_name == crate::ty::TENSOR {
-                    return self.resolve_tensor_type(args, ty.span);
-                }
-                if args.is_empty()
-                    && (crate::ty::is_network_handle(&canonical_name)
-                        || crate::ty::is_db_handle(&canonical_name))
-                {
-                    return Ty::Named {
-                        name: canonical_name,
-                        args,
-                    };
-                }
-                if args.is_empty() && canonical_name == std_json::ERROR {
-                    self.uses_json = true;
-                    return std_json::error_ty();
-                }
-                if args.is_empty() && canonical_name == std_sys::IO_ERROR {
-                    self.uses_io_error = true;
-                    return std_sys::io_error_ty();
-                }
-                if args.is_empty() && canonical_name == std_sys::URL {
-                    self.uses_url = true;
-                    return Ty::Named {
-                        name: canonical_name,
-                        args,
-                    };
-                }
-                if args.is_empty() && canonical_name == std_sys::PROCESS_OUTPUT {
-                    self.uses_process_output = true;
-                    return std_sys::process_output_ty();
+                if let Some(ty) = self.resolve_std_type(&canonical_name, args.clone(), ty.span) {
+                    return ty;
                 }
                 if path.segments.len() == 2
                     && let Some((mod_path, _)) =
@@ -2662,37 +2648,25 @@ impl<'a> Lowerer<'a> {
                         err: Box::new(err),
                     };
                 }
-                if (full_name == "std.arena.Pool"
-                    || (full_name == "Pool" && !self.struct_map.contains_key("Pool")))
-                    && args.len() == 1
-                {
+                let long_name = std_sys::long_name(&full_name);
+                if long_name != full_name && !self.struct_map.contains_key(&full_name) {
                     return Ty::Named {
-                        name: "std.arena.Pool".to_string(),
+                        name: long_name.to_string(),
                         args,
                     };
                 }
-                if (full_name == "std.arena.Id"
-                    || (full_name == "Id" && !self.struct_map.contains_key("Id")))
-                    && args.len() == 1
+                if let Some(std_mod) = &self.std_module
+                    && !full_name.contains('.')
+                    && !self.struct_map.contains_key(&full_name)
                 {
-                    return Ty::Named {
-                        name: "std.arena.Id".to_string(),
-                        args,
-                    };
-                }
-                // Week 50 `std.time` scalars: `Duration` / `time.Duration` / `std.time.Duration`.
-                for (short, full) in [
-                    ("Duration", std_sys::DURATION),
-                    ("Instant", std_sys::INSTANT),
-                ] {
-                    if args.is_empty()
-                        && (full_name == full
-                            || (full_name == short && !self.struct_map.contains_key(short)))
-                    {
-                        return Ty::Named {
-                            name: full.to_string(),
+                    let qualified = format!("{std_mod}.{full_name}");
+                    if crate::stdlib::std_type(&qualified).is_some() {
+                        let ty = Ty::Named {
+                            name: qualified,
                             args,
                         };
+                        self.note_std_records(&ty);
+                        return ty;
                     }
                 }
                 if let [ident] = path.segments.as_slice() {
@@ -2757,9 +2731,14 @@ impl<'a> Lowerer<'a> {
                 .or_else(|| export.enums.get(local).map(|(_, e)| e.generic_params.len()));
         }
         match name {
-            "Option" | "Pool" | "std.arena.Pool" | "Id" | "std.arena.Id" | "TaskHandle" => Some(1),
+            "Option" | "TaskHandle" => Some(1),
             "Result" => Some(2),
-            "Duration" | std_sys::DURATION | "Instant" | std_sys::INSTANT | "TaskScope" => Some(0),
+            "TaskScope" => Some(0),
+            // `resolve_tensor_type` explains which arguments a tensor takes.
+            crate::ty::TENSOR => None,
+            _ if let Some(ty) = crate::stdlib::std_type(std_sys::long_name(name)) => {
+                Some(ty.def.generic_params.len())
+            }
             _ if Ty::from_primitive_name(name).is_some() => Some(0),
             _ => None,
         }
@@ -2861,16 +2840,9 @@ impl<'a> Lowerer<'a> {
         &self,
         canonical_type_name: &str,
     ) -> Option<(Vec<String>, Vec<StructFieldMeta>)> {
-        let builtin = match canonical_type_name {
-            std_json::ERROR => Some(std_json::error_struct()),
-            std_sys::IO_ERROR => Some(std_sys::io_error_struct()),
-            std_sys::URL => Some(std_sys::url_struct()),
-            std_sys::PROCESS_OUTPUT => Some(std_sys::process_output_struct()),
-            _ => None,
-        };
-        if let Some(builtin) = builtin {
-            let fields = builtin.fields.iter().map(StructFieldMeta::from).collect();
-            return Some((Vec::new(), fields));
+        if let Some(record) = crate::stdlib::data_struct(canonical_type_name) {
+            let fields = record.fields.iter().map(StructFieldMeta::from).collect();
+            return Some((record.generic_params.clone(), fields));
         }
         if let Some(&sid) = self.struct_map.get(canonical_type_name) {
             let smeta = &self.structs[sid.0];
@@ -5629,44 +5601,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         );
                         Ty::Error
                     }
-                } else if name == "std.arena.Id" {
-                    match field.name.as_str() {
-                        "index" | "generation" => Ty::U32,
-                        _ => {
-                            self.lowerer.emit_error(
-                                ErrorCode::E4008,
-                                format!("Unknown field '{}' on 'std.arena.Id'.", field.name),
-                                field.span,
-                                "'std.arena.Id' has fields 'index' and 'generation'",
-                            );
-                            Ty::Error
-                        }
-                    }
-                } else if name == "std.arena.Pool" {
-                    if field.name == "len" {
-                        // `p.len` reads like `xs.len`; code generation implements it as `p.len()`.
-                        return HirExpr {
-                            kind: HirExprKind::Call {
-                                callee: HirCallee::Method {
-                                    receiver: Box::new(checked_base),
-                                    method: "len".into(),
-                                    trait_name: None,
-                                    is_mut_self: false,
-                                    param_muts: Vec::new(),
-                                },
-                                args: Vec::new(),
-                            },
-                            ty: Ty::I64,
-                            span,
-                        };
-                    }
-                    self.lowerer.emit_error(
-                        ErrorCode::E4008,
-                        format!("Unknown field '{}' on struct '{name}'.", field.name),
-                        field.span,
-                        "'std.arena.Pool' has the 'len' property",
-                    );
-                    Ty::Error
+                } else if let Some(ty) = crate::stdlib::std_type(name) {
+                    return self.builtin_property(checked_base, ty, field, span);
                 } else {
                     Ty::Error
                 }
@@ -5796,6 +5732,16 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         seeded
     }
 
+    /// The standard library type that `path` names.
+    fn std_type_path(&self, path: &ast::Path) -> Option<&'static crate::stdlib::Type> {
+        let name = self.lowerer.canonicalize_trait_path_name(path);
+        if self.lowerer.struct_map.contains_key(&name) || self.lowerer.enum_map.contains_key(&name)
+        {
+            return None;
+        }
+        crate::stdlib::std_type(std_sys::long_name(&name))
+    }
+
     fn check_struct_lit(
         &mut self,
         path: &ast::Path,
@@ -5804,11 +5750,37 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         expect_ty: Option<&Ty>,
         span: ByteSpan,
     ) -> HirExpr {
+        let std_type = self.std_type_path(path);
+        if let Some(ty) = std_type
+            && ty.is_extern
+        {
+            self.lowerer
+                .report_opaque(&ty.def.name, "construct a value of", path.span);
+            for f in fields {
+                let _ = self.check_expr(&f.value, None);
+            }
+            return HirExpr {
+                kind: HirExprKind::Error,
+                ty: Ty::Error,
+                span,
+            };
+        }
         // Resolve `StructName`, `alias.StructName`, `EnumName.VariantName`, or `alias.EnumName.VariantName`
         let (struct_id, enum_variant, type_name, generic_params, expected_fields) = match path
             .segments
             .as_slice()
         {
+            _ if let Some(ty) = std_type => {
+                self.lowerer.std_records.insert(&ty.def.name);
+                let fields = ty.def.fields.iter().map(StructFieldMeta::from).collect();
+                (
+                    None,
+                    None,
+                    ty.def.name.clone(),
+                    ty.def.generic_params.clone(),
+                    fields,
+                )
+            }
             [single] => {
                 if let Some(&sid) = self.lowerer.struct_map.get(&single.name) {
                     let smeta = self.lowerer.structs[sid.0].clone();
@@ -6704,35 +6676,6 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
-    /// Returns `true` if `expr` refers to the built-in `std.par` namespace (`std.par` or `par` alias).
-    fn is_std_par_expr(&self, expr: &ast::Expr) -> bool {
-        match &expr.kind {
-            ast::ExprKind::Field { base, field } if field.name == "par" => {
-                matches!(&base.kind, ast::ExprKind::Ident(s) if s.name == "std" && self.lookup_local("std").is_none())
-            }
-            ast::ExprKind::Ident(alias) if self.lookup_local(&alias.name).is_none() => self
-                .lowerer
-                .import_aliases
-                .get(&alias.name)
-                .is_some_and(|(m, _)| m == "std.par"),
-            _ => false,
-        }
-    }
-
-    fn is_std_math_expr(&self, expr: &ast::Expr) -> bool {
-        match &expr.kind {
-            ast::ExprKind::Field { base, field } if field.name == "math" => {
-                matches!(&base.kind, ast::ExprKind::Ident(s) if s.name == "std" && self.lookup_local("std").is_none())
-            }
-            ast::ExprKind::Ident(alias) if self.lookup_local(&alias.name).is_none() => self
-                .lowerer
-                .import_aliases
-                .get(&alias.name)
-                .is_some_and(|(m, _)| m == "std.math"),
-            _ => false,
-        }
-    }
-
     /// Returns `true` if `expr` refers to the built-in `std.arena.Pool` type
     /// (`Pool`, `arena.Pool`, or `std.arena.Pool`) and is not shadowed locally.
     fn is_arena_pool_type_expr(&self, expr: &ast::Expr) -> bool {
@@ -6779,81 +6722,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             if let Some(ffi_call) = self.try_check_ffi_call(base, field, args, expect_ty, span) {
                 return ffi_call;
             }
-            if self.is_std_math_expr(base) && field.name == "sqrt" {
-                if resolved_generic_args.len() > 1 {
-                    self.lowerer.emit_error(
-                        ErrorCode::E4003,
-                        "'std.math.sqrt' accepts at most one type argument.",
-                        callee.span,
-                        "expected at most one type argument",
-                    );
-                }
-                let explicit_ty = resolved_generic_args.first();
-                if let Some(ty) = explicit_ty
-                    && !ty.is_float()
-                    && !ty.is_error()
-                {
-                    self.lowerer.emit_error(
-                        ErrorCode::E4001,
-                        format!("'std.math.sqrt' requires f32 or f64, found '{ty}'."),
-                        callee.span,
-                        "expected f32 or f64",
-                    );
-                }
-                if args.len() != 1 {
-                    self.lowerer.emit_error(
-                        ErrorCode::E4003,
-                        format!("'std.math.sqrt' expects 1 argument, found {}.", args.len()),
-                        span,
-                        "expected 1 argument",
-                    );
-                }
-                let mut checked = args
-                    .iter()
-                    .map(|arg| {
-                        self.check_expr(arg, explicit_ty.or(expect_ty.filter(|ty| ty.is_float())))
-                    })
-                    .collect::<Vec<_>>();
-                if checked.is_empty() {
-                    return HirExpr {
-                        kind: HirExprKind::Error,
-                        ty: Ty::Error,
-                        span,
-                    };
-                }
-                let value = checked.remove(0);
-                if let Some(ty) = explicit_ty {
-                    self.expect_assignable(ty, &value.ty, value.span, "sqrt argument");
-                }
-                if !value.ty.is_float() && !value.ty.is_error() {
-                    self.lowerer.emit_error(
-                        ErrorCode::E4001,
-                        format!("'std.math.sqrt' requires f32 or f64, found '{}'.", value.ty),
-                        value.span,
-                        "expected f32 or f64",
-                    );
-                    return HirExpr {
-                        kind: HirExprKind::Error,
-                        ty: Ty::Error,
-                        span,
-                    };
-                }
-                let ty = value.ty.clone();
-                return HirExpr {
-                    kind: HirExprKind::Call {
-                        callee: HirCallee::BuiltinFloatUnary(
-                            crate::hir::FloatUnaryOp::Sqrt,
-                            Box::new(value),
-                        ),
-                        args: Vec::new(),
-                    },
-                    ty,
-                    span,
-                };
-            }
-            // 0b. Intrinsic standard library modules.
+            // 0b. Standard library modules.
             if let Some(call) =
-                self.try_check_std_sys_call(base, field, &resolved_generic_args, args, span)
+                self.try_check_std_call(base, field, &resolved_generic_args, args, expect_ty, span)
             {
                 return call;
             }
@@ -6938,148 +6809,6 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         ty: Ty::Error,
                         span,
                     };
-                }
-            }
-
-            // 1a-par. Built-in data-parallel namespace: `std.par.map`, `std.par.zip_map`, `std.par.reduce`
-            if self.is_std_par_expr(base)
-                && matches!(field.name.as_str(), "map" | "zip_map" | "reduce")
-            {
-                match field.name.as_str() {
-                    "map" => {
-                        let mut lowered_args = Vec::with_capacity(args.len());
-                        let mut elem_ty = Ty::Error;
-                        let mut out_elem = Ty::Error;
-                        for (i, arg) in args.iter().enumerate() {
-                            if i == 0 {
-                                let xs = self.check_expr(arg, None);
-                                if let Ty::List(inner) = &xs.ty {
-                                    elem_ty = inner.as_ref().clone();
-                                }
-                                lowered_args.push(xs);
-                            } else if i == 1 {
-                                let hint = Ty::Fn {
-                                    params: vec![elem_ty.clone()],
-                                    ret: Box::new(Ty::Error),
-                                };
-                                let f = self.check_expr(arg, Some(&hint));
-                                if let Ty::Fn { ret, .. } = &f.ty {
-                                    out_elem = ret.as_ref().clone();
-                                }
-                                lowered_args.push(f);
-                            } else {
-                                lowered_args.push(self.check_expr(arg, None));
-                            }
-                        }
-                        if out_elem.is_error() {
-                            out_elem = elem_ty;
-                        }
-                        return HirExpr {
-                            kind: HirExprKind::Call {
-                                callee: HirCallee::ImportedFunction {
-                                    module: "std.par".to_string(),
-                                    name: "map".to_string(),
-                                    param_muts: vec![false; lowered_args.len()],
-                                },
-                                args: lowered_args,
-                            },
-                            ty: Ty::List(Box::new(out_elem)),
-                            span,
-                        };
-                    }
-                    "zip_map" => {
-                        let mut lowered_args = Vec::with_capacity(args.len());
-                        let mut elem_a = Ty::Error;
-                        let mut elem_b = Ty::Error;
-                        let mut out_elem = Ty::Error;
-                        for (i, arg) in args.iter().enumerate() {
-                            if i == 0 {
-                                let xs = self.check_expr(arg, None);
-                                if let Ty::List(inner) = &xs.ty {
-                                    elem_a = inner.as_ref().clone();
-                                }
-                                lowered_args.push(xs);
-                            } else if i == 1 {
-                                let ys = self.check_expr(arg, None);
-                                if let Ty::List(inner) = &ys.ty {
-                                    elem_b = inner.as_ref().clone();
-                                }
-                                lowered_args.push(ys);
-                            } else if i == 2 {
-                                let hint = Ty::Fn {
-                                    params: vec![elem_a.clone(), elem_b.clone()],
-                                    ret: Box::new(Ty::Error),
-                                };
-                                let f = self.check_expr(arg, Some(&hint));
-                                if let Ty::Fn { ret, .. } = &f.ty {
-                                    out_elem = ret.as_ref().clone();
-                                }
-                                lowered_args.push(f);
-                            } else {
-                                lowered_args.push(self.check_expr(arg, None));
-                            }
-                        }
-                        if out_elem.is_error() {
-                            out_elem = elem_a;
-                        }
-                        return HirExpr {
-                            kind: HirExprKind::Call {
-                                callee: HirCallee::ImportedFunction {
-                                    module: "std.par".to_string(),
-                                    name: "zip_map".to_string(),
-                                    param_muts: vec![false; lowered_args.len()],
-                                },
-                                args: lowered_args,
-                            },
-                            ty: Ty::List(Box::new(out_elem)),
-                            span,
-                        };
-                    }
-                    "reduce" => {
-                        let mut lowered_args = Vec::with_capacity(args.len());
-                        let mut elem_ty = Ty::Error;
-                        let mut acc_ty = Ty::Error;
-                        for (i, arg) in args.iter().enumerate() {
-                            if i == 0 {
-                                let xs = self.check_expr(arg, None);
-                                if let Ty::List(inner) = &xs.ty {
-                                    elem_ty = inner.as_ref().clone();
-                                }
-                                lowered_args.push(xs);
-                            } else if i == 1 {
-                                let init = self.check_expr(arg, Some(&elem_ty));
-                                acc_ty = init.ty.clone();
-                                lowered_args.push(init);
-                            } else if i == 2 {
-                                let hint = Ty::Fn {
-                                    params: vec![acc_ty.clone(), elem_ty.clone()],
-                                    ret: Box::new(acc_ty.clone()),
-                                };
-                                let f = self.check_expr(arg, Some(&hint));
-                                if let Ty::Fn { ret, .. } = &f.ty
-                                    && !ret.is_error()
-                                {
-                                    acc_ty = ret.as_ref().clone();
-                                }
-                                lowered_args.push(f);
-                            } else {
-                                lowered_args.push(self.check_expr(arg, None));
-                            }
-                        }
-                        return HirExpr {
-                            kind: HirExprKind::Call {
-                                callee: HirCallee::ImportedFunction {
-                                    module: "std.par".to_string(),
-                                    name: "reduce".to_string(),
-                                    param_muts: vec![false; lowered_args.len()],
-                                },
-                                args: lowered_args,
-                            },
-                            ty: acc_ty,
-                            span,
-                        };
-                    }
-                    _ => {}
                 }
             }
 
@@ -7467,100 +7196,6 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 args: lowered_args,
                             },
                             ty: return_ty,
-                            span,
-                        };
-                    }
-                    Ty::Named {
-                        name,
-                        args: pool_args,
-                    } if name == "std.arena.Pool"
-                        && pool_args.len() == 1
-                        && self.lowerer.lookup_struct_info(name).is_none()
-                        && !(has_trait_method && !POOL_METHODS.contains(&field.name.as_str())) =>
-                    {
-                        let elem_ty = pool_args[0].clone();
-                        let id_ty = Ty::Named {
-                            name: "std.arena.Id".to_string(),
-                            args: vec![elem_ty.clone()],
-                        };
-                        let (expected_params, ret_ty, is_mut_self): (Vec<Ty>, Ty, bool) =
-                            match field.name.as_str() {
-                                "insert" => (vec![elem_ty], id_ty, true),
-                                "get" => (vec![id_ty], Ty::Optional(Box::new(elem_ty)), false),
-                                "set" => (vec![id_ty, elem_ty], Ty::Bool, true),
-                                "remove" => (vec![id_ty], Ty::Optional(Box::new(elem_ty)), true),
-                                "contains" => (vec![id_ty], Ty::Bool, false),
-                                "len" => (Vec::new(), Ty::I64, false),
-                                "is_empty" => (Vec::new(), Ty::Bool, false),
-                                "clear" => (Vec::new(), Ty::Unit, true),
-                                _ => {
-                                    self.lowerer.emit_error(
-                                        ErrorCode::E4008,
-                                        format!(
-                                            "Unknown method '{}' on 'std.arena.Pool<{}>'.",
-                                            field.name, elem_ty
-                                        ),
-                                        field.span,
-                                        "available methods: insert, get, set, remove, contains, len, is_empty, clear",
-                                    );
-                                    let lowered_args =
-                                        args.iter().map(|a| self.check_expr(a, None)).collect();
-                                    return HirExpr {
-                                        kind: HirExprKind::Call {
-                                            callee: HirCallee::Method {
-                                                receiver: Box::new(checked_base),
-                                                method: field.name.clone(),
-                                                trait_name: None,
-                                                is_mut_self: false,
-                                                param_muts: vec![false; args.len()],
-                                            },
-                                            args: lowered_args,
-                                        },
-                                        ty: Ty::Error,
-                                        span,
-                                    };
-                                }
-                            };
-                        if args.len() != expected_params.len() {
-                            self.lowerer.emit_error(
-                                ErrorCode::E4003,
-                                format!(
-                                    "Method 'std.arena.Pool.{}' expects {} argument(s), found {}.",
-                                    field.name,
-                                    expected_params.len(),
-                                    args.len()
-                                ),
-                                span,
-                                format!("expected {} argument(s)", expected_params.len()),
-                            );
-                        }
-                        let mut lowered_args = Vec::with_capacity(args.len());
-                        for (i, arg) in args.iter().enumerate() {
-                            let hint = expected_params.get(i);
-                            let mut checked = self.check_expr(arg, hint);
-                            if let Some(exp) = hint {
-                                self.expect_assignable(
-                                    exp,
-                                    &checked.ty,
-                                    checked.span,
-                                    "arena pool method argument",
-                                );
-                                coerce_optional(&mut checked, exp);
-                            }
-                            lowered_args.push(checked);
-                        }
-                        return HirExpr {
-                            kind: HirExprKind::Call {
-                                callee: HirCallee::Method {
-                                    receiver: Box::new(checked_base),
-                                    method: field.name.clone(),
-                                    trait_name: None,
-                                    is_mut_self,
-                                    param_muts: vec![false; lowered_args.len()],
-                                },
-                                args: lowered_args,
-                            },
-                            ty: ret_ty,
                             span,
                         };
                     }
@@ -8252,6 +7887,20 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     ty: ret_ty,
                     span,
                 };
+            }
+
+            if self.lookup_local(&id.name).is_none()
+                && let Some(std_mod) = self.lowerer.std_module.clone()
+                && let Some(call) = self.try_check_own_std_call(
+                    &std_mod,
+                    id,
+                    &resolved_generic_args,
+                    args,
+                    expect_ty,
+                    span,
+                )
+            {
+                return call;
             }
         }
 
@@ -9341,6 +8990,18 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     span: pat.span,
                 }
             }
+            ast::PatternKind::Struct { path, .. }
+                if let Some(ty) = self.std_type_path(path)
+                    && ty.is_extern =>
+            {
+                self.lowerer
+                    .report_opaque(&ty.def.name, "take apart a value of", pat.span);
+                HirPattern {
+                    kind: HirPatternKind::Error,
+                    ty: Ty::Error,
+                    span: pat.span,
+                }
+            }
             ast::PatternKind::Struct { path, fields } => {
                 let Some((enum_id, enum_name, var_name, vkind)) =
                     self.resolve_enum_variant_pattern(path, pat.span)
@@ -9916,11 +9577,6 @@ struct DefaultThunk {
     ty: Ty,
     expr: ast::Expr,
 }
-
-/// The methods of `std.arena.Pool`.
-const POOL_METHODS: &[&str] = &[
-    "insert", "get", "set", "remove", "contains", "len", "is_empty", "clear",
-];
 
 /// The function for a method with signature `sig` of an implementation for `target` (see
 /// [`HirImpl::functions`]).
