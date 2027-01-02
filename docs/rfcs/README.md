@@ -43,6 +43,7 @@
 | [RFC-0031](0031-native-tensor-abi.md) | 패키지 C 커널의 텐서 접근과 런타임 함수 테이블 | [#441](https://github.com/avocet-lang/avocet/issues/441) | Proposed | not-started | 0.1.9 | 없음 |
 | [RFC-0032](0032-tag-based-git-dependencies.md) | 태그 기반 Git 의존성과 패키지 캐시 단순화 | [#442](https://github.com/avocet-lang/avocet/issues/442) | Accepted | partial | 0.1.8 | [ADR-0034](../adr/0034-tag-based-git-dependencies.md) · [설계](../design/tooling/package-manager.md#git-의존성) |
 | [RFC-0033](0033-essential-host-apis.md) | 필수 호스트 API와 실행 파일 경로 | [#443](https://github.com/avocet-lang/avocet/issues/443) | Draft | not-started | 미정 | 없음 |
+| [RFC-0034](0034-list-capacity-preallocation.md) | 리스트(`[T]`) 용량 사전 예약 API (`List.with_capacity`, `reserve`, `capacity`) | [#472](https://github.com/avocet-lang/avocet/issues/472) | Draft | not-started | 미정 | 없음 |
 
 ## 이관 당시 남은 구현
 
