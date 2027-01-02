@@ -260,6 +260,8 @@ pub(crate) struct Lowerer<'a> {
     /// The structs of the standard library that the program uses.
     std_records: BTreeSet<&'static str>,
     std_calls: std_contracts::StdCallFns,
+    /// Set to `"std.<name>"` when lowering an embedded standard library module (RFC-0026 stage 2).
+    std_module: Option<String>,
     pub(crate) definitions: Option<Vec<crate::Definition>>,
     type_definitions: HashMap<String, ByteSpan>,
     generic_scopes: Vec<(ByteSpan, Vec<ast::Ident>)>,
@@ -316,6 +318,7 @@ impl<'a> Lowerer<'a> {
             diagnostics: Vec::new(),
             std_records: BTreeSet::new(),
             std_calls: std_contracts::StdCallFns::default(),
+            std_module: None,
             definitions: None,
             type_definitions: HashMap::new(),
             generic_scopes: Vec::new(),
@@ -328,6 +331,10 @@ impl<'a> Lowerer<'a> {
             value_eq_plans: HashMap::new(),
             value_eq_requirements: HashMap::new(),
         }
+    }
+
+    pub(crate) fn set_std_module(&mut self, module: String) {
+        self.std_module = Some(module);
     }
 
     pub(crate) fn enable_definitions(&mut self, program: &ast::Program) {
@@ -869,15 +876,17 @@ impl<'a> Lowerer<'a> {
                 // produce executable Avocet bodies; executable FFI remains `use c` / `use py`.
                 ast::Item::ExternFn(_) => {}
                 ast::Item::ExternStruct(s) => {
-                    self.emit_error(
-                        ErrorCode::E4036,
-                        format!(
-                            "'extern struct {}' is outside the standard library.",
-                            s.name.name
-                        ),
-                        s.name.span,
-                        "only the standard library can declare a built-in type; write 'struct'",
-                    );
+                    if self.std_module.is_none() {
+                        self.emit_error(
+                            ErrorCode::E4036,
+                            format!(
+                                "'extern struct {}' is outside the standard library.",
+                                s.name.name
+                            ),
+                            s.name.span,
+                            "only the standard library can declare a built-in type; write 'struct'",
+                        );
+                    }
                 }
                 ast::Item::Struct(s) => {
                     let id = StructId(self.structs.len());
@@ -2645,6 +2654,20 @@ impl<'a> Lowerer<'a> {
                         name: long_name.to_string(),
                         args,
                     };
+                }
+                if let Some(std_mod) = &self.std_module
+                    && !full_name.contains('.')
+                    && !self.struct_map.contains_key(&full_name)
+                {
+                    let qualified = format!("{std_mod}.{full_name}");
+                    if crate::stdlib::std_type(&qualified).is_some() {
+                        let ty = Ty::Named {
+                            name: qualified,
+                            args,
+                        };
+                        self.note_std_records(&ty);
+                        return ty;
+                    }
                 }
                 if let [ident] = path.segments.as_slice() {
                     self.record_named_type(ident);
@@ -7864,6 +7887,20 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     ty: ret_ty,
                     span,
                 };
+            }
+
+            if self.lookup_local(&id.name).is_none()
+                && let Some(std_mod) = self.lowerer.std_module.clone()
+                && let Some(call) = self.try_check_own_std_call(
+                    &std_mod,
+                    id,
+                    &resolved_generic_args,
+                    args,
+                    expect_ty,
+                    span,
+                )
+            {
+                return call;
             }
         }
 

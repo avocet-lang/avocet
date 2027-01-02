@@ -474,6 +474,21 @@ impl BodyChecker<'_, '_> {
         Some(self.instantiated_call(&callee, &[], params.len(), &fn_ty, span))
     }
 
+    /// Type-checks an unqualified call to an `extern fn` declared in the current `std` module
+    /// (including private `extern fn`, RFC-0026 §함수의 연결).
+    pub(super) fn try_check_own_std_call(
+        &mut self,
+        module: &str,
+        ident: &ast::Ident,
+        type_args: &[Ty],
+        args: &[ast::Expr],
+        expect_ty: Option<&Ty>,
+        span: ByteSpan,
+    ) -> Option<HirExpr> {
+        let function = stdlib::function(module, &ident.name)?;
+        Some(self.dispatch_std_call(module, function, ident, type_args, args, expect_ty, span))
+    }
+
     /// Type-checks `std.fs.f(..)` / `fs.f(..)`. `None` when `base` is not a standard library
     /// module.
     pub(super) fn try_check_std_call(
@@ -486,7 +501,13 @@ impl BodyChecker<'_, '_> {
         span: ByteSpan,
     ) -> Option<HirExpr> {
         let module = self.std_module(base)?;
-        let Some(function) = public_function(module, &field.name) else {
+        let same_std = self.lowerer.std_module.as_deref() == Some(module);
+        let function = if same_std {
+            stdlib::function(module, &field.name)
+        } else {
+            public_function(module, &field.name)
+        };
+        let Some(function) = function else {
             self.report_unknown_function(module, field);
             for a in args {
                 self.check_expr(a, None);
@@ -497,21 +518,67 @@ impl BodyChecker<'_, '_> {
                 span,
             });
         };
+        // Inside the same `std` module, calling a local Avocet-body `fn` through its qualified
+        // name resolves to the local `HirCallee::Function` instead of an external import.
+        if same_std
+            && !function.is_extern
+            && let Some(&fn_id) = self.lowerer.fn_map.get(&field.name)
+        {
+            let sig = self.lowerer.fn_sigs[fn_id.0].clone();
+            let (lowered_args, ret_ty, _) = self.check_sig_call_args(
+                &sig,
+                type_args,
+                args,
+                span,
+                HashMap::new(),
+                super::DefaultSource::Local,
+                expect_ty,
+                field.span,
+            );
+            return Some(HirExpr {
+                kind: HirExprKind::Call {
+                    callee: HirCallee::Function(fn_id),
+                    args: lowered_args,
+                },
+                ty: ret_ty,
+                span,
+            });
+        }
+        Some(self.dispatch_std_call(module, function, field, type_args, args, expect_ty, span))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_std_call(
+        &mut self,
+        module: &str,
+        function: &'static Function,
+        field: &ast::Ident,
+        type_args: &[Ty],
+        args: &[ast::Expr],
+        expect_ty: Option<&Ty>,
+        span: ByteSpan,
+    ) -> HirExpr {
         if function.is_async {
             self.async_callee = Some(function.qualified_name());
         }
-        let call = match (module, field.name.as_str()) {
-            ("std.tensor", _) => self.check_tensor_constructor(field, type_args, args, span),
-            ("std.json", _) | ("std.http", "get_json") => {
-                self.check_json_call(function, type_args, args, span)
+        let call = if !function.is_extern {
+            self.check_plain_std_call(function, field, type_args, args, span)
+        } else {
+            match (module, field.name.as_str()) {
+                ("std.tensor", _) => self.check_tensor_constructor(field, type_args, args, span),
+                ("std.json", _) | ("std.http", "get_json") => {
+                    self.check_json_call(function, type_args, args, span)
+                }
+                ("std.io", "print" | "println") => self.check_print_call(&field.name, args, span),
+                ("std.math", "sqrt") => {
+                    self.check_sqrt_call(field, type_args, args, expect_ty, span)
+                }
+                ("std.par", _) => self.check_par_call(field, type_args, args, span),
+                _ => self.check_plain_std_call(function, field, type_args, args, span),
             }
-            ("std.io", "print" | "println") => self.check_print_call(&field.name, args, span),
-            ("std.math", "sqrt") => self.check_sqrt_call(field, type_args, args, expect_ty, span),
-            ("std.par", _) => self.check_par_call(field, type_args, args, span),
-            _ => self.check_plain_std_call(function, field, type_args, args, span),
         };
         self.lowerer.note_std_records(&call.ty);
-        Some(call)
+        call
     }
 
     /// Reports a wrong number of arguments of a standard library function.

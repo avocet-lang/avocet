@@ -1,7 +1,7 @@
 //! Incremental `salsa`-backed virtual buffer validation and symbol indexing pipeline.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use avocet_codegen_cranelift::{NativeDependencies, NativeExport, NativeInterface, TestRunReport};
 use avocet_diag::{Diagnostic, ErrorCode, Severity, SourceFile};
@@ -638,6 +638,114 @@ fn dependency_has_generics(db: &dyn salsa::Database, deps: VirtualDeps) -> bool 
     })
 }
 
+/// Process-cached compiled artifacts for an embedded `std.*` module that contains Avocet
+/// function bodies (RFC-0026 stage 2). Computed lazily on first reference so files that do not
+/// call `std` Avocet bodies pay zero cost.
+struct CompiledStdModule {
+    name: String,
+    source: SourceFile,
+    mir: Arc<MirProgram>,
+    param_modes: Arc<ImportedModes>,
+    prepared: Arc<MirProgram>,
+    native_interface: Arc<NativeInterface>,
+    native_exports: Arc<NativeExports>,
+}
+
+fn compiled_std_modules_for_hirs(hirs: &[&HirProgram]) -> Vec<Arc<CompiledStdModule>> {
+    let roots = avocet_hir::stdlib::used_std_body_modules_in_hir(hirs);
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<CompiledStdModule>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut visited = HashSet::new();
+    let mut ordered = Vec::new();
+
+    fn load_rec(
+        name: &str,
+        cache: &Mutex<HashMap<String, Arc<CompiledStdModule>>>,
+        visited: &mut HashSet<String>,
+        ordered: &mut Vec<Arc<CompiledStdModule>>,
+    ) {
+        if !visited.insert(name.to_string()) {
+            return;
+        }
+        if let Some(existing) = cache.lock().unwrap().get(name).cloned() {
+            ordered.push(existing);
+            return;
+        }
+        let catalog = avocet_hir::stdlib::catalog();
+        let Some(std_mod) = catalog.module(name) else {
+            return;
+        };
+        let hir = avocet_hir::lower_std_module(name, &std_mod.source, &std_mod.program, None);
+        let deps = avocet_hir::stdlib::used_std_body_modules_in_hir(&[&hir.program]);
+        let mut dep_mods = Vec::new();
+        for dep in deps {
+            if dep != name {
+                load_rec(&dep, cache, visited, &mut dep_mods);
+            }
+        }
+        let mut modes = ImportedModes::new();
+        for dep in &dep_mods {
+            modes.extend(
+                dep.param_modes
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+        }
+        let generics = CrossModuleGenerics::for_module(name);
+        let kernels = ImportedKernelFns::new();
+        let (mir, _) = avocet_mir::lower_module_with_generics_and_kernels(
+            &std_mod.source,
+            &hir.program,
+            &modes,
+            &generics,
+            &kernels,
+        );
+        let param_modes = Arc::new(avocet_mir::export_param_modes(name, &mir.program));
+        let prepared = Arc::new(avocet_codegen_cranelift::prepare_native_mir(&mir.program));
+        let native_interface = Arc::new(NativeInterface::new(&prepared));
+        let dep_interfaces: Vec<(&str, &NativeInterface)> = dep_mods
+            .iter()
+            .map(|d| (d.name.as_str(), d.native_interface.as_ref()))
+            .collect();
+        let mut dep_exports = NativeExports::new();
+        for dep in &dep_mods {
+            dep_exports.extend(
+                dep.native_exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+        }
+        let (native_exports, _) = avocet_codegen_cranelift::native_module_selection(
+            &dep_interfaces,
+            &dep_exports,
+            (name, &std_mod.source, &prepared),
+        );
+        let compiled = Arc::new(CompiledStdModule {
+            name: name.to_string(),
+            source: std_mod.source.clone(),
+            mir: Arc::new(mir.program),
+            param_modes,
+            prepared,
+            native_interface,
+            native_exports: Arc::new(native_exports),
+        });
+        cache
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), Arc::clone(&compiled));
+        ordered.extend(dep_mods);
+        ordered.push(compiled);
+    }
+
+    for root in roots {
+        load_rec(&root, cache, &mut visited, &mut ordered);
+    }
+    ordered
+}
+
 /// Lowers a module to MIR with `instances` of its generic functions, or returns `None` if it
 /// does not parse.
 ///
@@ -655,7 +763,19 @@ fn lower_module<'db>(
         return None;
     }
     let dependencies = dependency_closure(db, deps);
-    let modes = dependency_param_modes(db, deps);
+    let std_mods = compiled_std_modules_for_hirs(&[&analyzed.hir_program]);
+    let dep_modes = dependency_param_modes(db, deps);
+    let merged_modes;
+    let modes: &ImportedModes = if std_mods.is_empty() {
+        &dep_modes
+    } else {
+        let mut combined = (*dep_modes).clone();
+        for sm in &std_mods {
+            combined.extend(sm.param_modes.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        merged_modes = combined;
+        &merged_modes
+    };
     let mut kernels = ImportedKernelFns::new();
     if !dependencies.is_empty() && has_kernels(db, file, deps) {
         kernels = dependency_kernels(db, &dependencies, instances);
@@ -689,7 +809,7 @@ fn lower_module<'db>(
     let (mir, requests) = avocet_mir::lower_module_with_generics_and_kernels(
         &source,
         &analyzed.hir_program,
-        &modes,
+        modes,
         &generics,
         &kernels,
     );
@@ -951,12 +1071,43 @@ fn select_native_module(
     let Some(mir) = prepare_native_module(db, file, deps, no_instances(db)) else {
         return Arc::default();
     };
-    let native_deps = dependency_native_context(db, deps);
+    let analyzed = analyze_virtual_file(db, file, deps);
+    let std_mods = compiled_std_modules_for_hirs(&[&analyzed.hir_program]);
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-    let (exports, diagnostics) = avocet_codegen_cranelift::native_module_selection_with_deps(
-        &native_deps,
-        (file.module(db), &source, &mir),
-    );
+    let (exports, diagnostics) = if std_mods.is_empty() {
+        let native_deps = dependency_native_context(db, deps);
+        avocet_codegen_cranelift::native_module_selection_with_deps(
+            &native_deps,
+            (file.module(db), &source, &mir),
+        )
+    } else {
+        let dependencies = dependency_closure(db, deps);
+        let mut dep_exports = NativeExports::new();
+        let mut dep_ifaces: Vec<(String, Arc<NativeInterface>)> =
+            Vec::with_capacity(std_mods.len() + dependencies.len());
+        for sm in &std_mods {
+            dep_ifaces.push((sm.name.clone(), Arc::clone(&sm.native_interface)));
+            dep_exports.extend(
+                sm.native_exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+        }
+        for &(dep, dep_deps) in dependencies.iter() {
+            dep_ifaces.push((dep.module(db).clone(), native_interface(db, dep, dep_deps)));
+            let native = native_exports(db, dep, dep_deps);
+            dep_exports.extend(native.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        let iface_refs: Vec<(&str, &NativeInterface)> = dep_ifaces
+            .iter()
+            .map(|(m, i)| (m.as_str(), i.as_ref()))
+            .collect();
+        avocet_codegen_cranelift::native_module_selection(
+            &iface_refs,
+            &dep_exports,
+            (file.module(db), &source, &mir),
+        )
+    };
     Arc::new(SelectedModule {
         exports,
         diagnostics,
@@ -1006,19 +1157,35 @@ pub fn check_virtual_file(
 
     // Generic bodies can call the functions of modules that use them, so no order of the
     // modules puts every callee first: select the whole program.
-    let modules: Vec<_> = closure
+    let analyzed_closure: Vec<_> = closure
         .iter()
-        .map(|&(file, deps)| {
-            let mir = prepare_native_module(db, file, deps, own_instances(db, file, deps, all));
-            let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-            (file.module(db), source, mir.expect("the module compiles"))
-        })
+        .map(|&(file, deps)| analyze_virtual_file(db, file, deps))
         .collect();
-    let modules: Vec<_> = modules
+    let hir_refs: Vec<&HirProgram> = analyzed_closure
+        .iter()
+        .map(|a| a.hir_program.as_ref())
+        .collect();
+    let std_mods = compiled_std_modules_for_hirs(&hir_refs);
+    let mut modules: Vec<(String, SourceFile, Arc<MirProgram>)> = std_mods
+        .iter()
+        .map(|sm| (sm.name.clone(), sm.source.clone(), Arc::clone(&sm.prepared)))
+        .collect();
+    for &(file, deps) in closure.iter() {
+        let mir = prepare_native_module(db, file, deps, own_instances(db, file, deps, all));
+        let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+        modules.push((
+            file.module(db).clone(),
+            source,
+            mir.expect("the module compiles"),
+        ));
+    }
+    let module_refs: Vec<_> = modules
         .iter()
         .map(|(module, source, mir)| (module.as_str(), source, mir.as_ref()))
         .collect();
-    let mut selected = avocet_codegen_cranelift::native_prepared_diagnostics(&modules);
+    let mut selected = avocet_codegen_cranelift::native_prepared_diagnostics(&module_refs);
+    let user_selected = selected.split_off(std_mods.len());
+    let mut selected = user_selected;
     checked
         .diagnostics
         .extend(selected.pop().unwrap_or_default());
@@ -1037,8 +1204,23 @@ pub fn run_file_tests(
     filter: Option<&str>,
 ) -> Result<TestRunReport, String> {
     let all = program_instances(db, file, deps);
-    let mut modules = Vec::new();
-    for &(module, module_deps) in module_closure(db, file, deps).iter() {
+    let closure = module_closure(db, file, deps);
+    let analyzed_closure: Vec<_> = closure
+        .iter()
+        .map(|&(m, d)| analyze_virtual_file(db, m, d))
+        .collect();
+    let hir_refs: Vec<&HirProgram> = analyzed_closure
+        .iter()
+        .map(|a| a.hir_program.as_ref())
+        .collect();
+    let std_mods = compiled_std_modules_for_hirs(&hir_refs);
+    let mut modules = Vec::with_capacity(std_mods.len() + closure.len());
+    for sm in &std_mods {
+        let mut mir = (*sm.mir).clone();
+        mir.tests.clear();
+        modules.push((sm.name.clone(), sm.source.clone(), mir));
+    }
+    for &(module, module_deps) in closure.iter() {
         let own = own_instances(db, module, module_deps, all);
         let lowered = lower_module(db, module, module_deps, own)
             .filter(|_| module_compiles(db, module, module_deps, own))

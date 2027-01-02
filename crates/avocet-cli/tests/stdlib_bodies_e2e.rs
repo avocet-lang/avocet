@@ -1,0 +1,292 @@
+//! End-to-end verification of compiled Avocet bodies in `stdlib/std/*.avo` (RFC-0026 stage 2).
+
+#[path = "support/backends.rs"]
+mod backends;
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use avocet_diag::SourceFile;
+use avocet_hir::stdlib::{Catalog, embedded_sources, uses_std_body_in_ast};
+use avocet_lsp::LspServer;
+use avocet_mcp::McpServer;
+use serde_json::json;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "avocet_std_bodies_{name}_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn single_file_runs_all_std_par_avocet_helpers_across_native_backends() {
+    let source = r#"
+use std.par
+
+fn apply_i64(f: fn([i64]) -> i64, xs: [i64]) -> i64 {
+    return f(xs)
+}
+
+pub fn main() {
+    let s_i = par.sum_i64([1, 2, 3, 4, 5])
+    let s_i_empty = std.par.sum_i64([])
+    let s_f32 = par.sum_f32([f32(1.5), f32(2.5), f32(4.0)])
+    let s_f32_empty = par.sum_f32([])
+    let s_f64 = par.sum_f64([1.5, 2.5, 6.0])
+    let s_f64_empty = par.sum_f64([])
+    let saxpy = par.scale_add([f32(1.0), f32(2.0), f32(3.0)], [f32(10.0), f32(20.0), f32(30.0)], f32(2.0))
+    let saxpy_empty = par.scale_add([], [], f32(3.0))
+    let daxpy = std.par.scale_add_f64([1.0, 2.0, 3.0], [10.0, 20.0, 30.0], 3.0)
+    let daxpy_empty = par.scale_add_f64([], [], 3.0)
+    let d32 = par.dot_f32([f32(1.0), f32(2.0), f32(3.0)], [f32(4.0), f32(5.0), f32(6.0)])
+    let d32_empty = par.dot_f32([], [])
+    let d64 = std.par.dot_f64([1.0, 2.0, 3.0], [4.0, 5.0, 6.0])
+    let d64_empty = par.dot_f64([], [])
+    let indirect = apply_i64(par.sum_i64, [10, 20, 30])
+    println("i={s_i},{s_i_empty},{indirect}")
+    println("f32={s_f32},{s_f32_empty},{d32},{d32_empty}")
+    println("f64={s_f64},{s_f64_empty},{d64},{d64_empty}")
+    println("saxpy={saxpy[0]},{saxpy[1]},{saxpy[2]},{saxpy_empty.len}")
+    println("daxpy={daxpy[0]},{daxpy[1]},{daxpy[2]},{daxpy_empty.len}")
+}
+
+test "std.par helpers run in single-file avocet test" {
+    assert par.sum_i64([10, 20, 30]) == 60
+    assert par.dot_f64([2.0, 3.0], [4.0, 5.0]) == 23.0
+}
+"#;
+    let expected = "\
+i=15,0,60
+f32=8,0,32,0
+f64=10,0,32,0
+saxpy=12,24,36,0
+daxpy=13,26,39,0
+";
+    backends::check("std_par_helpers", source, expected, None, false);
+
+    // Also verify single-file `avocet check` and `avocet test`.
+    let (dir, file) = backends::case("std_par_check_test", source);
+    let (ok, text) = backends::avocet(&["check"], &file);
+    assert!(ok, "avocet check failed:\n{text}");
+    let (ok, text) = backends::avocet(&["test"], &file);
+    assert!(ok, "avocet test failed:\n{text}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn std_par_avocet_helper_precondition_traps_across_native_backends() {
+    for (name, call) in [
+        (
+            "scale_add_trap",
+            "let _ = par.scale_add([f32(1.0), f32(2.0)], [f32(3.0)], f32(2.0))",
+        ),
+        (
+            "scale_add_f64_trap",
+            "let _ = par.scale_add_f64([1.0, 2.0], [3.0], 2.0)",
+        ),
+        (
+            "dot_f32_trap",
+            "let _ = par.dot_f32([f32(1.0)], [f32(2.0), f32(3.0)])",
+        ),
+        ("dot_f64_trap", "let _ = par.dot_f64([1.0], [2.0, 3.0])"),
+    ] {
+        let source = format!("use std.par\npub fn main() {{\n    {call}\n}}\n");
+        backends::check(name, &source, "", Some("E3012"), false);
+    }
+}
+
+#[test]
+fn workspace_package_calls_std_par_avocet_helpers_across_check_test_build_and_run() {
+    let dir = scratch("workspace");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/math_ext.avo"),
+        "use std.par\n\npub fn weighted_sum(xs: [f64], ys: [f64], alpha: f64) -> f64 {\n    let combined = par.scale_add_f64(xs, ys, alpha)\n    return par.sum_f64(combined)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.avo"),
+        "use math_ext\nuse std.par\n\npub fn main() {\n    let w = math_ext.weighted_sum([1.0, 2.0], [3.0, 4.0], 2.0)\n    let total = par.sum_i64([10, 20, 30])\n    println(\"{w},{total}\")\n}\n\ntest \"workspace std.par\" {\n    assert par.sum_i64([1, 2, 3]) == 6\n    assert math_ext.weighted_sum([1.0, 2.0], [3.0, 4.0], 2.0) == 13.0\n}\n",
+    )
+    .unwrap();
+
+    let avocet = env!("CARGO_BIN_EXE_avocet");
+    let manifest = dir.join("Avocet.toml");
+    for args in [
+        vec!["check", "--manifest-path"],
+        vec!["test", "--manifest-path"],
+        vec!["run", "--manifest-path"],
+    ] {
+        let out = Command::new(avocet)
+            .args(&args)
+            .arg(&manifest)
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .output()
+            .unwrap();
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{args:?} failed:\n{combined}");
+        if args[0] == "run" {
+            assert_eq!(combined.replace("\r\n", "\n"), "13,60\n");
+        }
+    }
+
+    let bin = dir.join("app_debug.exe");
+    let out = Command::new(avocet)
+        .args(["build", "--manifest-path"])
+        .arg(&manifest)
+        .args(["-o", bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "workspace debug build failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin)
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        "13,60\n"
+    );
+
+    let rel = Command::new(avocet)
+        .args(["run", "--release", "--manifest-path"])
+        .arg(&manifest)
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .output()
+        .unwrap();
+    let rel_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&rel.stdout),
+        String::from_utf8_lossy(&rel.stderr)
+    );
+    if !rel_text.contains("LLVM compiler unavailable")
+        || std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_some()
+    {
+        assert!(rel.status.success(), "workspace release run failed:\n{rel_text}");
+        assert_eq!(rel_text.replace("\r\n", "\n"), "13,60\n");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_and_lsp_check_and_run_tests_for_std_par_avocet_helpers() {
+    let source = r#"use std.par
+
+pub fn compute() -> i64 {
+    return par.sum_i64([4, 5, 6])
+}
+
+test "mcp runs std.par helper" {
+    assert compute() == 15
+    let out = par.scale_add_f64([1.0, 2.0], [3.0, 4.0], 2.0)
+    assert out[0] == 5.0 and out[1] == 8.0
+}
+"#;
+    let mut mcp = McpServer::new();
+    let checked = mcp
+        .tool_check(json!({
+            "files": [{ "path": "src/par_user.avo", "content": source }],
+            "include_patches": false
+        }))
+        .unwrap();
+    assert_eq!(checked["status"], "ok", "{checked:#}");
+
+    let tested = mcp
+        .tool_run_tests(json!({
+            "target_files": ["src/par_user.avo"]
+        }))
+        .unwrap();
+    assert_eq!(tested["summary"]["passed"], 1, "{tested:#}");
+    assert_eq!(tested["summary"]["failed"], 0, "{tested:#}");
+
+    let queried = mcp
+        .tool_query_symbol(json!({ "query": "std.par.sum_i64", "depth": 1 }))
+        .unwrap();
+    assert_eq!(queried["status"], "ok", "{queried:#}");
+    assert!(
+        queried["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["qualified_name"] == "std.par.sum_i64"),
+        "{queried:#}"
+    );
+
+    let mut lsp = LspServer::new();
+    let _ = lsp.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "capabilities": {} }
+    }));
+    let diag_msgs = lsp.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": "file:///workspace/par_user.avo",
+                "languageId": "avocet",
+                "version": 1,
+                "text": source
+            }
+        }
+    }));
+    let diags = diag_msgs
+        .iter()
+        .find(|m| m["method"] == "textDocument/publishDiagnostics")
+        .expect("publishDiagnostics");
+    assert_eq!(diags["params"]["diagnostics"], json!([]), "{diags:#}");
+}
+
+#[test]
+fn unused_std_body_modules_are_skipped_and_catalog_fingerprint_tracks_body_changes() {
+    // Calling only `extern fn` (`std.par.map`) must not trigger compiling `std.par` bodies.
+    let extern_only = SourceFile::new(
+        "extern_only.avo",
+        "use std.par\npub fn main() { let _ = par.map([1, 2], |x| x + 1) }\n",
+    );
+    let parsed_extern = avocet_parser::parse(&extern_only);
+    assert!(!uses_std_body_in_ast(&parsed_extern.program));
+
+    // Calling an Avocet body helper (`std.par.sum_i64`) must trigger compilation.
+    let uses_body = SourceFile::new(
+        "uses_body.avo",
+        "use std.par\npub fn main() { let _ = par.sum_i64([1, 2]) }\n",
+    );
+    let parsed_body = avocet_parser::parse(&uses_body);
+    assert!(uses_std_body_in_ast(&parsed_body.program));
+
+    // Editing a `std` Avocet body changes `Catalog::fingerprint()`, invalidating build caches.
+    let original = Catalog::read(embedded_sources()).unwrap();
+    let mut edited_sources = embedded_sources();
+    for (module, src) in &mut edited_sources {
+        if module == "std.par" {
+            let text = src
+                .content()
+                .replace("std.par.reduce(xs, 0,", "std.par.reduce(xs, 1,");
+            *src = SourceFile::new(src.name().to_string(), text);
+        }
+    }
+    let edited = Catalog::read(edited_sources).unwrap();
+    assert_ne!(original.fingerprint(), edited.fingerprint());
+}

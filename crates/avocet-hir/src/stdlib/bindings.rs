@@ -466,6 +466,14 @@ pub fn mismatches(catalog: &super::Catalog) -> Vec<String> {
     let types = || catalog.modules().iter().flat_map(|m| &m.types);
     for f in functions() {
         let name = f.qualified_name();
+        if !f.is_extern {
+            if binding(&name).is_some() {
+                found.push(format!(
+                    "'{name}' has an Avocet body and cannot also have a built-in binding"
+                ));
+            }
+            continue;
+        }
         if !matches!(binding(&name), Some(b) if b.api == Api::Function) {
             found.push(format!("'{name}' is declared but has no implementation"));
         }
@@ -485,7 +493,7 @@ pub fn mismatches(catalog: &super::Catalog) -> Vec<String> {
     for b in BINDINGS {
         match b.api {
             Api::Function => {
-                if !functions().any(|f| f.qualified_name() == b.name) {
+                if !functions().any(|f| f.is_extern && f.qualified_name() == b.name) {
                     found.push(format!(
                         "'{}' has an implementation but no declaration",
                         b.name

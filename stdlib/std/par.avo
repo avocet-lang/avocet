@@ -15,3 +15,54 @@ pub extern fn zip_map<A, B, U>(a: [A], b: [B], f: fn(A, B) -> U) -> [U]
 /// Supply an identity value for `init` and an associative operation, since parallel reduction
 /// may regroup combinations. Empty input returns `init`; floating-point regrouping may affect rounding.
 pub extern fn reduce<T, A>(items: [T], init: A, f: fn(A, T) -> A) -> A
+
+/// Computes `alpha * a[i] + b[i]` elementwise for `f32` arrays (the SAXPY operation).
+/// `a` and `b` must have equal lengths; empty inputs produce an empty result.
+pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
+    requires a.len == b.len
+    ensures result.len == a.len
+{
+    return std.par.zip_map(a, b, |x, y| alpha * x + y)
+}
+
+/// Computes `alpha * a[i] + b[i]` elementwise for `f64` arrays (the DAXPY operation).
+/// `a` and `b` must have equal lengths; empty inputs produce an empty result.
+pub fn scale_add_f64(a: [f64], b: [f64], alpha: f64) -> [f64]
+    requires a.len == b.len
+    ensures result.len == a.len
+{
+    return std.par.zip_map(a, b, |x, y| alpha * x + y)
+}
+
+/// Returns the sum of pairwise products `a[i] * b[i]` for `f32` arrays.
+/// The arrays must have equal lengths; an empty pair returns `0.0`.
+pub fn dot_f32(a: [f32], b: [f32]) -> f32
+    requires a.len == b.len
+{
+    let prods = std.par.zip_map(a, b, |x, y| x * y)
+    return std.par.reduce(prods, f32(0.0), |acc, v| acc + v)
+}
+
+/// Returns the sum of pairwise products `a[i] * b[i]` for `f64` arrays.
+/// The arrays must have equal lengths; an empty pair returns `0.0`.
+pub fn dot_f64(a: [f64], b: [f64]) -> f64
+    requires a.len == b.len
+{
+    let prods = std.par.zip_map(a, b, |x, y| x * y)
+    return std.par.reduce(prods, 0.0, |acc, v| acc + v)
+}
+
+/// Sums all `f32` values; the sum of an empty array is `0.0`.
+pub fn sum_f32(xs: [f32]) -> f32 {
+    return std.par.reduce(xs, f32(0.0), |acc, x| acc + x)
+}
+
+/// Sums all `f64` values; the sum of an empty array is `0.0`.
+pub fn sum_f64(xs: [f64]) -> f64 {
+    return std.par.reduce(xs, 0.0, |acc, x| acc + x)
+}
+
+/// Sums all `i64` values; the sum of an empty array is `0`.
+pub fn sum_i64(xs: [i64]) -> i64 {
+    return std.par.reduce(xs, 0, |acc, x| acc + x)
+}

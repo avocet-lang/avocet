@@ -1665,6 +1665,30 @@ fn compile_workspace_to_mir_stages(
     });
     py_stubs.sort();
     py_stubs.dedup();
+
+    // RFC-0026 stage 2: compile only the embedded `std.*` modules whose Avocet-body functions
+    // this program actually calls (plus their transitive `std.*` body dependencies), prepended
+    // in dependency-first order so every backend links them like ordinary library modules.
+    let (std_pkgs, std_hirs, std_meta) =
+        load_used_std_body_modules(&hirs, &mut exports, &mut diagnostics);
+    let mut all_inputs = Vec::with_capacity(std_pkgs.len() + inputs.len());
+    for (pkg, (module, source, program)) in std_pkgs.iter().zip(std_meta) {
+        all_inputs.push(workspace_modules::WorkspaceModule {
+            package: pkg,
+            module,
+            source,
+            program,
+            imports: Vec::new(),
+            diagnostics: Vec::new(),
+        });
+    }
+    all_inputs.extend(inputs);
+    let inputs = all_inputs;
+    if !std_hirs.is_empty() {
+        let mut all_hirs = std_hirs;
+        all_hirs.extend(hirs);
+        hirs = all_hirs;
+    }
     let hir_diagnostics = diagnostics;
 
     let (mir_diagnostics, mut mir_programs) = lower_workspace_rounds(&inputs, &hirs, &exports)?;
@@ -1736,6 +1760,119 @@ fn compile_workspace_to_mir_stages(
         py_stubs,
         isolated,
     })
+}
+
+/// Lowers every embedded `std.*` module whose Avocet-body functions are called by `user_hirs`
+/// (directly or transitively), returning them in dependency-first order.
+#[allow(clippy::type_complexity)]
+fn load_used_std_body_modules(
+    user_hirs: &[avocet_hir::HirProgram],
+    exports: &mut std::collections::HashMap<String, avocet_hir::ModuleExport>,
+    diagnostics: &mut Vec<avocet_diag::Diagnostic>,
+) -> (
+    Vec<pkg::ResolvedPackage>,
+    Vec<avocet_hir::HirProgram>,
+    Vec<(pkg::ResolvedModule, SourceFile, avocet_parser::Program)>,
+) {
+    let refs: Vec<&avocet_hir::HirProgram> = user_hirs.iter().collect();
+    let roots = avocet_hir::stdlib::used_std_body_modules_in_hir(&refs);
+    if roots.is_empty() {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let catalog = avocet_hir::stdlib::catalog();
+    let mut visited = std::collections::HashSet::new();
+    let mut ordered_names = Vec::new();
+    let mut lowered_map = std::collections::HashMap::new();
+
+    fn visit_std(
+        name: &str,
+        catalog: &'static avocet_hir::stdlib::Catalog,
+        visited: &mut std::collections::HashSet<String>,
+        ordered_names: &mut Vec<String>,
+        lowered_map: &mut std::collections::HashMap<String, avocet_hir::HirProgram>,
+        exports: &mut std::collections::HashMap<String, avocet_hir::ModuleExport>,
+        diagnostics: &mut Vec<avocet_diag::Diagnostic>,
+    ) {
+        if !visited.insert(name.to_string()) {
+            return;
+        }
+        let Some(std_mod) = catalog.module(name) else {
+            return;
+        };
+        let hir = avocet_hir::lower_std_module(name, &std_mod.source, &std_mod.program, None);
+        diagnostics.extend(hir.diagnostics);
+        let deps = avocet_hir::stdlib::used_std_body_modules_in_hir(&[&hir.program]);
+        for dep in deps {
+            if dep != name {
+                visit_std(
+                    &dep,
+                    catalog,
+                    visited,
+                    ordered_names,
+                    lowered_map,
+                    exports,
+                    diagnostics,
+                );
+            }
+        }
+        exports.insert(
+            name.to_string(),
+            avocet_hir::ModuleExport::from_hir(name, &hir.program),
+        );
+        lowered_map.insert(name.to_string(), hir.program);
+        ordered_names.push(name.to_string());
+    }
+
+    for root in roots {
+        visit_std(
+            &root,
+            catalog,
+            &mut visited,
+            &mut ordered_names,
+            &mut lowered_map,
+            exports,
+            diagnostics,
+        );
+    }
+
+    let mut pkgs = Vec::with_capacity(ordered_names.len());
+    let mut hirs = Vec::with_capacity(ordered_names.len());
+    let mut meta = Vec::with_capacity(ordered_names.len());
+    for name in ordered_names {
+        let Some(std_mod) = catalog.module(&name) else {
+            continue;
+        };
+        let Some(hir) = lowered_map.remove(&name) else {
+            continue;
+        };
+        let path = PathBuf::from(std_mod.source.name());
+        pkgs.push(pkg::ResolvedPackage {
+            name: name.clone(),
+            module_name: name.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            entry_file: path.clone(),
+            manifest_path: PathBuf::new(),
+            exports: Vec::new(),
+            has_main_entry: false,
+            source: pkg::PackageSource::Path(std_mod.source.name().to_string()),
+            checksum: String::new(),
+            declaration_fingerprint: String::new(),
+            dependencies: Vec::new(),
+            is_workspace_member: false,
+            native: Default::default(),
+        });
+        meta.push((
+            pkg::ResolvedModule {
+                package: name.clone(),
+                name,
+                path,
+            },
+            std_mod.source.clone(),
+            std_mod.program.clone(),
+        ));
+        hirs.push(hir);
+    }
+    (pkgs, hirs, meta)
 }
 
 /// Lowers every module of a workspace to MIR, with the instances of its generic functions that
@@ -2400,7 +2537,10 @@ fn build_cache_fingerprint(
     let executable = std::env::current_exe().ok()?;
     let metadata = fs::metadata(executable).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "avocet-cli-build-cache-v11-native-builds".hash(&mut hasher);
+    "avocet-cli-build-cache-v12-stdlib-bodies".hash(&mut hasher);
+    avocet_hir::stdlib::catalog()
+        .fingerprint()
+        .hash(&mut hasher);
     inputs.hash(&mut hasher);
     package.hash(&mut hasher);
     output.hash(&mut hasher);

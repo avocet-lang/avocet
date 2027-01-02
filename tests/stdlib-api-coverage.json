@@ -424,11 +424,36 @@
     "std.net.write": {
       "result": "tests/net/plain.avo::TCP reads and writes binary bytes"
     },
+    "std.par.dot_f32": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends",
+      "trap": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::std_par_avocet_helper_precondition_traps_across_native_backends"
+    },
+    "std.par.dot_f64": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends",
+      "trap": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::std_par_avocet_helper_precondition_traps_across_native_backends"
+    },
     "std.par.map": {
       "result": "crates/avocet-cli/tests/benchmark_simd_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
     },
     "std.par.reduce": {
       "result": "crates/avocet-cli/tests/benchmark_simd_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately"
+    },
+    "std.par.scale_add": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends",
+      "trap": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::std_par_avocet_helper_precondition_traps_across_native_backends"
+    },
+    "std.par.scale_add_f64": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends",
+      "trap": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::std_par_avocet_helper_precondition_traps_across_native_backends"
+    },
+    "std.par.sum_f32": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends"
+    },
+    "std.par.sum_f64": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends"
+    },
+    "std.par.sum_i64": {
+      "result": "crates/avocet-cli/tests/stdlib_bodies_e2e.rs::single_file_runs_all_std_par_avocet_helpers_across_native_backends"
     },
     "std.par.zip_map": {
       "result": "crates/avocet-cli/tests/benchmark_simd_e2e.rs::std_par_jit_and_aot_execute_simd_and_general_lambdas_accurately",

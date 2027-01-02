@@ -41,10 +41,11 @@ fn accepts(source: &str) {
 
 #[test]
 fn an_undeclared_name_of_a_module_is_undefined() {
+    accepts("use std.par\nfn main() {\n    let s = par.sum_i64([1, 2, 3])\n    let _ = s\n}\n");
     for (body, texts) in [
         (
-            "par.sum_i64([1, 2])",
-            &["'sum_i64'", "std.par.", "available: map"][..],
+            "par.no_such_fn([1, 2])",
+            &["'no_such_fn'", "std.par.", "available: map"][..],
         ),
         (
             "par.zipmap([1], [2], |a, b| a)",
@@ -74,7 +75,7 @@ fn an_undeclared_name_of_a_module_is_undefined() {
             "{source}\n{texts:?}\n{found:#?}"
         );
         assert!(
-            !found[0].contains("sum_i64,") && !found[0].contains("avocet_"),
+            !found[0].contains("no_such_fn,") && !found[0].contains("avocet_"),
             "{found:#?}"
         );
     }
@@ -420,12 +421,19 @@ fn read_with(module: &str, edit: impl Fn(&str) -> String) -> Result<Catalog, Vec
 #[test]
 fn a_standard_library_file_holds_only_declarations_that_work() {
     assert!(read_with("std.fs", str::to_string).is_ok());
+    // Stage 2 (RFC-0026): Avocet function bodies (`fn`) are allowed alongside `extern fn`.
+    assert!(
+        read_with("std.fs", |text| {
+            format!("{text}\npub fn twice(x: i64) -> i64 {{ return x * 2 }}\n")
+        })
+        .is_ok()
+    );
     for (added, expected) in [
-        (
-            "pub fn twice(x: i64) -> i64 { return x * 2 }",
-            "can declare",
-        ),
         ("pub enum Kind { A }", "can declare"),
+        (
+            "pub fn exists(path: str) -> bool { return false }",
+            "declared twice",
+        ),
         ("pub extern fn exists(path: str) -> bool", "declared twice"),
         ("pub extern fn odd(x: Missing) -> bool", "Missing"),
         ("pub extern fn odd(x: mut i64) -> bool", "cannot be 'mut'"),
@@ -519,7 +527,7 @@ fn check_module_declarations_validates_target_and_ignores_sibling_errors() {
             // Unrelated error in another stdlib module must not be reported for `std.http`.
             *source = SourceFile::new(
                 "C:/workspace/stdlib/std/fs.avo",
-                format!("{}\npub fn illegal() {{}}\n", source.content()),
+                format!("{}\npub enum Illegal {{ A }}\n", source.content()),
             );
         }
     }
@@ -537,7 +545,7 @@ fn check_module_declarations_validates_target_and_ignores_sibling_errors() {
                 .replace("requires a.len == b.len", "requires missing_name == b.len");
             *source = SourceFile::new(
                 par_path,
-                format!("{edited}\npub fn helper() -> i64 {{ return 1 }}\n"),
+                format!("{edited}\npub enum Illegal {{ A }}\n"),
             );
         }
     }

@@ -11,13 +11,14 @@ pub mod bindings;
 mod examples;
 mod resolve;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, SourceFile, SpanRole};
 use avocet_parser as ast;
+use sha2::{Digest, Sha256};
 
-use crate::hir::{HirStruct, HirStructField, StructId};
+use crate::hir::{HirBlock, HirCallee, HirExpr, HirExprKind, HirProgram, HirStmt, HirStringPart, HirStruct, HirStructField, StructId};
 use crate::ty::Ty;
 use resolve::Names;
 
@@ -52,12 +53,13 @@ pub struct Param {
     pub ty: Ty,
 }
 
-/// An `extern fn` of a `std` module.
+/// An `extern fn` or Avocet-body `fn` of a `std` module.
 #[derive(Clone, Debug)]
 pub struct Function {
     pub module: String,
     pub name: String,
     pub is_pub: bool,
+    pub is_extern: bool,
     pub is_async: bool,
     pub generic_params: Vec<String>,
     /// Type parameter and trait.
@@ -135,6 +137,13 @@ pub struct Module {
     pub traits: Vec<String>,
 }
 
+impl Module {
+    /// Whether this `std` module contains at least one Avocet-body function (`fn`, not `extern fn`).
+    pub fn has_bodies(&self) -> bool {
+        self.functions.iter().any(|f| !f.is_extern)
+    }
+}
+
 /// Every declaration of the standard library.
 #[derive(Clone, Debug)]
 pub struct Catalog {
@@ -144,6 +153,8 @@ pub struct Catalog {
     receivers: Vec<Receiver>,
     /// Functions with their own syntax rules, such as `task.scope`, which no import provides.
     namespace_functions: Vec<(Function, String)>,
+    /// SHA-256 hex digest of all `std` declaration/body sources in this catalog.
+    fingerprint: String,
 }
 
 static CATALOG: OnceLock<Catalog> = OnceLock::new();
@@ -188,6 +199,10 @@ pub fn check_module_declarations(
     problems.extend(crate::lower::std_contracts::module_contract_problems(
         &module,
     ));
+    if module.has_bodies() {
+        let hir = crate::lower_std_module(&module.name, &module.source, &module.program, None);
+        problems.extend(hir.diagnostics);
+    }
     let target_file = module.source.name();
     problems.retain(|diag| {
         diag.spans
@@ -352,6 +367,19 @@ impl Catalog {
     pub fn read_with_diagnostics(sources: Vec<(String, SourceFile)>) -> (Self, Vec<Diagnostic>) {
         let mut problems = Vec::new();
         let mut parsed = Vec::new();
+        let mut hasher = Sha256::new();
+        let mut sorted_for_hash: Vec<(&str, &str)> = sources
+            .iter()
+            .map(|(m, s)| (m.as_str(), s.content()))
+            .collect();
+        sorted_for_hash.sort_unstable();
+        for (module, content) in sorted_for_hash {
+            hasher.update(module.as_bytes());
+            hasher.update([0u8]);
+            hasher.update(content.as_bytes());
+            hasher.update([0u8]);
+        }
+        let fingerprint = format!("{:x}", hasher.finalize());
         for (module, source) in sources {
             let result = ast::parse(&source);
             problems.extend(result.diagnostics);
@@ -363,6 +391,7 @@ impl Catalog {
             types: HashMap::new(),
             receivers: Vec::new(),
             namespace_functions: Vec::new(),
+            fingerprint,
         };
         for (name, source, program) in parsed {
             catalog.add_module(name, source, program, &names, &mut problems);
@@ -380,6 +409,15 @@ impl Catalog {
 
     pub fn modules(&self) -> &[Module] {
         &self.modules
+    }
+
+    pub fn module(&self, name: &str) -> Option<&Module> {
+        self.modules.iter().find(|m| m.name == name)
+    }
+
+    /// SHA-256 hex digest of all embedded `std` module sources, for cache invalidation.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
     }
 
     /// Every built-in type with methods.
@@ -431,6 +469,18 @@ impl Catalog {
                     }
                     functions.push(function);
                 }
+                ast::Item::Fn(f) => {
+                    let scope = names.scope(&name, &f.generic_params);
+                    let function = body_function_of(&name, &source, f, &scope, &mut problem);
+                    if functions.iter().any(|existing| existing.name == function.name) {
+                        problem(
+                            f.name.span,
+                            format!("'{}' is declared twice.", function.qualified_name()),
+                            "a function has one declaration",
+                        );
+                    }
+                    functions.push(function);
+                }
                 ast::Item::Struct(s) | ast::Item::ExternStruct(s) => {
                     let scope = names.scope(&name, &s.generic_params);
                     let is_extern = matches!(item, ast::Item::ExternStruct(_));
@@ -454,8 +504,8 @@ impl Catalog {
                 ast::Item::Use(u) if names.import(&u.path).is_some() && u.foreign.is_none() => {}
                 other => problem(
                     item_span(other),
-                    "A standard library file can declare 'extern fn', 'struct', 'extern struct' \
-                     and marker traits only."
+                    "A standard library file can declare 'fn', 'extern fn', 'struct', \
+                     'extern struct' and marker traits only."
                         .to_string(),
                     "the compiler does not build this declaration",
                 ),
@@ -639,6 +689,7 @@ fn function_of(
         module: module.to_string(),
         name: sig.name.name.clone(),
         is_pub: decl.is_pub,
+        is_extern: true,
         is_async: sig.is_async,
         generic_params: idents(&sig.generic_params),
         generic_bounds: scope.bounds(&sig.generic_bounds, problem),
@@ -658,6 +709,385 @@ fn function_of(
         signature: one_line(source.slice(ByteSpan::new(decl.span.start, end))),
         span: decl.span,
     }
+}
+
+fn body_function_of(
+    module: &str,
+    source: &SourceFile,
+    decl: &ast::FnDecl,
+    scope: &resolve::Scope<'_>,
+    problem: &mut dyn FnMut(ByteSpan, String, &str),
+) -> Function {
+    for p in &decl.params {
+        if p.is_self {
+            problem(
+                p.span,
+                format!(
+                    "Parameter '{}' of '{}' cannot be 'self'.",
+                    p.name.name, decl.name.name
+                ),
+                "a top-level standard library function has no receiver",
+            );
+        }
+    }
+    let end = decl
+        .contracts
+        .first()
+        .map_or(decl.body.span.start, |c| c.span.start);
+    Function {
+        module: module.to_string(),
+        name: decl.name.name.clone(),
+        is_pub: decl.is_pub,
+        is_extern: false,
+        is_async: decl.is_async,
+        generic_params: idents(&decl.generic_params),
+        generic_bounds: scope.bounds(&decl.generic_bounds, problem),
+        params: decl
+            .params
+            .iter()
+            .map(|p| Param {
+                name: p.name.name.clone(),
+                ty: scope.resolve(&p.ty, problem),
+            })
+            .collect(),
+        ret: decl
+            .return_type
+            .as_ref()
+            .map_or(Ty::Unit, |ty| scope.resolve(ty, problem)),
+        contracts: decl.contracts.clone(),
+        signature: one_line(source.slice(ByteSpan::new(decl.span.start, end))),
+        span: decl.span,
+    }
+}
+
+/// Fast AST check: whether `program` may call any Avocet-body function of a `std` module.
+/// Used by single-file CLI entry points to avoid compiling unused `std` modules while promoting
+/// files that call `std` Avocet bodies into the multi-module pipeline.
+pub fn uses_std_body_in_ast(program: &ast::Program) -> bool {
+    let body_modules: Vec<&Module> = catalog()
+        .modules()
+        .iter()
+        .filter(|m| m.has_bodies())
+        .collect();
+    if body_modules.is_empty() {
+        return false;
+    }
+    let mut aliases: HashMap<&str, &str> = HashMap::new();
+    for item in &program.items {
+        if let ast::Item::Use(u) = item
+            && u.foreign.is_none()
+        {
+            let path: String = u
+                .path
+                .segments
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            if let Some(m) = body_modules.iter().find(|m| m.name == path) {
+                let alias = u
+                    .alias
+                    .as_ref()
+                    .map(|a| a.name.as_str())
+                    .or_else(|| u.path.segments.last().map(|s| s.name.as_str()));
+                if let Some(alias) = alias {
+                    aliases.insert(alias, m.name.as_str());
+                }
+            }
+        }
+    }
+    let is_body_fn = |module: &str, name: &str| {
+        body_modules.iter().any(|m| {
+            m.name == module
+                && m.functions
+                    .iter()
+                    .any(|f| f.is_pub && !f.is_extern && f.name == name)
+        })
+    };
+    let check_field = |base: &ast::Expr, field: &ast::Ident| -> bool {
+        match &base.kind {
+            ast::ExprKind::Field {
+                base: root,
+                field: mod_name,
+            } if matches!(&root.kind, ast::ExprKind::Ident(id) if id.name == "std") => {
+                is_body_fn(&format!("std.{}", mod_name.name), &field.name)
+            }
+            ast::ExprKind::Ident(alias) => aliases
+                .get(alias.name.as_str())
+                .is_some_and(|module| is_body_fn(module, &field.name)),
+            _ => false,
+        }
+    };
+
+    fn walk_expr(expr: &ast::Expr, check: &dyn Fn(&ast::Expr, &ast::Ident) -> bool) -> bool {
+        match &expr.kind {
+            ast::ExprKind::Field { base, field } => {
+                check(base, field) || walk_expr(base, check)
+            }
+            ast::ExprKind::Call { callee, args, .. } => {
+                walk_expr(callee, check) || args.iter().any(|a| walk_expr(a, check))
+            }
+            ast::ExprKind::NamedArg { value, .. } => walk_expr(value, check),
+            ast::ExprKind::Instantiate { base, .. } => walk_expr(base, check),
+            ast::ExprKind::Binary { left, right, .. } => {
+                walk_expr(left, check) || walk_expr(right, check)
+            }
+            ast::ExprKind::Unary { operand, .. } => walk_expr(operand, check),
+            ast::ExprKind::Index { base, index } => {
+                walk_expr(base, check) || walk_expr(index, check)
+            }
+            ast::ExprKind::ListLit(items) | ast::ExprKind::TupleLit(items) => {
+                items.iter().any(|e| walk_expr(e, check))
+            }
+            ast::ExprKind::MapLit(entries) => entries
+                .iter()
+                .any(|e| walk_expr(&e.key, check) || walk_expr(&e.value, check)),
+            ast::ExprKind::StructLit { fields, .. } => {
+                fields.iter().any(|f| walk_expr(&f.value, check))
+            }
+            ast::ExprKind::StringInterp(parts) => parts.iter().any(|p| match p {
+                ast::StringPart::Expr { expr, .. } => walk_expr(expr, check),
+                ast::StringPart::Literal(_) => false,
+            }),
+            ast::ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                walk_expr(condition, check)
+                    || walk_block(then_branch, check)
+                    || else_branch.as_ref().is_some_and(|eb| match eb {
+                        ast::ElseBranch::Block(b) => walk_block(b, check),
+                        ast::ElseBranch::If(e) => walk_expr(e, check),
+                    })
+            }
+            ast::ExprKind::Match { scrutinee, arms } => {
+                walk_expr(scrutinee, check)
+                    || arms.iter().any(|a| {
+                        a.guard.as_ref().is_some_and(|g| walk_expr(g, check))
+                            || walk_expr(&a.body, check)
+                    })
+            }
+            ast::ExprKind::Block(b) | ast::ExprKind::AsyncBlock(b) | ast::ExprKind::FfiBlock(b) => {
+                walk_block(b, check)
+            }
+            ast::ExprKind::Lambda { body, .. } => walk_expr(body, check),
+            ast::ExprKind::Try(e) | ast::ExprKind::Old { inner: e, .. } => walk_expr(e, check),
+            ast::ExprKind::Range { start, end, step } => {
+                walk_expr(start, check)
+                    || walk_expr(end, check)
+                    || step.as_ref().is_some_and(|s| walk_expr(s, check))
+            }
+            ast::ExprKind::Return(Some(e)) => walk_expr(e, check),
+            _ => false,
+        }
+    }
+
+    fn walk_stmt(stmt: &ast::Stmt, check: &dyn Fn(&ast::Expr, &ast::Ident) -> bool) -> bool {
+        match stmt {
+            ast::Stmt::Let(s) => walk_expr(&s.value, check),
+            ast::Stmt::Const(c) => walk_expr(&c.value, check),
+            ast::Stmt::Assign(s) => walk_expr(&s.target, check) || walk_expr(&s.value, check),
+            ast::Stmt::Return(s) => s.value.as_ref().is_some_and(|e| walk_expr(e, check)),
+            ast::Stmt::Expr(e) => walk_expr(e, check),
+            ast::Stmt::While(s) => walk_expr(&s.condition, check) || walk_block(&s.body, check),
+            ast::Stmt::For(s) => walk_expr(&s.iterable, check) || walk_block(&s.body, check),
+            ast::Stmt::Defer(s) => walk_expr(&s.body, check),
+            ast::Stmt::Assert(s) => {
+                walk_expr(&s.condition, check)
+                    || s.message.as_ref().is_some_and(|m| walk_expr(m, check))
+            }
+        }
+    }
+
+    fn walk_block(block: &ast::Block, check: &dyn Fn(&ast::Expr, &ast::Ident) -> bool) -> bool {
+        block.stmts.iter().any(|s| walk_stmt(s, check))
+            || block.tail_expr.as_ref().is_some_and(|e| walk_expr(e, check))
+    }
+
+    let walk_fn = |f: &ast::FnDecl| {
+        f.contracts
+            .iter()
+            .any(|c| walk_expr(&c.condition, &check_field))
+            || f.params
+                .iter()
+                .any(|p| p.default.as_ref().is_some_and(|d| walk_expr(d, &check_field)))
+            || walk_block(&f.body, &check_field)
+    };
+
+    program.items.iter().any(|item| match item {
+        ast::Item::Fn(f) => walk_fn(f),
+        ast::Item::Impl(imp) => imp.methods.iter().any(walk_fn),
+        ast::Item::Test(t) => walk_block(&t.body, &check_field),
+        ast::Item::Const(c) => walk_expr(&c.value, &check_field),
+        ast::Item::Struct(s) => {
+            s.fields
+                .iter()
+                .any(|f| f.default.as_ref().is_some_and(|d| walk_expr(d, &check_field)))
+                || s.invariants
+                    .iter()
+                    .any(|inv| walk_expr(&inv.condition, &check_field))
+        }
+        _ => false,
+    })
+}
+
+/// Exact set of embedded `std.*` modules whose Avocet-body functions are called by `programs`.
+pub fn used_std_body_modules_in_hir(programs: &[&HirProgram]) -> Vec<String> {
+    fn walk_expr(expr: &HirExpr, out: &mut BTreeSet<String>) {
+        match &expr.kind {
+            HirExprKind::Call { callee, args } => {
+                match callee {
+                    HirCallee::ImportedFunction { module, name, .. }
+                        if module.starts_with("std.")
+                            && function(module, name).is_some_and(|f| !f.is_extern) =>
+                    {
+                        out.insert(module.clone());
+                    }
+                    HirCallee::Method { receiver, .. }
+                    | HirCallee::BuiltinClamp(receiver)
+                    | HirCallee::BuiltinFloatUnary(_, receiver)
+                    | HirCallee::BuiltinFloatMinMax { receiver, .. }
+                    | HirCallee::Dynamic(receiver) => walk_expr(receiver, out),
+                    _ => {}
+                }
+                for a in args {
+                    walk_expr(a, out);
+                }
+            }
+            HirExprKind::Binary { left, right, .. } => {
+                walk_expr(left, out);
+                walk_expr(right, out);
+            }
+            HirExprKind::Unary { operand, .. }
+            | HirExprKind::Field { base: operand, .. }
+            | HirExprKind::Try(operand)
+            | HirExprKind::Old { inner: operand, .. } => walk_expr(operand, out),
+            HirExprKind::Index { base, index } => {
+                walk_expr(base, out);
+                walk_expr(index, out);
+            }
+            HirExprKind::ListLit(items) | HirExprKind::TupleLit(items) => {
+                items.iter().for_each(|e| walk_expr(e, out));
+            }
+            HirExprKind::MapLit(entries) => {
+                for entry in entries {
+                    walk_expr(&entry.key, out);
+                    walk_expr(&entry.value, out);
+                }
+            }
+            HirExprKind::StructLit { fields, .. } => {
+                fields.iter().for_each(|f| walk_expr(&f.value, out));
+            }
+            HirExprKind::StringInterp(parts) => {
+                for part in parts {
+                    if let HirStringPart::Expr { expr, .. } = part {
+                        walk_expr(expr, out);
+                    }
+                }
+            }
+            HirExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                walk_expr(condition, out);
+                walk_block(then_branch, out);
+                if let Some(e) = else_branch {
+                    walk_expr(e, out);
+                }
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                walk_expr(scrutinee, out);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        walk_expr(g, out);
+                    }
+                    walk_expr(&arm.body, out);
+                }
+            }
+            HirExprKind::Block(b) | HirExprKind::AsyncBlock(b) => {
+                walk_block(b, out);
+            }
+            HirExprKind::Lambda { body, .. } => walk_expr(body, out),
+            _ => {}
+        }
+    }
+
+    fn walk_stmt(stmt: &HirStmt, out: &mut BTreeSet<String>) {
+        match stmt {
+            HirStmt::Let { value, .. } => walk_expr(value, out),
+            HirStmt::Const(c) => walk_expr(&c.value, out),
+            HirStmt::Assign { target, value, .. } => {
+                walk_expr(target, out);
+                walk_expr(value, out);
+            }
+            HirStmt::Return { value: Some(e), .. } | HirStmt::Expr(e) => walk_expr(e, out),
+            HirStmt::While {
+                condition, body, ..
+            } => {
+                walk_expr(condition, out);
+                walk_block(body, out);
+            }
+            HirStmt::For { plan, body, .. } => {
+                match &plan.source {
+                    crate::hir::HirIterationSource::Expression(e) => walk_expr(e, out),
+                    crate::hir::HirIterationSource::Range(r) => {
+                        walk_expr(&r.start, out);
+                        walk_expr(&r.end, out);
+                        if let Some(step) = &r.step {
+                            walk_expr(step, out);
+                        }
+                    }
+                }
+                walk_block(body, out);
+            }
+            HirStmt::Defer { body, .. } => walk_expr(body, out),
+            HirStmt::Assert {
+                condition, message, ..
+            } => {
+                walk_expr(condition, out);
+                if let Some(m) = message {
+                    walk_expr(m, out);
+                }
+            }
+            HirStmt::Return { value: None, .. } => {}
+        }
+    }
+
+    fn walk_block(block: &HirBlock, out: &mut BTreeSet<String>) {
+        for s in &block.stmts {
+            walk_stmt(s, out);
+        }
+        if let Some(e) = &block.tail_expr {
+            walk_expr(e, out);
+        }
+    }
+
+    let mut out = BTreeSet::new();
+    for program in programs {
+        for f in &program.functions {
+            for c in &f.contracts {
+                walk_expr(&c.condition, &mut out);
+            }
+            walk_block(&f.body, &mut out);
+        }
+        for imp in &program.impls {
+            for m in &imp.methods {
+                for c in &m.contracts {
+                    walk_expr(&c.condition, &mut out);
+                }
+                walk_block(&m.body, &mut out);
+            }
+        }
+        for t in &program.tests {
+            walk_block(&t.body, &mut out);
+        }
+        for c in &program.consts {
+            walk_expr(&c.value, &mut out);
+        }
+    }
+    out.into_iter().collect()
 }
 
 fn type_of(

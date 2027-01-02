@@ -35,7 +35,8 @@ impl BodyChecker<'_, '_> {
         let HirExprKind::Call { args, .. } = &call.kind else {
             return call;
         };
-        if function.contracts.is_empty()
+        if !function.is_extern
+            || function.contracts.is_empty()
             || INTRINSIC_CONTRACTS.iter().any(|(f, _)| *f == name)
             || args.len() != function.params.len()
         {
@@ -172,7 +173,11 @@ impl Lowerer<'_> {
 /// operations that a contract clause cannot use. A call never reports them.
 pub(crate) fn module_contract_problems(module: &crate::stdlib::Module) -> Vec<Diagnostic> {
     let mut lowerer = Lowerer::new(&module.source, None);
-    for function in module.functions.iter().filter(|f| !f.contracts.is_empty()) {
+    for function in module
+        .functions
+        .iter()
+        .filter(|f| f.is_extern && !f.contracts.is_empty())
+    {
         lowerer.checked_std_fn(function, function.span);
     }
     let mut functions = std::mem::take(&mut lowerer.std_calls.functions);

@@ -283,7 +283,7 @@ fn check_and_build_reject_the_same_programs() {
         // Not declared.
         (
             "E4002",
-            "use std.par\n\npub fn main() {\n    println(\"{par.sum_i64([1])}\")\n}\n",
+            "use std.par\n\npub fn main() {\n    println(\"{par.no_such_fn([1])}\")\n}\n",
         ),
         (
             "E4002",

@@ -85,6 +85,29 @@ pub fn check() -> Outcome {
     }
     stdlib::install_development_catalog(catalog).map_err(|error| vec![error.to_string()])?;
     problems.extend(stdlib::contract_problems().iter().map(describe));
+    // RFC-0026 stage 2: lower and verify every `std` module that contains Avocet function bodies
+    // through HIR, MIR, and native selection.
+    let installed = stdlib::catalog();
+    let mut body_modules: Vec<(&str, &SourceFile, avocet_mir::MirProgram)> = Vec::new();
+    for module in installed.modules().iter().filter(|m| m.has_bodies()) {
+        let hir = avocet_hir::lower_std_module(&module.name, &module.source, &module.program, None);
+        problems.extend(hir.diagnostics.iter().map(describe));
+        if !hir.has_errors() {
+            let mir = avocet_mir::lower_and_check(&module.source, &hir.program);
+            problems.extend(mir.diagnostics.iter().map(describe));
+            if !mir.has_errors() {
+                body_modules.push((module.name.as_str(), &module.source, mir.program));
+            }
+        }
+    }
+    if !body_modules.is_empty() {
+        let refs: Vec<(&str, &SourceFile, &avocet_mir::MirProgram)> = body_modules
+            .iter()
+            .map(|(n, s, m)| (*n, *s, m))
+            .collect();
+        let native_diags = avocet_codegen_cranelift::native_codegen_diagnostics(&refs);
+        problems.extend(native_diags.iter().map(describe));
+    }
     if problems.is_empty() {
         Ok(format!(
             "stdlib/std is valid: {functions} functions, {types} types"
@@ -114,6 +137,7 @@ const TESTS: &[(&str, &[&str])] = &[
         "avocet-cli",
         &[
             "stdlib_api_coverage_e2e",
+            "stdlib_bodies_e2e",
             "stdlib_declarations_e2e",
             "stdlib_contracts_e2e",
         ],

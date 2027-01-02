@@ -3,10 +3,10 @@ title: 표준 라이브러리 선언과 내장 구현의 연결
 id: DESIGN-STD-002
 type: design
 status: active
-implementation: complete
+implementation: partial
 since: v0.1.9
 last-reviewed: 2027-01-02
-related: [RFC-0026, ADR-0036, DESIGN-STD-001, DESIGN-MIR-005, DESIGN-MEM-006]
+related: [RFC-0026, ADR-0036, ADR-0037, DESIGN-STD-001, DESIGN-MIR-005, DESIGN-MEM-006]
 ---
 
 # 표준 라이브러리 선언과 내장 구현의 연결
@@ -19,7 +19,8 @@ related: [RFC-0026, ADR-0036, DESIGN-STD-001, DESIGN-MIR-005, DESIGN-MEM-006]
 
 - 시그니처, 필드, 계약을 한 곳에만 적는다. 구현과 어긋나면 CI가 실패한다.
 - 연결된 함수의 계약을 일반 함수의 계약과 같은 의미로 검사한다.
-- `std`의 Avocet 본문은 컴파일하지 않는다. [RFC-0026의 2단계](../../rfcs/0026-avocet-stdlib-and-builtin-bindings.md#이행)다.
+- 내장 `std` 모듈의 `pub fn` / `fn` Avocet 본문을 사용하는 프로그램에 한해 함께 컴파일하고, 호출 위치 전달이 필요한 `std` 본문 함수에 숨은 `u32` 위치 식별자를 전달한다([ADR-0037](../../adr/0037-stdlib-avocet-bodies-and-call-site-locations.md)).
+- 기존 내장 구현 함수를 본문으로 대거 이전하는 작업은 [RFC-0026의 3단계](../../rfcs/0026-avocet-stdlib-and-builtin-bindings.md#이행)다.
 
 ## Requirements
 
@@ -28,12 +29,13 @@ related: [RFC-0026, ADR-0036, DESIGN-STD-001, DESIGN-MIR-005, DESIGN-MEM-006]
 
 ## Invariants
 
-- `std` 모듈의 모든 `extern fn`과 `extern struct`에는 연결이 하나 있고, 모든 연결에는 선언이 하나 있다.
+- `std` 모듈의 모든 `extern fn`과 `extern struct`에는 연결이 하나 있고, 모든 연결에는 선언이 하나 있다. 본문이 있는 `fn`에는 내장 연결을 두지 않는다.
 - 백엔드는 연결 표에서만 구현을 찾는다. 이름이 비슷한 런타임 함수를 대신 쓰지 않는다.
 - 연결 표는 시그니처를 적지 않는다. 호출 규약은 선언에서 계산한다.
 - 런타임 함수는 인자를 빌리고, 호출자가 소유하는 값을 반환한다.
 - 선언이 없는 내장 함수는 `E4002`이고 이름 제안, 문서, LSP, MCP에 나타나지 않는다.
 - `use std.*`는 내장 소스에서만 해석한다. 파일이나 명령줄 옵션으로 바꿀 수 없다.
+- 프로그램이 참조하는 본문 보유 `std` 모듈과 그 추이 의존 모듈만 컴파일한다. 사용하지 않는 `std` 모듈은 코드 생성 대상에서 제외한다.
 
 ## Data Structures
 
@@ -78,6 +80,24 @@ fn std$path$join$checked$0(base: str, child: str) -> str
 | --- | --- |
 | `zip_map`의 `requires a.len == b.len` | 커널을 시작하기 전 |
 | `map`, `zip_map`의 `ensures result.len == …` | 런타임 커널이 반환한 뒤 길이를 비교한다. 인라인 반복문은 입력 길이로 결과를 할당하므로 조건이 항상 참이다 |
+
+### Avocet 본문 컴파일과 모듈 로딩 (2단계)
+
+`stdlib/std/*.avo`는 `extern fn`·`extern struct`·`struct`·마커 트레이트 외에 Avocet 본문을 가진 `pub fn` 및 내부 `fn`을 선언할 수 있다.
+
+1. **카탈로그 등록**: `Function`은 `is_extern`으로 내장 연결(`extern fn`)과 Avocet 본문(`fn`)을 구분한다. 두 형태 모두 동일한 `Catalog`에 등록되어 타입 검사, 문서 생성, LSP, MCP가 같은 시그니처와 계약을 읽는다.
+2. **신뢰된 `std` 모듈 하강**: 본문을 가진 `std` 모듈은 `lower_std_module`로 HIR을 생성한다. 이 모드에서만 `extern fn`·`extern struct` 선언과 같은 모듈의 비공개 `extern fn` 호출이 허용되며, `extern fn`은 본문 없는 외부 연결로 남고 `fn`만 `HirFn`으로 하강된다. 본문 안의 `std.par.zip_map`·`std.par.reduce` 같은 intrinsic 호출은 기존 커널 경로를 그대로 탄다.
+3. **수요 기반 포함**: 단일 파일(`check`·`run`·`build`·`test`), 작업 공간, MCP, LSP 모두 사용자 코드가 참조하는 본문 보유 `std` 모듈과 그 추이 의존 모듈만 의존성 순서로 컴파일 그래프에 추가한다. 본문이 없는 `std` 모듈은 컴파일 목록에 넣지 않는다.
+4. **캐시 무효화**: `Catalog::fingerprint`가 모든 내장 `stdlib/std/*.avo` 소스의 SHA-256 지문을 계산하고, 작업 공간 빌드 캐시 지문에 포함한다. 객체 캐시(Cranelift CLIF, LLVM IR)는 본문 변경 시 함수·모듈 IR이 달라져 자동 무효화된다.
+
+### 진단 위치 전달 (2단계)
+
+`std` 본문에서 `requires`·`ensures` 위반이나 런타임 트랩이 발생할 때 사용자가 볼 수 없는 내장 소스 위치만 출력하지 않도록, 호출 위치 전달이 필요한 `std` 본문 함수에만 숨은 `u32`/`i32` 호출 위치 식별자 인자를 마지막 매개변수로 추가한다.
+
+- **적용 범위**: `requires`·`ensures` 계약이나 트랩 가능 연산을 가지며 `std` 경계에서 호출되는 함수(및 이를 중첩 호출하는 `std` 함수)에만 숨은 인자를 붙인다. 일반 사용자 공개 함수의 시그니처와 C/Python FFI ABI는 바꾸지 않는다.
+- **정상 경로 무비용**: 정상 실행 시 호출자는 컴파일 시점에 정해진 상수 `i32` 위치 ID(중첩된 `std` 내부 호출은 받은 위치 ID를 그대로 전달)만 넘기며, 위치 테이블 조회·힙 할당·참조 카운트·별도 호출 스택을 만들지 않는다.
+- **백엔드별 전달**: Cranelift JIT·AOT, LLVM Release(상수 전파·인라인 허용), WASM 모두 마지막 `i32` 인자로 전달한다. 비동기 함수는 프레임 상태 구조체에 위치 ID를 저장해 `await` 재개 이후 트랩에서도 원래 호출 위치를 보존한다. 간접 함수 값으로 쓰이는 `std` 본문 함수는 호출 지점의 위치 ID를 캡처하는 얇은 래퍼를 통해 전달한다.
+- **진단 위치 규칙**: `requires` 위반(`E3012`) 등 호출자 계약 오류는 사용자 호출 위치를 주 위치로, `std` 선언·본문 위치를 보조 정보로 보고한다. 내부 트랩과 `ensures` 위반(`E3013`)은 기존 규칙을 따르되 호출 위치를 보조 정보로 제공한다.
 
 ### 연결 검사
 
@@ -127,7 +147,7 @@ fn std$path$join$checked$0(base: str, child: str) -> str
 
 ## Implementation Status
 
-RFC-0026의 1단계를 구현했다. 계약이 있는 함수의 생성은 [`std_contracts.rs`](../../../crates/avocet-hir/src/lower/std_contracts.rs), 검사 명령은 [`tools/xtask`](../../../tools/xtask/src/std_library.rs)에 있다. 2단계와 3단계는 승인하지 않았다.
+RFC-0026의 1단계를 구현했다. 계약이 있는 함수의 생성은 [`std_contracts.rs`](../../../crates/avocet-hir/src/lower/std_contracts.rs), 검사 명령은 [`tools/xtask`](../../../tools/xtask/src/std_library.rs)에 있다. 2단계는 [ADR-0037](../../adr/0037-stdlib-avocet-bodies-and-call-site-locations.md)로 승인되어 구현 중이다. 3단계는 승인하지 않았다.
 
 ## Known Limitations
 
@@ -137,6 +157,6 @@ RFC-0026의 1단계를 구현했다. 계약이 있는 함수의 생성은 [`std_
 
 ## Related Documents
 
-- [RFC-0026](../../rfcs/0026-avocet-stdlib-and-builtin-bindings.md) · [ADR-0036](../../adr/0036-stdlib-declarations-as-source.md)
+- [RFC-0026](../../rfcs/0026-avocet-stdlib-and-builtin-bindings.md) · [ADR-0036](../../adr/0036-stdlib-declarations-as-source.md) · [ADR-0037](../../adr/0037-stdlib-avocet-bodies-and-call-site-locations.md)
 - [공개 API 조사 결과](../../reports/0.1.9-w6-stdlib-declaration-survey.md)
 - [API 호환성](api-compatibility.md) · [계약식 하강](../mir/contract-clauses.md)
