@@ -26,6 +26,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.8-w24-develop-validation.md](release-validation/0.1.8-w24-develop-validation.md) | develop 후보의 CI·속도 검사와 0.1.7 대비 Windows 성능 비교, 미확인 항목 |
 | [0.1.8-w22-terminal-and-todo.md](release-validation/0.1.8-w22-terminal-and-todo.md) | C 소스를 빌드하는 `terminal`과 이를 쓰는 `todo`의 빌드, 테스트, TUI와 빌드 시간 (Windows, Linux) |
 | [0.1.8-hotfix-regression.md](release-validation/0.1.8-hotfix-regression.md) | 회귀 대기 hotfix 17건의 범위별 회귀, 할당 감사, 원격 CI 결과 |
 | [0.1.8-hotfix-regression-2.md](release-validation/0.1.8-hotfix-regression-2.md) | 17건 이후 끝난 hotfix의 범위별 회귀와 할당 감사 결과, 간헐 실패의 수정 전후 비교 |
