@@ -203,6 +203,8 @@ def smoke_test(archive, package, executable_name, version):
         manifest = workspace / "Avocet.toml"
         manifest.write_text('[package]\nname = "app"\nversion = "0.1.0"\n', encoding="utf-8")
         (workspace / "src/main.avo").write_text(body_source, encoding="utf-8")
+        body_output = location / "stdlib-programs"
+        body_output.mkdir()
         for name, source in (("single", [single]), ("workspace", ["--manifest-path", manifest])):
             run(cli, "check", *source)
             tested = run(cli, "test", *source)
@@ -210,7 +212,7 @@ def smoke_test(archive, package, executable_name, version):
                 raise RuntimeError(f"{name} stdlib body test did not run: {tested.stdout}")
             if run(cli, "run", *source).stdout.strip() != "6":
                 raise RuntimeError(f"{name} stdlib body returned an unexpected result")
-            body_program = location / (f"stdlib-{name}" + (".exe" if cli.suffix == ".exe" else ""))
+            body_program = body_output / (name + (".exe" if cli.suffix == ".exe" else ""))
             run(cli, "build", *source, "-o", body_program)
             if run(body_program).stdout.strip() != "6":
                 raise RuntimeError(f"{name} built stdlib body returned an unexpected result")
