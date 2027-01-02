@@ -2,6 +2,14 @@
 
 hotfix 계획은 이슈별 작업의 범위, 근거, 구현 순서와 완료 조건을 기록한다. 백로그에서 옮긴 기능·성능·검증 과제는 초안이며 일정 배정을 뜻하지 않는다. 구현 설계 자체를 새로 정의하지 말고, 필요한 명세·설계 문서를 확인해 링크한다.
 
+> [!NOTE]
+> **GitHub Issues 및 Projects 이전 안내 (2027-01-02):**
+> 2027-01-02부터 hotfix·결함·백로그 관리의 단일 원본은 [GitHub Issues (`label:hotfix`)](https://github.com/avocet-lang/avocet/issues?q=label%3Ahotfix)와 [Avocet Development (GitHub Projects #2)](https://github.com/orgs/avocet-lang/projects/2)로 이전했다.
+>
+> - 기존 미완료 hotfix 51건(Open, `P0`~`P5`·`on-hold` 라벨)과 [`completed/`](completed/README.md) 151건(Closed)을 모두 GitHub Issues와 Project #2에 등록했다.
+> - 이 디렉터리와 [`completed/`](completed/README.md)의 기존 문서는 과거 기록 보존용 아카이브로 유지한다.
+> - 신규 hotfix와 결함·개선 작업은 이 디렉터리에 문서를 추가하지 않고 [GitHub Issues](https://github.com/avocet-lang/avocet/issues)에서 `hotfix` 라벨과 등급 라벨(`P0`~`P5`, `on-hold`)을 붙여 관리한다([`template.md`](template.md)의 항목 구성은 이슈 본문 작성 기준으로 계속 참고할 수 있다).
+
 ## 계획 파일 작성
 
 1. [`template.md`](template.md)를 복사한다.
