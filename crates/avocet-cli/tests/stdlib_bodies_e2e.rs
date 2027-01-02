@@ -574,3 +574,81 @@ fn aot_and_jit_report_std_function_value_location() {
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn llvm_release_reports_std_precondition_and_complex_call_sites() {
+    // 1. Single-file `run --release` and `build --release`.
+    let source = "use std.par\n\npub fn main() {\n    let _ = par.dot_f64([1.0], [2.0])\n    let _ = par.dot_f64([1.0, 2.0], [3.0])\n}\n";
+    let (dir, file) = backends::case("llvm_release_std_location", source);
+    let (ok, run_text) = backends::avocet(&["run", "--release"], &file);
+    if run_text.contains("LLVM compiler unavailable")
+        && std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none()
+    {
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    assert!(!ok, "expected release run trap:\n{run_text}");
+    assert!(run_text.contains("E3012"), "{run_text}");
+    assert!(run_text.contains("case.avo:5:13"), "{run_text}");
+    assert!(run_text.contains("stdlib/std/par.avo:49:5"), "{run_text}");
+
+    let bin = dir.join(if cfg!(windows) { "rel.exe" } else { "rel" });
+    let build_out = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .args(["build", "--release", "-o"])
+        .arg(&bin)
+        .arg(&file)
+        .output()
+        .unwrap();
+    let (_, build_text) = backends::text(&build_out);
+    assert!(
+        build_out.status.success(),
+        "release build failed:\n{build_text}"
+    );
+    let exec_out = Command::new(&bin).output().unwrap();
+    let (_, exec_text) = backends::text(&exec_out);
+    assert!(!exec_out.status.success(), "{exec_text}");
+    assert!(exec_text.contains("E3012"), "{exec_text}");
+    assert!(exec_text.contains("case.avo:5:13"), "{exec_text}");
+    assert!(exec_text.contains("stdlib/std/par.avo:49:5"), "{exec_text}");
+    fs::remove_dir_all(dir).unwrap();
+
+    // 2. Function value indirect call in `--release`.
+    let indirect = "use std.par\nfn apply(f: fn([f64], [f64]) -> f64) -> f64 {\n    return f([1.0], [2.0, 3.0])\n}\npub fn main() {\n    let _ = apply(par.dot_f64)\n}\n";
+    let (dir, file) = backends::case("llvm_release_std_indirect", indirect);
+    let (ok, run_text) = backends::avocet(&["run", "--release"], &file);
+    assert!(!ok, "{run_text}");
+    assert!(run_text.contains("E3012"), "{run_text}");
+    assert!(run_text.contains("case.avo:6:19"), "{run_text}");
+    assert!(run_text.contains("stdlib/std/par.avo:49:5"), "{run_text}");
+    fs::remove_dir_all(dir).unwrap();
+
+    // 3. Cross-module workspace call in `--release`.
+    let dir = scratch("llvm_release_workspace_location");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/math_ext.avo"),
+        "use std.par\n\npub fn fail() {\n    let _ = par.dot_f64([1.0], [2.0, 3.0])\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.avo"),
+        "use math_ext\n\npub fn main() {\n    math_ext.fail()\n}\n",
+    )
+    .unwrap();
+    let run_out = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .args(["run", "--release", "--manifest-path"])
+        .arg(dir.join("Avocet.toml"))
+        .output()
+        .unwrap();
+    let (_, run_text) = backends::text(&run_out);
+    assert!(!run_out.status.success(), "{run_text}");
+    assert!(run_text.contains("E3012"), "{run_text}");
+    assert!(run_text.contains("math_ext.avo:4:13"), "{run_text}");
+    assert!(run_text.contains("stdlib/std/par.avo:49:5"), "{run_text}");
+    fs::remove_dir_all(dir).unwrap();
+}

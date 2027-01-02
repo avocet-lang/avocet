@@ -511,6 +511,26 @@ fn std_body_ensures_and_internal_traps_report_locations() {
             "{name} exec:\n{exec_text}"
         );
         assert!(exec_text.contains(main_site), "{name} exec:\n{exec_text}");
+
+        let rel_out = case.command(&["build", "--release", &file, "-o", &program]);
+        let rel_err = lines(&rel_out.stderr);
+        if !rel_err.contains("LLVM compiler unavailable")
+            || std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_some()
+        {
+            assert!(rel_out.status.success(), "{name} release build:\n{rel_err}");
+            let rel_exec = Command::new(&program)
+                .current_dir(&case.dir)
+                .output()
+                .unwrap();
+            let rel_text = format!("{}{}", lines(&rel_exec.stdout), lines(&rel_exec.stderr));
+            assert!(!rel_exec.status.success(), "{name} release:\n{rel_text}");
+            assert!(rel_text.contains(code), "{name} release:\n{rel_text}");
+            assert!(
+                rel_text.contains("stdlib/std/par.avo:"),
+                "{name} release:\n{rel_text}"
+            );
+            assert!(rel_text.contains(main_site), "{name} release:\n{rel_text}");
+        }
     }
 }
 
@@ -572,6 +592,23 @@ fn std_body_nested_and_async_resume_traps_report_locations() {
         assert!(exec_text.contains(code), "{name} exec:\n{exec_text}");
         assert!(exec_text.contains(main_site), "{name} exec:\n{exec_text}");
         assert!(exec_text.contains(std_site), "{name} exec:\n{exec_text}");
+
+        let rel_out = case.command(&["build", "--release", &file, "-o", &program]);
+        let rel_err = lines(&rel_out.stderr);
+        if !rel_err.contains("LLVM compiler unavailable")
+            || std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_some()
+        {
+            assert!(rel_out.status.success(), "{name} release build:\n{rel_err}");
+            let rel_exec = Command::new(&program)
+                .current_dir(&case.dir)
+                .output()
+                .unwrap();
+            let rel_text = format!("{}{}", lines(&rel_exec.stdout), lines(&rel_exec.stderr));
+            assert!(!rel_exec.status.success(), "{name} release:\n{rel_text}");
+            assert!(rel_text.contains(code), "{name} release:\n{rel_text}");
+            assert!(rel_text.contains(main_site), "{name} release:\n{rel_text}");
+            assert!(rel_text.contains(std_site), "{name} release:\n{rel_text}");
+        }
     }
 }
 
