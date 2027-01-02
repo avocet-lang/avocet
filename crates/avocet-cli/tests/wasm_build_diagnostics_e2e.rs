@@ -13,17 +13,17 @@ fn build_and_check_report_the_same_lowering_errors() {
     let cases = [
         ("acquire", recipe.as_str(), None, "main.avo", 1),
         (
-            "kernel",
+            "cross_module",
             "use lib\npub fn main() { println(lib.bad(1)) }\n",
             Some(
-                "pub fn bad(n: i64) -> i64 {\n let ys = std.par.map([n], |x| x * 2)\n return ys[0]\n}\n",
+                "pub fn bad(n: i64) -> i64 {\n let args = std.env.args()\n return n + args.len\n}\n",
             ),
             "lib.avo",
             1,
         ),
         (
             "multiple",
-            "fn first(n: i64) -> i64 { let xs = std.par.map([n], |x| x * 2)\n return xs[0] }\nfn second(n: i64) -> i64 { let xs = std.par.map([n], |x| x + 1)\n return xs[0] }\npub fn main() { println(first(1) + second(2)) }\n",
+            "fn first(n: i64) -> i64 { let xs = std.env.args()\n return n + xs.len }\nfn second(n: i64) -> i64 { let xs = std.env.args()\n return n + xs.len }\npub fn main() { println(first(1) + second(2)) }\n",
             None,
             "main.avo",
             2,
@@ -37,7 +37,7 @@ fn build_and_check_report_the_same_lowering_errors() {
         ),
         (
             "verify",
-            include_str!("../../../tests/llvm_values/std_par.avo"),
+            "fn read() -> i64 { let args = std.env.args()\n return args.len }\npub fn main() { println(read()) }\n",
             None,
             "main.avo",
             1,
@@ -97,12 +97,21 @@ fn build_and_check_report_the_same_lowering_errors() {
             assert!(text.matches("E4017").count() >= count, "{name}: {text}");
             if format == "human" {
                 match name {
-                    "kernel" => assert!(text.contains("lib.avo:1:8"), "{text}"),
+                    "cross_module" => assert!(
+                        text.contains("lib.avo:1:8") && text.contains("std.env.args"),
+                        "{text}"
+                    ),
                     "multiple" => {
+                        assert_eq!(text.matches("error[E4017]").count(), 2, "{text}");
+                        assert!(text.contains("'std.env.args' (in 'first')"), "{text}");
+                        assert!(text.contains("'std.env.args' (in 'second')"), "{text}");
                         assert!(text.contains("main.avo:1:4"), "{text}");
                         assert!(text.contains("main.avo:3:4"), "{text}");
                     }
-                    "verify" => assert!(!text.contains("main.avo:1:1"), "{text}"),
+                    "verify" => assert!(
+                        text.contains("main.avo:1:4") && text.contains("std.env.args"),
+                        "{text}"
+                    ),
                     "db" => assert!(text.contains("main.avo:1:4"), "{text}"),
                     "acquire" => assert!(text.contains("main.avo:3:10"), "{text}"),
                     "async" => assert!(text.contains("main.avo:1:10"), "{text}"),

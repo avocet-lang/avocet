@@ -3,22 +3,18 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::stdlib::bindings::{BuiltinKind, builtin_kind};
+
 pub const TENSOR: &str = "std.tensor.Tensor";
 
 /// Native networking handles have their own allocator and release routine.
 pub fn is_network_handle(name: &str) -> bool {
-    matches!(
-        name,
-        "std.net.Stream" | "std.net.Listener" | "std.http.Server" | "std.http.Request"
-    )
+    builtin_kind(name) == Some(BuiltinKind::Network)
 }
 
 /// Native database handles are reference-counted and safe to move into a task.
 pub fn is_db_handle(name: &str) -> bool {
-    matches!(
-        name,
-        "std.db.Pool" | "std.db.Connection" | "std.db.Transaction"
-    )
+    builtin_kind(name) == Some(BuiltinKind::Database)
 }
 
 /// Types of the standard library that a program can name.

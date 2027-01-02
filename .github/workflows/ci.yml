@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -81,17 +81,23 @@ jobs:
         if: runner.os == 'Linux' && matrix.part == 1
         run: node tools/vscode-avocet/test/mcp-config.test.js
 
+      # Every library declaration has an implementation with the same ABI and field layout.
+      - name: Check the standard library declarations
+        if: matrix.part == 1
+        run: cargo xtask std check && cargo xtask std verify-bindings
+
       - name: Run Clippy
         if: matrix.part == 1
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      # The tests may not skip for a missing C compiler, LLVM or Wasmtime.
-      - name: Install LLVM for mixed Release builds (Linux)
+      # The tests may not skip for a missing C compiler, LLVM, Wasmtime or SSH server.
+      - name: Install LLVM for mixed Release builds and an SSH server (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-19
+          sudo apt-get install -y clang-19 openssh-server
           echo "AVOCET_LLVM_CLANG=clang-19" >> "$GITHUB_ENV"
+          echo "AVOCET_TEST_REQUIRE_SSHD=1" >> "$GITHUB_ENV"
 
       - name: Install LLVM for mixed Release builds (macOS)
         if: runner.os == 'macOS'
@@ -126,6 +132,25 @@ jobs:
 
       - name: Verify sccache stats
         run: sccache --show-stats
+
+  # The release workflow builds the same packages, but only for a tag. This finds errors earlier.
+  package-smoke:
+    if: github.event_name != 'workflow_dispatch' || inputs.test_name == ''
+    name: Release Package Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # On Windows the extracted package also builds programs without Rust or gcc on the PATH.
+      - name: Build the release package and check it outside the repository
+        run: python tools/package-release.py --smoke --output dist
 
   public-example-targets:
     if: github.event_name != 'workflow_dispatch' || inputs.test_name == ''

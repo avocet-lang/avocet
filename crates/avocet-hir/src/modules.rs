@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
-use avocet_diag::{ByteSpan, Diagnostic, Severity};
+use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, Severity};
 
 use crate::const_eval::{const_literal, eval_consts};
 use crate::hir::{
@@ -378,12 +379,28 @@ fn qualify_ty(ty: &Ty, local_types: &HashSet<String>, mod_path: &str) -> Ty {
     }
 }
 
+/// A rejected import and its diagnostic code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl From<String> for ImportError {
+    fn from(message: String) -> Self {
+        Self {
+            code: ErrorCode::E4002,
+            message,
+        }
+    }
+}
+
 /// Registry of available modules for cross-file `use` path resolution.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleRegistry {
-    pub modules: HashMap<String, ModuleExport>,
+    pub modules: HashMap<String, Arc<ModuleExport>>,
     import_names: HashMap<String, String>,
-    import_errors: HashMap<String, String>,
+    import_errors: HashMap<String, ImportError>,
     /// Directories searched for `use c "header.h"` after the importing file's directory: a
     /// package's `[native] include-dirs` and `-I` (NAT-4).
     pub c_include_dirs: Vec<std::path::PathBuf>,
@@ -397,19 +414,23 @@ impl ModuleRegistry {
     }
 
     pub fn register(&mut self, export: ModuleExport) {
+        self.register_shared(Arc::new(export));
+    }
+
+    pub fn register_shared(&mut self, export: Arc<ModuleExport>) {
         self.modules.insert(export.module_path.clone(), export);
     }
 
     pub fn get(&self, module_path: &str) -> Option<&ModuleExport> {
-        self.modules.get(module_path)
+        self.modules.get(module_path).map(Arc::as_ref)
     }
 
     pub fn bind_import(&mut self, written: String, module: String) {
         self.import_names.insert(written, module);
     }
 
-    pub fn reject_import(&mut self, written: String, reason: String) {
-        self.import_errors.insert(written, reason);
+    pub fn reject_import(&mut self, written: String, reason: impl Into<ImportError>) {
+        self.import_errors.insert(written, reason.into());
     }
 
     pub(crate) fn import_name<'a>(&'a self, written: &'a str) -> &'a str {
@@ -418,8 +439,8 @@ impl ModuleRegistry {
             .map_or(written, String::as_str)
     }
 
-    pub(crate) fn import_error(&self, written: &str) -> Option<&str> {
-        self.import_errors.get(written).map(String::as_str)
+    pub(crate) fn import_error(&self, written: &str) -> Option<&ImportError> {
+        self.import_errors.get(written)
     }
 }
 

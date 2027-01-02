@@ -299,7 +299,7 @@ fn old_map_layout_workspace_caches_are_rebuilt() {
     for (folder, current, old) in [
         (
             "cranelift-objects",
-            "avocet-cranelift-functions-closure-env-v7",
+            "avocet-cranelift-functions-closure-env-v8",
             "avocet-cranelift-functions-pool-descriptor-v6",
         ),
         (

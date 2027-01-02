@@ -18,10 +18,11 @@ fn visit(ops: &mut [MlirOp], site: &mut dyn FnMut() -> TrapSite) {
     for op in ops {
         match op {
             MlirOp::AvocetAssert {
-                contract_kind,
-                site: at @ None,
-                ..
-            } if is_numeric_check(contract_kind) => *at = Some(site()),
+                site: at @ None, ..
+            }
+            | MlirOp::AvocetAssume {
+                site: at @ None, ..
+            } => *at = Some(site()),
             MlirOp::AvocetGeneric { op_name, attrs, .. }
                 if matches!(
                     op_name.as_str(),
@@ -29,6 +30,9 @@ fn visit(ops: &mut [MlirOp], site: &mut dyn FnMut() -> TrapSite) {
                         | "avocet.checked_shift"
                         | "avocet.checked_clamp"
                         | "avocet.numeric_convert"
+                        | "avocet.pool_new"
+                        | "avocet.pool_with_capacity"
+                        | "avocet.pool_insert"
                 ) && !attrs.iter().any(|(key, _)| key == "line") =>
             {
                 let (line, col) = site();
@@ -49,15 +53,12 @@ fn visit(ops: &mut [MlirOp], site: &mut dyn FnMut() -> TrapSite) {
     }
 }
 
-/// Whether an `avocet.assert` of this kind is a check of RFC-0022.
-fn is_numeric_check(contract_kind: &str) -> bool {
-    matches!(contract_kind, "integer_overflow" | "division_by_zero")
-}
-
 /// The position that [`set_trap_sites`] gave `op`.
 pub(crate) fn trap_site(op: &MlirOp) -> TrapSite {
     match op {
-        MlirOp::AvocetAssert { site, .. } => site.unwrap_or_default(),
+        MlirOp::AvocetAssert { site, .. } | MlirOp::AvocetAssume { site, .. } => {
+            site.unwrap_or_default()
+        }
         MlirOp::AvocetGeneric { attrs, .. } => (
             generic_int_attr(attrs, "line") as u32,
             generic_int_attr(attrs, "col") as u32,

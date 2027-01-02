@@ -32,7 +32,7 @@ use crate::collections::{
     avocet_list_new_layout, avocet_list_push_bytes, avocet_list_remove_bytes,
     avocet_par_alloc_list, avocet_str_bytes, avocet_str_new, list_elems_raw,
 };
-use crate::sys::media::{avocet_mime_from_extension, avocet_url_parse};
+use crate::sys::media::avocet_url_parse;
 use crate::sys::{
     avocet_duration_fmt, avocet_fs_append_text, avocet_fs_copy, avocet_fs_create_dir,
     avocet_fs_current_dir, avocet_fs_exists, avocet_fs_file_size, avocet_fs_is_dir,
@@ -333,7 +333,6 @@ core_fns! {
     avocet_fs_read_bytes(I64) -> I64;
     avocet_fs_write_bytes(I64, I64) -> I64;
     avocet_url_parse(I64) -> I64;
-    avocet_mime_from_extension(I64) -> I64;
     avocet_fs_read_lines(I64) -> I64;
     avocet_fs_write_text(I64, I64) -> I64;
     avocet_fs_write_new(I64, I64) -> I64;
@@ -534,6 +533,18 @@ pub unsafe extern "C" fn avocet_str_split(s: *const u8, sep: *const u8) -> *mut 
     if sep.is_empty() {
         return chars_list(s);
     }
+    if sep.len() == 1 {
+        let sep_byte = sep.as_bytes()[0];
+        let count = s.as_bytes().iter().filter(|&&b| b == sep_byte).count() + 1;
+        let list = avocet_par_alloc_list(count);
+        unsafe {
+            let data = (*(list as *const AvocetList)).data;
+            for (i, part) in s.split(sep_byte as char).enumerate() {
+                *data.add(i) = new_str(part) as i64;
+            }
+        }
+        return list;
+    }
     new_str_list(s.split(sep))
 }
 
@@ -688,12 +699,31 @@ pub unsafe extern "C" fn avocet_str_pad_right(
 /// `list` must be null or a valid list of Avocet strings; `sep` null or a valid string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_str_join(list: *const u8, sep: *const u8) -> *mut u8 {
-    let sep = unsafe { as_str(sep) };
-    let parts: Vec<&str> = unsafe { list_elems_raw(list) }
-        .iter()
-        .map(|&p| unsafe { as_str(p as *const u8) })
-        .collect();
-    new_str(&parts.join(sep))
+    let sep_bytes = unsafe { as_str(sep) }.as_bytes();
+    let elems = unsafe { list_elems_raw(list) };
+    if elems.is_empty() {
+        return unsafe { avocet_str_new(ptr::null(), 0) };
+    }
+    let mut total = sep_bytes.len() * (elems.len() - 1);
+    for &p in elems {
+        total += unsafe { as_str(p as *const u8) }.len();
+    }
+    let out = crate::collections::alloc_str_uninit(total);
+    unsafe {
+        let mut dst = out.add(std::mem::size_of::<u64>());
+        for (i, &p) in elems.iter().enumerate() {
+            if i != 0 && !sep_bytes.is_empty() {
+                ptr::copy_nonoverlapping(sep_bytes.as_ptr(), dst, sep_bytes.len());
+                dst = dst.add(sep_bytes.len());
+            }
+            let bytes = as_str(p as *const u8).as_bytes();
+            if !bytes.is_empty() {
+                ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+                dst = dst.add(bytes.len());
+            }
+        }
+    }
+    out
 }
 
 /// `x.to_fixed(digits)`: decimal notation with exactly `digits` fractional digits (0–17).

@@ -124,12 +124,7 @@ pub fn local_types(mir: &MirProgram) -> HashSet<&str> {
         .collect()
 }
 
-pub const RUNTIME_RECORDS: &[&str] = &[
-    "std.json.JsonError",
-    "std.io.IoError",
-    "std.url.Url",
-    "std.process.ProcessOutput",
-];
+pub use avocet_hir::stdlib::bindings::RUNTIME_RECORDS;
 
 pub fn is_runtime_record(name: &str) -> bool {
     RUNTIME_RECORDS.contains(&name)

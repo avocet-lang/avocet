@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.23-ko
+spec_version: 0.4.24-ko
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -45,10 +45,10 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 | 중첩 | 8,192단계까지 | 블록, 식, 타입, 패턴이 다른 것 안에 있으면 한 단계가 늘고, 이어 쓴 연산자, 호출, 필드(`a + b + c`, `x.f().g()`)도 하나마다 한 단계씩 늘어난다. 더 깊은 코드는 `E1031`이다 |
 | 람다 | `\|a, b\| a + b`, `\|\| expr`, `\|x\| { ... }` | 양방향 타입 추론 지원 |
 | 함수 값 | `fn(State, Msg) -> State`; `update`, `ident<i64>`, `ui.text<Msg>`, `Msg.Set`, `\|x\| x + k` | 함수, 타입 인자를 명시한 제네릭 함수, 다른 모듈의 공개 함수, 튜플 variant 생성자, 람다를 값으로 쓴다. 시그니처가 하나인 동기 표준 라이브러리 함수도 값이다(`std.path.normalize`). `std.math.sqrt`는 기대하는 부동소수점 타입을 따르고, 없으면 `f64`다. `std.json.stringify`처럼 여러 타입을 받는 함수는 `E4001`이며, 호출하는 클로저를 쓴다. 인자·반환·캡처에는 모든 값 타입을 쓸 수 있고, 간접 호출의 소유권 규칙은 직접 호출과 같다. 매개변수 타입 앞의 `mut`는 함수 타입의 일부다(`fn(mut i64)`). 호출할 때는 가변 변수, 필드, 원소, Map 항목을 넘기며 그 자리의 값이 바뀐다. `mut` 인자의 규칙(`E2041`, `E2042`)도 같다. `mut` 매개변수가 있는 함수도 이 타입의 값이다(`let step = increment`). `fn(mut i64)`와 `fn(i64)`는 다른 타입이다(`E4001`). 타입을 적지 않은 클로저 매개변수는 기대하는 함수 타입의 `mut`를 따른다. `xs.map(\|x: mut i64\| ...)`처럼 기대하는 타입에 `mut`가 없는 자리에 클로저를 바로 적으면 값을 받아 자기 복사본을 바꾼다. 레코드(제네릭 레코드 포함), enum 페이로드, 리스트, 맵, 튜플, 옵션에 함수 값을 저장할 수 있다. 필드에 저장한 함수 값은 `app.update(s, m)`이나 `(app.update)(s, m)`으로 호출한다. 같은 타입에서 함수 값 필드와 이름이 같은 메서드는 `E4004`다. 함수 값은 동등 비교와 출력을 지원하지 않는다 |
-| 모듈·가시성 | `use std.http` / `use std.json as j` | 모듈 간 접근에는 `pub`이 필요하다(`E4011`). CLI에 `.avo` 경로를 직접 넘기면 `use geo.shapes`는 진입 파일 디렉터리를 기준으로 `geo/shapes.avo`를 찾는다. 현재 매니페스트 빌드에서 `use geo`는 의존 패키지의 진입 모듈을 가리킨다. 다른 모듈의 타입은 모듈 이름이나 별칭으로 한정한다(`sh.Box`, `sh.Shape.Dot(p)`). 해석할 수 없는 `use`는 `E4002`다 |
+| 모듈·가시성 | `use std.http` / `use std.json as j` | 모듈 간 접근에는 `pub`이 필요하다(`E4011`). CLI에 `.avo` 경로를 직접 넘기면 `use geo.shapes`는 진입 파일 디렉터리를 기준으로 `geo/shapes.avo`를 찾는다. 현재 매니페스트 빌드에서 `use geo`는 의존 패키지의 진입 모듈을 가리킨다. 다른 모듈의 타입은 모듈 이름이나 별칭으로 한정한다(`sh.Box`, `sh.Shape.Dot(p)`). 해석할 수 없는 `use`는 보통 `E4002`다. LSP와 MCP의 Git 의존성 잠금·캐시 진단은 [패키지 안내](../guides/avocet-pkg.md#잠금-파일이-바뀌는-시점)를 따른다. |
 | 빌드·실행 | `avocet build [--release] [--allow-cranelift-fallback]` / `avocet run [--release] [--allow-cranelift-fallback] [-- ARGS]` | Debug는 Cranelift AOT를 사용한다. 호스트 네이티브 실행 파일 Release는 `async` 코루틴과 `task.scope`를 포함한 모든 함수를 MLIR과 LLVM `-O3`로 컴파일하고 `llvm-modules=i/m`과 `llvm-fns=k/n`을 보고한다. LLVM 컴파일러가 없거나 하강할 수 없는 함수가 있으면 기본값으로 실패(종료 코드 2)하며 원인 목록과 설치·설정 안내를 출력한다. `--allow-cranelift-fallback`을 지정하면 경고와 함께 혼합 LLVM/Cranelift 또는 전체 Cranelift 대체를 허용한다(작업 공간에서는 모듈마다 LLVM 오브젝트를 만들고 미지원 함수를 `모듈.함수`로 표시한다). 비호스트 `--target`, `--emit-obj`, `--fat`/`--strict-gpu`는 기존 Cranelift 경로를 유지한다. |
 | 진입점 | `pub fn main()` / `pub fn main() -> i32` | 매개변수 없음: 인자는 `std.env.args()`로 읽는다. 반환한 `i32`가 종료 코드이며, `std.process.exit(code)`로 일찍 끝낼 수 있다. `main`은 `async`일 수 있고, 그 밖의 매개변수·타입 매개변수·반환 타입은 `E4001`이다 |
-| API 시그니처 | `pub extern fn read_text(path: str) -> Result<str, str>` | 최상위 메타데이터 선언. `avocet doc`은 `pub` 선언을 포함한다 |
+| API 시그니처 | `pub extern fn read_text(path: str) -> Result<str, str>` | 최상위 메타데이터 선언. `avocet doc`은 `pub` 선언을 포함한다. [표준 라이브러리의 선언](#외부-함수-선언)은 내장 구현에 연결된다 |
 | 패키지 관리 | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | 로컬 및 Git 의존성, 멀티 패키지 워크스페이스, 네이티브 C 라이브러리 설정 |
 | 정규 포매터 | `avocet fmt <paths> [--check]` | 멱등 AST 기반 One-Obvious-Way 포매터. 문장·필드 등 형제 항목 사이의 빈 줄 하나는 시각적 구분으로 보존하며, 여러 빈 줄은 하나로 줄인다. 최상위 선언 사이에는 빈 줄 하나를 두되, 연속된 `use`나 연속된 `const`는 원래 빈 줄이 있을 때만 하나를 둔다. 주석 앞뒤의 빈 줄도 하나로 줄여 보존하지만, 여는 괄호 바로 뒤와 닫는 괄호 바로 앞, 문서 주석과 그 선언 사이의 빈 줄은 없앤다. 줄바꿈이 모두 CRLF인 파일은 CRLF를 유지한다. 괄호로 묶인 항목 사이에 줄을 차지하는 주석이 있으면 항목마다 한 줄로 쓰고 주석을 그 항목 옆에 둔다. 뒤따르는 주석을 뺀 줄이 100자를 넘으면 그 줄의 바깥쪽 목록부터 항목마다 줄을 나누고 끝에 쉼표를 붙인다. `Ok(Report { ... })`처럼 유일한 인자가 목록으로 끝나면 안쪽 목록을 나눈다. 연산식과 문자열은 나누지 않는다 |
 
@@ -56,7 +56,7 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 
 `Avocet.toml`은 제한된 TOML을 쓴다: 테이블·점 테이블, 따옴표 문자열, 문자열 배열, 의존성 inline table, `#` 주석을 허용한다. 숫자·불리언·단일 따옴표 문자열·`[[native.build]]` 외의 테이블 배열·테이블 밖 키는 허용하지 않는다. `[package]`, `[workspace]` 중 하나 이상이 필요하며 `[dependencies]`, `[native]`, `[[native.build]]`만 추가로 쓸 수 있다. 네이티브 테이블은 `[package]`가 필요하므로 workspace만 있는 매니페스트에는 둘 수 없다.
 
-`[package]`에서 `name`은 필수이고 `version`은 `"0.1.0"`, `edition`은 `"2026"`, `entry`는 `src/main.avo`가 없으면 `src/lib.avo`, `exports`는 `[]`가 기본값이다. 패키지 모듈 이름에서 `-`는 `_`로 바뀐다. `[workspace].members`는 매니페스트 기준 패키지 디렉토리 배열이고 각 회원은 자신의 `[package]`를 갖는다. `default-member`(`default_member` 동일시)는 `--package` 생략 시 `build`·`run`의 기본 회원을 정한다. 루트가 두 테이블을 모두 갖으면 루트 자체도 회원이다. `check`·`test`는 모든 회원을 처리하고 의존 패키지는 회원으로 포함하지 않는다.
+`[package]`에서 `name`은 필수이며 `std`와 `std.`으로 시작하는 이름은 쓸 수 없다. `name` 외에 `version`은 `"0.1.0"`, `edition`은 `"2026"`, `entry`는 `src/main.avo`가 없으면 `src/lib.avo`, `exports`는 `[]`가 기본값이다. 패키지 모듈 이름에서 `-`는 `_`로 바뀐다. `[workspace].members`는 매니페스트 기준 패키지 디렉토리 배열이고 각 회원은 자신의 `[package]`를 갖는다. `default-member`(`default_member` 동일시)는 `--package` 생략 시 `build`·`run`의 기본 회원을 정한다. 루트가 두 테이블을 모두 갖으면 루트 자체도 회원이다. `check`·`test`는 모든 회원을 처리하고 의존 패키지는 회원으로 포함하지 않는다.
 
 `[dependencies]`의 값은 버전 문자열 또는 `path`를 갖거나 `git`과 선택 항목 `tag`를 갖는 테이블이다. `path`나 `git` 중 하나는 필요하고 의존 패키지의 `name`은 키와 같아야 한다. Git 의존성은 버전 태그가 가리키는 커밋이다. 버전 태그는 `MAJOR.MINOR.PATCH`이며 앞에 `v`, 뒤에 시험판 표기를 붙일 수 있다. `tag`를 생략하면 처음 잠글 때 가장 높은 정식 버전 태그를 고르고, `branch`와 `rev`는 오류다. registry가 활성화되기 전에는 버전만 지정한 의존성을 거부한다. 경로는 선언 매니페스트 디렉토리 기준이다. `Avocet.lock`은 Git 패키지의 태그와 커밋을 기록한다.
 
@@ -167,7 +167,20 @@ pub extern async fn get_json<T: Deserialize>(url: str) -> Result<T, str>
 pub extern fn sleep(d: Duration)
 ```
 
-`avocet doc`은 공개 시그니처와 계약 내용을 문서에 포함한다. 컴파일러는 이 선언을 메타데이터로만 처리하므로 호출 가능한 심볼을 등록하거나 계약을 실행하지 않는다. 내장 API를 호출하려면 `use std.fs`처럼 해당 표준 라이브러리 모듈을 가져온다. C와 Python의 함수는 각각 `use c`와 `use py`로 가져온다. [제로 코스트 C / Python FFI](#7-제로-코스트-c--python-ffi)
+`avocet doc`은 공개 시그니처와 계약 내용을 문서에 포함한다. 프로그램에 쓴 이 선언은 메타데이터이므로 호출 가능한 심볼을 등록하거나 계약을 실행하지 않는다. 내장 API를 호출하려면 `use std.fs`처럼 해당 표준 라이브러리 모듈을 가져온다. C와 Python의 함수는 각각 `use c`와 `use py`로 가져온다. [제로 코스트 C / Python FFI](#7-제로-코스트-c--python-ffi)
+
+표준 라이브러리의 소스에서는 같은 선언이 툴체인의 구현에 연결된다. `use std.*`는 항상 툴체인에 내장된 소스에서 해석하며, 프로그램의 `std/` 폴더나 패키지가 대신할 수 없다. `std` 모듈이 `pub`으로 선언하지 않은 함수와 타입은 존재하지 않는다(`E4002`). 연결된 함수의 `requires`와 `ensures`는 일반 함수의 계약과 같은 규칙으로 검사하며(`E3012`, `E3013`), 위반은 프로그램의 호출 위치를 가리킨다. 비동기 함수는 처음 실행될 때 `requires`를, 정상 완료할 때 `ensures`를 검사한다.
+
+`extern struct`는 툴체인이 값의 배치를 정하는 타입이다. 표준 라이브러리에서만 선언할 수 있다(`E4036`).
+
+```text
+pub extern struct Id<T> {
+    pub index: u32
+    pub generation: u32
+}
+```
+
+이 타입의 값은 표준 라이브러리의 함수와 메서드만 만든다. 필드는 읽기 전용 속성이며, 리터럴 생성, 필드 대입, 구조체 패턴으로 분해하는 것은 `E4037`이다. `std.arena`의 `Pool`과 `Id`, `std.time`의 `Duration`과 `Instant`, `std.net`, `std.http`, `std.db`의 핸들, `std.tensor.Tensor`가 해당한다. `std.url.Url`, `std.io.IoError`, `std.json.JsonError`, `std.process.ProcessOutput`은 일반 `pub struct`다.
 
 ### 제어 흐름 및 데이터 정의
 
@@ -293,7 +306,7 @@ Pool identity 공간이 소진되면 `Pool.new` 또는 `Pool.with_capacity`는 `
 
 구조체 필드는 선언 순서대로 인코딩하고 맵 키는 바이트 순서대로 정렬한다. 역직렬화할 때는 기본값이 선언된 필드도 입력에 포함되어야 한다. 알 수 없는 필드, 중복 필드나 맵 키, 잘못된 JSON, 범위를 벗어난 숫자는 `Err(JsonError)`를 반환한다. `JsonError`의 `msg: str`, `line: i64`, `column: i64`는 파서의 메시지와 위치를 담는다. 유한하지 않은 부동소수점은 `null`로 인코딩한다. 디코딩으로 생성한 구조체에는 생성 불변식을 적용하며, 위반 시 기존 계약 오류 `E3014`를 발생시킨다.
 
-코어 WebAssembly의 `print`와 `println`은 WASI Preview 1 `fd_write`로 출력한다. WASI Preview 2 컴포넌트는 그 출력을 Preview 2 표준 출력 스트림에 연결하며, 공개 함수를 canonical ABI로 내보낸다. 두 함수는 WebAssembly에서 문자열, `u64`를 제외한 정수, 불리언을 지원한다. 게스트는 리스트·문자열·열거형 페이로드·풀·맵을 확장 가능한 선형 메모리에 저장하고, 마지막 참조가 사라지면 해제해 재사용한다. 부동소수점과 `u64` 출력, 명시적 보간 포맷, WASM `std.par` 커널은 후속 작업이다.
+코어 WebAssembly의 `print`와 `println`은 WASI Preview 1 `fd_write`로 출력한다. WASI Preview 2 컴포넌트는 그 출력을 Preview 2 표준 출력 스트림에 연결하며, 공개 함수를 canonical ABI로 내보낸다. 두 함수는 WebAssembly에서 문자열, `u64`를 제외한 정수, 불리언을 지원한다. 게스트는 리스트·문자열·열거형 페이로드·풀·맵을 확장 가능한 선형 메모리에 저장하고, 마지막 참조가 사라지면 해제해 재사용한다. WASM의 `std.par` 연산은 일반 반복문으로 실행된다. 부동소수점과 `u64` 출력, 명시적 보간 포맷은 후속 작업이다.
 
 ```avocet fragment=collections
 let names = scores.filter(|s| s.points > 5).sort_by(|a, b| a.points > b.points).map(|s| s.name)

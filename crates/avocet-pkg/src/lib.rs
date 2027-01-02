@@ -210,9 +210,46 @@ pub struct ResolvedWorkspace {
     pub packages: Vec<ResolvedPackage>,
     /// Problems that did not stop the resolution, for the command to print.
     pub warnings: Vec<String>,
+    /// Unavailable Git dependencies in an editor's read-only resolution.
+    pub offline_issues: Vec<OfflineDependencyIssue>,
     /// The cached sources of Git dependencies. Keep this while the source files are in use: it
     /// holds locks that stop other processes from replacing them.
     pub snapshots: SnapshotUse,
+}
+
+/// Why an editor could not resolve a declared Git dependency.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OfflineDependencyCause {
+    MissingLock,
+    StaleLock,
+    MissingSnapshot,
+}
+
+/// A Git dependency omitted from read-only editor analysis and the reason it was omitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfflineDependencyIssue {
+    pub owner: String,
+    pub dependency: String,
+    pub cause: OfflineDependencyCause,
+}
+
+impl OfflineDependencyIssue {
+    /// Explains the problem and how to recover without assigning a diagnostic code.
+    pub fn message(&self) -> String {
+        let reason = match self.cause {
+            OfflineDependencyCause::MissingLock => "the lockfile is missing",
+            OfflineDependencyCause::StaleLock => "the lockfile does not match the Git dependency",
+            OfflineDependencyCause::MissingSnapshot => "the locked source snapshot is unavailable",
+        };
+        let mut message = format!(
+            "Git dependency '{}' cannot be analyzed because {reason}; run `avocet pkg lock` online in the workspace",
+            self.dependency
+        );
+        if self.cause == OfflineDependencyCause::StaleLock {
+            message.push_str(&format!("; if that reports an untagged or unrecoverable locked commit, run `avocet pkg update {}` to select a version (this can change the locked commit)", self.dependency));
+        }
+        message
+    }
 }
 
 /// One package whose locked source changed during an explicit update.
@@ -237,6 +274,23 @@ impl ResolvedWorkspace {
         self.packages.iter().find(|p| p.name == name)
     }
 
+    /// Returns the read-only resolution issue affecting an import, if any.
+    pub fn offline_issue_for_import(
+        &self,
+        owner: &ResolvedPackage,
+        import: &str,
+    ) -> Option<&OfflineDependencyIssue> {
+        let head = import.split('.').next()?;
+        if head == "std" {
+            return None;
+        }
+        self.offline_issues.iter().find(|issue| {
+            issue.owner == owner.name
+                && issue.dependency.replace('-', "_") == head
+                && owner.dependencies.contains(&issue.dependency)
+        })
+    }
+
     /// Resolves an ordinary import within the importing package's scope.
     pub fn resolve_import(
         &self,
@@ -252,6 +306,9 @@ impl ResolvedWorkspace {
             .iter()
             .find(|name| name.replace('-', "_") == head)
         {
+            if let Some(issue) = self.offline_issue_for_import(owner, import) {
+                return Err(issue.message());
+            }
             let package = self.package_by_name(dependency).ok_or_else(|| {
                 format!("Dependency '{dependency}' is unavailable for import '{import}'.")
             })?;
@@ -365,7 +422,10 @@ impl ResolvedWorkspace {
     fn write_lockfile_locked(&self) -> Result<PathBuf, String> {
         let lock_path = self.root_dir.join(LOCKFILE_NAME);
         let serialized = self.to_lockfile().to_toml_string();
-        if fs::read(&lock_path).is_ok_and(|existing| existing == serialized.as_bytes()) {
+        // Git may check the file out with CRLF. Rewriting it would only show it as modified.
+        if fs::read_to_string(&lock_path)
+            .is_ok_and(|existing| existing.replace("\r\n", "\n") == serialized)
+        {
             return Ok(lock_path);
         }
         Self::atomic_replace_file(&lock_path, serialized.as_bytes())?;
@@ -937,6 +997,16 @@ impl Manifest {
             && pkg.name.is_empty()
         {
             return Err("[package] section is missing required field `name`".to_string());
+        }
+        // `use std.fs` always means the library of the toolchain.
+        let names = manifest.package.iter().map(|pkg| &pkg.name);
+        if let Some(name) = names
+            .chain(manifest.dependencies.keys())
+            .find(|name| name.split('.').next() == Some("std"))
+        {
+            return Err(format!(
+                "package name '{name}' is reserved for the standard library"
+            ));
         }
         if let Some(pkg) = &manifest.package {
             for module in &pkg.exports {
@@ -1981,6 +2051,7 @@ fn resolve_workspace_with(
         git: GitDependencies,
         loaded: HashMap<String, LoadedPkg>,
         dir_by_name: HashMap<String, PathBuf>,
+        offline_issues: Vec<OfflineDependencyIssue>,
     }
 
     impl ResolverState {
@@ -2118,6 +2189,13 @@ fn resolve_workspace_with(
                     (dir, PackageSource::Path(relative), None)
                 } else if let Some(url) = &dep_spec.git {
                     let Some(git) = self.git.resolve(dep_name, dep_spec, url)? else {
+                        if self.mode == Resolve::Offline {
+                            self.offline_issues.push(OfflineDependencyIssue {
+                                owner: pkg_name.clone(),
+                                dependency: dep_name.clone(),
+                                cause: self.git.offline_cause(dep_name, dep_spec, url),
+                            });
+                        }
                         dep_names.push(dep_name.clone());
                         continue;
                     };
@@ -2161,6 +2239,7 @@ fn resolve_workspace_with(
         ),
         loaded: HashMap::new(),
         dir_by_name: HashMap::new(),
+        offline_issues: Vec::new(),
     };
 
     let mut workspace_members = Vec::new();
@@ -2301,6 +2380,7 @@ fn resolve_workspace_with(
             default_member: default_member_name,
             packages,
             warnings,
+            offline_issues: state.offline_issues,
             snapshots,
         },
         staged,
@@ -2868,6 +2948,25 @@ impl Sha256 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_cannot_take_the_name_of_the_standard_library() {
+        for manifest in [
+            "[package]\nname = \"std\"\n",
+            "[package]\nname = \"std.fs\"\n",
+            "[package]\nname = \"app\"\n\n[dependencies]\nstd = { path = \"../std\" }\n",
+            "[package]\nname = \"app\"\n\n[dependencies.std]\npath = \"../std\"\n",
+        ] {
+            let error = Manifest::parse(manifest).unwrap_err();
+            assert!(
+                error.contains("is reserved for the standard library"),
+                "{manifest}: {error}"
+            );
+        }
+        for name in ["standard", "std-extra", "my_std"] {
+            Manifest::parse(&format!("[package]\nname = \"{name}\"\n")).unwrap();
+        }
+    }
 
     #[test]
     fn recovery_journal_restores_manifest_and_lock_after_interruption() {

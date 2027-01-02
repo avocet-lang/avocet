@@ -169,14 +169,12 @@ pub unsafe extern "C" fn avocet_json_decode(raw: *const u8, layout: *const u8) -
     match unsafe { decode(avocet_str_bytes(raw), layout) } {
         Ok(value) => avocet_tagged_new1(0, value),
         Err(error) => {
-            let fields = [JsonType::String, JsonType::Signed(64), JsonType::Signed(64)];
-            let values = [
-                text(&error.to_string()),
-                error.line() as u64,
-                error.column() as u64,
-            ];
-            let payload = record(fields.iter().zip(values));
-            avocet_tagged_new1(1, payload as i64)
+            let error = crate::std_abi::JsonErrorRecord {
+                msg: text(&error.to_string()) as i64,
+                line: error.line() as i64,
+                column: error.column() as i64,
+            };
+            avocet_tagged_new1(1, error.into_value())
         }
     }
 }

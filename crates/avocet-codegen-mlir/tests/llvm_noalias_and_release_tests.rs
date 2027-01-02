@@ -592,3 +592,64 @@ fn wide_records_are_copied_by_their_heap_field_offsets() {
                  tensor<1xi64>) : !llvm.array<1 x i64>";
     assert_eq!(dialect.matches(table).count(), 1, "{dialect}");
 }
+
+/// Issue #466: `avocet.make_unique` on lists and records inlines the unique-owner zero-header
+/// fast path in LLVM IR so unique mutations skip `avocet_cow_list` / `avocet_cow_record` calls.
+#[test]
+fn direct_cow_inlines_zero_header_unique_fast_path() {
+    let code = r#"
+fn push_sum(n: i64) -> i64 {
+    let mut xs: [i64] = []
+    let mut i = 0
+    while i < n {
+        xs.push(i)
+        i += 1
+    }
+    return xs.len
+}
+"#;
+    let report = compile_release("direct_cow_fast_path.avo", code);
+    let ir = &report.llvm.llvm_ir;
+    assert!(
+        ir.contains("load atomic i64, ptr %cow_header"),
+        "expected inline Perceus header load before avocet_cow_list:\n{ir}"
+    );
+    assert!(
+        ir.contains("monotonic, align 8"),
+        "expected monotonic atomic header load:\n{ir}"
+    );
+    assert!(
+        ir.contains("br i1 %cow_unique"),
+        "expected unique-owner branch skipping avocet_cow_list:\n{ir}"
+    );
+    assert!(
+        ir.contains("call ptr @avocet_cow_list("),
+        "expected slow-path call to avocet_cow_list:\n{ir}"
+    );
+}
+
+/// Issue #467: `for ch in s.chars()` routes skipped UTF-8 continuation bytes through a common
+/// latch block rather than jumping directly back to the loop header, giving LLVM a canonical
+/// single-latch loop.
+#[test]
+fn string_chars_loop_uses_a_single_latch_backedge() {
+    let code = r#"
+fn count_c(s: str) -> i64 {
+    let mut c = 0
+    for ch in s.chars() {
+        if ch == "c" {
+            c += 1
+        }
+    }
+    return c
+}
+"#;
+    let report = compile_release("string_chars_single_latch.avo", code);
+    let ir = &report.llvm.llvm_ir;
+    let backedges = ir.matches("label %bb1").count();
+    // bb0 enters bb1 once, and only the single common latch jumps back to bb1.
+    assert_eq!(
+        backedges, 2,
+        "expected exactly one entry and one latch edge to loop header bb1:\n{ir}"
+    );
+}

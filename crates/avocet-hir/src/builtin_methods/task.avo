@@ -1,0 +1,20 @@
+/// Runs `f` with a new scope and waits for the tasks spawned in it.
+/// Leaving the scope cancels the tasks that are still running and waits for their cleanup.
+extern async fn scope<T>(f: fn(TaskScope) -> T) -> T
+
+/// Runs `f` and cancels it after `ms` milliseconds, which returns `Err` with a timeout message.
+/// When `f` returns a `Result`, its error type is `str` or an enum with a `Timeout(str)` variant.
+extern async fn timeout<T>(ms: i64, f: fn() -> T) -> Result<T, str>
+
+/// Returns whether cancellation of the running task was requested.
+extern fn is_cancelled() -> bool
+
+/// Suspends the running task for `ms` milliseconds. Cancellation ends the wait.
+extern fn sleep_ms(ms: i64)
+
+trait TaskScope {
+    /// Starts `f` as a task of the scope. `await` on the handle waits for its result.
+    fn spawn<T>(self, f: fn() -> T) -> TaskHandle<T>
+    /// Requests cancellation of every task in the scope.
+    fn cancel(self)
+}

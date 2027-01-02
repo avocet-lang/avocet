@@ -10,10 +10,24 @@
 
 [stdlib-api-coverage.md](stdlib-api-coverage.md)에는 공개 API의 계약마다 테스트가 있는지 센 결과가 있다. 테스트가 현재 소스와 비교하므로 바뀔 때마다 덮어쓴다.
 
+[0.1.9-w6-stdlib-declaration-survey.md](0.1.9-w6-stdlib-declaration-survey.md)는 선언을 구현에 연결하기 전에 조사한 차이와 호환성 결정이다.
+
+[rfc-0026-stage-2-windows-validation.md](rfc-0026-stage-2-windows-validation.md)는 2단계의 네이티브 본문 실행, 진단 위치, WASM 빌드와 남은 검증을 기록한다.
+
+[rfc-0026-stage-2-package-smoke-windows.md](rfc-0026-stage-2-package-smoke-windows.md)는 Windows 배포 패키지로 표준 라이브러리 본문을 실행한 결과다.
+
+[rfc-0026-cache-and-gpu-baseline-windows.md](rfc-0026-cache-and-gpu-baseline-windows.md)는 본문 변경의 캐시 무효화와 CUDA 기준선 실행을 검증한다.
+
+[rfc-0026-wasm-par-validation.md](rfc-0026-wasm-par-validation.md)는 WASM `std.par` 공통 반복문과 네이티브 회귀를 검증한다.
+
+[rfc-0026-final-windows-validation.md](rfc-0026-final-windows-validation.md)는 RFC-0026 2·3단계 완료 시점의 4백엔드 진단 위치, 성능·SIMD·GPU 비교, 배포 패키지 스모크 및 전체 회귀 결과를 기록한다.
+
 ## 릴리스 검증
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.8-w24-develop-validation.md](release-validation/0.1.8-w24-develop-validation.md) | develop 후보의 CI·속도 검사와 0.1.7 대비 Windows 성능 비교, 미확인 항목 |
+| [0.1.8-w22-terminal-and-todo.md](release-validation/0.1.8-w22-terminal-and-todo.md) | C 소스를 빌드하는 `terminal`과 이를 쓰는 `todo`의 빌드, 테스트, TUI와 빌드 시간 (Windows, Linux) |
 | [0.1.8-hotfix-regression.md](release-validation/0.1.8-hotfix-regression.md) | 회귀 대기 hotfix 17건의 범위별 회귀, 할당 감사, 원격 CI 결과 |
 | [0.1.8-hotfix-regression-2.md](release-validation/0.1.8-hotfix-regression-2.md) | 17건 이후 끝난 hotfix의 범위별 회귀와 할당 감사 결과, 간헐 실패의 수정 전후 비교 |
 | [0.1.7-w6-structural-equality-windows.md](release-validation/0.1.7-w6-structural-equality-windows.md) | 0.1.7 LANG-6 구조적 동등 비교의 전체 회귀, `0.1.6` 대비 24개 동등 비교·18개 언어 기능 성능과 최대 메모리 (Windows) |
@@ -53,6 +67,8 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.9-stdlib-declarations-windows.md](benchmarks/0.1.9-stdlib-declarations-windows.md) | 표준 라이브러리 선언의 연결과 계약 검사 전후의 실행 시간, 메모리, 빌드 시간, 크기 (Windows) |
+| [0.1.8-w12-native-link.md](benchmarks/0.1.8-w12-native-link.md) | `println` 실행 파일의 크기와 링크 시간, 배포용 런타임 LTO의 실행 성능 (Windows, Linux) |
 | [analysis-sharing-windows.md](benchmarks/analysis-sharing-windows.md) | 패스별 분석의 계산 횟수와 비용, 이름 색인·공통 생존 분석 도입 전후의 시간과 결과물 비교 (Windows) |
 | [large-function-policy-windows.md](benchmarks/large-function-policy-windows.md) | Cranelift 변수 축소 전후의 Debug 시간·메모리와 큰 함수 경고(`W7001`)의 기준 측정 (Windows) |
 | [compile-time-long-functions-windows.md](benchmarks/compile-time-long-functions-windows.md) | 긴 함수의 컴파일 시간이 제곱으로 늘던 원인과 수정 전후 시간·메모리·결과물 비교 (Windows) |

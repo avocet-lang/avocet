@@ -805,6 +805,19 @@ fn lower_cfg_body(
         }
     }
 
+    if let Some(idx) = cfg.params.iter().position(|p| p.name == "$call_site") {
+        fn_attrs.push((
+            "avocet.call_site_param".to_string(),
+            MlirAttr::Int(idx as i64),
+        ));
+        if let Some(file) = cfg.source.file_name() {
+            fn_attrs.push((
+                "avocet.source_file".to_string(),
+                MlirAttr::Str(file.to_string()),
+            ));
+        }
+    }
+
     MlirFunc {
         name: cfg.name.clone(),
         is_private,

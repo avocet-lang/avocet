@@ -126,7 +126,7 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 
 - 비동기 함수의 `ffi.addr_of`
 
-`std.par` 커널에서 재귀 함수와 힙 할당은 `E5010`, 캡처한 변수의 변경과 클로저의 `return`은 `E4017`로 `check`에서 진단한다. 새로 지원한 부동소수점 `min`·`max`, `clamp`, 전개된 사용자 함수 커널의 GPU 오프로드는 아직 지원하지 않으며 CPU에서 실행한다. WASM은 인라인 `std.par` 커널과 Python FFI 사용을 `E4017`로 진단한다. 일반 반복문으로 바뀐 커널은 WASM에서도 컴파일된다.
+`std.par` 커널에서 재귀 함수와 힙 할당은 `E5010`, 캡처한 변수의 변경과 클로저의 `return`은 `E4017`로 `check`에서 진단한다. 새로 지원한 부동소수점 `min`·`max`, `clamp`, 전개된 사용자 함수 커널의 GPU 오프로드는 아직 지원하지 않으며 CPU에서 실행한다. WASM의 `std.par`는 [공통 MIR 반복문](wasm.md#stdpar-실행-경로)으로 실행한다. Python FFI는 WASM에서 `E4017`로 진단한다.
 
 ## Related Documents
 

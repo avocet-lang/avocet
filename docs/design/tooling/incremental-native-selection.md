@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: complete
 since: v0.1.3
-last-reviewed: 2026-12-30
+last-reviewed: 2027-01-02
 related: [RFC-0015, ADR-0015, ARCH-AI-001]
 ---
 
@@ -44,7 +44,10 @@ MCP와 LSP가 공유하는 가상 파일 Salsa 데이터베이스에서 Cranelif
 
 | 질의 | 결과 | 하류 재계산을 멈추는 조건 |
 | --- | --- | --- |
-| `module_closure` | dependency-first 모듈 목록 | import가 같다 |
+| `dependency_closure`, `module_closure` | dependency-first 의존 모듈·전체 모듈 목록 | import가 같다 |
+| `import_registry_cached` | `Arc<ModuleExport>`를 공유하는 span-free `ModuleRegistry` | 의존 `VirtualDeps`·상위 export가 같다 |
+| `dependency_param_modes` | 의존 모듈의 합쳐진 매개변수 소유권(`ImportedModes`) | 의존 모듈의 소유권이 같다 |
+| `dependency_has_generics` | 의존 모듈의 제네릭 함수·메서드 존재 여부 | 제네릭 유무가 같다 |
 | `lower_module` | 한 모듈의 MIR, MIR 진단, 다른 모듈에 요청한 인스턴스 | MIR이 같다 |
 | `param_modes` | 공개 함수·메서드의 매개변수 소유권 | 소유권이 같다 |
 | `export_kernels` | `std.par` 커널이 펼칠 함수 본문 | 본문이 같다 |
@@ -52,9 +55,12 @@ MCP와 LSP가 공유하는 가상 파일 Salsa 데이터베이스에서 Cranelif
 | `program_instances` | 한 프로그램에 필요한 인스턴스 전체 | 목록이 같다 |
 | `prepare_native_module` | `prepare_native_mir`을 거친 MIR | MIR이 같다 |
 | `native_interface` | 타입 정의와 함수·메서드 시그니처(`NativeInterface`) | 인터페이스가 같다 |
+| `dependency_native_context` | 의존 모듈의 사전 인덱싱된 `NativeDependencies`(함수·타입·메서드·export) | 의존 인터페이스·export가 같다 |
 | `select_native_module` | 네이티브 export와 지원하지 않는 본문의 진단 | 같다 |
 | `native_exports` | 네이티브 export | export가 같다 |
 | `check_front_end`, `check_virtual_file` | 파일의 진단 | 진단이 같다 |
+
+`import_registry_cached`, `dependency_closure`, `dependency_param_modes`, `dependency_has_generics`, `dependency_native_context`는 모두 `VirtualDeps`만 입력으로 받아 편집 중인 파일 본문과 독립적이다. 따라서 본문만 바뀐 편집에서는 상위 의존성 테이블을 다시 병합·복사하지 않고 그대로 재사용하며, `lower_module`도 제네릭 인스턴스 요청이 없으면 편집 대상 파일의 `export_module`을 호출하지 않는다.
 
 `ProgramInstances`는 인스턴스 목록과 그 목록을 요청한 루트를 담는 interned 값이다. `lower_module`은 자기 모듈의 인스턴스만 키로 받는다. 대부분의 모듈은 인스턴스가 없어 어느 파일에서 검사를 시작해도 같은 결과를 쓴다. `std.par`를 쓰는 모듈만 의존 모듈의 인스턴스까지 받는다. MIR을 담는 두 질의는 모듈 4,096개분까지만 보관해(`lru`), 긴 세션에서 타입 조합이 바뀔 때마다 결과가 쌓이는 것을 제한한다.
 
@@ -72,7 +78,7 @@ MCP는 파일의 `use` 목록이 실제로 바뀌거나 파일이 추가·제거
 
 ## Interfaces and Contracts
 
-- `native_module_selection`은 의존 모듈의 `NativeInterface`와 export, 선택할 모듈의 준비된 MIR을 받는다. 제네릭 본문이 있는 입력에는 쓰지 않는다.
+- `native_module_selection`과 `native_module_selection_with_deps`는 의존 모듈의 `NativeInterface`·export(또는 사전 인덱싱된 `NativeDependencies`)와 선택할 모듈의 준비된 MIR을 받는다. 제네릭 본문이 있는 입력에는 쓰지 않는다.
 - `native_prepared_diagnostics`는 준비된 MIR 전체를 받아 모듈별 진단을 돌려준다.
 - `native_codegen_selection`은 CLI가 쓰는 전체 계산이다. 작업 공간 빌드가 export를 LLVM 함수 선택과 Cranelift 모듈 병렬 컴파일에 재사용한다. 고정점 반복은 호출하는 이름들의 입력이 바뀐 모듈만 다시 선택한다.
 - `avocet_mir::export_param_modes`와 `MAX_GENERIC_ROUNDS`는 CLI와 이 DB가 함께 쓴다.

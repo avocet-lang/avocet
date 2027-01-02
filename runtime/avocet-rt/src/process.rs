@@ -165,16 +165,13 @@ fn record(output: Output) -> i64 {
     #[cfg(not(unix))]
     let signal = 0;
     let code = output.status.code().unwrap_or(0);
-    let fields = [
-        i64::from(code),
+    crate::std_abi::ProcessOutputRecord {
+        exit_code: i64::from(code),
         signal,
-        crate::sys::new_bytes(&output.stdout),
-        crate::sys::new_bytes(&output.stderr),
-    ];
-    let ptr = crate::alloc::avocet_alloc(size_of_val(&fields), align_of::<i64>()).cast::<i64>();
-    // SAFETY: the record has four word slots, in the order of `ProcessOutput`'s fields.
-    unsafe { ptr.copy_from_nonoverlapping(fields.as_ptr(), fields.len()) };
-    ptr as i64
+        stdout: crate::sys::new_bytes(&output.stdout),
+        stderr: crate::sys::new_bytes(&output.stderr),
+    }
+    .into_value()
 }
 
 entry!(avocet_process_run(program: *const u8, args: *const u8, input: *const u8, timeout_ms: i64, max_output_bytes: i64) {

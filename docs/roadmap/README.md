@@ -2,6 +2,14 @@
 
 계획은 장기 목표에서 patch별 작업과 주별 실행으로 내려간다.
 
+> [!NOTE]
+> **GitHub Projects 및 Issues 이전 안내 (2027-01-02):**
+> 2027-01-02부터 로드맵·마일스톤·주별 일정의 실행과 상태 추적은 [Avocet Development (GitHub Projects #2)](https://github.com/orgs/avocet-lang/projects/2), [GitHub Issues (`label:roadmap`)](https://github.com/avocet-lang/avocet/issues?q=label%3Aroadmap), [Milestones](https://github.com/avocet-lang/avocet/milestones)를 기준으로 관리한다.
+>
+> - 기존 주별 일정(`schedule-0.1.0`~`0.1.9`), [0.2 마일스톤](milestone-0.2.md)(`0.2.0`), [1.x 로드맵](roadmap-1.md)(`v0.3`~`v1.0`) 전체 192건과 12개 Milestone(`v0.1.0`~`v0.1.9`, `v0.2.0`, `v1.0.0`)을 GitHub Issues와 Project #2에 등록했다.
+> - 이 디렉터리의 기존 주별 일정 문서는 과거 개발 이력 보존용 아카이브로 유지하며, 신규 일정 등록과 진행 상태 갱신은 GitHub Projects #2와 Issues(`roadmap` 라벨)·Milestones에서 관리한다.
+> - 릴리스 범위와 검증 보고서 링크는 기존대로 `releases/`와 [`docs/reports/`](../reports/README.md)에 기록한다.
+
 | 계층 | 문서 | 내용 |
 | --- | --- | --- |
 | 로드맵 | [roadmap-1.md](roadmap-1.md) | `v1.0.0`까지 minor별 목표 |

@@ -182,6 +182,12 @@ def parity():
     )
 
 
+def package():
+    return failures(
+        [sys.executable, "tools/package-release.py", "--smoke", "--output", str(target_dir() / "package-smoke")]
+    )
+
+
 def examples():
     return failures(["cargo", "build", "--locked", "-p", "avocet-cli", "-p", "avocet-rt"]) or failures(
         [sys.executable, "-B", "tests/verify_freeze_examples.py", str(target_dir() / "debug" / "avocet")],
@@ -214,6 +220,12 @@ CHECKS = {
     "format": (lambda: failures(["cargo", "fmt", "--all", "--", "--check"]), True),
     "docs": (lambda: failures([sys.executable, "tools/check-docs.py"]), True),
     "extension": (lambda: failures(["node", "tools/vscode-avocet/test/mcp-config.test.js"]), True),
+    "stdlib": (
+        lambda: failures(
+            ["cargo", "xtask", "std", "check"], ["cargo", "xtask", "std", "verify-bindings"]
+        ),
+        True,
+    ),
     "clippy": (
         lambda: failures(
             ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
@@ -223,6 +235,7 @@ CHECKS = {
     "tests": (tests, True),
     "fuzz": (lambda: failures(["cargo", "test", "-p", "avocet-parser", "--test", "fuzz_proptest", "--release"]), True),
     "parity": (parity, True),
+    "package": (package, True),
     "examples": (examples, LINUX and platform.machine() == "x86_64"),
     "asan": (asan, LINUX and platform.machine() == "x86_64"),
 }

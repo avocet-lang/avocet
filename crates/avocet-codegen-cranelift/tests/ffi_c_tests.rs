@@ -128,6 +128,7 @@ fn sqlite_example_runs_in_jit_and_as_native_binary_without_wrappers() {
     build_executable(
         &mir,
         &BuildOptions {
+            release: false,
             output_path: exe.clone(),
             artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,

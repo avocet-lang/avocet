@@ -1,0 +1,16 @@
+// Reads the declared properties of `Id<T>` and `Pool<T>`.
+pub fn main() {
+    let mut pool = Pool.new<i64>()
+    let mut ids: [Id<i64>] = []
+    for i in 0..1000 {
+        ids.push(pool.insert(i))
+    }
+    let mut total = 0
+    for round in 0..50000 {
+        for id in ids {
+            total += i64(id.index) + i64(id.generation) + round % 2
+        }
+        total += pool.len
+    }
+    println(total)
+}

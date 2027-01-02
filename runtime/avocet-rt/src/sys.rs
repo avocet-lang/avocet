@@ -628,10 +628,8 @@ pub extern "C" fn avocet_io_read_line() -> i64 {
         Ok(line) => ok(line.as_deref().map_or(0, |line| some_str(line) as i64)) as i64,
         Err(error) => {
             let message = new_str(&format!("{}: stdin: {error}", error_kind(&error)));
-            let record = crate::alloc::avocet_alloc(8, 8).cast::<i64>();
-            // SAFETY: the IoError record owns a single string pointer in its first word.
-            unsafe { record.write(message) };
-            avocet_tagged_new1(TAG_ERR, record as i64) as i64
+            let error = crate::std_abi::IoErrorRecord { message }.into_value();
+            avocet_tagged_new1(TAG_ERR, error) as i64
         }
     }
 }

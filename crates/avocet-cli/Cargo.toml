@@ -9,6 +9,11 @@ license.workspace = true
 name = "avocet"
 path = "src/main.rs"
 
+# The test binary is also the compiler that it runs, so it has its own `main`.
+[[test]]
+name = "stdlib_contracts_e2e"
+harness = false
+
 [features]
 default = ["mlir"]
 mlir = ["dep:avocet-codegen-mlir", "avocet-codegen-mlir/mlir"]

@@ -1,0 +1,13 @@
+// The length contract is checked once for each call on a list of a million elements.
+pub fn main() {
+    let mut a: [f64] = []
+    for i in 0..1000000 {
+        a.push(f64(i) * 0.5)
+    }
+    let mut total = 0.0
+    for _ in 0..100 {
+        let b = std.par.zip_map(a, a, |x, y| x * 2.0 + y)
+        total += b[999999]
+    }
+    println(total)
+}

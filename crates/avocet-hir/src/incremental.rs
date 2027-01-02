@@ -193,7 +193,12 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
                     f.signature.name.name
                 ));
             }
-            Item::Struct(s) => {
+            Item::Struct(s) | Item::ExternStruct(s) => {
+                let kind = if matches!(item, Item::Struct(_)) {
+                    "struct"
+                } else {
+                    "extern struct"
+                };
                 let vis = if s.is_pub { "pub " } else { "" };
                 let generics = format_generics(&s.generic_params, &s.generic_bounds);
                 let fields = s
@@ -207,7 +212,7 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
                     .collect::<Vec<_>>()
                     .join(",");
                 item_signatures.push(format!(
-                    "{}{vis}struct {}{generics}{{{fields}}}",
+                    "{}{vis}{kind} {}{generics}{{{fields}}}",
                     attrs(&s.attrs, s.name.span),
                     s.name.name
                 ));
@@ -355,7 +360,7 @@ pub fn check_module_hir(
         let mut registry = ModuleRegistry::new();
         for dep in dep_list {
             let exp = module_export(db, *dep);
-            registry.register((*exp).clone());
+            registry.register_shared(exp);
         }
         crate::lower_with_registry(&source, &parsed.program, &registry)
     };

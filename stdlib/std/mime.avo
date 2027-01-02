@@ -1,3 +1,106 @@
+fn lookup(key: str) -> str? {
+    return match key.len {
+        2 => if key == "js" {
+            "text/javascript"
+        } else {
+            none
+        }
+        3 => if key < "a" {
+            if key == ".js" {
+                "text/javascript"
+            } else {
+                none
+            }
+        } else if key < "j" {
+            match key {
+                "bmp" => "image/bmp"
+                "css" => "text/css"
+                "gif" => "image/gif"
+                "htm" => "text/html"
+                "ico" => "image/vnd.microsoft.icon"
+                _ => none
+            }
+        } else {
+            match key {
+                "jpg" => "image/jpeg"
+                "mjs" => "text/javascript"
+                "pdf" => "application/pdf"
+                "png" => "image/png"
+                "svg" => "image/svg+xml"
+                "tif" => "image/tiff"
+                "txt" => "text/plain"
+                "zip" => "application/zip"
+                _ => none
+            }
+        }
+        4 => if key < "a" {
+            if key < ".a" {
+                none
+            } else if key < ".j" {
+                match key {
+                    ".bmp" => "image/bmp"
+                    ".css" => "text/css"
+                    ".gif" => "image/gif"
+                    ".htm" => "text/html"
+                    ".ico" => "image/vnd.microsoft.icon"
+                    _ => none
+                }
+            } else {
+                match key {
+                    ".jpg" => "image/jpeg"
+                    ".mjs" => "text/javascript"
+                    ".pdf" => "application/pdf"
+                    ".png" => "image/png"
+                    ".svg" => "image/svg+xml"
+                    ".tif" => "image/tiff"
+                    ".txt" => "text/plain"
+                    ".zip" => "application/zip"
+                    _ => none
+                }
+            }
+        } else {
+            match key {
+                "avif" => "image/avif"
+                "html" => "text/html"
+                "jpeg" => "image/jpeg"
+                "json" => "application/json"
+                "tiff" => "image/tiff"
+                "wasm" => "application/wasm"
+                "webp" => "image/webp"
+                _ => none
+            }
+        }
+        5 => if key < ".a" {
+            none
+        } else {
+            match key {
+                ".avif" => "image/avif"
+                ".html" => "text/html"
+                ".jpeg" => "image/jpeg"
+                ".json" => "application/json"
+                ".tiff" => "image/tiff"
+                ".wasm" => "application/wasm"
+                ".webp" => "image/webp"
+                _ => none
+            }
+        }
+        _ => none
+    }
+}
+
 /// Looks up the MIME type for a common file extension, case-insensitively.
 /// Accepts an optional leading dot (for example, `"png"` or `".PNG"`) and returns `none` if unknown.
-pub extern fn from_extension(extension: str) -> str?
+pub fn from_extension(extension: str) -> str? {
+    if extension.len < 2 or extension.len > 5 {
+        return none
+    }
+    let direct = lookup(extension)
+    if direct != none {
+        return direct
+    }
+    let lower = extension.to_lower()
+    if lower == extension {
+        return none
+    }
+    return lookup(lower)
+}

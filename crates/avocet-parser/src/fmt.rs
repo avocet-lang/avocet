@@ -615,12 +615,13 @@ impl Formatter<'_> {
         match item {
             Item::Use(u) => self.fmt_use(u),
             Item::Const(c) => self.fmt_const(c),
-            Item::Struct(s) => self.fmt_struct(s),
+            Item::Struct(s) => self.fmt_struct(s, false),
             Item::Enum(e) => self.fmt_enum(e),
             Item::Trait(t) => self.fmt_trait(t),
             Item::Impl(imp) => self.fmt_impl(imp),
             Item::Fn(f) => self.fmt_fn(f),
             Item::ExternFn(f) => self.fmt_extern_fn(f),
+            Item::ExternStruct(s) => self.fmt_struct(s, true),
             Item::Test(t) => self.fmt_test(t),
         }
     }
@@ -841,10 +842,13 @@ impl Formatter<'_> {
         self.push_char('>');
     }
 
-    fn fmt_struct(&mut self, s: &StructDecl) {
+    fn fmt_struct(&mut self, s: &StructDecl, is_extern: bool) {
         self.write_indent();
         if s.is_pub {
             self.push("pub ");
+        }
+        if is_extern {
+            self.push("extern ");
         }
         self.push("struct ");
         self.push(&s.name.name);
@@ -1814,7 +1818,7 @@ fn item_attributes(item: &Item) -> (&[Attribute], usize) {
     match item {
         Item::Use(u) => (&u.attrs, u.span.start),
         Item::Const(c) => (&c.attrs, c.span.start),
-        Item::Struct(s) => (&s.attrs, s.span.start),
+        Item::Struct(s) | Item::ExternStruct(s) => (&s.attrs, s.span.start),
         Item::Enum(e) => (&e.attrs, e.span.start),
         Item::Trait(t) => (&t.attrs, t.span.start),
         Item::Impl(i) => (&i.attrs, i.span.start),
@@ -1868,7 +1872,7 @@ const fn item_end(item: &Item) -> usize {
     match item {
         Item::Use(u) => u.span.end,
         Item::Const(c) => c.span.end,
-        Item::Struct(s) => s.span.end,
+        Item::Struct(s) | Item::ExternStruct(s) => s.span.end,
         Item::Enum(e) => e.span.end,
         Item::Trait(t) => t.span.end,
         Item::Impl(i) => i.span.end,

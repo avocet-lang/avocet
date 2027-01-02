@@ -52,16 +52,17 @@ fn doc_generates_standard_library_html_and_llms_index() {
         "collections",
         "core",
         "db",
+        "env",
         "fs",
         "http",
         "io",
         "json",
+        "math",
         "mime",
         "net",
         "par",
         "path",
         "process",
-        "task",
         "tensor",
         "time",
         "url",
@@ -71,6 +72,9 @@ fn doc_generates_standard_library_html_and_llms_index() {
         assert!(llms.contains(&page), "missing {page} in llms.txt");
         assert!(output_dir.join(page).is_file());
     }
+    // `task` needs no `use`, so its page has the name that programs write.
+    assert!(index.contains("\"task.html\"") && llms.contains("task.html"));
+    assert!(output_dir.join("task.html").is_file());
     assert!(core.contains("parse_int"));
     assert!(collections.contains("sort_by"));
     for name in ["read_text", "read_text_async", "write_text_async"] {
@@ -84,7 +88,6 @@ fn doc_generates_standard_library_html_and_llms_index() {
     assert!(io_api.contains("IoError"));
     assert!(process_api.contains("std.process.run"));
     assert!(process_api.contains("ProcessOutput"));
-    assert!(arena.contains("Invariant"));
     assert!(arena.contains("pub fn insert"));
     assert!(llms.contains("## `std.tensor`"));
     assert!(llms.contains("```avocet"));
@@ -113,6 +116,7 @@ pub struct User {
     pub name: str
     /// Private token must not be published.
     token: str
+    invariant name.len > 0
 }
 
 pub enum State {
@@ -172,6 +176,8 @@ pub fn detached() {}
     assert!(!page.contains("Private token must not be published."));
     assert!(llms.contains("Returns <T> & <script>alert(\"x\")</script>."));
     assert!(llms.contains("Result code details."));
+    assert!(page.contains("name.len &gt; 0"));
+    assert!(llms.contains("Invariant: `invariant name.len > 0`"));
     assert!(llms.contains("Records an external API signature."));
     assert!(llms.contains("* Leading star is part of this documentation."));
     assert!(!page.contains("private description"));

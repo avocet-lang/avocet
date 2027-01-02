@@ -584,6 +584,8 @@ pub enum MlirOp {
         cond: MlirValue,
         contract_kind: String,
         expr_text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<(u32, u32)>,
     },
     /// `avocet.assert`: Lowers `ensures`, `invariant`, and `assert` runtime checks.
     AvocetAssert {
@@ -1495,6 +1497,7 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
             cond,
             contract_kind,
             expr_text,
+            ..
         } => match mode {
             MlirPrintMode::Generic => {
                 print_generic_op(

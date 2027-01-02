@@ -27,7 +27,9 @@ use crate::runtime::TrapTable;
 use crate::runtime_abi::RtFuncs;
 use crate::strings::StringSource;
 use crate::support::ownership::MapDescriptorCache;
-use crate::support::trap_sites::attach_trap_sites;
+use crate::support::trap_sites::{
+    JitCallSiteSource, attach_aot_call_site_traps, attach_jit_call_site_traps, attach_trap_sites,
+};
 use crate::support::{
     contracts as jit_contracts, ownership as jit_ownership, unused_loads as jit_unused_loads,
 };
@@ -266,8 +268,34 @@ pub(crate) fn compile_native_cfg_body<M: Module>(
     }
 
     jit_unused_loads::remove_unused_slot_loads(&mut ctx.func);
+    let call_site = cfg
+        .params
+        .iter()
+        .position(|p| p.name == "$call_site")
+        .map(|idx| -> Result<JitCallSiteSource, String> {
+            if config.polling {
+                let offset = AsyncFrameLayout::new(cfg)
+                    .local(cfg, cfg.params[idx].local)
+                    .ok_or_else(|| "missing async $call_site slot".to_string())?;
+                Ok(JitCallSiteSource::AsyncFrameOffset(offset))
+            } else {
+                Ok(JitCallSiteSource::Param(idx))
+            }
+        })
+        .transpose()?;
     if config.is_aot {
+        attach_aot_call_site_traps(
+            module,
+            &mut ctx.func,
+            call_site,
+            rt_funcs,
+            traps,
+            &cfg.source,
+            ptr_ty,
+        )?;
         attach_trap_sites(module, &mut ctx.func, rt_funcs, traps, &cfg.source, ptr_ty)?;
+    } else {
+        attach_jit_call_site_traps(module, &mut ctx.func, call_site, rt_funcs)?;
     }
     module.define_function(func_id, ctx).map_err(|e| {
         format!(

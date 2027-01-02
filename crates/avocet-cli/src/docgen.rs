@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use avocet_diag::SourceFile;
+use avocet_hir::stdlib::{Receiver, catalog};
 use avocet_hir::{HirProgram, ModuleIndex, ProjectSymbolIndex};
 use avocet_parser::Program;
 use pulldown_cmark::{Event, Parser as MarkdownParser, Tag, TagEnd, html};
@@ -77,26 +78,23 @@ pub(crate) fn generate(
     output: &Path,
     include_std: bool,
 ) -> Result<usize, String> {
-    let documentation: BTreeMap<_, _> = modules
+    let mut documentation: BTreeMap<_, _> = modules
         .iter()
         .flat_map(|module| module.documentation.clone())
         .collect();
+    if include_std {
+        documentation.extend(catalog().documentation());
+    }
     let modules: Vec<_> = modules
         .iter()
         .map(|module| std::sync::Arc::new(module.clone()))
         .collect();
     let index = ProjectSymbolIndex::build(&modules);
-    let builtin_index = ProjectSymbolIndex::build(&[]);
-    let builtin_symbols: std::collections::HashMap<_, _> = builtin_index
-        .query("std", 1)
-        .matches
-        .into_iter()
-        .map(|symbol| (symbol.qualified_name.clone(), symbol))
-        .collect();
     let mut grouped = BTreeMap::<String, Vec<_>>::new();
     if include_std {
-        // The HIR index includes compiler-provided APIs as well as source declarations.
-        for symbol in index.query("std", 1).matches {
+        // The index holds the declarations of `stdlib/std` and the `task` namespace.
+        let declared = ["std", "task"].map(|module| index.query(module, 1).matches);
+        for symbol in declared.into_iter().flatten() {
             if symbol.is_pub {
                 grouped
                     .entry(symbol.module.clone())
@@ -112,25 +110,6 @@ pub(crate) fn generate(
             .extend(module.symbols);
     }
     for symbols in grouped.values_mut() {
-        for symbol in symbols.iter_mut() {
-            let Some(builtin) = builtin_symbols.get(&symbol.qualified_name) else {
-                continue;
-            };
-            for example in &builtin.usage_examples {
-                if !symbol.usage_examples.contains(example) {
-                    symbol.usage_examples.push(example.clone());
-                }
-            }
-            if symbol.contracts.is_empty() {
-                symbol.contracts.clone_from(&builtin.contracts);
-            }
-            if symbol.invariants.is_empty() {
-                symbol.invariants.clone_from(&builtin.invariants);
-            }
-            if symbol.members.is_empty() {
-                symbol.members.clone_from(&builtin.members);
-            }
-        }
         symbols.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
         symbols.dedup_by(|a, b| a.qualified_name == b.qualified_name);
     }
@@ -146,16 +125,13 @@ pub(crate) fn generate(
     let mut llms_sections = String::new();
     let mut count = 0usize;
     if include_std {
-        for (module, body, llms_body) in intrinsic_module_docs() {
+        for (module, receivers) in method_modules() {
             let filename = module_filename(module, &mut filenames);
             links.push((module.to_string(), filename.clone()));
-            llms_sections.push_str(&format!("\n## `{module}`\n\n{llms_body}\n"));
-            fs::write(output.join(filename), render_intrinsic_module(module, body))
+            llms_sections.push_str(&render_llms_methods(module, &receivers));
+            fs::write(output.join(filename), render_methods(module, &receivers))
                 .map_err(|error| format!("failed to write {module} documentation: {error}"))?;
-            count += body
-                .iter()
-                .map(|(_, methods)| methods.split(',').count())
-                .sum::<usize>();
+            count += receivers.iter().map(|r| r.methods.len()).sum::<usize>();
         }
     }
     for (module, symbols) in &grouped {
@@ -198,59 +174,53 @@ fn module_filename(module: &str, used: &mut BTreeSet<String>) -> String {
     filename
 }
 
-type IntrinsicModuleDoc = (
-    &'static str,
-    &'static [(&'static str, &'static str)],
-    &'static str,
-);
-
-fn intrinsic_module_docs() -> [IntrinsicModuleDoc; 3] {
-    [
-        (
-            "std.core",
-            &[
-                (
-                    "str",
-                    "len, is_empty, contains, starts_with, ends_with, find, trim, trim_start, trim_end, to_upper, to_lower, replace, repeat, split, lines, chars, slice, compare, parse_int, parse_float, pad_left, pad_right",
-                ),
-                (
-                    "numbers",
-                    "to_str, abs, min, max, clamp; floats also provide to_fixed, sqrt",
-                ),
-            ],
-            "Built-in receiver methods (no `use` required).\n\n- `str`: `len`, `trim`, `split`, `parse_int`, `parse_float`, and related string methods.\n- Numbers: `to_str`, `abs`, `min`, `max`, `clamp`; floats also provide `to_fixed` and `sqrt`.",
-        ),
-        (
-            "std.collections",
-            &[(
-                "[T]",
-                "len, is_empty, push, get, first, last, contains, index_of, slice, concat, reversed, sorted, sort_by, sum, min, max, join, map, filter, any, all, count, find, fold",
-            )],
-            "Built-in list receiver methods (no `use` required). Every list method returns a new value except `push`, which mutates the receiver. Sorting and closure restrictions are described in the language specification.",
-        ),
-        (
-            "std.math",
-            &[("f32, f64", "sqrt(x) -> same type")],
-            "`std.math.sqrt(x)` returns the IEEE square root of an `f32` or `f64`; `x.sqrt()` is equivalent.",
-        ),
-    ]
+/// The methods of types that have no declaration in `stdlib/std`, by module.
+fn method_modules() -> BTreeMap<&'static str, Vec<&'static Receiver>> {
+    let mut modules = BTreeMap::<&str, Vec<&Receiver>>::new();
+    for receiver in catalog().receivers() {
+        if matches!(&*receiver.module, "std.core" | "std.collections") {
+            modules.entry(&receiver.module).or_default().push(receiver);
+        }
+    }
+    modules
 }
 
-fn render_intrinsic_module(module: &str, groups: &[(&str, &str)]) -> String {
-    let rows = groups
-        .iter()
-        .map(|(receiver, methods)| {
-            format!(
-                "<tr><th><code>{}</code></th><td><code>{}</code></td></tr>",
-                escape_html(receiver),
-                escape_html(methods)
-            )
-        })
-        .collect::<String>();
+const METHODS_NOTE: &str = "Methods of built-in types. They need no `use`.";
+
+fn render_methods(module: &str, receivers: &[&Receiver]) -> String {
+    let mut body = render_markdown(METHODS_NOTE);
+    for receiver in receivers {
+        body.push_str(&format!("<h2>{}</h2><ul>", escape_html(&receiver.name)));
+        for method in &receiver.methods {
+            body.push_str(&format!(
+                "<li><code>{}</code>{}</li>",
+                escape_html(&method.signature),
+                render_markdown(&method.documentation)
+            ));
+        }
+        body.push_str("</ul>");
+    }
+    render_page(module, &body)
+}
+
+fn render_llms_methods(module: &str, receivers: &[&Receiver]) -> String {
+    let mut out = format!("\n## `{module}`\n\n{METHODS_NOTE}\n");
+    for receiver in receivers {
+        out.push_str(&format!("\n### `{}`\n", receiver.name));
+        for method in &receiver.methods {
+            out.push_str(&format!(
+                "\n- `{}`\n  {}\n",
+                method.signature, method.documentation
+            ));
+        }
+    }
+    out
+}
+
+fn render_page(module: &str, body: &str) -> String {
     format!(
-        "<!doctype html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{}</title><body><main><p><a href=\"index.html\">All modules</a></p><h1>{}</h1><p>Compiler-provided intrinsic methods; no module import is required.</p><table><thead><tr><th>Receiver</th><th>Methods</th></tr></thead><tbody>{rows}</tbody></table></main></body></html>\n",
+        "<!doctype html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{0}</title><body><main><p><a href=\"index.html\">All modules</a></p><h1>{0}</h1>{body}</main></body></html>\n",
         escape_html(module),
-        escape_html(module)
     )
 }
 
@@ -356,12 +326,7 @@ fn render_module(
         }
         body.push_str("</section>\n");
     }
-    format!(
-        "<!doctype html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{}</title><body><main><p><a href=\"index.html\">All modules</a></p><h1>{}</h1>{}</main></body></html>\n",
-        escape_html(module),
-        escape_html(module),
-        body
-    )
+    render_page(module, &body)
 }
 
 fn render_llms_module(

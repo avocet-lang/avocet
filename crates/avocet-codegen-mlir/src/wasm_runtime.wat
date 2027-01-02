@@ -49,6 +49,11 @@
   (global $texts i32 (i32.const 0))          ;; 10: address of the texts of the trap messages
   (global $numeric_line (mut i32) (i32.const 0))
   (global $numeric_col (mut i32) (i32.const 0))
+  (global $call_sites i32 (i32.const 0))     ;; 13: address of sorted call-site table (20 B/entry)
+  (global $call_site_count i32 (i32.const 0)) ;; 14: number of call-site entries
+  (global $trap_file_ptr (mut i32) (i32.const 0))  ;; 15: std body source file bytes
+  (global $trap_file_len (mut i32) (i32.const 0))  ;; 16: std body source file length
+  (global $trap_call_site (mut i32) (i32.const 0)) ;; 17: caller's $call_site id (0 = unknown)
   (global $allocs (mut i64) (i64.const 0))   ;;stats
   (global $frees (mut i64) (i64.const 0))    ;;stats
   (global $reused (mut i64) (i64.const 0))   ;;stats
@@ -742,39 +747,41 @@
   ;; message of the native runtime (`avocet_aot_trap`) to standard error and stops. A host may
   ;; reuse an instance after a trap, so the ones without a code or operands clear the code.
   (func $trap_contract
-    (global.set $trap_code (i32.const 0)) (call $report (i32.const 11)) (unreachable))
+    (global.set $trap_code (i32.const 0)) (call $report_contract) (call $clear_trap_context) (unreachable))
   (func $trap_ensures
-    (global.set $trap_code (i32.const 0)) (call $report (i32.const 12)) (unreachable))
+    (global.set $trap_code (i32.const 0)) (call $report_simple_trap (i32.const 12)) (call $clear_trap_context) (unreachable))
   (func $trap_invariant
-    (global.set $trap_code (i32.const 3014)) (call $report (i32.const 13)) (unreachable))
+    (global.set $trap_code (i32.const 3014)) (call $report_simple_trap (i32.const 13)) (call $clear_trap_context) (unreachable))
   (func $trap_div_zero
-    (global.set $trap_code (i32.const 0)) (call $report (i32.const 14)) (call $report_site) (call $print_text (i32.const 36)) (unreachable))
+    (global.set $trap_code (i32.const 0)) (call $report_simple_trap (i32.const 14)) (call $clear_trap_context) (unreachable))
   (func $trap_overflow
-    (global.set $trap_code (i32.const 0)) (call $report (i32.const 15)) (call $report_site) (call $print_text (i32.const 36)) (unreachable))
+    (global.set $trap_code (i32.const 0)) (call $report_simple_trap (i32.const 15)) (call $clear_trap_context) (unreachable))
   (func $trap_map_key
-    (global.set $trap_code (i32.const 0)) (call $report (i32.const 16)) (unreachable))
+    (global.set $trap_code (i32.const 0)) (call $report_simple_trap (i32.const 16)) (call $clear_trap_context) (unreachable))
   (func $trap_assert
-    (global.set $trap_code (i32.const 0)) (call $report (i32.const 17)) (unreachable))
+    (global.set $trap_code (i32.const 0)) (call $report_simple_trap (i32.const 17)) (call $clear_trap_context) (unreachable))
   (func $trap_stack
-    (global.set $trap_code (i32.const 0)) (call $report (i32.const 18)) (unreachable))
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 18)) (call $clear_trap_context) (unreachable))
   (func $trap_memory
-    (global.set $trap_code (i32.const 0)) (call $report (i32.const 19)) (unreachable))
+    (global.set $trap_code (i32.const 0)) (call $report (i32.const 19)) (call $clear_trap_context) (unreachable))
   ;; `operation` is the text of `Pool.new` or `Pool.with_capacity`.
   (func $trap_pool_id (param $operation i32)
-    (global.set $trap_code (i32.const 3026)) (call $report (local.get $operation)) (unreachable))
+    (global.set $trap_code (i32.const 3026)) (call $report_simple_trap (local.get $operation)) (call $clear_trap_context) (unreachable))
   (func $trap_pool_slot
-    (global.set $trap_code (i32.const 3026)) (call $report (i32.const 22)) (unreachable))
+    (global.set $trap_code (i32.const 3026)) (call $report_simple_trap (i32.const 22)) (call $clear_trap_context) (unreachable))
   ;; The count extended to 64 bits, and the types of the count and of the shifted value, which
   ;; is `width` bits wide.
   (func $trap_shift (param $count i64) (param $count_type i32) (param $type i32) (param $width i32)
     (global.set $trap_code (i32.const 0))
     (call $report_shift
       (local.get $count) (local.get $count_type) (local.get $type) (local.get $width))
+    (call $clear_trap_context)
     (unreachable))
   ;; The bounds as `$print_number` takes them.
   (func $trap_clamp (param $lo i64) (param $hi i64) (param $type i32)
     (global.set $trap_code (i32.const 0))
     (call $report_clamp (local.get $lo) (local.get $hi) (local.get $type))
+    (call $clear_trap_context)
     (unreachable))
   (func $trap_bounds (param $index i64) (param $len i64) (param $line i32) (param $col i32)
     (global.set $trap_index (local.get $index))
@@ -784,45 +791,78 @@
     (global.set $trap_code (i32.const 3023))
     (call $report_bounds
       (local.get $index) (local.get $len) (local.get $line) (local.get $col))
+    (call $clear_trap_context)
     (unreachable))
+
+  ;; Resets per-trap source context globals so a reused instance never leaks a prior trap site.
+  (func $clear_trap_context
+    (global.set $numeric_line (i32.const 0))
+    (global.set $numeric_col (i32.const 0))
+    (global.set $trap_file_ptr (i32.const 0))
+    (global.set $trap_file_len (i32.const 0))
+    (global.set $trap_call_site (i32.const 0)))
 
   ;; The texts below, each ended by a zero byte. 1 to 10 are the type codes of the emitter.
   (data (i32.const 0)
     "avocet runtime error: \00" ;; 0
     "i8\00" "i16\00" "i32\00" "i64\00" "u8\00" "u16\00" "u32\00" "u64\00" "f32\00" "f64\00"
-    "E3012: contract precondition failed\n\00" ;; 11
-    "E3013: contract postcondition failed\n\00"
-    "E3014: struct invariant failed\n\00"
+    "E3012: contract precondition failed\00" ;; 11
+    "E3013: contract postcondition failed\00"
+    "E3014: struct invariant failed\00"
     "E3020: integer division by zero\00"
     "E3021: integer overflow\00"
-    "E3099: map key not found\n\00"
-    "contract or assertion failed\n\00"
+    "E3099: map key not found\00"
+    "contract or assertion failed\00"
     "stack overflow\n\00"
     "out of memory\n\00"
-    "E3026 pool_identity_exhausted: Pool.new\n\00" ;; 20
-    "E3026 pool_identity_exhausted: Pool.with_capacity\n\00"
-    "E3026 pool_slot_identity_exhausted: Pool.insert\n\00"
+    "E3026 pool_identity_exhausted: Pool.new\00" ;; 20
+    "E3026 pool_identity_exhausted: Pool.with_capacity\00"
+    "E3026 pool_slot_identity_exhausted: Pool.insert\00"
     "E3024 invalid_shift_count\00"
     " (\00"
     ") for \00"
-    "-bit operand)\n\00"
+    "-bit operand)\00"
     "E3025 invalid_clamp_bounds\00"
     ", hi=\00"
-    "); expected non-NaN lo <= hi\n\00"
+    "); expected non-NaN lo <= hi\00"
     "E3023 index_out_of_bounds\00" ;; 30
     " at \00"
     ":\00"
     " (index=\00"
     ", len=\00"
-    ")\n\00"
+    ")\00"
     "\n\00" ;; 36
     ": \00"
-    ": lo=\00")
+    ": lo=\00"
+    " (called from \00" ;; 39
+    " (precondition defined at \00") ;; 40
 
   ;; In a module without `fd_write` the emitter leaves the `$report` functions empty.
   (func $report (param $text i32)
     (call $print_text (i32.const 0))
     (call $print_text (local.get $text)))
+  (func $report_simple_trap (param $text i32)
+    (call $report (local.get $text))
+    (call $report_site)
+    (call $report_caller)
+    (call $print_text (i32.const 36)))
+  (func $report_contract (local $entry i32)
+    (call $report (i32.const 11))
+    (local.set $entry (call $lookup_call_site (global.get $trap_call_site)))
+    (if (local.get $entry)
+      (then
+        (call $print_text (i32.const 31))
+        (call $print_entry_loc (local.get $entry))
+        (if (global.get $numeric_line)
+          (then
+            (call $print_text (i32.const 40))
+            (call $print_loc
+              (global.get $trap_file_ptr) (global.get $trap_file_len)
+              (global.get $numeric_line) (global.get $numeric_col))
+            (call $print_text (i32.const 35)))))
+      (else
+        (call $report_site)))
+    (call $print_text (i32.const 36)))
   (func $report_shift
     (param $count i64) (param $count_type i32) (param $type i32) (param $width i32)
     (call $report (i32.const 23))
@@ -835,7 +875,9 @@
     (call $print_text (local.get $type))
     (call $print_text (i32.const 24))
     (call $print_number (i64.extend_i32_u (local.get $width)) (i32.const 4))
-    (call $print_text (i32.const 26)))
+    (call $print_text (i32.const 26))
+    (call $report_caller)
+    (call $print_text (i32.const 36)))
   (func $report_clamp (param $lo i64) (param $hi i64) (param $type i32)
     (call $report (i32.const 27))
     (call $report_site)
@@ -845,28 +887,78 @@
     (call $print_number (local.get $hi) (local.get $type))
     (call $print_text (i32.const 24))
     (call $print_text (local.get $type))
-    (call $print_text (i32.const 29)))
+    (call $print_text (i32.const 29))
+    (call $report_caller)
+    (call $print_text (i32.const 36)))
   (func $report_site
     (if (global.get $numeric_line)
       (then
         (call $print_text (i32.const 31))
-        (call $print_number (i64.extend_i32_u (global.get $numeric_line)) (i32.const 4))
-        (call $print_text (i32.const 32))
-        (call $print_number (i64.extend_i32_u (global.get $numeric_col)) (i32.const 4)))))
+        (call $print_loc
+          (global.get $trap_file_ptr) (global.get $trap_file_len)
+          (global.get $numeric_line) (global.get $numeric_col)))))
+  (func $report_caller (local $entry i32)
+    (local.set $entry (call $lookup_call_site (global.get $trap_call_site)))
+    (if (local.get $entry)
+      (then
+        (call $print_text (i32.const 39))
+        (call $print_entry_loc (local.get $entry))
+        (call $print_text (i32.const 35)))))
+  ;; Binary search over sorted 20-byte entries `(id, line, col, file_ptr, file_len)`.
+  ;; Returns the entry address if found with `line != 0`, or 0.
+  (func $lookup_call_site (param $id i32) (result i32)
+    (local $lo i32) (local $hi i32) (local $mid i32) (local $entry i32) (local $found i32)
+    (if (i32.eqz (local.get $id)) (then (return (i32.const 0))))
+    (local.set $hi (global.get $call_site_count))
+    (block $done
+      (loop $search
+        (br_if $done (i32.ge_u (local.get $lo) (local.get $hi)))
+        (local.set $mid
+          (i32.add (local.get $lo) (i32.shr_u (i32.sub (local.get $hi) (local.get $lo)) (i32.const 1))))
+        (local.set $entry
+          (i32.add (global.get $call_sites) (i32.mul (local.get $mid) (i32.const 20))))
+        (local.set $found (i32.load (local.get $entry)))
+        (if (i32.eq (local.get $found) (local.get $id))
+          (then
+            (if (i32.load offset=4 (local.get $entry))
+              (then (return (local.get $entry))))
+            (return (i32.const 0))))
+        (if (i32.lt_u (local.get $found) (local.get $id))
+          (then (local.set $lo (i32.add (local.get $mid) (i32.const 1))))
+          (else (local.set $hi (local.get $mid))))
+        (br $search)))
+    (i32.const 0))
+  (func $print_loc (param $file_ptr i32) (param $file_len i32) (param $line i32) (param $col i32)
+    (if (i32.eqz (local.get $line)) (then (return)))
+    (if (local.get $file_len)
+      (then
+        (call $write_stderr (local.get $file_ptr) (local.get $file_len))
+        (call $print_text (i32.const 32))))
+    (call $print_number (i64.extend_i32_u (local.get $line)) (i32.const 4))
+    (call $print_text (i32.const 32))
+    (call $print_number (i64.extend_i32_u (local.get $col)) (i32.const 4)))
+  (func $print_entry_loc (param $entry i32)
+    (call $print_loc
+      (i32.load offset=12 (local.get $entry))
+      (i32.load offset=16 (local.get $entry))
+      (i32.load offset=4 (local.get $entry))
+      (i32.load offset=8 (local.get $entry))))
   ;; Line 0 is an unknown position.
   (func $report_bounds (param $index i64) (param $len i64) (param $line i32) (param $col i32)
     (call $print_text (i32.const 30))
     (if (local.get $line)
       (then
         (call $print_text (i32.const 31))
-        (call $print_number (i64.extend_i32_u (local.get $line)) (i32.const 4))
-        (call $print_text (i32.const 32))
-        (call $print_number (i64.extend_i32_u (local.get $col)) (i32.const 4))))
+        (call $print_loc
+          (global.get $trap_file_ptr) (global.get $trap_file_len)
+          (local.get $line) (local.get $col))))
     (call $print_text (i32.const 33))
     (call $print_number (local.get $index) (i32.const 4))
     (call $print_text (i32.const 34))
     (call $print_number (local.get $len) (i32.const 4))
-    (call $print_text (i32.const 35)))
+    (call $print_text (i32.const 35))
+    (call $report_caller)
+    (call $print_text (i32.const 36)))
 
   ;; Writes text `n` to standard error.
   (func $print_text (param $n i32) (local $at i32) (local $end i32)

@@ -39,4 +39,4 @@ related: [ARCH-SYS-001, ARCH-MEM-001, ARCH-HET-001, DESIGN-RT-001]
 
 ## 배포
 
-릴리스 아카이브는 CLI 옆의 `avocet-runtime` 폴더에 런타임을 둔다. Windows의 런타임은 Rust 라이브러리라서 링크할 때 같은 버전의 `rustc`가 필요하다. 다른 위치의 런타임은 `AVOCET_RT_DIR`로 지정한다. [설치 가이드](../guides/installation.md)
+릴리스 아카이브는 CLI 옆의 `avocet-runtime` 폴더에 런타임을 둔다. 모든 플랫폼에서 정적 라이브러리이며, 프로그램을 링크할 때 Rust가 필요하지 않다. 다른 위치의 런타임은 `AVOCET_RT_DIR`로 지정한다. [설치 가이드](../guides/installation.md)

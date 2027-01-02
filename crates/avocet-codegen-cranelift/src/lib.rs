@@ -30,14 +30,15 @@ pub fn prepare_native_mir(raw: &avocet_mir::MirProgram) -> avocet_mir::MirProgra
     prepare::prepare_program(raw)
 }
 pub use linker::{
-    BuildArtifactKind, BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host,
-    host_cc,
+    BuildArtifactKind, BuildOptions, BuildReport, LlvmModules, RuntimeInfo, build_host_object,
+    build_mixed_host, host_cc, host_runtime_info,
 };
 pub use support::ffi::{FfiLinkOptions, NativeLibraryFiles};
 pub use support::project::native_codegen_diagnostics as memory_coverage_diagnostics;
 pub use support::project::{
-    NativeInterface, NativeSelection, native_codegen_diagnostics, native_codegen_selection,
-    native_module_selection, native_prepared_diagnostics,
+    NativeDependencies, NativeInterface, NativeSelection, native_codegen_diagnostics,
+    native_codegen_selection, native_module_selection, native_module_selection_with_deps,
+    native_prepared_diagnostics,
 };
 
 use std::fmt::Write;

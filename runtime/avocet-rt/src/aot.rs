@@ -6,6 +6,7 @@
 use std::cell::Cell;
 use std::hint::black_box;
 use std::process;
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use crate::alloc::{
     avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_drop_reuse_sized,
@@ -155,6 +156,272 @@ pub unsafe extern "C" fn avocet_aot_trap_in(trap: i64, sites: *const TrapSite) {
 pub struct TrapSite {
     pub line: u32,
     pub col: u32,
+}
+
+/// One read-only entry in the program's AOT call-site table (RFC-0026).
+///
+/// Entries are sorted by `id` ascending and registered once at process startup via
+/// [`avocet_aot_set_call_site_table`]. The runtime consults this table only on a trap.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CallSiteEntry {
+    pub id: u32,
+    pub line: u32,
+    pub col: u32,
+    pub file_len: u32,
+    pub file_ptr: *const u8,
+}
+
+static CALL_SITE_TABLE: AtomicPtr<CallSiteEntry> = AtomicPtr::new(std::ptr::null_mut());
+static CALL_SITE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Registers the program's read-only call-site table once at startup.
+///
+/// # Safety
+/// `entries` must be null (when `count == 0`) or point to `count` static [`CallSiteEntry`]
+/// items sorted by `id` that remain valid for the lifetime of the process.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_aot_set_call_site_table(
+    entries: *const CallSiteEntry,
+    count: usize,
+) {
+    CALL_SITE_TABLE.store(entries as *mut CallSiteEntry, Ordering::Release);
+    CALL_SITE_COUNT.store(count, Ordering::Release);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SourceLocation<'a> {
+    file: &'a str,
+    line: u32,
+    col: u32,
+}
+
+impl std::fmt::Display for SourceLocation<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.line == 0 {
+            return Ok(());
+        }
+        if self.file.is_empty() {
+            write!(f, "{}:{}", self.line, self.col)
+        } else {
+            write!(f, "{}:{}:{}", self.file, self.line, self.col)
+        }
+    }
+}
+
+fn lookup_call_site(call_site: u32) -> Option<SourceLocation<'static>> {
+    if call_site == 0 {
+        return None;
+    }
+    let ptr = CALL_SITE_TABLE.load(Ordering::Acquire);
+    let count = CALL_SITE_COUNT.load(Ordering::Acquire);
+    if ptr.is_null() || count == 0 {
+        return None;
+    }
+    // SAFETY: registered by `avocet_aot_set_call_site_table` from static `.rodata`.
+    let entries = unsafe { std::slice::from_raw_parts(ptr, count) };
+    let idx = entries
+        .binary_search_by_key(&call_site, |entry| entry.id)
+        .ok()?;
+    let entry = &entries[idx];
+    if entry.line == 0 {
+        return None;
+    }
+    let file = if entry.file_ptr.is_null() || entry.file_len == 0 {
+        ""
+    } else {
+        // SAFETY: `file_ptr` points to `file_len` UTF-8 bytes in static `.rodata`.
+        let bytes = unsafe { std::slice::from_raw_parts(entry.file_ptr, entry.file_len as usize) };
+        std::str::from_utf8(bytes).unwrap_or("")
+    };
+    Some(SourceLocation {
+        file,
+        line: entry.line,
+        col: entry.col,
+    })
+}
+
+fn raw_file_str<'a>(file_ptr: *const u8, file_len: usize) -> &'a str {
+    if file_ptr.is_null() || file_len == 0 {
+        return "";
+    }
+    // SAFETY: caller passes a valid static UTF-8 slice in `.rodata`.
+    let bytes = unsafe { std::slice::from_raw_parts(file_ptr, file_len) };
+    std::str::from_utf8(bytes).unwrap_or("")
+}
+
+fn format_trap_with_call_site(
+    trap: i64,
+    std_site: Option<SourceLocation<'_>>,
+    caller: Option<SourceLocation<'_>>,
+) -> String {
+    let code = (trap >> 32) as u32;
+    if code == AotTrapKind::Precondition as u32 {
+        return match (caller, std_site) {
+            (Some(c), Some(s)) => format!(
+                "avocet runtime error: E3012: contract precondition failed at {c} (precondition defined at {s})"
+            ),
+            (Some(c), None) => {
+                format!("avocet runtime error: E3012: contract precondition failed at {c}")
+            }
+            (None, Some(s)) => {
+                format!("avocet runtime error: E3012: contract precondition failed at {s}")
+            }
+            (None, None) => "avocet runtime error: E3012: contract precondition failed".to_string(),
+        };
+    }
+
+    let primary = std_site.map(|s| format!(" at {s}")).unwrap_or_default();
+    let secondary = caller
+        .map(|c| format!(" (called from {c})"))
+        .unwrap_or_default();
+
+    match code {
+        c if c == AotTrapKind::InvalidShiftCount as u32 => {
+            let context = take_shift_context();
+            let (raw_count, ty_code, count_ty_code, width) = context.unwrap_or((0, 0, 0, 64));
+            let count = match count_ty_code {
+                5 => (raw_count as u8).to_string(),
+                6 => (raw_count as u16).to_string(),
+                7 => (raw_count as u32).to_string(),
+                8 => (raw_count as u64).to_string(),
+                _ => raw_count.to_string(),
+            };
+            let ty = int_type_name(ty_code);
+            let count_ty = int_type_name(count_ty_code);
+            format!(
+                "avocet runtime error: E3024 invalid_shift_count{primary}: {count} ({count_ty}) for {ty} ({width}-bit operand){secondary}"
+            )
+        }
+        c if c == AotTrapKind::InvalidClampBounds as u32 => {
+            let (lo, hi, type_code) = take_clamp_context().unwrap_or((0, 0, 0));
+            let (lo, hi) = format_clamp_bounds(lo, hi, type_code);
+            let ty = clamp_type_name(type_code);
+            format!(
+                "avocet runtime error: E3025 invalid_clamp_bounds{primary}: lo={lo}, hi={hi} ({ty}); expected non-NaN lo <= hi{secondary}"
+            )
+        }
+        c if c == AotTrapKind::PoolIdentityExhausted as u32 => {
+            let (kind_code, op_code) = take_pool_exhaustion_context().unwrap_or((0, 0));
+            let kind = match kind_code {
+                1 => "pool_slot_identity_exhausted",
+                _ => "pool_identity_exhausted",
+            };
+            let op = match op_code {
+                1 => "Pool.insert",
+                2 => "Pool.new",
+                3 => "Pool.with_capacity",
+                _ => "Pool",
+            };
+            format!("avocet runtime error: E3026 {kind}: {op}{primary}{secondary}")
+        }
+        _ => {
+            let cause = match code {
+                c if c == AotTrapKind::Postcondition as u32 => {
+                    "E3013: contract postcondition failed"
+                }
+                c if c == AotTrapKind::Invariant as u32 => "E3014: struct invariant failed",
+                c if c == AotTrapKind::DivisionByZero as u32 => "E3020: integer division by zero",
+                c if c == AotTrapKind::IntegerOverflow as u32 => "E3021: integer overflow",
+                c if c == AotTrapKind::CallbackReleased as u32 => {
+                    "E3022: C called a callback after its release"
+                }
+                c if c == AotTrapKind::MapKeyNotFound as u32 => "E3099: map key not found",
+                _ => "contract or assertion failed",
+            };
+            format!("avocet runtime error: {cause}{primary}{secondary}")
+        }
+    }
+}
+
+fn format_list_bounds_with_call_site(
+    index: i64,
+    len: i64,
+    std_site: Option<SourceLocation<'_>>,
+    caller: Option<SourceLocation<'_>>,
+) -> String {
+    let primary = std_site.map(|s| format!(" at {s}")).unwrap_or_default();
+    let secondary = caller
+        .map(|c| format!(" (called from {c})"))
+        .unwrap_or_default();
+    format!("E3023 index_out_of_bounds{primary} (index={index}, len={len}){secondary}")
+}
+
+fn int_type_name(code: i64) -> &'static str {
+    match code {
+        1 => "i8",
+        2 => "i16",
+        3 => "i32",
+        4 => "i64",
+        5 => "u8",
+        6 => "u16",
+        7 => "u32",
+        8 => "u64",
+        _ => "integer",
+    }
+}
+
+fn clamp_type_name(code: i64) -> &'static str {
+    match code {
+        1..=8 => int_type_name(code),
+        9 => "f32",
+        10 => "f64",
+        _ => "number",
+    }
+}
+
+/// Reports a failed check inside a `$call_site`-bearing `std` body function, consulting the
+/// program's read-only call-site table only on the trap path.
+///
+/// # Safety
+/// `sites` must be null or point to an array with an entry for `trap as u32`.
+/// `file_ptr` must be null or point to `file_len` valid UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_aot_trap_with_call_site(
+    trap: i64,
+    sites: *const TrapSite,
+    file_ptr: *const u8,
+    file_len: usize,
+    call_site: u32,
+) -> ! {
+    let site = if sites.is_null() {
+        TrapSite::default()
+    } else {
+        unsafe { *sites.add(trap as u32 as usize) }
+    };
+    let file = raw_file_str(file_ptr, file_len);
+    let std_site = (site.line != 0).then_some(SourceLocation {
+        file,
+        line: site.line,
+        col: site.col,
+    });
+    let caller = lookup_call_site(call_site);
+    eprintln!("{}", format_trap_with_call_site(trap, std_site, caller));
+    process::exit(101);
+}
+
+/// Reports an out-of-bounds list index inside a `$call_site`-bearing `std` body function.
+///
+/// # Safety
+/// `file_ptr` must be null or point to `file_len` valid UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_trap_list_bounds_with_call_site(
+    index: i64,
+    len: i64,
+    line: u32,
+    col: u32,
+    file_ptr: *const u8,
+    file_len: usize,
+    call_site: u32,
+) -> ! {
+    let file = raw_file_str(file_ptr, file_len);
+    let std_site = (line != 0).then_some(SourceLocation { file, line, col });
+    let caller = lookup_call_site(call_site);
+    eprintln!(
+        "{}",
+        format_list_bounds_with_call_site(index, len, std_site, caller)
+    );
+    process::exit(101);
 }
 
 impl std::fmt::Display for TrapSite {
@@ -488,13 +755,16 @@ pub fn force_link() {
         avocet_drop_deferred as *const u8,
         avocet_enqueue_deferred_child as *const u8,
     ];
-    let aot_syms: [*const u8; 17] = [
+    let aot_syms: [*const u8; 20] = [
         avocet_aot_set_call_site as *const u8,
+        avocet_aot_set_call_site_table as *const u8,
         avocet_aot_trap as *const u8,
         avocet_aot_trap_at as *const u8,
         avocet_aot_trap_in as *const u8,
+        avocet_aot_trap_with_call_site as *const u8,
         avocet_record_pool_exhaustion_context as *const u8,
         avocet_trap_list_bounds as *const u8,
+        avocet_trap_list_bounds_with_call_site as *const u8,
         avocet_aot_has_trap as *const u8,
         avocet_aot_print_str as *const u8,
         avocet_aot_print_i64 as *const u8,
@@ -552,4 +822,103 @@ pub fn force_link() {
     #[cfg(feature = "map-counters")]
     black_box(&crate::values::AVOCET_RT_FEAT_MAP_COUNTERS_V1);
     black_box((syms, aot_syms, simd_syms, ffi_syms, py_syms, core_syms));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_site_table_lookup_and_formatting_follow_rules() {
+        let file = b"case.avo";
+        let entries = [
+            CallSiteEntry {
+                id: (2 << 20) | 1,
+                line: 4,
+                col: 13,
+                file_len: 8,
+                file_ptr: file.as_ptr(),
+            },
+            CallSiteEntry {
+                id: (2 << 20) | 2,
+                line: 9,
+                col: 13,
+                file_len: 8,
+                file_ptr: file.as_ptr(),
+            },
+        ];
+
+        assert_eq!(std::mem::offset_of!(CallSiteEntry, id), 0);
+        assert_eq!(std::mem::offset_of!(CallSiteEntry, line), 4);
+        assert_eq!(std::mem::offset_of!(CallSiteEntry, col), 8);
+        assert_eq!(std::mem::offset_of!(CallSiteEntry, file_len), 12);
+        assert_eq!(std::mem::offset_of!(CallSiteEntry, file_ptr), 16);
+
+        // SAFETY: `entries` and `file` live until the table is reset at the end of this test.
+        unsafe { avocet_aot_set_call_site_table(entries.as_ptr(), entries.len()) };
+
+        let first = lookup_call_site((2 << 20) | 1).expect("entry 1");
+        assert_eq!(
+            first,
+            SourceLocation {
+                file: "case.avo",
+                line: 4,
+                col: 13
+            }
+        );
+        assert_eq!(lookup_call_site(0), None);
+        assert_eq!(lookup_call_site((9 << 20) | 1), None);
+
+        let std_loc = Some(SourceLocation {
+            file: "stdlib/std/par.avo",
+            line: 49,
+            col: 5,
+        });
+        let req =
+            format_trap_with_call_site(AotTrapKind::Precondition.with_id(0), std_loc, Some(first));
+        assert_eq!(
+            req,
+            "avocet runtime error: E3012: contract precondition failed at case.avo:4:13 (precondition defined at stdlib/std/par.avo:49:5)"
+        );
+
+        let req_unknown =
+            format_trap_with_call_site(AotTrapKind::Precondition.with_id(0), std_loc, None);
+        assert_eq!(
+            req_unknown,
+            "avocet runtime error: E3012: contract precondition failed at stdlib/std/par.avo:49:5"
+        );
+
+        let ens =
+            format_trap_with_call_site(AotTrapKind::Postcondition.with_id(0), std_loc, Some(first));
+        assert_eq!(
+            ens,
+            "avocet runtime error: E3013: contract postcondition failed at stdlib/std/par.avo:49:5 (called from case.avo:4:13)"
+        );
+
+        let ovf = format_trap_with_call_site(
+            AotTrapKind::IntegerOverflow.with_id(0),
+            std_loc,
+            Some(first),
+        );
+        assert_eq!(
+            ovf,
+            "avocet runtime error: E3021: integer overflow at stdlib/std/par.avo:49:5 (called from case.avo:4:13)"
+        );
+
+        let ovf_unknown =
+            format_trap_with_call_site(AotTrapKind::IntegerOverflow.with_id(0), std_loc, None);
+        assert_eq!(
+            ovf_unknown,
+            "avocet runtime error: E3021: integer overflow at stdlib/std/par.avo:49:5"
+        );
+
+        let bounds = format_list_bounds_with_call_site(5, 2, std_loc, Some(first));
+        assert_eq!(
+            bounds,
+            "E3023 index_out_of_bounds at stdlib/std/par.avo:49:5 (index=5, len=2) (called from case.avo:4:13)"
+        );
+
+        // Reset global table after unit test.
+        unsafe { avocet_aot_set_call_site_table(std::ptr::null(), 0) };
+    }
 }

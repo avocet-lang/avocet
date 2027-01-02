@@ -3,11 +3,38 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Plans and release gates are in [`docs/roadmap/`](docs/roadmap/README.md). The weekly log of Weeks 1–98 is archived in [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](docs/archive/legacy-milestones/weekly-changelog-week01-98.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [0.1.9] - Unreleased
+
+Release 0.1.9 makes the declarations of the standard library its only definition. The compact language specification is `v0.4.24`.
+
+### Added
+
+- **Checked contracts of library functions ([RFC-0026](docs/rfcs/0026-avocet-stdlib-and-builtin-bindings.md)).** A `requires` or `ensures` that the standard library declares is checked on every backend, and a violation points at the call in your program. `std.par.map` and `zip_map` now also check the length of their result.
+- **Documentation of every library API.** `avocet doc --stdlib`, the language server and MCP show the functions, types and methods that the compiler accepts, with the same signatures. `std.env`, `std.math`, `json.encode`, `io.eprint`, `net.Stream` and the methods of lists, maps and strings were missing. The language server showed wrong types for some methods, such as `index_of`.
+- **Literals of library structs.** `url.Url { ... }` and the other library structs whose fields are all public can be built like your own.
+
+### Changed
+
+- **Built-in types are read-only from outside.** Building a value of `Pool`, `Id`, `Duration`, `net.Stream` or another built-in type with a literal, assigning to its fields, or taking it apart in a pattern is `E4037`. `pool.len = 3` passed `check` before, and a field that the type does not declare, such as `stream.fd`, did too; that is now `E4008`. `extern struct` outside the standard library is `E4036`.
+- **No packages named `std`.** A package or dependency named `std`, or whose name starts with `std.`, is an error in `Avocet.toml`. Rename the package.
+- **Clearer errors for `std.par` calls.** A wrong number of arguments is `E4003` and a wrong type is `E4001`, instead of `E4017`.
+- **Every unsupported library call on WebAssembly.** `check --target wasm32-wasip2` names the unsupported library functions of each function, not only the first one of the program.
+
+### Removed
+
+- **Documentation of functions that did not exist.** `std.par.sum_i64`, `scale_add`, `dot_f64` and four others, and `std.arena.ArenaSlot`, were documented but could not be used.
+
+### Fixed
+
+- **Byte files in WebAssembly.** `fs.read_bytes` and `fs.write_bytes` read and wrote wrong bytes on `wasm32-wasip2`.
+
 ## [0.1.8] - Unreleased
 
 Release 0.1.8 builds the C and C++ sources of packages, selects Git dependencies by release tag, allows function calls in contract clauses, checks the contracts of trait methods and every change of a record with an `invariant`, and fixes many programs that `check` or a backend rejected or compiled wrongly. The compact language specification is `v0.4.23`.
 
 ### Added
+
+- **Editor Git dependency diagnostics.** LSP and MCP distinguish a missing lockfile (`E4033`), an outdated lock (`E4034`), and an unavailable snapshot (`E4035`) at the import, with a command to restore the dependency. Analysis remains offline and read-only.
 
 - **C and C++ sources in packages ([RFC-0029](docs/rfcs/0029-native-build-support.md)).** A package declares C or C++ sources in `[[native.build]]` of `Avocet.toml`, and `avocet build`, `run` and `test` compile them into a shared library and link it, also in Git dependencies. This needs Visual Studio 2019 16.8 or later on Windows, or GCC or Clang on Linux; macOS, cross-compilation and static libraries are not supported yet. C++ is C++17 or C++20, may be mixed with C, and uses the shared C++ runtime; on Linux `AVOCET_CXX` selects its compiler. Unchanged sources are not compiled again. Earlier releases reject a manifest with this table. See the [build guide](docs/guides/avocet-build.md#c-소스-빌드).
 - **Function calls in contract clauses ([RFC-0030](docs/rfcs/0030-contract-clause-calls.md)).** `requires` and `ensures` can call built-in operations and functions without side effects, such as `requires s.starts_with("a")` or `requires positive(n)`, with the same result on every backend. Such clauses passed `check` and then failed to build. Indexing, bitwise operators, `??`, `if`, `match`, enum values with a payload and string interpolation also work. A call that is not allowed reports `E4030` at the call and at its cause.
@@ -17,6 +44,12 @@ Release 0.1.8 builds the C and C++ sources of packages, selects Git dependencies
 - **`old(...)` in WebAssembly.** Postconditions that read entry values now compile for `wasm32-wasip2`, and a violated `ensures` traps as `E3013`.
 
 ### Changed
+
+- **Native runtime selection.** Development builds prefer the runtime matching the program's Debug or Release profile and report a same-target fallback with `--verbose`. Packaged builds use their bundled runtime, and `AVOCET_RT_DIR` is an explicit override. Workspace build caches track the selected runtime.
+
+- **Smaller programs and faster links.** Release packages contain a static runtime built with link-time optimization, and programs leave out the parts of it that they do not use, such as HTTP, TLS and GPU code. A program that only calls `println` is under 1 MB on Windows and Linux; it was about 19 MB on Linux. On Windows, LLVM `lld-link` links programs when it is installed, otherwise MSVC `link.exe`; `AVOCET_LINKER` selects `lld` or `msvc`.
+
+- **Windows native linking.** The distributed static runtime is linked directly with MSVC; building an Avocet program no longer invokes `rustc` or requires the Rust version used to build the package. Named libraries retain the previous MSVC and MinGW import-library search rules.
 
 - **Git dependencies use release tags ([RFC-0032](docs/rfcs/0032-tag-based-git-dependencies.md)).** This breaks existing manifests. A `git` dependency is the commit of a version tag such as `v1.2.0`: the highest stable one, or the one that `tag` names. `branch` and `rev`, and the options `--branch` and `--rev` of `pkg add`, are errors. Replace them with `tag`, or use a `path` dependency for unreleased changes.
 - **`avocet pkg update` selects releases.** It moves Git dependencies without `tag` to the highest stable release and prints `Updated terminal v0.1.3 -> v0.1.4`. When a locked tag names another commit, builds keep the locked commit; only `avocet pkg update <NAME>` accepts the new one.
@@ -34,6 +67,8 @@ Release 0.1.8 builds the C and C++ sources of packages, selects Git dependencies
 
 ### Fixed
 
+- **Git settings of the current folder.** Reading the release tags of a dependency applied the `.git/config` of the folder that `avocet` ran in. Its settings could turn off the certificate check, replace the URL or run a command. Git now uses no repository except the temporary one that Avocet creates.
+- **Unchanged lockfiles with CRLF.** Avocet no longer rewrites an `Avocet.lock` that differs only in its line endings. On Windows, a build made Git list the file as modified.
 - **Line numbers of manifest and lockfile errors.** Errors in `Avocet.toml` and `Avocet.lock` name the right line in files with comments or blank lines, which were not counted.
 - **Rebuilds while the program runs.** On Linux and macOS, `avocet build` replaces a library beside the executable instead of overwriting it, which could crash a program that was using it.
 - **Choice of Visual Studio tools for static libraries.** Avocet finds `lib.exe` with the installed Visual Studio's default tools instead of comparing version folders as text.

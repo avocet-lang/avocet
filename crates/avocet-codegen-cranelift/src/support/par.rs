@@ -22,8 +22,8 @@ use avocet_mir::par_kernel::{
 
 use crate::checked_ops::{
     emit_bit_not, emit_cfg_bitop, emit_checked_clamp, emit_checked_integer_binop,
-    emit_checked_shift, emit_native_narrow_check, emit_native_numeric_cast, integer_bit_width,
-    unsigned_order,
+    emit_checked_shift, emit_native_check, emit_native_narrow_check, emit_native_numeric_cast,
+    integer_bit_width, unsigned_order,
 };
 use crate::meta::{ProgramMeta, target_type_name};
 use crate::runtime::TrapTable;
@@ -262,6 +262,30 @@ fn finish_gpu_dispatch(
     } else {
         result
     }
+}
+
+/// Checks the `ensures` of `std.par.map` or `zip_map` for a list that the runtime made from
+/// `input`. The loops generated here allocate the result with the length of the input instead.
+fn check_result_length(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    (result, input): (Value, Value),
+    (name, condition, span): (&str, &str, ByteSpan),
+    ret_clif_ty: Type,
+    traps: &mut TrapTable,
+    is_aot: bool,
+) -> Value {
+    let id = traps.register_builtin_postcondition(name.into(), condition.into(), span);
+    let trap = if is_aot {
+        traps.aot_operand(id)
+    } else {
+        i64::from(id)
+    };
+    let [found, expected] =
+        [result, input].map(|list| builder.ins().load(types::I64, MemFlags::new(), list, 0));
+    let equal = builder.ins().icmp(IntCC::Equal, found, expected);
+    emit_native_check(builder, rt.trap, ret_clif_ty, equal, trap);
+    result
 }
 
 struct KernelEnv<'a> {
@@ -781,10 +805,16 @@ pub(crate) fn emit_std_par_call(
                     (_, false) => rt.par_scale_add_f32,
                 };
                 let call = builder.ins().call(func, &[first, second, alpha_val]);
-                return Ok(finish_gpu_dispatch(
+                let result = builder.inst_results(call)[0];
+                let result = finish_gpu_dispatch(builder, gpu, result);
+                return Ok(check_result_length(
                     builder,
-                    gpu,
-                    builder.inst_results(call)[0],
+                    rt,
+                    (result, a_ptr),
+                    ("std.par.zip_map", "result.len == a.len", span),
+                    ret_clif_ty,
+                    traps,
+                    is_aot,
                 ));
             }
 
@@ -798,10 +828,16 @@ pub(crate) fn emit_std_par_call(
                 let call = builder
                     .ins()
                     .call(rt.par_zip_binop_f64, &[a_ptr, b_ptr, op_v]);
-                return Ok(finish_gpu_dispatch(
+                let result = builder.inst_results(call)[0];
+                let result = finish_gpu_dispatch(builder, gpu, result);
+                return Ok(check_result_length(
                     builder,
-                    gpu,
-                    builder.inst_results(call)[0],
+                    rt,
+                    (result, a_ptr),
+                    ("std.par.zip_map", "result.len == a.len", span),
+                    ret_clif_ty,
+                    traps,
+                    is_aot,
                 ));
             }
 
@@ -918,10 +954,16 @@ pub(crate) fn emit_std_par_call(
                     rt.par_map_affine_f64
                 };
                 let call = builder.ins().call(func, &[xs_ptr, alpha_v, beta_v]);
-                return Ok(finish_gpu_dispatch(
+                let result = builder.inst_results(call)[0];
+                let result = finish_gpu_dispatch(builder, gpu, result);
+                return Ok(check_result_length(
                     builder,
-                    gpu,
-                    builder.inst_results(call)[0],
+                    rt,
+                    (result, xs_ptr),
+                    ("std.par.map", "result.len == items.len", span),
+                    ret_clif_ty,
+                    traps,
+                    is_aot,
                 ));
             }
 

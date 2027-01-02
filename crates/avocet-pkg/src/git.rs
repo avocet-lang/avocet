@@ -12,10 +12,15 @@ use std::thread;
 use crate::canonicalize_clean;
 use crate::version_tag::VersionTag;
 
-/// Creates a Git process with user/system config injection and external credential helpers
-/// disabled. SSH still uses OpenSSH's normal host-key verification and agent channel; HTTPS keeps
-/// Git's certificate validation enabled.
-pub(crate) fn git_command() -> Command {
+const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+/// Creates a Git process that works on no repository, with user/system config injection and
+/// external credential helpers disabled. SSH still uses OpenSSH's normal host-key verification
+/// and agent channel; HTTPS keeps Git's certificate validation enabled.
+///
+/// Git otherwise looks for a repository in the current folder and above it. The configuration
+/// of that repository could turn off certificate checks, replace URLs and run commands.
+fn git_command() -> Command {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
@@ -26,10 +31,10 @@ pub(crate) fn git_command() -> Command {
         }
     }
     command.env_remove("SSH_ASKPASS");
-    let null_device = if cfg!(windows) { "NUL" } else { "/dev/null" };
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", null_device)
+        .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+        .env("GIT_DIR", NULL_DEVICE)
         .env("GIT_TERMINAL_PROMPT", "0")
         .args([
             "-c",
@@ -45,7 +50,15 @@ pub(crate) fn git_command() -> Command {
         ]);
     command
         .arg("-c")
-        .arg(format!("core.hooksPath={null_device}"));
+        .arg(format!("core.hooksPath={NULL_DEVICE}"));
+    command
+}
+
+/// Like `git_command`, for the repository whose `.git` is directly in `folder`.
+pub(crate) fn git_in(folder: &Path) -> Command {
+    let mut command = git_command();
+    // Git reads this after it has changed to the folder.
+    command.arg("-C").arg(folder).env("GIT_DIR", ".git");
     command
 }
 
@@ -183,13 +196,18 @@ pub(crate) fn fetch_commit(
     config: &[&str],
 ) -> Result<(), String> {
     let address = fetch_address(url)?;
-    let mut init = git_command();
+    fs::create_dir_all(repository).map_err(|error| {
+        format!(
+            "failed to create a temporary Git repository at '{}': {error}",
+            repository.display()
+        )
+    })?;
+    let mut init = git_in(repository);
     init.args(["init", "--quiet", "--template="]);
     if rev.len() == 64 {
         init.arg("--object-format=sha256");
     }
     let created = init
-        .arg(repository)
         .output()
         .map_err(|error| format!("SOURCE_UNAVAILABLE: failed to invoke `git`: {error}"))?;
     if !created.status.success() {
@@ -199,13 +217,11 @@ pub(crate) fn fetch_commit(
         ));
     }
     let fetch = |options: &[&str], refspec: &str| -> Result<bool, String> {
-        let mut command = git_command();
+        let mut command = git_in(repository);
         for setting in config {
             command.args(["-c", setting]);
         }
         command
-            .arg("-C")
-            .arg(repository)
             // Background maintenance would still use the directory when it is removed.
             .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"])
@@ -237,9 +253,7 @@ pub(crate) fn is_full_commit_id(rev: &str) -> bool {
 
 /// The full ID of the commit that `reference` names in the repository.
 fn git_commit_id(repository: &Path, reference: &str) -> Option<String> {
-    let out = git_command()
-        .arg("-C")
-        .arg(repository)
+    let out = git_in(repository)
         .args(["rev-parse", "--verify", "--quiet"])
         .arg(format!("{reference}^{{commit}}"))
         .output()
@@ -302,9 +316,7 @@ pub(crate) fn materialize_commit(
 
 /// Lists the files of `commit`, after rejecting anything that is not a plain file in the package.
 fn list_tree(repository: &Path, commit: &str) -> Result<Vec<TreeEntry>, String> {
-    let tree = git_command()
-        .arg("-C")
-        .arg(repository)
+    let tree = git_in(repository)
         .args(["ls-tree", "-rz", "--full-tree", commit])
         .output()
         .map_err(|e| format!("failed to inspect Git source tree: {e}"))?;
@@ -350,9 +362,7 @@ fn read_blobs(
     mut visit: impl FnMut(&TreeEntry, &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let read_error = |error: std::io::Error| format!("failed to read Git blob: {error}");
-    let mut child = git_command()
-        .arg("-C")
-        .arg(repository)
+    let mut child = git_in(repository)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -400,3 +410,6 @@ fn read_blobs(
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod transport_tests;

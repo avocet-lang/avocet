@@ -17,4 +17,14 @@ pub struct ProcessOutput {
 /// On success, returns the exit status, terminating signal (zero for normal exit), and raw output.
 /// On failure, returns a message for launch/I/O errors, timeout, or an exceeded output limit.
 /// Available on native targets; WASI does not support child processes.
-pub extern async fn run(program: str, args: [str], input: [u8]?, timeout_ms: i64, max_output_bytes: i64) -> Result<ProcessOutput, str>
+pub extern async fn run(
+    program: str,
+    args: [str],
+    input: [u8]?,
+    timeout_ms: i64,
+    max_output_bytes: i64,
+) -> Result<ProcessOutput, str>
+
+/// Ends the process with the exit status `code` and does not return.
+/// Values that are still alive are not released and `defer` blocks do not run.
+pub extern fn exit(code: i64)

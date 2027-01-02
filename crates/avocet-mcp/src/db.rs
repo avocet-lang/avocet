@@ -1,12 +1,13 @@
 //! Incremental `salsa`-backed virtual buffer validation and symbol indexing pipeline.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use avocet_codegen_cranelift::{NativeExport, NativeInterface, TestRunReport};
+use avocet_codegen_cranelift::{NativeDependencies, NativeExport, NativeInterface, TestRunReport};
 use avocet_diag::{Diagnostic, ErrorCode, Severity, SourceFile};
 use avocet_hir::{
-    Definition, HirProgram, ModuleExport, ModuleIndex, ModuleRegistry, build_module_index,
+    Definition, HirProgram, ImportError, ModuleExport, ModuleIndex, ModuleRegistry,
+    build_module_index,
 };
 use avocet_mir::{
     CrossModuleGenerics, GenericInstance, ImportedKernelFns, ImportedModes, MAX_GENERIC_ROUNDS,
@@ -34,7 +35,7 @@ pub struct VirtualDeps {
     #[return_ref]
     pub imports: Vec<VirtualImport>,
     #[return_ref]
-    pub errors: Vec<(String, String)>,
+    pub errors: Vec<(String, ImportError)>,
     /// `[native] include-dirs` of the file's workspace, searched for `use c` headers (NAT-4).
     #[return_ref]
     pub c_include_dirs: Vec<std::path::PathBuf>,
@@ -57,7 +58,7 @@ pub fn update_virtual_deps(
     cache: &mut HashMap<String, VirtualDeps>,
     file: VirtualFile,
     imports: Vec<VirtualImport>,
-    errors: Vec<(String, String)>,
+    errors: Vec<(String, ImportError)>,
     c_include_dirs: Vec<std::path::PathBuf>,
 ) -> VirtualDeps {
     let key = file.path(db);
@@ -107,7 +108,7 @@ pub fn prepare_package_deps_all(
     struct OpenModule {
         file: VirtualFile,
         imports: Vec<(String, VirtualFile)>,
-        errors: Vec<(String, String)>,
+        errors: Vec<(String, ImportError)>,
     }
 
     struct Project<'a, 'c, F> {
@@ -177,7 +178,7 @@ pub fn prepare_package_deps_all(
                             });
                         } else {
                             let reason = format!("Cyclic import of module '{written}'.");
-                            member_errors.push((written, reason));
+                            member_errors.push((written, reason.into()));
                         }
                     }
                     let deps = update_virtual_deps(
@@ -200,15 +201,30 @@ pub fn prepare_package_deps_all(
             db: &mut salsa::DatabaseImpl,
             owner: &ResolvedPackage,
             written: &str,
-        ) -> Result<Option<(&'a ResolvedPackage, VirtualFile)>, String> {
-            let Some(module) = self.workspace.resolve_import(owner, written)? else {
+        ) -> Result<Option<(&'a ResolvedPackage, VirtualFile)>, ImportError> {
+            if let Some(issue) = self.workspace.offline_issue_for_import(owner, written) {
+                let code = match issue.cause {
+                    avocet_pkg::OfflineDependencyCause::MissingLock => ErrorCode::E4033,
+                    avocet_pkg::OfflineDependencyCause::StaleLock => ErrorCode::E4034,
+                    avocet_pkg::OfflineDependencyCause::MissingSnapshot => ErrorCode::E4035,
+                };
+                return Err(ImportError {
+                    code,
+                    message: issue.message(),
+                });
+            }
+            let Some(module) = self
+                .workspace
+                .resolve_import(owner, written)
+                .map_err(ImportError::from)?
+            else {
                 return Ok(None);
             };
             let package = self
                 .workspace
                 .package_by_name(&module.package)
                 .expect("resolved module belongs to the workspace");
-            let file = (self.load)(db, module)?;
+            let file = (self.load)(db, module).map_err(ImportError::from)?;
             Ok(Some((package, file)))
         }
     }
@@ -322,19 +338,16 @@ pub fn analyze_virtual_file(
     let parsed = parse_virtual_file(db, file);
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
     let include_dirs = deps.c_include_dirs(db);
-    let lower = |mut registry: ModuleRegistry| {
-        registry.c_include_dirs = include_dirs.clone();
-        avocet_hir::lower_with_registry(&source, &parsed.program, &registry)
-    };
-    let hir = if let Some(registry) = import_registry(db, file, deps, false) {
-        let hir = lower(registry);
+    let hir = if let Some(registry) = import_registry_cached(db, deps) {
+        let hir = avocet_hir::lower_with_registry(&source, &parsed.program, &registry);
         // `E4030` also points into the module that declares the called function. Only a file
         // that has this error depends on the locations in its imports.
         let locates = |d: &Diagnostic| d.code == avocet_diag::ErrorCode::E4030.as_str();
         if hir.diagnostics.iter().any(locates)
-            && let Some(registry) = import_registry(db, file, deps, true)
+            && let Some(mut registry) = import_registry(db, file, deps, true)
         {
-            lower(registry)
+            registry.c_include_dirs = include_dirs.clone();
+            avocet_hir::lower_with_registry(&source, &parsed.program, &registry)
         } else {
             hir
         }
@@ -370,14 +383,54 @@ fn export_for_import(
     file: VirtualFile,
     deps: VirtualDeps,
     keep_spans: bool,
-) -> ModuleExport {
+) -> Arc<ModuleExport> {
     if !keep_spans {
-        return (*export_module(db, file, deps)).clone();
+        return export_module(db, file, deps);
     }
     let analyzed = analyze_virtual_file(db, file, deps);
     let mut export = ModuleExport::from_hir(file.module(db).clone(), &analyzed.hir_program);
     export.retain_definition_spans();
-    export
+    Arc::new(export)
+}
+
+/// Memoized span-free [`ModuleRegistry`] for `deps`, sharing upstream `Arc<ModuleExport>`
+/// entries without deep-cloning them and staying cached across body edits of the importer.
+#[salsa::tracked]
+fn import_registry_cached(
+    db: &dyn salsa::Database,
+    deps: VirtualDeps,
+) -> Option<Arc<ModuleRegistry>> {
+    let imports = deps.imports(db);
+    let errors = deps.errors(db);
+    if imports.is_empty() && errors.is_empty() {
+        return None;
+    }
+
+    let mut registry = ModuleRegistry::new();
+    registry.c_include_dirs = deps.c_include_dirs(db).clone();
+    for (written, reason) in errors {
+        registry.reject_import(written.clone(), reason.clone());
+    }
+    let mut visited = HashSet::new();
+    let mut transitive = Vec::new();
+    for dep in imports {
+        registry.bind_import(dep.written.clone(), dep.file.module(db).clone());
+        if visited.insert(dep.file) {
+            registry.register_shared(export_module(db, dep.file, dep.deps));
+            transitive.push(dep.deps);
+        }
+    }
+    // Walk transitive imports so indirectly reached types keep their fields, methods, enums,
+    // and invariants while Salsa still tracks each upstream export for early cutoff.
+    while let Some(sub_deps) = transitive.pop() {
+        for dep in sub_deps.imports(db) {
+            if visited.insert(dep.file) {
+                registry.register_shared(export_module(db, dep.file, dep.deps));
+                transitive.push(dep.deps);
+            }
+        }
+    }
+    Some(Arc::new(registry))
 }
 
 fn import_registry(
@@ -402,7 +455,7 @@ fn import_registry(
         registry.bind_import(dep.written.clone(), dep.file.module(db).clone());
         if visited.insert(dep.file) {
             let export = export_for_import(db, dep.file, dep.deps, keep_spans);
-            registry.register(export);
+            registry.register_shared(export);
             transitive.push(dep.deps);
         }
     }
@@ -412,7 +465,7 @@ fn import_registry(
         for dep in sub_deps.imports(db) {
             if visited.insert(dep.file) {
                 let export = export_for_import(db, dep.file, dep.deps, keep_spans);
-                registry.register(export);
+                registry.register_shared(export);
                 transitive.push(dep.deps);
             }
         }
@@ -420,11 +473,11 @@ fn import_registry(
     Some(registry)
 }
 
-/// A file and the files it reaches through `use`, dependencies first and `file` last.
+/// The modules reached through `deps`, dependencies first, independent of the importing file's
+/// own source text.
 #[salsa::tracked]
-pub fn module_closure(
+fn dependency_closure(
     db: &dyn salsa::Database,
-    file: VirtualFile,
     deps: VirtualDeps,
 ) -> Arc<Vec<(VirtualFile, VirtualDeps)>> {
     fn visit(
@@ -442,7 +495,24 @@ pub fn module_closure(
         }
     }
     let mut out = Vec::new();
-    visit(db, file, deps, &mut HashSet::new(), &mut out);
+    let mut seen = HashSet::new();
+    for dep in deps.imports(db) {
+        visit(db, dep.file, dep.deps, &mut seen, &mut out);
+    }
+    Arc::new(out)
+}
+
+/// A file and the files it reaches through `use`, dependencies first and `file` last.
+#[salsa::tracked]
+pub fn module_closure(
+    db: &dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+) -> Arc<Vec<(VirtualFile, VirtualDeps)>> {
+    let mut out = (*dependency_closure(db, deps)).clone();
+    if !out.iter().any(|&(dep, _)| dep == file) {
+        out.push((file, deps));
+    }
     Arc::new(out)
 }
 
@@ -536,6 +606,142 @@ struct LoweredModule {
 
 impl Eq for LoweredModule {}
 
+/// Combined parameter ownership modes of every dependency reached through `deps`, cached
+/// independently of the importing file's body.
+#[salsa::tracked]
+fn dependency_param_modes(db: &dyn salsa::Database, deps: VirtualDeps) -> Arc<ImportedModes> {
+    let dependencies = dependency_closure(db, deps);
+    let mut modes = ImportedModes::new();
+    for &(dep, dep_deps) in dependencies.iter() {
+        modes.extend(
+            param_modes(db, dep, dep_deps)
+                .iter()
+                .map(|(name, modes)| (name.clone(), modes.clone())),
+        );
+    }
+    Arc::new(modes)
+}
+
+/// Whether any dependency reached through `deps` exports a generic function or method that
+/// callers in another module may instantiate.
+#[salsa::tracked]
+fn dependency_has_generics(db: &dyn salsa::Database, deps: VirtualDeps) -> bool {
+    dependency_closure(db, deps).iter().any(|&(dep, dep_deps)| {
+        let export = export_module(db, dep, dep_deps);
+        export.functions.values().any(|(is_pub, sig)| {
+            (*is_pub || sig.is_synthesized()) && !sig.generic_params.is_empty()
+        }) || export.methods_by_type.values().flatten().any(|m| {
+            m.is_pub
+                && m.function.is_none()
+                && (!m.impl_generic_params.is_empty() || !m.sig.generic_params.is_empty())
+        })
+    })
+}
+
+/// Process-cached compiled artifacts for an embedded `std.*` module that contains Avocet
+/// function bodies (RFC-0026 stage 2). Computed lazily on first reference so files that do not
+/// call `std` Avocet bodies pay zero cost.
+struct CompiledStdModule {
+    name: String,
+    source: SourceFile,
+    mir: Arc<MirProgram>,
+    param_modes: Arc<ImportedModes>,
+    prepared: Arc<MirProgram>,
+    native_interface: Arc<NativeInterface>,
+    native_exports: Arc<NativeExports>,
+}
+
+fn compiled_std_modules_for_hirs(hirs: &[&HirProgram]) -> Vec<Arc<CompiledStdModule>> {
+    let roots = avocet_hir::stdlib::used_std_body_modules_in_hir(hirs);
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<CompiledStdModule>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut visited = HashSet::new();
+    let mut ordered = Vec::new();
+
+    fn load_rec(
+        name: &str,
+        cache: &Mutex<HashMap<String, Arc<CompiledStdModule>>>,
+        visited: &mut HashSet<String>,
+        ordered: &mut Vec<Arc<CompiledStdModule>>,
+    ) {
+        if !visited.insert(name.to_string()) {
+            return;
+        }
+        if let Some(existing) = cache.lock().unwrap().get(name).cloned() {
+            ordered.push(existing);
+            return;
+        }
+        let catalog = avocet_hir::stdlib::catalog();
+        let Some(std_mod) = catalog.module(name) else {
+            return;
+        };
+        let hir = avocet_hir::lower_std_module(name, &std_mod.source, &std_mod.program, None);
+        let deps = avocet_hir::stdlib::used_std_body_modules_in_hir(&[&hir.program]);
+        let mut dep_mods = Vec::new();
+        for dep in deps {
+            if dep != name {
+                load_rec(&dep, cache, visited, &mut dep_mods);
+            }
+        }
+        let mut modes = ImportedModes::new();
+        for dep in &dep_mods {
+            modes.extend(dep.param_modes.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        let generics = CrossModuleGenerics::for_module(name);
+        let kernels = ImportedKernelFns::new();
+        let (mir, _) = avocet_mir::lower_module_with_generics_and_kernels(
+            &std_mod.source,
+            &hir.program,
+            &modes,
+            &generics,
+            &kernels,
+        );
+        let param_modes = Arc::new(avocet_mir::export_param_modes(name, &mir.program));
+        let prepared = Arc::new(avocet_codegen_cranelift::prepare_native_mir(&mir.program));
+        let native_interface = Arc::new(NativeInterface::new(&prepared));
+        let dep_interfaces: Vec<(&str, &NativeInterface)> = dep_mods
+            .iter()
+            .map(|d| (d.name.as_str(), d.native_interface.as_ref()))
+            .collect();
+        let mut dep_exports = NativeExports::new();
+        for dep in &dep_mods {
+            dep_exports.extend(
+                dep.native_exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+        }
+        let (native_exports, _) = avocet_codegen_cranelift::native_module_selection(
+            &dep_interfaces,
+            &dep_exports,
+            (name, &std_mod.source, &prepared),
+        );
+        let compiled = Arc::new(CompiledStdModule {
+            name: name.to_string(),
+            source: std_mod.source.clone(),
+            mir: Arc::new(mir.program),
+            param_modes,
+            prepared,
+            native_interface,
+            native_exports: Arc::new(native_exports),
+        });
+        cache
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), Arc::clone(&compiled));
+        ordered.extend(dep_mods);
+        ordered.push(compiled);
+    }
+
+    for root in roots {
+        load_rec(&root, cache, &mut visited, &mut ordered);
+    }
+    ordered
+}
+
 /// Lowers a module to MIR with `instances` of its generic functions, or returns `None` if it
 /// does not parse.
 ///
@@ -552,34 +758,54 @@ fn lower_module<'db>(
     if !analyzed.parse_diagnostics.is_empty() {
         return None;
     }
-    let closure = module_closure(db, file, deps);
-    let (_, dependencies) = closure.split_last().expect("a closure ends with its root");
-    let mut modes = ImportedModes::new();
+    let dependencies = dependency_closure(db, deps);
+    let std_mods = compiled_std_modules_for_hirs(&[&analyzed.hir_program]);
+    let dep_modes = dependency_param_modes(db, deps);
+    let merged_modes;
+    let modes: &ImportedModes = if std_mods.is_empty() {
+        &dep_modes
+    } else {
+        let mut combined = (*dep_modes).clone();
+        for sm in &std_mods {
+            combined.extend(sm.param_modes.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        merged_modes = combined;
+        &merged_modes
+    };
     let mut kernels = ImportedKernelFns::new();
-    for &(dep, dep_deps) in dependencies {
-        modes.extend(
-            param_modes(db, dep, dep_deps)
-                .iter()
-                .map(|(name, modes)| (name.clone(), modes.clone())),
-        );
-    }
     if !dependencies.is_empty() && has_kernels(db, file, deps) {
-        kernels = dependency_kernels(db, dependencies, instances);
+        kernels = dependency_kernels(db, &dependencies, instances);
     }
 
     let module = file.module(db);
-    let (root, root_deps) = instances.root(db).unwrap_or((file, deps));
-    let exports: HashMap<String, Arc<ModuleExport>> = module_closure(db, root, root_deps)
-        .iter()
-        .map(|&(file, deps)| (file.module(db).clone(), export_module(db, file, deps)))
-        .collect();
-    let own = instances.list(db).iter().filter(|i| i.module == *module);
-    let generics = CrossModuleGenerics::new(module, &exports, own.cloned().collect());
+    let generics = if let Some((root, root_deps)) = instances.root(db) {
+        let exports: HashMap<String, Arc<ModuleExport>> = module_closure(db, root, root_deps)
+            .iter()
+            .map(|&(file, deps)| (file.module(db).clone(), export_module(db, file, deps)))
+            .collect();
+        let own = instances.list(db).iter().filter(|i| i.module == *module);
+        CrossModuleGenerics::new(module, &exports, own.cloned().collect())
+    } else if dependency_has_generics(db, deps) {
+        let exports: HashMap<String, Arc<ModuleExport>> = dependencies
+            .iter()
+            .map(|&(dep, dep_deps)| (dep.module(db).clone(), export_module(db, dep, dep_deps)))
+            .collect();
+        let own_types: HashSet<String> = analyzed
+            .hir_program
+            .structs
+            .iter()
+            .map(|s| s.name.clone())
+            .chain(analyzed.hir_program.enums.iter().map(|e| e.name.clone()))
+            .collect();
+        CrossModuleGenerics::new_with_own_types(module, own_types, &exports, Vec::new())
+    } else {
+        CrossModuleGenerics::for_module(module)
+    };
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
     let (mir, requests) = avocet_mir::lower_module_with_generics_and_kernels(
         &source,
         &analyzed.hir_program,
-        &modes,
+        modes,
         &generics,
         &kernels,
     );
@@ -808,6 +1034,28 @@ struct SelectedModule {
 
 impl Eq for SelectedModule {}
 
+/// Pre-indexed native selection data for the dependencies reached through `deps`, cached
+/// independently of the importing file's own source text.
+#[salsa::tracked]
+fn dependency_native_context(
+    db: &dyn salsa::Database,
+    deps: VirtualDeps,
+) -> Arc<NativeDependencies> {
+    let dependencies = dependency_closure(db, deps);
+    let mut exports = NativeExports::new();
+    let mut interfaces = Vec::with_capacity(dependencies.len());
+    for &(dep, dep_deps) in dependencies.iter() {
+        interfaces.push((dep.module(db).as_str(), native_interface(db, dep, dep_deps)));
+        let native = native_exports(db, dep, dep_deps);
+        exports.extend(native.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    let interfaces: Vec<_> = interfaces
+        .iter()
+        .map(|(module, interface)| (*module, interface.as_ref()))
+        .collect();
+    Arc::new(NativeDependencies::new(&interfaces, exports))
+}
+
 /// The native exports and the unsupported bodies of a module of a program without generic
 /// bodies, from the interfaces and exports of the modules it reaches.
 #[salsa::tracked]
@@ -819,25 +1067,43 @@ fn select_native_module(
     let Some(mir) = prepare_native_module(db, file, deps, no_instances(db)) else {
         return Arc::default();
     };
-    let closure = module_closure(db, file, deps);
-    let dependencies = &closure[..closure.len() - 1];
-    let mut exports = NativeExports::new();
-    let mut interfaces = Vec::with_capacity(dependencies.len());
-    for &(dep, dep_deps) in dependencies {
-        interfaces.push((dep.module(db).as_str(), native_interface(db, dep, dep_deps)));
-        let native = native_exports(db, dep, dep_deps);
-        exports.extend(native.iter().map(|(k, v)| (k.clone(), v.clone())));
-    }
-    let interfaces: Vec<_> = interfaces
-        .iter()
-        .map(|(module, interface)| (*module, interface.as_ref()))
-        .collect();
+    let analyzed = analyze_virtual_file(db, file, deps);
+    let std_mods = compiled_std_modules_for_hirs(&[&analyzed.hir_program]);
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-    let (exports, diagnostics) = avocet_codegen_cranelift::native_module_selection(
-        &interfaces,
-        &exports,
-        (file.module(db), &source, &mir),
-    );
+    let (exports, diagnostics) = if std_mods.is_empty() {
+        let native_deps = dependency_native_context(db, deps);
+        avocet_codegen_cranelift::native_module_selection_with_deps(
+            &native_deps,
+            (file.module(db), &source, &mir),
+        )
+    } else {
+        let dependencies = dependency_closure(db, deps);
+        let mut dep_exports = NativeExports::new();
+        let mut dep_ifaces: Vec<(String, Arc<NativeInterface>)> =
+            Vec::with_capacity(std_mods.len() + dependencies.len());
+        for sm in &std_mods {
+            dep_ifaces.push((sm.name.clone(), Arc::clone(&sm.native_interface)));
+            dep_exports.extend(
+                sm.native_exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+        }
+        for &(dep, dep_deps) in dependencies.iter() {
+            dep_ifaces.push((dep.module(db).clone(), native_interface(db, dep, dep_deps)));
+            let native = native_exports(db, dep, dep_deps);
+            dep_exports.extend(native.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        let iface_refs: Vec<(&str, &NativeInterface)> = dep_ifaces
+            .iter()
+            .map(|(m, i)| (m.as_str(), i.as_ref()))
+            .collect();
+        avocet_codegen_cranelift::native_module_selection(
+            &iface_refs,
+            &dep_exports,
+            (file.module(db), &source, &mir),
+        )
+    };
     Arc::new(SelectedModule {
         exports,
         diagnostics,
@@ -887,19 +1153,35 @@ pub fn check_virtual_file(
 
     // Generic bodies can call the functions of modules that use them, so no order of the
     // modules puts every callee first: select the whole program.
-    let modules: Vec<_> = closure
+    let analyzed_closure: Vec<_> = closure
         .iter()
-        .map(|&(file, deps)| {
-            let mir = prepare_native_module(db, file, deps, own_instances(db, file, deps, all));
-            let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-            (file.module(db), source, mir.expect("the module compiles"))
-        })
+        .map(|&(file, deps)| analyze_virtual_file(db, file, deps))
         .collect();
-    let modules: Vec<_> = modules
+    let hir_refs: Vec<&HirProgram> = analyzed_closure
+        .iter()
+        .map(|a| a.hir_program.as_ref())
+        .collect();
+    let std_mods = compiled_std_modules_for_hirs(&hir_refs);
+    let mut modules: Vec<(String, SourceFile, Arc<MirProgram>)> = std_mods
+        .iter()
+        .map(|sm| (sm.name.clone(), sm.source.clone(), Arc::clone(&sm.prepared)))
+        .collect();
+    for &(file, deps) in closure.iter() {
+        let mir = prepare_native_module(db, file, deps, own_instances(db, file, deps, all));
+        let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+        modules.push((
+            file.module(db).clone(),
+            source,
+            mir.expect("the module compiles"),
+        ));
+    }
+    let module_refs: Vec<_> = modules
         .iter()
         .map(|(module, source, mir)| (module.as_str(), source, mir.as_ref()))
         .collect();
-    let mut selected = avocet_codegen_cranelift::native_prepared_diagnostics(&modules);
+    let mut selected = avocet_codegen_cranelift::native_prepared_diagnostics(&module_refs);
+    let user_selected = selected.split_off(std_mods.len());
+    let mut selected = user_selected;
     checked
         .diagnostics
         .extend(selected.pop().unwrap_or_default());
@@ -918,8 +1200,23 @@ pub fn run_file_tests(
     filter: Option<&str>,
 ) -> Result<TestRunReport, String> {
     let all = program_instances(db, file, deps);
-    let mut modules = Vec::new();
-    for &(module, module_deps) in module_closure(db, file, deps).iter() {
+    let closure = module_closure(db, file, deps);
+    let analyzed_closure: Vec<_> = closure
+        .iter()
+        .map(|&(m, d)| analyze_virtual_file(db, m, d))
+        .collect();
+    let hir_refs: Vec<&HirProgram> = analyzed_closure
+        .iter()
+        .map(|a| a.hir_program.as_ref())
+        .collect();
+    let std_mods = compiled_std_modules_for_hirs(&hir_refs);
+    let mut modules = Vec::with_capacity(std_mods.len() + closure.len());
+    for sm in &std_mods {
+        let mut mir = (*sm.mir).clone();
+        mir.tests.clear();
+        modules.push((sm.name.clone(), sm.source.clone(), mir));
+    }
+    for &(module, module_deps) in closure.iter() {
         let own = own_instances(db, module, module_deps, all);
         let lowered = lower_module(db, module, module_deps, own)
             .filter(|_| module_compiles(db, module, module_deps, own))
@@ -934,6 +1231,14 @@ pub fn run_file_tests(
         let source = SourceFile::new(module.path(db).clone(), module.text(db).clone());
         modules.push((module.module(db).clone(), source, mir));
     }
+    for (index, (_, _, mir)) in modules.iter_mut().enumerate() {
+        avocet_mir::call_site::assign_module_number(mir, index + 1);
+    }
+    let refs: Vec<_> = modules
+        .iter()
+        .map(|(name, _, mir)| (name.as_str(), mir))
+        .collect();
+    avocet_mir::call_site::verify_project(&refs)?;
     let modules: Vec<_> = modules
         .iter()
         .map(|(name, source, mir)| (name.clone(), source, mir))

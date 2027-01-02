@@ -1,3 +1,9 @@
+/// An open TCP or TLS connection. The last reference closes it.
+pub extern struct Stream {}
+
+/// A bound TCP or TLS socket that accepts connections. The last reference closes it.
+pub extern struct Listener {}
+
 /// Opens a TCP connection to `host:port` and returns a stream for reading and writing.
 /// An IPv6 host must be bracketed in the address; DNS, connection, and I/O failures return `Err`.
 /// Available on native targets.

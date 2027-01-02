@@ -2,6 +2,13 @@
 
 알고 있는 구조 문제와 임시 구현이다. 새로 만들면 여기에 적고, 해결하면 지운다.
 
+> [!NOTE]
+> **GitHub Issues 및 Projects 이전 안내 (2027-01-02):**
+> 2027-01-02부터 기술 부채 항목의 추적과 완료 관리는 [GitHub Issues (`label:tech-debt`)](https://github.com/avocet-lang/avocet/issues?q=label%3Atech-debt)와 [Avocet Development (Project #2)](https://github.com/orgs/avocet-lang/projects/2)를 단일 원본으로 사용한다.
+>
+> - 아래 미해결 구현·문서 항목을 모두 `tech-debt` 라벨로 GitHub Issues와 Project #2에 등록했다.
+> - 이 문서는 기존 기술 부채 요약 아카이브로 유지하며, 신규 기술 부채 등록과 해소는 GitHub Issues(`tech-debt` 라벨)에서 관리한다.
+
 ## 구현
 
 | 항목 | 영향 | 해결 방향 |
@@ -12,11 +19,11 @@
 | 0.1.1 Cranelift의 `sort_bench`가 0.1.0보다 약 11% 느리다. `cow_loop`와 `parser_scan`도 약 5% 느리다. | Debug와 LLVM이 없는 Release | 원인을 측정하고 회귀 기준을 둔다. |
 | 0.1.3 PERF-6 정렬 목표 미달: `sort_bench` C 대비 71.7% (목표 90%), `record_sort` 500k가 Rust의 4.08배 (목표 2배) | 힙 정렬 범위·산술 검사 및 안정 병합 정렬의 비교·인덱싱 비용이 남는다. W6에서 `record_sort` 정렬 구간은 25.1% 줄였다. | W6에서 추가한 재현 측정으로 범위 분석과 병합 루프를 개선하고 목표를 다시 판정한다. [W6 보고서](../reports/benchmarks/0.1.3-w6-sort-performance.md) |
 | 0.1.6 hotfix 뒤에도 Cranelift Debug에서 Linux `pool_get_set` +5.4%·`pool_str_get` +9.0%, Windows `pool_insert` +9.5%·`pool_str_get` +3.1%(`pool_get_set` +1.7%)가 남는다(15회 교대). LLVM Release는 Linux(`+2.3%` 이하)·Windows(전 항목 −3.0%~−49.2% 개선) 모두 기준 안이다. | `pool_get_set`의 잔여는 `Pool.set` 반복문에 있고, 같은 반복문이 함수 위치에 따라 최대 27% 움직이는 범위 안이다(JCC erratum, Cranelift는 반복문을 정렬하지 않음). `pool_str_get`은 `Option<str>` 상자의 지연 해제 함수와 `clone_into` 간접 호출이 0.1.5의 전용 경로보다 길고, Windows Debug `pool_insert`는 descriptor 반환 ID 경로 비용이 남는다([Linux hotfix 보고서](../reports/benchmarks/0.1.6-hotfix-value-storage-linux.md), [Windows w4 보고서](../reports/benchmarks/0.1.6-w4-pool-descriptor-windows.md), [Windows w8 JSON](../reports/benchmarks/0.1.6-w8-value-storage-windows.json)). | 배치를 바꾼 여러 빌드로 Cranelift 성능을 판정하는 측정 방법을 정한다. `pool_str_get`은 해제 경로의 구성 요소별 비용을 나눠 재고, 자식이 문자열뿐인 상자의 전용 해제나 지연 해제 함수의 프레임 축소를 검토한다. |
-| Windows 패키지는 만들 때 쓴 것과 같은 버전의 `rustc`가 있어야 네이티브 빌드를 한다(0.1.1은 1.100.1). | 다른 버전이면 `E0514`로 링크에 실패한다. `check`와 `test`는 동작한다. | 런타임을 정적 라이브러리로 배포하고 링커를 직접 호출한다. |
 | Cranelift 0.116의 `SSABuilder`가 변수×블록 크기의 표를 만든다. | 한 번만 쓰는 값은 변수로 만들지 않아 비용이 크게 줄었지만([측정](../reports/benchmarks/large-function-policy-windows.md)), 여러 번 쓰는 변수는 남는다. 반복문이 아주 많은 함수 하나의 Debug 시간과 메모리는 여전히 길이보다 빠르게 는다. | 희소 표를 쓰는 `cranelift-frontend`로 바꾼다. |
 | 긴 함수 하나의 `clang -O3` 시간이 길이보다 빠르게 는다. | MIR 명령이 20,000개인 반복문 위주 함수의 `clang` 단계가 약 8초다([측정](../reports/benchmarks/large-function-policy-windows.md)). `W7001`로 [경고](../design/codegen/llvm.md#매우-큰-함수)한다. | LLVM 패스별 시간을 근거로 생성하는 IR을 줄인다. |
-| 개발 트리의 링커가 수정 시각으로 런타임을 고른다. | Release 프로그램에 디버그 런타임이 링크되어 측정이 왜곡될 수 있다. | 빌드 프로필을 기준으로 고른다. |
-| 표준 라이브러리의 시그니처, 선언, 심볼 인덱스, 문서 목록이 따로 있다. | 한쪽만 고쳐질 수 있다. 현재 `std.par` 함수 7개와 `ArenaSlot`은 문서에 있지만 쓸 수 없고, 동작하는 내장 API 55개의 이름은 생성 문서에 없다([집계](../reports/stdlib-api-coverage.md)). | 한 원본에서 만들거나 CI에서 비교한다. |
+| `std.db`의 비동기 메서드(`acquire`, `query` 등)를 `await` 없이 불러도 `check`가 통과한다. | 명세는 `E4029`다. 결과를 쓰면 타입 오류가 나지만 결과를 버리면 아무 일도 하지 않는 코드가 통과한다. | 비동기 함수와 같은 검사를 내장 메서드에도 적용한다. 기존 코드가 거부되므로 변경 기록에 알린다. |
+| `use std.task`를 쓰면 `task`가 정의되지 않은 이름이 된다. | `task`는 `use` 없이 쓰는 이름이라 `use`를 쓸 이유가 없지만, 다른 모듈처럼 쓰면 모든 `task.*` 호출이 `E4002`다. | `use std.task`를 허용하거나 `use`를 지우라고 안내한다. |
+| `std.url.Url`, `IoError`, `JsonError`, `ProcessOutput`에 `==`를 쓸 수 없다. | 일반 구조체는 필드가 모두 비교 가능하면 `==`를 지원한다. 이 타입들은 `E4001`이다. | 비교 함수 생성에서 라이브러리 구조체도 선언의 필드로 비교한다. |
 
 ### 0.1.1 점검에서 찾은 결함
 
@@ -52,6 +59,3 @@
 | --- | --- | --- |
 | **0.1.1 Cranelift 성능 저하와 0.1.3 PERF-6 정렬 목표 미달** | **0.1.3 배포 후보 전** | PERF-7 비교 절차는 W6에서 연결했습니다. `sort_bench`와 `record_sort` 목표를 채우려면 추가 범위 분석·병합 루프 최적화가 필요합니다. [W6 결과](../reports/benchmarks/0.1.3-w6-sort-performance.md) |
 | **검사된 정수 GPU 실행과 SIMD 정수 합 최적화 (ADR-0007)** | **0.1.7 이후 또는 0.2.0 전후** | `COR-6`의 정수 오버플로 중단 규칙과 GPU/백엔드 parity가 안정된 뒤 검증합니다. |
-| **Windows 패키지 `rustc` 버전 의존 (`E0514`)** | **0.1.8(`TOOL-5`)** | 0.1.8의 최우선 패키징 과제로 계획되어 있습니다. |
-| **개발 트리 링커의 수정 시각 기반 런타임 선택** | **0.1.8-w12(`TOOL-1`·`TOOL-2` 측정 전)** | 벤치마크·스모크 검사의 왜곡을 막기 위해 빌드/릴리스 파이프라인 정비 시 함께 고칩니다. |
-| **표준 라이브러리 시그니처·선언·인덱스·문서 분산** | **0.1.4 이후 문서/CI 정비 시** | `LANG-1`~`LANG-6`으로 API가 늘어난 뒤 CI 비교/단일 소스화를 적용해야 중복 수정을 줄입니다. |

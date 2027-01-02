@@ -36,7 +36,7 @@ pub use index::{
 pub use lower::contract_calls::{LOCAL_MUTATION_BUILTINS, PURE_BUILTINS};
 pub use lower::refine_expr_ty;
 pub use modules::{
-    ExportedMethod, ExportedTraitImpl, ModuleExport, ModuleRegistry, ProjectHirResult,
+    ExportedMethod, ExportedTraitImpl, ImportError, ModuleExport, ModuleRegistry, ProjectHirResult,
 };
 pub use ty::{Ty, decode_symbol, encode_symbol, int_literal_value};
 pub use value_eq::{
@@ -130,6 +130,27 @@ pub fn lower_with_registry(
     let mut lowerer = lower::Lowerer::new(source, Some(registry));
     lowerer.set_c_include_dirs(registry.c_include_dirs.clone());
     lowerer.set_c_target(registry.c_target.clone());
+    lowerer.into_result(ast)
+}
+
+/// Lowers and checks an embedded standard library module (`std.*`, RFC-0026 stage 2).
+///
+/// Permits `extern struct` and `extern fn` declarations, resolves local `extern struct` names,
+/// and allows calls to the module's own private `extern fn` declarations. Only trusted embedded
+/// `std` sources and development tools (`cargo xtask std`, LSP stdlib declaration mode) may call
+/// this function.
+pub fn lower_std_module(
+    module_name: &str,
+    source: &SourceFile,
+    ast: &Program,
+    registry: Option<&ModuleRegistry>,
+) -> HirResult {
+    let mut lowerer = lower::Lowerer::new(source, registry);
+    lowerer.set_std_module(module_name.to_string());
+    if let Some(reg) = registry {
+        lowerer.set_c_include_dirs(reg.c_include_dirs.clone());
+        lowerer.set_c_target(reg.c_target.clone());
+    }
     lowerer.into_result(ast)
 }
 

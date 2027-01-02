@@ -760,6 +760,29 @@ pub fn build_builtin_precondition_violation(
     .build()
 }
 
+/// Builds an `E3013` (`postcondition_failed`) diagnostic for an `ensures` of a built-in function,
+/// whose declaration is not in `source`. `call_span` covers the call.
+pub fn build_builtin_postcondition_violation(
+    source: &SourceFile,
+    fn_name: &str,
+    condition: &str,
+    call_span: ByteSpan,
+) -> Diagnostic {
+    Diagnostic::builder(
+        ErrorCode::E3013,
+        format!("Postcondition '{condition}' failed upon returning from '{fn_name}'."),
+    )
+    .with_span(source.diagnostic_span(
+        call_span,
+        SpanRole::Primary,
+        Some(format!(
+            "the result of '{fn_name}' must satisfy '{condition}'"
+        )),
+        true,
+    ))
+    .build()
+}
+
 /// Builds an RFC-0002 `E3013` (`postcondition_failed`) diagnostic for a runtime `ensures` violation.
 pub fn build_postcondition_violation(
     source: &SourceFile,
