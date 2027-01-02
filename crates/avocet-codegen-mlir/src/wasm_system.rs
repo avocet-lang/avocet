@@ -93,7 +93,8 @@ pub fn operation(callee: &str) -> Option<Operation> {
         "std.fs.read_bytes" => (38, 1, Result(Bytes)),
         "std.fs.write_bytes" => (39, 1, Result(Word)),
         "std.url.parse" => (40, 1, Result(Url)),
-        "std.mime.from_extension" => (41, 1, Plain(OptionalString)),
+        // Opcode 41 (`std.mime.from_extension`) is retired in favor of the Avocet body in
+        // `stdlib/std/mime.avo` (RFC-0026 Stage 3).
         _ => return None,
     };
     Some(Operation {

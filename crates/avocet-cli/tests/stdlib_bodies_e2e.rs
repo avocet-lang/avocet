@@ -652,3 +652,132 @@ fn llvm_release_reports_std_precondition_and_complex_call_sites() {
     assert!(run_text.contains("stdlib/std/par.avo:49:5"), "{run_text}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn std_mime_from_extension_matches_across_all_backends_and_keeps_helper_private() {
+    let source = r#"
+use std.mime
+
+pub fn main() {
+    let pairs = [
+        ("png", "image/png"),
+        (".PNG", "image/png"),
+        ("jpg", "image/jpeg"),
+        (".JPG", "image/jpeg"),
+        ("jpeg", "image/jpeg"),
+        (".JpEg", "image/jpeg"),
+        ("gif", "image/gif"),
+        (".gif", "image/gif"),
+        ("webp", "image/webp"),
+        (".WEBP", "image/webp"),
+        ("avif", "image/avif"),
+        (".avif", "image/avif"),
+        ("svg", "image/svg+xml"),
+        (".SVG", "image/svg+xml"),
+        ("ico", "image/vnd.microsoft.icon"),
+        (".ico", "image/vnd.microsoft.icon"),
+        ("bmp", "image/bmp"),
+        (".BMP", "image/bmp"),
+        ("tif", "image/tiff"),
+        (".tif", "image/tiff"),
+        ("tiff", "image/tiff"),
+        (".TIFF", "image/tiff"),
+        ("txt", "text/plain"),
+        (".TXT", "text/plain"),
+        ("html", "text/html"),
+        (".html", "text/html"),
+        ("htm", "text/html"),
+        (".HTM", "text/html"),
+        ("css", "text/css"),
+        (".CSS", "text/css"),
+        ("js", "text/javascript"),
+        (".JS", "text/javascript"),
+        ("mjs", "text/javascript"),
+        (".mjs", "text/javascript"),
+        ("json", "application/json"),
+        (".JSON", "application/json"),
+        ("pdf", "application/pdf"),
+        (".pdf", "application/pdf"),
+        ("wasm", "application/wasm"),
+        (".WASM", "application/wasm"),
+        ("zip", "application/zip"),
+        (".zip", "application/zip")
+    ]
+    let mut i = 0
+    while i < pairs.len {
+        let (ext, expected) = pairs[i]
+        let actual = mime.from_extension(ext) ?? "MISSING"
+        assert actual == expected
+        i += 1
+    }
+    let misses = ["", ".", "..", "..png", "a", "tar.gz", "unknown", "PNG ", " png", "İ", "한글", "image/png"]
+    let mut j = 0
+    while j < misses.len {
+        assert mime.from_extension(misses[j]) == none
+        j += 1
+    }
+    println("ok:{pairs.len}:{misses.len}")
+}
+"#;
+    backends::check("std_mime_all_cases", source, "ok:42:12\n", None, true);
+
+    // Private helper `lookup` must not be callable from user code.
+    let (dir, file) = backends::case(
+        "std_mime_private_helper",
+        "use std.mime\npub fn main() {\n    let _ = mime.lookup(\"png\")\n}\n",
+    );
+    let (ok, text) = backends::avocet(&["check"], &file);
+    assert!(!ok, "{text}");
+    assert!(text.contains("E4002"), "{text}");
+    fs::remove_dir_all(dir).unwrap();
+
+    // Verify WASM heap stats show 0 live leaks across repeated mixed-case lookups.
+    let (dir, file) = backends::case(
+        "std_mime_wasm_heap",
+        r#"
+use std.mime
+pub fn main() {
+    let mut i = 0
+    let mut count = 0
+    while i < 200 {
+        if mime.from_extension(".PNG") != none { count += 1 }
+        if mime.from_extension("json") != none { count += 1 }
+        if mime.from_extension("NOPE") == none { count += 1 }
+        i += 1
+    }
+    println("{count}")
+}
+"#,
+    );
+    let wasm = dir.join("mime_heap.wasm");
+    let build = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .env("AVOCET_WASM_HEAP_STATS", "1")
+        .args(["build", "--target=wasm32-wasip2", "-o"])
+        .arg(&wasm)
+        .arg(&file)
+        .output()
+        .unwrap();
+    let (_, btext) = backends::text(&build);
+    assert!(build.status.success(), "{btext}");
+    match Command::new("wasmtime")
+        .args(["run", "-C", "cache=n"])
+        .arg(&wasm)
+        .output()
+    {
+        Ok(out) => {
+            assert!(out.status.success(), "{}", backends::text(&out).1);
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "600");
+            let err = String::from_utf8_lossy(&out.stderr);
+            let stats: Vec<u64> = err.lines().map(|l| l.parse().unwrap()).collect();
+            let [alloc, free, _, live, _, _] = stats[..] else {
+                panic!("{err}")
+            };
+            assert_eq!((free, live), (alloc, 0), "{err}");
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            assert!(std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none());
+        }
+        Err(err) => panic!("{err}"),
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

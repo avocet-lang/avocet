@@ -225,7 +225,6 @@ std_fns! {
     avocet_io_eprint(Str) -> Unit;
     avocet_io_eprintln(Str) -> Unit;
     avocet_io_read_line() -> Result(&Optional(&Str), &Record(&IO_ERROR));
-    avocet_mime_from_extension(Str) -> Optional(&Str);
     avocet_net_connect(Str) -> io(&STREAM);
     avocet_net_connect_tls(Str, Str, Str) -> io(&STREAM);
     avocet_net_listen(Str) -> io(&LISTENER);

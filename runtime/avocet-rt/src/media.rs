@@ -5,6 +5,9 @@ pub(crate) fn parse_url(input: &str) -> std::io::Result<url::Url> {
 }
 
 /// Common extension mappings. Unknown extensions are left to the caller.
+/// Retained for `runtime/avocet-wasi` opcode 41 compatibility; `std.mime.from_extension` now
+/// compiles directly from its Avocet body in `stdlib/std/mime.avo` (RFC-0026 Stage 3).
+#[allow(dead_code)]
 pub(crate) fn mime_from_extension(extension: &str) -> Option<&'static str> {
     Some(
         match extension

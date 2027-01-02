@@ -24,10 +24,3 @@ pub unsafe extern "C" fn avocet_url_parse(input: *const u8) -> i64 {
         .into_value()
     }) as i64
 }
-
-/// # Safety
-/// `extension` is an Avocet string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_mime_from_extension(extension: *const u8) -> i64 {
-    shared::mime_from_extension(unsafe { arg(extension) }).map_or(0, |mime| some_str(mime) as i64)
-}

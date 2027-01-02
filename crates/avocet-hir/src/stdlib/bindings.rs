@@ -181,11 +181,6 @@ pub const BINDINGS: &[Binding] = &[
     intrinsic("std.json.encode", NATIVE_ONLY),
     intrinsic("std.json.decode", NATIVE_ONLY),
     intrinsic("std.math.sqrt", WASI),
-    runtime(
-        "std.mime.from_extension",
-        "avocet_mime_from_extension",
-        WASI,
-    ),
     runtime("std.net.connect", "avocet_net_connect", NATIVE_ONLY),
     runtime("std.net.connect_tls", "avocet_net_connect_tls", NATIVE_ONLY),
     runtime("std.net.listen", "avocet_net_listen", NATIVE_ONLY),
