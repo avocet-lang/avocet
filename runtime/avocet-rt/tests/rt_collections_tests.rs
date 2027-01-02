@@ -49,6 +49,49 @@ fn owned_string_append_reuses_spare_capacity_and_grows_geometrically() {
 }
 
 #[test]
+fn owned_string_append_handles_small_and_large_suffixes_across_capacity_boundaries() {
+    let scope = AuditScope::enter();
+    unsafe {
+        for base_len in 0usize..=20 {
+            for suffix_len in 0usize..=16 {
+                let base_bytes: Vec<u8> = (0..base_len).map(|i| b'a' + (i % 26) as u8).collect();
+                let suf_bytes: Vec<u8> = (0..suffix_len).map(|i| b'A' + (i % 26) as u8).collect();
+                let mut expected = base_bytes.clone();
+                expected.extend_from_slice(&suf_bytes);
+
+                let a = avocet_str_new(base_bytes.as_ptr(), base_bytes.len());
+                let b = avocet_str_new(suf_bytes.as_ptr(), suf_bytes.len());
+                let orig_addr = avocet_str_as_c_str(a);
+                let out = avocet_str_append_owned(a, b);
+                let expected_cap = base_len.next_power_of_two();
+                if base_len + suffix_len <= expected_cap {
+                    assert_eq!(
+                        avocet_str_as_c_str(out),
+                        orig_addr,
+                        "expected in-place append for base_len={base_len}, suffix_len={suffix_len}"
+                    );
+                } else {
+                    assert_ne!(
+                        avocet_str_as_c_str(out),
+                        orig_addr,
+                        "expected reallocation for base_len={base_len}, suffix_len={suffix_len}"
+                    );
+                }
+                assert_eq!(avocet_str_bytes(out), expected.as_slice());
+                assert_eq!(
+                    std::ffi::CStr::from_ptr(avocet_str_as_c_str(out).cast()).to_bytes(),
+                    expected.as_slice()
+                );
+                assert!(avocet_str_drop(out));
+                assert!(avocet_str_drop(b));
+            }
+        }
+    }
+    let report = scope.finish();
+    assert!(report.is_clean(), "{report:?}");
+}
+
+#[test]
 fn owned_string_append_preserves_aliases_and_foreign_addresses() {
     let scope = AuditScope::enter();
     unsafe {
@@ -122,6 +165,27 @@ fn perceus_heap_strings_lifecycle_concat_and_queries() {
     }
     let report = scope.finish();
     assert!(report.is_clean(), "string lifecycle leaked: {report:?}");
+    assert_eq!(report.allocs, 10);
+    assert_eq!(report.frees, 10);
+}
+
+#[test]
+fn str_from_i64_handles_boundaries_without_leaks() {
+    let scope = AuditScope::enter();
+    unsafe {
+        for edge in [0i64, 1, -1, 9, -9, 10, -10, 42, i64::MAX, i64::MIN] {
+            let formatted = avocet_str_from_i64(edge);
+            let expected = edge.to_string();
+            assert_eq!(avocet_str_bytes(formatted), expected.as_bytes());
+            assert_eq!(
+                std::ffi::CStr::from_ptr(avocet_str_as_c_str(formatted).cast()).to_bytes(),
+                expected.as_bytes()
+            );
+            assert!(avocet_str_drop(formatted));
+        }
+    }
+    let report = scope.finish();
+    assert!(report.is_clean(), "{report:?}");
     assert_eq!(report.allocs, 10);
     assert_eq!(report.frees, 10);
 }

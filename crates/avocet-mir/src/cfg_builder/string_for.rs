@@ -85,6 +85,7 @@ impl CfgFnBuilder<'_> {
         let header = self.new_block("str_for.header");
         let scan = self.new_block("str_for.scan");
         let visit = self.new_block("str_for.body");
+        let next = self.new_block("str_for.next");
         let exit = self.new_block("str_for.exit");
         self.set_terminator(MirTerminator::Goto { target: header });
 
@@ -109,13 +110,15 @@ impl CfgFnBuilder<'_> {
             span,
         });
         // A continuation byte has the two high bits `10`. Only visit scalar starts.
+        // Route skipped bytes through a common `next` latch so downstream optimizers see a
+        // canonical single-latch loop instead of a multi-latch CFG.
         let high_bits =
             self.assign_temp(Ty::I64, binary(BinaryOp::Div, byte.clone(), int(64)), span);
         let start = self.assign_temp(Ty::Bool, binary(BinaryOp::Ne, high_bits, int(2)), span);
         self.set_terminator(MirTerminator::SwitchBool {
             cond: start,
             then_bb: visit,
-            else_bb: header,
+            else_bb: next,
         });
 
         self.switch_to(visit);
@@ -132,7 +135,7 @@ impl CfgFnBuilder<'_> {
             _ => {
                 let item =
                     self.assign_temp(Ty::Str, string_method(".__utf8_char", text, offset), span);
-                self.lower_pattern_test(pattern, &item, &Ty::Str, header, span);
+                self.lower_pattern_test(pattern, &item, &Ty::Str, next, span);
                 self.lower_pattern_bindings(pattern, &item, &Ty::Str, span);
             }
         }
@@ -141,8 +144,10 @@ impl CfgFnBuilder<'_> {
             self.ascii_comparison_bytes.remove(&id);
         }
         if !self.terminated {
-            self.set_terminator(MirTerminator::Goto { target: header });
+            self.set_terminator(MirTerminator::Goto { target: next });
         }
+        self.switch_to(next);
+        self.set_terminator(MirTerminator::Goto { target: header });
         self.switch_to(exit);
     }
 }

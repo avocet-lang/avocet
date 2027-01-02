@@ -460,6 +460,13 @@ pub unsafe fn header_ptr_mut(payload_ptr: *mut u8) -> *mut ObjHeader {
 /// and returns a non-null pointer to its payload.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_alloc(payload_size: usize, payload_align: usize) -> *mut u8 {
+    alloc_inline(payload_size, payload_align)
+}
+
+/// Inlinable allocation entry point for hot runtime constructors with constant layouts
+/// (e.g. `avocet_tagged_new1`) so `object_layout` constant-folds without an extra call frame.
+#[inline(always)]
+pub(crate) fn alloc_inline(payload_size: usize, payload_align: usize) -> *mut u8 {
     let (layout, payload_offset) = object_layout(payload_size, payload_align);
     match try_alloc_with_layout(layout, payload_offset, payload_size, payload_align) {
         Some(payload) => payload.as_ptr(),
@@ -524,6 +531,15 @@ pub unsafe extern "C" fn avocet_free(
     payload_size: usize,
     payload_align: usize,
 ) {
+    unsafe { free_inline(payload_ptr, payload_size, payload_align) };
+}
+
+/// Inlinable deallocation entry point for hot runtime reclaim paths (e.g. deferred drop).
+///
+/// # Safety
+/// Same safety contract as [`avocet_free`].
+#[inline(always)]
+pub(crate) unsafe fn free_inline(payload_ptr: *mut u8, payload_size: usize, payload_align: usize) {
     if payload_ptr.is_null() {
         return;
     }
@@ -627,6 +643,24 @@ unsafe fn cow_object(
     if payload_ptr.is_null() {
         return payload_ptr;
     }
+    // SAFETY: the caller passes a live payload.
+    let hdr = unsafe { &*header_ptr_const(payload_ptr) };
+    // Only a thread-local object with one owner and no pin has a zero header: the common case.
+    if hdr.load_raw() == 0 {
+        return payload_ptr;
+    }
+    unsafe { cow_object_slow(payload_ptr, size, align, children) }
+}
+
+/// Slow path of [`cow_object`] for non-zero headers (shared, atomic, or pinned objects).
+#[cold]
+#[inline(never)]
+unsafe fn cow_object_slow(
+    payload_ptr: *mut u8,
+    size: usize,
+    align: usize,
+    children: impl Iterator<Item = usize> + Clone,
+) -> *mut u8 {
     // SAFETY: the caller passes a live payload.
     let hdr = unsafe { &*header_ptr_const(payload_ptr) };
     if hdr.is_unique() {

@@ -84,6 +84,14 @@ impl ValueDescriptorV1 {
     }
 }
 
+/// Checks whether `addr` is aligned to `align`, where `align` is a validated non-zero power of two.
+/// Avoids a hardware integer division on hot Map entry points.
+#[inline(always)]
+fn is_aligned_pow2(addr: usize, align: usize) -> bool {
+    debug_assert!(align.is_power_of_two());
+    (addr & (align - 1)) == 0
+}
+
 const MAP_OK: i32 = 0;
 const MAP_INVALID: i32 = 1;
 const MAP_ALLOC: i32 = 2;
@@ -1594,7 +1602,7 @@ pub unsafe extern "C" fn avocet_map_insert_owned_v1(map: *mut u8, key: u64, valu
     let map = unsafe { &mut *map.cast::<NativeMap>() };
     let desc = map.value_descriptor;
     if (value.is_null() && desc.size != 0)
-        || (!value.is_null() && (value as usize) % desc.align != 0)
+        || (!value.is_null() && !is_aligned_pow2(value as usize, desc.align))
     {
         return MAP_INVALID;
     }
@@ -1628,7 +1636,7 @@ pub unsafe extern "C" fn avocet_map_get_owned_v1(
     }
     let map = unsafe { &*map.cast::<NativeMap>() };
     let desc = &map.value_descriptor;
-    if (out as usize) % desc.align != 0 {
+    if !is_aligned_pow2(out as usize, desc.align) {
         return MAP_INVALID;
     }
     // SAFETY: The caller supplies a live borrowed string for a string table and an
@@ -1695,7 +1703,7 @@ pub unsafe extern "C" fn avocet_map_remove_owned_v1(
     }
     let map = unsafe { &mut *map.cast::<NativeMap>() };
     let desc = map.value_descriptor;
-    if (out as usize) % desc.align != 0 {
+    if !is_aligned_pow2(out as usize, desc.align) {
         return MAP_INVALID;
     }
     let removed =

@@ -4884,20 +4884,12 @@ impl LlvmIrEmitter {
                             } else {
                                 let call = self.cow_call(attrs);
                                 if lty == "ptr" {
-                                    let _ = writeln!(
-                                        out,
-                                        "  {r} = call ptr {}",
-                                        call.replace("$v", &v)
-                                    );
+                                    self.emit_direct_cow(out, &r, &v, &call, cur_label);
                                 } else if lty == "i64" {
                                     let tmp = format!("{r}.p");
                                     let tmp2 = format!("{r}.u");
                                     let _ = writeln!(out, "  {tmp} = inttoptr i64 {v} to ptr");
-                                    let _ = writeln!(
-                                        out,
-                                        "  {tmp2} = call ptr {}",
-                                        call.replace("$v", &tmp)
-                                    );
+                                    self.emit_direct_cow(out, &tmp2, &tmp, &call, cur_label);
                                     let _ = writeln!(out, "  {r} = ptrtoint ptr {tmp2} to i64");
                                 } else {
                                     let _ = writeln!(
@@ -6189,6 +6181,34 @@ impl LlvmIrEmitter {
         let _ = writeln!(
             out,
             "  {copy} = load ptr, ptr {slot}, align 8\n  br label %cow_done_{id}\ncow_done_{id}:\n  {result} = phi ptr [ {value}, %{entry} ], [ {copy}, %{cur_label} ]"
+        );
+        *cur_label = format!("cow_done_{id}");
+    }
+
+    /// Copy-on-write for a list, record, or tuple: skips the runtime call when the object is null
+    /// or has a zero Perceus header (thread-local, uniquely owned, unpinned), keeping the pointer
+    /// and container fields optimizable across loop iterations.
+    fn emit_direct_cow(
+        &mut self,
+        out: &mut String,
+        result: &str,
+        value: &str,
+        call_template: &str,
+        cur_label: &mut String,
+    ) {
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let nonnull = self.fresh("cow_nonnull");
+        let header = self.fresh("cow_header");
+        let word = self.fresh("cow_word");
+        let unique = self.fresh("cow_unique");
+        let copy = self.fresh("cow_copy");
+        let entry = cur_label.clone();
+        let call = call_template.replace("$v", value);
+        let _ = writeln!(
+            out,
+            "  {nonnull} = icmp ne ptr {value}, null\n  br i1 {nonnull}, label %cow_check_{id}, label %cow_done_{id}\ncow_check_{id}:\n  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} monotonic, align 8\n  {unique} = icmp eq i64 {word}, 0\n  br i1 {unique}, label %cow_done_{id}, label %cow_shared_{id}\ncow_shared_{id}:\n  {copy} = call ptr {call}\n  br label %cow_done_{id}\ncow_done_{id}:\n  {result} = phi ptr [ {value}, %{entry} ], [ {value}, %cow_check_{id} ], [ {copy}, %cow_shared_{id} ]",
+            std::mem::size_of::<avocet_rt::ObjHeader>()
         );
         *cur_label = format!("cow_done_{id}");
     }
@@ -8566,11 +8586,19 @@ pub fn compile_llvm_ir_with(tool: &str, llvm_ir: &str) -> Result<Vec<u8>, String
     } else {
         let mut command = Command::new(tool);
         command.args(["-O3", "-c", "-x", "ir", "-Wno-override-module"]);
-        if let Some(triple) = llvm_ir
+        let target_triple = llvm_ir
             .lines()
-            .find_map(|line| line.strip_prefix("target triple = \"")?.strip_suffix('"'))
-        {
+            .find_map(|line| line.strip_prefix("target triple = \"")?.strip_suffix('"'));
+        if let Some(triple) = target_triple {
             command.arg("-target").arg(triple);
+        }
+        let is_x86_64 = target_triple
+            .map(|triple| triple.starts_with("x86_64"))
+            .unwrap_or(cfg!(target_arch = "x86_64"));
+        if is_x86_64 {
+            // Avoid Intel Skylake/Coffee Lake JCC erratum stalls when link-time section
+            // placement aligns a hot loop's branch onto a 32-byte boundary.
+            command.arg("-mbranches-within-32B-boundaries");
         }
         command.arg(&ll_path).arg("-o").arg(&obj_path).output()
     };
