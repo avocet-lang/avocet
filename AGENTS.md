@@ -44,8 +44,8 @@
 
 * 마일스톤·주별 작업(job/schedule)과 hotfix·결함·백로그 이슈의 단일 원본은 GitHub([Avocet Development (Project #2)](https://github.com/orgs/avocet-lang/projects/2), [Issues](https://github.com/avocet-lang/avocet/issues), [Milestones](https://github.com/avocet-lang/avocet/milestones))다.
 * **마일스톤·일정 작업:** `roadmap` 라벨과 해당 버전 Milestone(`v0.1.8`, `v0.1.9`, `v0.2.0`, `v1.0.0` 등)을 지정해 GitHub Issue 및 Project #2에서 관리한다.
-* **Hotfix·결함·백로그 이슈:** `hotfix` 라벨과 등급 라벨(`P0`~`P5`, `on-hold`)을 지정해 GitHub Issue 및 Project #2에서 관리한다.
-* **저장소 문서와의 관계:** [`docs/roadmap/`](docs/roadmap/README.md)의 기존 주별 일정과 [`docs/hotfix/`](docs/hotfix/README.md)(`completed/` 포함) 문서는 과거 이력 아카이브로 유지한다. 새 일정 작업이나 hotfix 계획을 저장소에 별도 마크다운 파일로 추가하지 말고 GitHub Issues·Projects에 등록하라(명세·설계·RFC·ADR·검증 보고서·릴리스 문서는 기존대로 `docs/`에서 관리한다).
+* **Hotfix·결함·백로그·기술 부채 이슈:** 유형에 따라 `hotfix`(+ 등급 라벨 `P0`~`P5`, `on-hold`), `backlog`(+ 필요 시 `needs-decision`), `tech-debt` 라벨을 지정해 GitHub Issue 및 Project #2에서 관리한다.
+* **저장소 문서와의 관계:** [`docs/roadmap/`](docs/roadmap/README.md)의 기존 주별 일정·[`backlog.md`](docs/roadmap/backlog.md)·[`technical-debt.md`](docs/roadmap/technical-debt.md)와 [`docs/hotfix/`](docs/hotfix/README.md)(`completed/` 포함) 문서는 과거 이력 아카이브로 유지한다. 새 일정 작업, hotfix, 백로그, 기술 부채를 저장소에 별도 마크다운 파일로 추가하지 말고 GitHub Issues·Projects에 등록하라(명세·설계·RFC·ADR·검증 보고서·릴리스 문서는 기존대로 `docs/`에서 관리한다).
 * 작업을 시작하거나 검증 완료 후 마감할 때는 해당 GitHub Issue 상태(Open/Closed)와 Project #2의 `Status`(`Todo` / `In progress` / `Done`)를 증거 기반으로 함께 갱신하라.
 
 ## 커밋 메시지 규칙 (Commit Message Rules)

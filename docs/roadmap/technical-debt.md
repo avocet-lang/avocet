@@ -2,6 +2,13 @@
 
 알고 있는 구조 문제와 임시 구현이다. 새로 만들면 여기에 적고, 해결하면 지운다.
 
+> [!NOTE]
+> **GitHub Issues 및 Projects 이전 안내 (2027-01-02):**
+> 2027-01-02부터 기술 부채 항목의 추적과 완료 관리는 [GitHub Issues (`label:tech-debt`)](https://github.com/avocet-lang/avocet/issues?q=label%3Atech-debt)와 [Avocet Development (Project #2)](https://github.com/orgs/avocet-lang/projects/2)를 단일 원본으로 사용한다.
+>
+> - 아래 미해결 구현·문서 항목을 모두 `tech-debt` 라벨로 GitHub Issues와 Project #2에 등록했다.
+> - 이 문서는 기존 기술 부채 요약 아카이브로 유지하며, 신규 기술 부채 등록과 해소는 GitHub Issues(`tech-debt` 라벨)에서 관리한다.
+
 ## 구현
 
 | 항목 | 영향 | 해결 방향 |
