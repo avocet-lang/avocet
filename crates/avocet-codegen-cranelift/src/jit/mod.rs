@@ -161,9 +161,11 @@ pub(crate) fn compile_and_run_tests(
         owned_method_params: HashMap::new(),
         imported_native: std::borrow::Cow::Owned(HashMap::new()),
         owned_imports: &mir.owned_imports,
+        call_site_callees: HashSet::new(),
         release_planner: avocet_mir::ReleasePlanner::from_defs(&mir.structs, &mir.enums),
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
+    meta.set_call_site_callees(&mir);
 
     // Select matching tests
     let selected_tests: Vec<(usize, &MirTest)> = mir
@@ -185,6 +187,7 @@ pub(crate) fn compile_and_run_tests(
     }
 
     let mut traps = TrapTable::default();
+    traps.register_mir_call_sites(0, &mir.call_sites);
     let mut string_pool = StringPool::default();
     let mut map_descriptors = MapDescriptorCache::default();
     let mut builder_ctx = FunctionBuilderContext::new();
@@ -619,6 +622,9 @@ pub(crate) fn compile_and_run_project_tests(
 
     let mut traps =
         TrapTable::for_project(modules.iter().map(|(name, _, _)| name.clone()).collect());
+    for (m_idx, mir) in mono_mirs.iter().enumerate() {
+        traps.register_mir_call_sites(m_idx, &mir.call_sites);
+    }
     let mut string_pool = StringPool::default();
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut ctx = jit_mod.make_context();
@@ -652,6 +658,7 @@ pub(crate) fn compile_and_run_project_tests(
                 owned_method_params: HashMap::new(),
                 imported_native: std::borrow::Cow::Borrowed(&native_exports),
                 owned_imports: &mir.owned_imports,
+                call_site_callees: HashSet::new(),
                 release_planner: avocet_mir::ReleasePlanner::from_defs(structs, enums),
             };
             jit_project::add_foreign_methods(
@@ -699,6 +706,7 @@ pub(crate) fn compile_and_run_project_tests(
             owned_method_params: HashMap::new(),
             imported_native: std::borrow::Cow::Borrowed(&native_exports),
             owned_imports: &mir.owned_imports,
+            call_site_callees: HashSet::new(),
             release_planner: avocet_mir::ReleasePlanner::from_defs(structs, enums),
         };
         jit_project::add_foreign_methods(
@@ -712,6 +720,7 @@ pub(crate) fn compile_and_run_project_tests(
             &mut meta.owned_method_params,
         );
         meta.select_owned_cfg(&mir.functions, &mir.impls);
+        meta.set_call_site_callees(mir);
         let mut map_descriptors = MapDescriptorCache::default();
 
         for (idx, f) in mir.functions.iter().enumerate() {
@@ -892,5 +901,149 @@ mod strict_gate_tests {
         assert!(strict_alloc_gate(Some("1"), false, false));
         assert!(!strict_alloc_gate(Some("0"), false, true));
         assert!(!strict_alloc_gate(Some("1"), true, false));
+    }
+}
+
+#[cfg(test)]
+mod call_site_jit_tests {
+    use avocet_diag::{SourceFile, SpanRole};
+
+    use crate::run_project_tests;
+
+    #[test]
+    fn jit_reports_nested_requires_ensures_and_internal_trap_via_hidden_call_site() {
+        let std_src = SourceFile::new(
+            "stdlib/std/example.avo",
+            "fn inner(x: i64) -> i64\n    requires x > 0\n{\n    return x\n}\n\npub fn outer_req(x: i64) -> i64 {\n    return inner(x)\n}\n\npub fn bad_ensures(x: i64) -> i64\n    ensures result > 0\n{\n    return x\n}\n\npub fn add_overflow(x: i64) -> i64 {\n    return x + 1\n}\n",
+        );
+        let user_src = SourceFile::new(
+            "main.avo",
+            "use example\n\nfn user_req(x: i64) -> i64\n    requires x > 0\n{\n    return x\n}\n\ntest \"nested std requires\" {\n    let _ = example.outer_req(0)\n}\n\ntest \"std ensures\" {\n    let _ = example.bad_ensures(0)\n}\n\ntest \"std overflow\" {\n    let _ = example.add_overflow(9223372036854775807)\n}\n\ntest \"user requires unchanged\" {\n    let _ = user_req(0)\n}\n",
+        );
+
+        let std_parsed = avocet_parser::parse(&std_src);
+        assert!(
+            std_parsed.diagnostics.is_empty(),
+            "{:?}",
+            std_parsed.diagnostics
+        );
+        let user_parsed = avocet_parser::parse(&user_src);
+        assert!(
+            user_parsed.diagnostics.is_empty(),
+            "{:?}",
+            user_parsed.diagnostics
+        );
+
+        let project_hir = avocet_hir::lower_project(&[
+            ("example".to_string(), &std_src, &std_parsed.program),
+            ("main".to_string(), &user_src, &user_parsed.program),
+        ]);
+        assert!(
+            project_hir.diagnostics.is_empty(),
+            "{:?}",
+            project_hir.diagnostics
+        );
+
+        let std_generics = avocet_mir::CrossModuleGenerics::for_module("std.example");
+        let (std_mir, _) = avocet_mir::lower_module_with_generics(
+            &std_src,
+            &project_hir.modules["example"],
+            &avocet_mir::ImportedModes::new(),
+            &std_generics,
+        );
+        assert!(std_mir.diagnostics.is_empty(), "{:?}", std_mir.diagnostics);
+        let mut std_program = std_mir.program;
+
+        let imported_modes = avocet_mir::export_param_modes("example", &std_program);
+        let user_mir = avocet_mir::lower_module_for_codegen(
+            &user_src,
+            &project_hir.modules["main"],
+            &imported_modes,
+        );
+        assert!(
+            user_mir.diagnostics.is_empty(),
+            "{:?}",
+            user_mir.diagnostics
+        );
+        let mut user_program = user_mir.program;
+
+        avocet_mir::call_site::assign_module_number(&mut std_program, 1);
+        avocet_mir::call_site::assign_module_number(&mut user_program, 2);
+        avocet_mir::call_site::verify_project(&[
+            ("example", &std_program),
+            ("main", &user_program),
+        ])
+        .expect("call-site ABI matches");
+
+        let report = run_project_tests(
+            &[
+                ("example".to_string(), &std_src, &std_program),
+                ("main".to_string(), &user_src, &user_program),
+            ],
+            None,
+        )
+        .expect("JIT project test run");
+
+        let by_name = |needle: &str| {
+            report
+                .outcomes
+                .iter()
+                .find(|o| o.name.ends_with(needle))
+                .expect(needle)
+                .diagnostic
+                .as_ref()
+                .expect("expected diagnostic")
+        };
+
+        // 1. Nested std -> std requires: primary = user call site (line 10), secondary = std contract.
+        let nested = by_name("nested std requires");
+        assert_eq!(nested.code, "E3012", "{nested:?}");
+        assert_eq!(nested.spans[0].role, SpanRole::Primary);
+        assert_eq!(
+            (&*nested.spans[0].file, nested.spans[0].line),
+            ("main.avo", 10)
+        );
+        assert_eq!(nested.spans[1].role, SpanRole::Secondary);
+        assert_eq!(
+            (&*nested.spans[1].file, nested.spans[1].line),
+            ("stdlib/std/example.avo", 2)
+        );
+
+        // 2. std ensures: keeps std primary (line 12) and adds user call site (line 14) as secondary.
+        let ensures = by_name("std ensures");
+        assert_eq!(ensures.code, "E3013", "{ensures:?}");
+        assert_eq!(ensures.spans[0].role, SpanRole::Primary);
+        assert_eq!(
+            (&*ensures.spans[0].file, ensures.spans[0].line),
+            ("stdlib/std/example.avo", 12)
+        );
+        let ensures_caller = ensures.spans.last().unwrap();
+        assert_eq!(ensures_caller.role, SpanRole::Secondary);
+        assert_eq!(
+            (&*ensures_caller.file, ensures_caller.line),
+            ("main.avo", 14)
+        );
+
+        // 3. std internal overflow: keeps std primary (line 18) and adds user call site (line 18) as secondary.
+        let overflow = by_name("std overflow");
+        assert_eq!(overflow.code, "E3021", "{overflow:?}");
+        assert_eq!(overflow.spans[0].role, SpanRole::Primary);
+        assert_eq!(
+            (&*overflow.spans[0].file, overflow.spans[0].line),
+            ("stdlib/std/example.avo", 18)
+        );
+        assert_eq!(overflow.spans[1].role, SpanRole::Secondary);
+        assert_eq!(
+            (&*overflow.spans[1].file, overflow.spans[1].line),
+            ("main.avo", 18)
+        );
+
+        // 4. User-only requires keeps legacy behavior unchanged.
+        let user = by_name("user requires unchanged");
+        assert_eq!(user.code, "E3012", "{user:?}");
+        assert_eq!(user.spans[0].role, SpanRole::Primary);
+        assert_eq!((&*user.spans[0].file, user.spans[0].line), ("main.avo", 22));
+        assert_eq!(user.spans[1].role, SpanRole::Secondary);
+        assert_eq!((&*user.spans[1].file, user.spans[1].line), ("main.avo", 4));
     }
 }

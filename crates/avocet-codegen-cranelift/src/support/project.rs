@@ -310,6 +310,7 @@ fn native_project_selection(
                 owned_method_params,
                 imported_native: Cow::Borrowed(&imported_native),
                 owned_imports: &mir.owned_imports,
+                call_site_callees: HashSet::new(),
                 release_planner: avocet_mir::ReleasePlanner::from_defs(&structs, &enums),
             };
             meta.select_owned_cfg_local(&mir.functions, &mir.impls);
@@ -604,6 +605,7 @@ pub fn native_module_selection_with_deps(
         owned_method_params,
         imported_native: Cow::Borrowed(&deps.exports),
         owned_imports: &mir.owned_imports,
+        call_site_callees: HashSet::new(),
         release_planner: avocet_mir::ReleasePlanner::from_defs(&structs, &enums),
     };
     meta.select_owned_cfg_local(&mir.functions, &mir.impls);

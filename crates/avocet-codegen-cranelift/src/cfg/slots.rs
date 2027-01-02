@@ -274,6 +274,7 @@ mod tests {
             owned_method_params: HashMap::new(),
             imported_native: std::borrow::Cow::Owned(HashMap::new()),
             owned_imports: &program.owned_imports,
+            call_site_callees: HashSet::new(),
             release_planner: avocet_mir::ReleasePlanner::from_defs(
                 &program.structs,
                 &program.enums,

@@ -9,7 +9,7 @@ use avocet_mir::{MirFn, MirProgram};
 use cranelift_module::FuncId;
 
 use crate::support::ffi::ForeignFnTable;
-use crate::support::{ownership as jit_ownership, project as jit_project};
+use crate::support::{ownership as jit_ownership, project as jit_project, task as jit_task};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeExport {
@@ -45,10 +45,25 @@ pub(crate) struct ProgramMeta<'a> {
     /// types. Native bodies of this module may call them.
     pub(crate) imported_native: Cow<'a, HashMap<String, NativeExport>>,
     pub(crate) owned_imports: &'a std::collections::BTreeSet<String>,
+    /// Local and imported callees that accept the hidden `$call_site` argument (RFC-0026).
+    pub(crate) call_site_callees: HashSet<String>,
     pub(crate) release_planner: avocet_mir::ReleasePlanner<'a>,
 }
 
 impl<'a> ProgramMeta<'a> {
+    pub(crate) fn set_call_site_callees(&mut self, mir: &MirProgram) {
+        self.call_site_callees.clear();
+        self.call_site_callees
+            .extend(mir.call_site_required.iter().cloned());
+        self.call_site_callees
+            .extend(mir.call_site_imports.iter().cloned());
+    }
+
+    pub(crate) fn takes_call_site(&self, callee: &str) -> bool {
+        self.call_site_callees.contains(callee)
+            || jit_task::closure_call(callee)
+                .is_some_and(|(_, target)| self.call_site_callees.contains(target))
+    }
     pub(crate) fn plan_release(
         &self,
         ty: &Ty,

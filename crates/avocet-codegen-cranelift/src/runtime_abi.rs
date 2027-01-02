@@ -6,6 +6,8 @@ use cranelift_module::{FuncId, Linkage, Module};
 pub(crate) struct RtFuncs {
     pub(crate) set_call_site: FuncId,
     pub(crate) trap: FuncId,
+    /// JIT trap helper that receives a `$call_site` identifier directly.
+    pub(crate) trap_at: Option<FuncId>,
     /// The trap function that takes a table of positions, in native objects.
     pub(crate) trap_in: Option<FuncId>,
     pub(crate) has_trap: FuncId,
@@ -345,6 +347,16 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
     Ok(RtFuncs {
         set_call_site: declare_import(module, set_cs_name, &[i64t], (!is_aot).then_some(i64t))?,
         trap: declare_import(module, trap_name, &[i64t], None)?,
+        trap_at: if !is_aot {
+            Some(declare_import(
+                module,
+                "avocet_rt_trap_at",
+                &[i64t, i64t],
+                None,
+            )?)
+        } else {
+            None
+        },
         trap_in: if is_aot {
             let ptr_ty = module.target_config().pointer_type();
             Some(declare_import(

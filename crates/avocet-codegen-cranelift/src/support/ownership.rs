@@ -3346,6 +3346,7 @@ mod map_descriptor_cache_tests {
             owned_method_params: HashMap::new(),
             imported_native: std::borrow::Cow::Owned(HashMap::new()),
             owned_imports: &owned_imports,
+            call_site_callees: HashSet::new(),
             release_planner: avocet_mir::ReleasePlanner::from_defs(
                 &hir.program.structs,
                 &hir.program.enums,

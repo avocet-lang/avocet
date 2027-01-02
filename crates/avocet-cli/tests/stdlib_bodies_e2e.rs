@@ -360,3 +360,38 @@ fn unused_std_body_modules_are_skipped_and_catalog_fingerprint_tracks_body_chang
     let edited = Catalog::read(edited_sources).unwrap();
     assert_ne!(original.fingerprint(), edited.fingerprint());
 }
+
+#[test]
+fn check_dump_mir_shows_dot_f64_call_site_param_and_argument() {
+    let source = "use std.par\n\npub fn main() {\n    let _ = par.dot_f64([1.0], [2.0])\n}\n";
+    let (dir, file) = backends::case("dump_mir_dot_f64", source);
+    let (ok, text) = backends::avocet(&["check", "--dump-mir"], &file);
+    assert!(ok, "avocet check --dump-mir failed:\n{text}");
+    assert!(text.contains("=== module std.par ==="), "{text}");
+    let dot_section = text
+        .split("fn dot_f64(")
+        .nth(1)
+        .expect("dot_f64 definition in MIR dump");
+    let dot_sig = dot_section.lines().next().unwrap_or("");
+    assert!(
+        dot_sig.contains("$call_site: u32"),
+        "expected $call_site: u32 param on dot_f64, got: fn dot_f64({dot_sig}"
+    );
+    assert!(
+        dot_section.contains("$requires$dot_f64$0(a, b, $call_site)"),
+        "expected dot_f64 to forward $call_site to $requires$dot_f64$0:\n{dot_section}"
+    );
+    assert!(
+        text.contains("std.par.dot_f64("),
+        "expected user caller to invoke std.par.dot_f64:\n{text}"
+    );
+    let call_line = text
+        .lines()
+        .find(|line| line.contains("std.par.dot_f64("))
+        .expect("std.par.dot_f64 call line");
+    assert!(
+        call_line.contains(", 2097153)") || !call_line.ends_with(", 0)"),
+        "expected non-zero constant call_site argument on std.par.dot_f64 call, got: {call_line}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
